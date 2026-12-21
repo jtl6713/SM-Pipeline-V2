@@ -24,3 +24,12 @@ test("unrelated Do_Not_Publish is preserved as a separate approval restriction",
 test("invalid read adapter is rejected instead of pretending no hold", () => {
   assert.throws(()=>renderingReviewHoldPresent(null),TypeError);
 });
+
+test("creative QA marker blocks even if publishing flag and historical approval allow release", () => {
+  for (const key of ["SM_Creative_QA_Hold", "SM_Creative_QA_Hold_2593"]) {
+    assert.equal(has({Do_Not_Publish:false,Review_Status:"Approved",[key]:{status:"failed",render_job_id:"old-render"}}),true);
+    assert.equal(has({[key]:"{}"}),true);
+    assert.equal(has({[key]:null}),false);
+    assert.equal(has({[key]:""}),false);
+  }
+});

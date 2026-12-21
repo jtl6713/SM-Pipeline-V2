@@ -47,6 +47,8 @@ export function factoryBatchFailureRouted(item) {
 /** One explicitly requested retry of a terminal failed row; no broad replay. */
 export function factoryBatchRetryEligible(item) {
   return item?.status === "failed" && !factoryBatchFailureRouted(item) &&
+    !factoryBatchFailure(new Error(item.error || "")).supabaseOutage &&
+    !item.supabase_outage_recovered && !item.supabase_outage_wait &&
     Number(item.manual_retry_count || 0) + Number(item.auto_retry_count || 0) < 1;
 }
 /** A superseded_duplicate item is a terminal batch-ledger bookkeeping state.
@@ -78,7 +80,8 @@ export function factoryBatchItemProgress(item, { nowMs = Date.now(), claim = nul
     (phase === "completed" || phase === "failed" ? events.at(-1)?.at || null : null);
   const retryAt = Number(item?.next_attempt_ms || 0);
   const pendingReason = !item ? "missing_child_item" : status === "pending"
-    ? retryAt > nowMs ? "retry_backoff"
+    ? item?.supabase_outage_wait ? "supabase_outage_wait"
+      : retryAt > nowMs ? "retry_backoff"
       : claim?.state === "active" ? "profile_claim_active"
       : claim?.state === "expired" ? "profile_claim_expired"
       : claim?.state === "unclaimed" ? "eligible_unclaimed"
@@ -121,6 +124,8 @@ export function factoryBatchSummary(job, options = {}) {
       auto_retry_count: Number(item.auto_retry_count || 0),
       failure_history: item.failure_history || [],
       removed_original_error: item.removed_original_error || null,
+      removed_reason: item.removed_reason || null,
+      discard_receipt: item.discard_receipt || null,
       previous_failure_error: item.previous_failure_error || null,
       ...factoryBatchItemProgress(item, options),
       timing: factoryApprovalItemTiming(item),
@@ -497,11 +502,14 @@ export function factoryBatchFailure(error) {
   const waitApprovalLock = error?.code === "OUTPUT_APPROVAL_LOCK_BUSY" && Number.isFinite(Number(error.retry_at_ms));
   const transient = waitApprovalLock || waitRender || [408, 429].includes(code) || code >= 500
     || /timeout|rate limit|temporarily unavailable|network error/i.test(message);
-  return { message, transient, waitRender, waitApprovalLock, retryAtMs: waitApprovalLock ? Number(error.retry_at_ms) : null };
+  // Narrow signatures: do not turn arbitrary validation/authorization errors into retries.
+  const supabaseRequestTimeout = /^Supabase request timed out$/i.test(message);
+  const supabaseOutage = supabaseRequestTimeout || /^(?:Supabase circuit open\b|Supabase Content Profiles unavailable; Factory did not access Airtable\b)/i.test(message);
+  return { message, transient, supabaseOutage, supabaseRequestTimeout, waitRender, waitApprovalLock, retryAtMs: waitApprovalLock ? Number(error.retry_at_ms) : null };
 }
 export async function factoryBatchDrain(bucket, options) {
   assertBucket(bucket);
-  const { profileId, requestId, approve, maxItems = 6, maxElapsedMs = Infinity, startDeadlineMs = Infinity } = options;
+  const { profileId, requestId, approve, maxItems = 6, maxElapsedMs = Infinity, startDeadlineMs = Infinity, supabaseOutageRecovery = false } = options;
   const now = options.now || (() => Date.now());
   const startedAt = now();
   if (startedAt >= startDeadlineMs) return { claimed: false, processed: 0, job: await factoryBatchRead(bucket, profileId, requestId) };
@@ -564,16 +572,24 @@ export async function factoryBatchDrain(bucket, options) {
         }
       };
       let outcome;
+      let outage = false;
       try {
         const result = await approve(item.id, job, checkpoint);
         outcome = {
           status: result?.already_approved || result?.already_published ? "already_satisfied" : "approved",
-          error: null, next_attempt_ms: 0,
+          error: null, next_attempt_ms: 0, supabase_outage_wait: false, supabase_outage_checks: 0,
         };
       } catch (error) {
         const failure = factoryBatchFailure(error);
         const attempts = job.items.find(x => x.id === item.id)?.attempts || 1;
-        outcome = {
+        outage = supabaseOutageRecovery && failure.supabaseOutage;
+        const checks = Number(job.items.find(x => x.id === item.id)?.supabase_outage_checks || 0) + 1;
+        outcome = outage ? {
+          status: "pending", error: failure.message, supabase_outage_wait: true,
+          supabase_outage_checks: checks, attempts: Math.max(0, attempts - 1),
+          next_attempt_ms: now() + Math.min(600000, 60000 * Math.pow(2, Math.min(4, checks - 1))),
+        } : {
+          supabase_outage_wait: false, supabase_outage_checks: 0,
           status: failure.waitApprovalLock || (failure.transient && !job.items.find(x => x.id === item.id)?.auto_retry_count
              && (failure.waitRender || attempts < 5)) ? "pending" : "failed",
           error: failure.message,
@@ -597,6 +613,9 @@ export async function factoryBatchDrain(bucket, options) {
             timeline: normalizeFactoryApprovalTimeline([...(row.timeline || []), ...events, {
               state: outcome.status, at: completedAt, attempt,
             }]),
+          } : outage && !done.has(row.status) ? {
+            ...row, status: "pending", processing_stage: "queued", completed_at: null,
+            supabase_outage_wait: true, next_attempt_ms: Math.max(Number(row.next_attempt_ms || 0), outcome.next_attempt_ms),
           } : row),
         };
         const counts = factoryBatchCounts(updated);
@@ -609,6 +628,9 @@ export async function factoryBatchDrain(bucket, options) {
       await cas(bucket, factoryBatchLockKey(profileId), value => value.owner === owner
         ? { ...value, expires_ms: now() + FACTORY_BATCH_LEASE_MS }
         : null);
+      // Stop processing siblings on the same failed dependency. Next cron probes
+      // via the existing canonical approval callback, not by replaying a batch.
+      if (outage) break;
     }
     return { claimed: true, processed, job };
   } finally {
@@ -714,6 +736,48 @@ export async function factoryBatchRetryOriginalIntentOnce(bucket, {
       failure_history:[...(i.failure_history||[]),{at,error:i.error}].slice(-10),
       timeline:[...(i.timeline||[]),{state:"pending",at,attempt:i.total_attempts||0,
         reason:"verified_original_authenticated_intent_retry"}].slice(-180),
+    }:i)};
+  });
+}
+
+/**
+ * Recover an exact terminal Supabase outage failure once after independent
+ * current canonical eligibility and original authenticated intent verification.
+ * The prior retry counters and error history are retained. No writer is called.
+ */
+export async function factoryBatchRetrySupabaseOutageOnce(bucket, {
+  profileId, requestId, recordId, outputId, verifyOriginalIntent,
+} = {}) {
+  assertBucket(bucket);
+  if (!ID.test(String(recordId || "")) || !Number.isSafeInteger(Number(outputId)) ||
+      Number(outputId) <= 0 || typeof verifyOriginalIntent !== "function") return null;
+  const snapshot = await factoryBatchRead(bucket, profileId, requestId);
+  const eligible = item => {
+    const failure = factoryBatchFailure(new Error(item?.error || ""));
+    return item?.status === "failed" && !factoryBatchFailureRouted(item) && failure.supabaseOutage &&
+      (!item.supabase_outage_recovered ||
+        (failure.supabaseRequestTimeout && !item.supabase_outage_timeout_reclassified));
+  };
+  if (!["completed", "failed"].includes(snapshot?.status) ||
+      factoryBatchCounts(snapshot).pending_count) return snapshot;
+  const exact = snapshot.items.filter(i => i.id === recordId && Number(i.output_id) === Number(outputId));
+  if (exact.length !== 1 || !eligible(exact[0]) ||
+      await verifyOriginalIntent(snapshot, exact[0]) !== true) return snapshot;
+  return cas(bucket, factoryBatchKey(profileId, requestId), job => {
+    if (!["completed", "failed"].includes(job.status) || factoryBatchCounts(job).pending_count ||
+        job.created_at !== snapshot.created_at || job.submitted_by !== snapshot.submitted_by ||
+        job.group_request_id !== snapshot.group_request_id) return null;
+    const found = job.items.filter(i => i.id === recordId && Number(i.output_id) === Number(outputId));
+    if (found.length !== 1 || !eligible(found[0]) || found[0].error !== exact[0].error) return null;
+    const at = new Date().toISOString();
+    return {...job, status:"queued", updated_at:at, items:job.items.map(i=>i.id===recordId ? {
+      ...i, status:"pending", error:null, attempts:0, next_attempt_ms:0,
+      supabase_outage_recovered:true, supabase_outage_wait:true, supabase_outage_checks:0,
+      supabase_outage_timeout_reclassified: i.supabase_outage_recovered === true || i.supabase_outage_timeout_reclassified === true,
+      processing_stage:"queued", completed_at:null,
+      failure_history:[...(i.failure_history||[]),{at,error:i.error}].slice(-10),
+      timeline:[...(i.timeline||[]),{state:"pending",at,attempt:i.total_attempts||0,
+        reason:"verified_supabase_outage_recovery"}].slice(-180),
     }:i)};
   });
 }
@@ -854,6 +918,67 @@ export async function factoryBatchMarkRemoved(
     return {...job, items, updated_at: at,
       status: counts.pending_count ? "running" :
         counts.failed_count && !counts.approved_count && !counts.skipped_count ? "failed" : "completed"};
+  });
+}
+
+
+/** A distinct owner-authorized retirement is not authoritative absence or approval.
+ * Only an exact canonical terminal receipt may close a failed R2 item.
+ * The caller owns the existing profile mutex while proving the receipt and CAS.
+ */
+export function factoryExactRetirementVerified(row, recordId, outputId) {
+  const r = row?.retirement || row?.error_messages?.Studio_Factory_Exact_Retirement_2959;
+  return !!r && r.schema === "studio.factory-exact-retirement.1"
+    && r.reason === "owner_discard_wrong_market_20261219"
+    && r.output_id === row.id && r.record_id === recordId
+    && r.record_id === row.airtable_record_id && r.output_number === Number(outputId)
+    && r.output_number === Number(row.output_number)
+    && r.profile_id === row.content_profile_id && r.content_item_id === row.content_item_id
+    && r.publishing_authorized === false && Number.isFinite(Date.parse(r.at))
+    && row.output_status === "Skipped" && row.review_status === "Skipped"
+    && row.publish_status === "Not Ready" && row.do_not_publish === true
+    && row.auto_publish_enabled === false && row.publish_retry_eligible === false
+    && row.scheduled_post_date === null && row.studio_scheduled_at === null
+    && row.youtube_scheduled_publish_at === null && row.published_at === null
+    && !row.platform_post_url;
+}
+
+export async function factoryBatchMarkDiscarded(bucket, {
+  profileId, requestId, recordId, outputId, verifyDiscarded,
+} = {}) {
+  assertBucket(bucket);
+  if (!ID.test(String(recordId || "")) || !Number.isSafeInteger(Number(outputId))
+      || Number(outputId) <= 0 || typeof verifyDiscarded !== "function")
+    throw Error("Exact retirement identity and verifier required");
+  const snapshot = await factoryBatchRead(bucket, profileId, requestId);
+  const matches = (snapshot?.items || []).filter(row => row.id === recordId && Number(row.output_id) === Number(outputId));
+  if (matches.length !== 1 || factoryBatchCounts(snapshot).pending_count)
+    throw Error("Exact terminal failed item not verified");
+  if (matches[0].status === "skipped_removed" && matches[0].discard_receipt) return snapshot;
+  if (matches[0].status !== "failed") throw Error("Only a failed item can be discarded");
+  const row = await verifyDiscarded(recordId, Number(outputId));
+  if (!factoryExactRetirementVerified(row, recordId, outputId))
+    throw Error("Canonical exact retirement not confirmed");
+  const marker = row.retirement || row.error_messages.Studio_Factory_Exact_Retirement_2959;
+  return cas(bucket, factoryBatchKey(profileId, requestId), job => {
+    const current = (job.items || []).filter(item => item.id === recordId && Number(item.output_id) === Number(outputId));
+    if (current.length !== 1 || factoryBatchCounts(job).pending_count)
+      throw Error("Exact retirement ledger changed");
+    if (current[0].status === "skipped_removed" && current[0].discard_receipt) return null;
+    if (current[0].status !== "failed") throw Error("Failed item changed after retirement verification");
+    const at = new Date().toISOString();
+    const items = job.items.map(item => item === current[0] ? {
+      ...item, status: "skipped_removed", error: null, next_attempt_ms: 0,
+      removed_original_error: item.error || null,
+      removed_reason: "Owner discarded defective unpublished output; canonical retirement verified",
+      removed_verified_at: at, discard_receipt: { schema: marker.schema, output_id: marker.output_id,
+        record_id: marker.record_id, output_number: marker.output_number, at: marker.at, reason: marker.reason },
+      timeline: [...(item.timeline || []), { state:"skipped_removed", at,
+        attempt:item.total_attempts || 0, reason:"owner_discard_verified" }].slice(-180),
+    } : item);
+    const counts = factoryBatchCounts({...job,items});
+    return {...job, items, updated_at:at,
+      status:counts.failed_count && !counts.approved_count && !counts.skipped_count ? "failed" : "completed"};
   });
 }
 
@@ -1074,4 +1199,64 @@ export async function factoryBatchReconcile(bucket, profileId, requestId) {
     if (job.status === expected || (job.status === "queued" && counts.pending_count)) return null;
     return { ...job, status: expected, updated_at: new Date().toISOString() };
   });
+}
+
+
+// Reorder only already-discovered R2 ledgers; no additional database scans.
+// Reserve up to three of the existing four terminal probes for recent outages,
+// leaving capacity for other terminal recovery. Rotate each lane independently.
+export function factoryBatchTerminalRecoveryCandidates(jobs, nowMs = Date.now()) {
+  const eligible=(jobs||[]).filter(c=>["completed","failed"].includes(c?.job?.status) &&
+    (c.job.items||[]).some(i=>i.status==="failed"&&!factoryBatchFailureRouted(i)));
+  const recent=c=> {
+    const age=nowMs-Date.parse(c.job.created_at||"");
+    return age>=0&&age<=48*3600000&&(c.job.items||[]).some(i=>i.status==="failed"&&
+      !factoryBatchFailureRouted(i)&&factoryBatchFailure(new Error(i.error||"")).supabaseOutage);
+  };
+  const rotate=list=>{
+    const sorted=[...list].sort((a,b)=>String(a.requestId).localeCompare(String(b.requestId)));
+    if(!sorted.length)return sorted;
+    const offset=Math.floor(nowMs/60000)%sorted.length;
+    return [...sorted.slice(offset),...sorted.slice(0,offset)];
+  };
+  const outage=rotate(eligible.filter(recent)), ordinary=rotate(eligible.filter(c=>!recent(c)));
+  return [...outage.slice(0,3),...ordinary,...outage.slice(3)].slice(0,4);
+}
+
+
+/**
+ * Reconcile only an exact durable retirement, before ordinary approval-family
+ * admission. A skipped destination is intentionally not an approvable family
+ * member. The one projected read happens inside the existing profile lease
+ * and ledger verifier; no family/audio/full error bag is required.
+ */
+export async function factoryBatchRecoverExactRetirement(bucket, {
+  profileId, requestId, recordId, outputId, loadCanonical, owner = "factory-exact-retirement-" + crypto.randomUUID(),
+} = {}) {
+  if (!await factoryBatchLock(bucket, profileId, owner, Date.now())) return "profile_busy";
+  let disposition = "supabase_retirement_readback_unverified";
+  try {
+    await factoryBatchMarkDiscarded(bucket, {
+      profileId, requestId, recordId, outputId,
+      verifyDiscarded: async () => {
+        const rows = await loadCanonical(recordId, outputId);
+        if (!Array.isArray(rows) || rows.length !== 1) return null;
+        const row = rows[0];
+        if (row.airtable_record_id !== recordId || Number(row.output_number) !== Number(outputId)) return null;
+        if (!row.retirement) {
+          disposition = ["Skipped", "Cancelled"].includes(row.output_status)
+            ? "supabase_failure_requires_manual_review" : "ordinary";
+          return null;
+        }
+        if (row.profile?.airtable_record_id !== profileId
+            || !row.content_profile_id || row.content?.content_profile_id !== row.content_profile_id) return null;
+        return row;
+      },
+    });
+    return "authoritative_output_removed";
+  } catch {
+    return disposition;
+  } finally {
+    await factoryBatchUnlock(bucket, profileId, owner);
+  }
 }

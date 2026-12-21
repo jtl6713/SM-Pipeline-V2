@@ -238,7 +238,7 @@ test("Worker never treats Vibe Cut as finished-video passthrough", () => {
   assert.match(worker, /Re-enable horizontal Vibe Cut destinations/);
   assert.match(worker, /vibe-cut missing Short fanout failed/);
   assert.match(worker, /onlyMissing: true/);
-  assert.match(worker, /studioHealPromotedMissingFanout\(env, \{ limit: cadence\.heavy \? 8 : 4, ctx \}\)/);
+  assert.match(worker, /runRecoveryPriorityProduction\(env,ctx,scheduledAt,\{actor:'legacy',guarded:false,limit:cadence\.heavy\?8:4\}\)/);
 });
 
 test("Smooth Vibes energy 1 at 45s builds multi-clip montage (not one trim)", () => {

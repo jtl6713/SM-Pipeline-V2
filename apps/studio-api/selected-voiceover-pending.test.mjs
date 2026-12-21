@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError} from "./selected-voiceover-pending.mjs";
+import {exhaustedSelectedVoRecovery,recoverExhaustedSelectedVo,buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError, selectedVoOwnerReviewedSource} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -233,4 +233,76 @@ test("#4384 unavailable visual screening retries same intent; genuine overlay is
  assert.equal((await runSelectedVoPending({},block.deps)).status,"blocked");
  assert.deepEqual(block.get().preparation_failure,{code:"overlay_review",asset_id:ids[2],position:3});
  assert.equal(block.get().next_attempt_at,null);
+});
+
+
+test("owner-reviewed exact selected source may skip repeated AI overlay screening, never other assets or revisions",()=>{
+ const drives=ids.map((_,i)=>"sourceDrive-"+String(i+1));
+ const pending={...intent,status:"queued",operator_overlay_release:{
+   schema:"studio.selected-vo-operator-overlay-release.1",
+   actor_id:intent.actor_id,selection_revision:intent.selection_revision,
+   idea_id:intent.idea_id,profile_id:intent.profile_id,
+   approved_at:"2026-12-10T23:40:00Z",selected_ids:[...ids],source_drive_ids:drives,
+ }};
+ const input={assetId:ids[2],order:3,driveId:drives[2],catalogEligible:true,catalogOverlayHold:false};
+ assert.equal(selectedVoOwnerReviewedSource(pending,input),true);
+ for(const [property,value] of [["assetId",ids[3]],["order",4],["driveId","different-master"],["catalogEligible",false],["catalogOverlayHold",true]])
+   assert.equal(selectedVoOwnerReviewedSource(pending,{...input,[property]:value}),false,property);
+ for(const p of [
+   {...pending,status:"blocked"},
+   {...pending,operator_overlay_release:{...pending.operator_overlay_release,selection_revision:"changed"}},
+   {...pending,operator_overlay_release:{...pending.operator_overlay_release,actor_id:rec(99)}},
+   {...pending,operator_overlay_release:{...pending.operator_overlay_release,selected_ids:[...ids].reverse()}},
+   {...pending,operator_overlay_release:{...pending.operator_overlay_release,source_drive_ids:[...drives].reverse()}},
+   {...pending,operator_overlay_release:null},
+ ]) assert.equal(selectedVoOwnerReviewedSource(p,input),false);
+});
+
+test("#4615 only identified exhausted transient faults receive one bounded same-intent recovery epoch",()=>{
+ const now=Date.parse(intent.queued_at)+3600000;
+ const prior={...intent,status:"blocked",reason:"service_recovery_exhausted",attempts:6,last_attempt_at:intent.queued_at,admission_detail:"broker_timeout"};
+ const next=exhaustedSelectedVoRecovery(prior,now);
+ assert.equal(next.id,prior.id);assert.equal(next.selection_revision,prior.selection_revision);
+ assert.deepEqual(next.selected_ids,prior.selected_ids);assert.equal(next.attempts,0);
+ assert.equal(next.automatic_recovery.prior_attempts,6);
+ assert.equal(exhaustedSelectedVoRecovery({...next,status:"blocked",reason:prior.reason,attempts:6},now),null);
+ for(const override of [{admission_detail:null},{reason:"review_required"},{attempts:3},{selection_revision:undefined},{preparation:{}},{recovery_probe:{}},{operator_overlay_release:{}},{preparation_failure:{code:"overlay_review"}},{admission_detail:"broker_auth_denied"},{last_attempt_at:new Date(now).toISOString()}])
+   assert.equal(exhaustedSelectedVoRecovery({...prior,...override},now),null);
+ const watermark={...prior,admission_detail:null,preparation_failure:{code:"visual_screen_unavailable"},last_service_status:503};
+ assert.ok(exhaustedSelectedVoRecovery(watermark,now));
+ assert.equal(exhaustedSelectedVoRecovery({...watermark,last_service_status:null},now),null);
+});
+test("#4615 recovery requires exact authorization and current asset/owner verification and a canonical CAS",async()=>{
+ const now=Date.parse(intent.queued_at)+3600000;
+ const prior={...intent,status:"blocked",reason:"service_recovery_exhausted",attempts:6,last_attempt_at:intent.queued_at,admission_detail:"broker_timeout"};
+ let row={airtable_record_id:idea.id,content_profile_id:"fixture",status:"Generated",payload:{[SELECTED_VO_PENDING]:prior},updated_at:intent.queued_at,production_mode:null,production_source:null};
+ let writes=0,permitted=false,auth=authorization;
+ const rest=async(_env,path,opts)=>{
+   if(opts?.method==="PATCH"){assert.match(path,/updated_at=eq/);writes++;row={...row,...opts.body};return [row];}
+   return [row];
+ };
+ const deps={rest,shape:()=>idea,authorize:async()=>auth,verify:async()=>permitted,now:()=>now};
+ assert.equal((await recoverExhaustedSelectedVo({},deps)).examined,0);assert.equal(writes,0);
+ permitted=true;auth={...authorization,user:{record_id:rec(999)}};
+ assert.equal((await recoverExhaustedSelectedVo({},deps)).examined,0);assert.equal(writes,0);
+ auth=authorization;
+ assert.equal((await recoverExhaustedSelectedVo({},deps)).status,"rearmed");assert.equal(writes,1);
+ assert.equal(row.payload[SELECTED_VO_PENDING].id,intent.id);
+ assert.equal((await recoverExhaustedSelectedVo({},deps)).examined,0);assert.equal(writes,1);
+});
+
+test("#4615 exact catalog review identifies the selected asset, name and position",async()=>{
+ const f=fixture({execute:()=>{throw selectedVoPreparationError("asset_rights_unverified",ids[2],409,"Museum photo 3");}});
+ assert.equal((await runSelectedVoPending({},f.deps)).status,"blocked");
+ assert.equal(f.get().reason,"review_required");
+ assert.deepEqual(f.get().preparation_failure,{code:"asset_rights_unverified",asset_id:ids[2],position:3,asset_name:"Museum photo 3"});
+ const unrelated=fixture({execute:()=>{throw selectedVoPreparationError("asset_missing",rec(999),409,"Unrelated");}});
+ await runSelectedVoPending({},unrelated.deps);
+ assert.deepEqual(unrelated.get().preparation_failure,{code:"asset_missing",asset_id:null,position:null});
+});
+test("#4615 unknown request review never invents a bad photo or exposes raw error",async()=>{
+ const f=fixture({execute:()=>{throw Object.assign(Error("private provider response"),{status:409});}});
+ assert.equal((await runSelectedVoPending({},f.deps)).status,"blocked");
+ assert.deepEqual(f.get().preparation_failure,{code:"request_review_unverified",asset_id:null,position:null});
+ assert.ok(!JSON.stringify(f.get()).includes("private provider response"));
 });

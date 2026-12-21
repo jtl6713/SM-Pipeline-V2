@@ -9,11 +9,12 @@ import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
 import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,freshVideoTickBudget,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS,historicalCatchupDayStart,VIRGIN_PAST_DUE_LOOKBACK_MS,FRESH_VIDEO_OUTPUT_TYPES } from "./staged-fresh-video-policy.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
+import {explicitPublishNowReceiptAligned} from "./publish-now-command.mjs";
 import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import { commitOrdinaryMissingReservation, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
 import { calendarPastDueMaeEvidence } from "./calendar-past-due-mae.mjs";
-import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { armNoteUnpublishedFirstSend, assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
 import { pipelineStageBackend } from "./worker-functions-01.mjs";
 import { studioPublishDispatchTarget,studioDispatchOutageFreshVideo,studioStampPublishDispatch,studioPublishDispatchNote,verifyStagedFacebookStoryOwner } from "./worker-functions-03.mjs";
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -82,7 +83,7 @@ async function claim(bucket,key,receipt){
   return !!found&&same(JSON.parse(await found.text()),receipt);
 }
 export async function runStagedFreshVideoPublish(env,options={}) {
-  if(options.ordinaryOnly===true&&options.read===undefined&&options.rest===undefined&&studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)&&env.STUDIO_MEDIA) {
+  if(!options.onlyOutputId&&options.ordinaryOnly===true&&options.read===undefined&&options.rest===undefined&&studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)&&env.STUDIO_MEDIA) {
     // Both routes share the output approval lease and first-provider fence.
     // Run existing inventory even when the newly approved lane is empty.
     const ordinary=await runStagedFreshVideoPublishInternal(env,options).catch(()=>({status:"ordinary_admission_unavailable"}));
@@ -94,7 +95,7 @@ export async function runStagedFreshVideoPublish(env,options={}) {
   }
   return runStagedFreshVideoPublishInternal(env,options);
 }
-async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),
+async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,onlyOutputId=null,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),
   read=async id=>(await factorySupabaseApprovalRows(env,[id])).get(id),
   reservation=entry=>readScheduleReservationLane(env,{content_profile_id:entry.profileId,platform:entry.row.platform}),
   lock=(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
@@ -107,6 +108,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   atomic,
   sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)}={}){
   if((!ordinaryOnly&&env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true")||!sourceOk()||!env.STUDIO_MEDIA)return {status:"unavailable",reason:"canonical_source_required"};
+  if(onlyOutputId&&!validId(onlyOutputId))return {status:"unavailable",reason:"invalid_exact_output"};
   const at=now();
   if(!Number.isFinite(at)||at<=FRESH_VIDEO_CUTOFF)return {status:"skipped",reason:"cutoff"};
   const bucket=env.STUDIO_MEDIA,slot=Math.floor(at/300000);
@@ -134,17 +136,17 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   const tick=ordinaryOnly?null:freshVideoTickKey(slot,budgetIndex);
   const ordinaryQuery="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&published_at=is.null&platform=eq.TikTok&platform_output_type=in.(TikTok%20Video,TikTok%20Slideshow)&render_status=in.(Rendered,Native%20Photo%20Route)&scheduled_post_date=gt."+encodeURIComponent(new Date(cutoff).toISOString())+"&scheduled_post_date=lte."+encodeURIComponent(inboxTo)+"&studio_scheduled_at=not.is.null&or=(error_messages->SM_Factory_Supabase_Approval_Receipt->>tiktok_forward_schedule.eq.ordinary-tiktok-v1,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1)&or=(tiktok_draft_status.is.null,tiktok_draft_status.eq.,tiktok_draft_status.eq.Waiting%20for%20Schedule,tiktok_draft_status.eq.Not%20Selected,tiktok_draft_status.eq.Ready%20for%20Assets)&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=80";
   const typesIn=freshTypeIn();
-  const list=await rest(ordinaryOnly?ordinaryQuery:"platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&platform_output_type=in.("+typesIn+",TikTok%20Video,TikTok%20Slideshow)&scheduled_post_date=gt."+encodeURIComponent(from)+""+"&or=(and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+"and(platform_output_type.eq.TikTok%20Slideshow,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+(nativeEnabled?"and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),":"")+"and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))"+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+  const list=onlyOutputId?[{airtable_record_id:onlyOutputId}]:await rest(ordinaryOnly?ordinaryQuery:"platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&platform_output_type=in.("+typesIn+",TikTok%20Video,TikTok%20Slideshow)&scheduled_post_date=gt."+encodeURIComponent(from)+""+"&or=(and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+"and(platform_output_type.eq.TikTok%20Slideshow,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+(nativeEnabled?"and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),":"")+"and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))"+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
   if(!Array.isArray(list)||list.length>(ordinaryOnly?80:20))return {status:"unavailable",reason:"inventory_unverified"};
   // Exact recovery candidates are already canonical, re-read and fenced
   // below. A missing reservation on an ordinary first-send is booked onto
   // the next verified slot before any provider call. Historical rows are not.
-  const catchupIds=ordinaryOnly?[]:historicalTikTokCatchupIds(at);
+  const catchupIds=ordinaryOnly||onlyOutputId?[]:historicalTikTokCatchupIds(at);
   // Keep the original fresh/historical scan first. A separately bounded
   // durable due scan only adds authenticated original approvals; it cannot
   // displace the ordinary due slots or expand any historical/TikTok route.
   let grace=[];
-  if(!ordinaryOnly&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED!=="true"){
+  if(!onlyOutputId&&!ordinaryOnly&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED!=="true"){
     try{
       const older=new Date(cutoff).toISOString();
       const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.("+typesIn+")&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&error_messages->SM_Factory_Supabase_Approval_Receipt->>actor_provenance=eq.authenticated_factory_submission&platform_post_url=is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
@@ -154,7 +156,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   // #4038 virgin Past Due: no Factory receipt / no dispatch stamps, still within
   // the 72h Home tip lookback. The 5-minute due window alone was stranding them.
   let virginPastDue=[];
-  if(!ordinaryOnly&&env.STUDIO_4038_VIRGIN_PAST_DUE_DISABLED!=="true"){
+  if(!onlyOutputId&&!ordinaryOnly&&env.STUDIO_4038_VIRGIN_PAST_DUE_DISABLED!=="true"){
     try{
       const older=new Date(Math.max(cutoff,at-VIRGIN_PAST_DUE_LOOKBACK_MS)).toISOString();
       // Do NOT filter dispatch stamps in SQL. Arming clears stamps to "" / 0, and
@@ -162,13 +164,13 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
       // virgin_hits=[] while rows were Ready). Gate enforces virgin stamps.
       // Newest-first: an explicit immediate arm must not sit behind 20 older
       // Past Due MAE commits (one commit/tick starved LA/Chicago five tips).
-      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.("+typesIn+")&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&platform_post_url=is.null&select=airtable_record_id&order=scheduled_post_date.desc,airtable_record_id.asc&limit=20");
+      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.("+typesIn+")&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&platform_post_url=is.null&select=airtable_record_id&order=scheduled_post_date.desc,airtable_record_id.asc&limit=20");
       if(Array.isArray(rows)&&rows.length<=20)virginPastDue=rows;
     }catch{console.warn("4038 virgin past-due discovery unavailable");}
   }
   // Separate bounded late scan; normal currently-due inventory remains first.
   let committedLate=[];
-  if(!ordinaryOnly&&env.STUDIO_3096_HISTORICAL_CATCHUP_DISABLED!=="true"){
+  if(!onlyOutputId&&!ordinaryOnly&&env.STUDIO_3096_HISTORICAL_CATCHUP_DISABLED!=="true"){
     try{
       const start=new Date(Math.max(cutoff+1,historicalCatchupDayStart(at))).toISOString();
       if(Date.parse(start)<=Date.parse(from)){
@@ -200,6 +202,8 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         phase="canonical_read";
         let entry=await read(id);output=entry?.row?.output_number??null;
         let f=entry?.record?.fields||{};
+        const explicit=explicitPublishNowReceiptAligned(entry?.record);
+        if(onlyOutputId&&!explicit)return {status:"skipped",reason:"exact_publish_now_command_required"};
         // #4038 1140: scrub local AP0 eligibility leftovers BEFORE soft-heal.
         // Soft-heal saw Publish_Error_Stage=RESCUE_SKIP and returned
         // reservation_committed every tick, so the 1139 clear never ran (2885).
@@ -220,7 +224,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           ||staleContainerSkip;
         // heal-miss stamps attempt=1; container_in_progress can sit at attempt=2
         // with no remote (2485). Still a local false-negative when CDN exists.
-        if(eligibilityLeftover&&Number(f.Publish_Attempt_Count||0)<=2){
+        if(!explicit&&eligibilityLeftover&&Number(f.Publish_Attempt_Count||0)<=2){
           try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
           try{
             const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
@@ -240,7 +244,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // IG/FB identity keys, slideshow stage) must be fixed then published now —
         // not skipped while a matching reservation leaves calendar MAE unrun.
         // Within a few hours, scrub + immediate rebook; next tick dispatches.
-        if(!ordinaryOnly&&pastDueNeedsFixThenPublish(entry,now())){
+        if(!explicit&&!ordinaryOnly&&pastDueNeedsFixThenPublish(entry,now())){
           try{
             // Local AP0 eligibility skips leave an initial fence that would
             // forever-block after soft-heal (2885 not_eligible_video_type).
@@ -262,7 +266,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // #4038 1138: AP0 Longform miss left note+dispatch_at with attempt=0. Soft-heal
         // often already_committed/writes=0, then prior_attempt returned forever (2885).
         // Clear local eligibility scratch and continue same tick to fence/dispatch.
-        if(localEligibilitySkip){
+        if(!explicit&&localEligibilitySkip){
           try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
           try{
             const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
@@ -293,7 +297,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           &&(/not_eligible_video_type|heal-miss|container_in_progress/i.test(String(f.Publish_Error_Message||"")))
           &&!(String(f.Platform_Media_ID||"").trim()||String(f.Instagram_Reel_Container_ID||"").trim()
             ||String(f.Platform_Post_ID||"").trim()||String(f.IG_Story_Container_ID||"").trim());
-        if(!localEligibilitySkip&&staleRescueNoRemote
+        if(!explicit&&!localEligibilitySkip&&staleRescueNoRemote
           &&Number(f.Publish_Attempt_Count||0)<=2){
           try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
           try{
@@ -313,7 +317,11 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         const prior=Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
           String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim();
         const historical=gate.ok&&gate.historicalRecovery===true&&["Facebook","Instagram","YouTube"].includes(entry?.row?.platform);
-        if(prior&&!historical){
+        // An arm or predue note is not a provider attempt. Skipping here
+        // rebooked or parked the tip before the gate could admit it.
+        const armFirst=armNoteUnpublishedFirstSend(entry?.record);
+        if(explicit&&prior)return {status:"skipped",reason:"explicit_command_prior_attempt_requires_reconciliation"};
+        if(prior&&!historical&&!armFirst){
           try {
             const holdLane=await reservation(entry);
             const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
@@ -325,7 +333,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           // Healthy calendar tip whose gate failed after a no-op heal attempt:
           // still try schedule-miss so far MAE is never the first response.
           const calendar=calendarPastDueMaeEvidence(entry,now());
-          if(calendar?.immediate_publish===true){
+          if(!explicit&&calendar?.immediate_publish===true){
             try{
               const holdLane=await reservation(entry);
               const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
@@ -350,6 +358,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         let laneState=await reservation(entry);
         let virginAlreadyImmediate=false;
         if(!freshVideoReservationMatches(entry,laneState)){
+          if(explicit)return {status:"skipped",reason:"exact_publish_now_reservation_unverified"};
           // Virgin Past Due tips already have a due stamp; ordinary missing-reservation
           // MAE would park them months out again. Use calendar/schedule-miss immediate.
           const booked=gate.virginPastDue
@@ -394,7 +403,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
         // Release fences left by local eligibility rejects so code fixes can retry
         // without owner arming (2885 after 1136 Longform AP0 miss).
-        if(/skipped:\s*not_eligible_video_type/i.test(String(f.Studio_Publish_Dispatch_Note||""))){
+        if(!explicit&&/skipped:\s*not_eligible_video_type/i.test(String(f.Studio_Publish_Dispatch_Note||""))){
           try{await bucket.delete(key);}catch{ /* best-effort */ }
         }
         // #4038 1145: virgin Past Due tips (attempt=0) can still carry a stale
@@ -403,7 +412,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // admits, so the fence forever-skipped Ready to Schedule (LA 5378).
         // Keep the durable same-window fence (due < 5m) so a just-written fence
         // is not deleted before attempt stamps land.
-        const staleVirginFence=gate.virginPastDue===true&&(
+        const staleVirginFence=gate.virginPastDue===true&&!explicit&&(
           now()-gate.due>=300000
           ||Boolean(String(f.Pilot_Recovery_Previous_Publish_Error||"").trim())
           ||Boolean(String(f.Pilot_Recovery_Previous_Publish_Stage||"").trim())
@@ -416,7 +425,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // only if the fence is gone. Same-window fences (<5m, no soft_scratch)
         // stay durable so attempt stamps can land (1145 contract).
         if(await bucket.get(key)){
-          const pastDueVirgin=gate.virginPastDue===true&&now()-gate.due>=300000
+          const pastDueVirgin=gate.virginPastDue===true&&!explicit&&now()-gate.due>=300000
             &&Number(f.Publish_Attempt_Count||0)===0
             &&Number(f.Studio_Publish_Dispatch_Count||0)===0;
           if(pastDueVirgin){
@@ -452,7 +461,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         const result=await dispatch(latest,marker);
         // Do not leave a permanent fence on local eligibility rejects — next
         // Worker/Runner release must be able to retry the same tip.
-        if(String(result?.skipped||"")==="not_eligible_video_type"){
+        if(!explicit&&String(result?.skipped||"")==="not_eligible_video_type"){
           try{await bucket.delete(key);}catch{ /* best-effort */ }
         }
         phase="dispatch_stamp";
@@ -478,6 +487,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
     }
     if(outcome.status!=="skipped")return outcome;
   }
+  if(onlyOutputId&&ordinaryOnly&&ordinaryResults.length)return ordinaryResults[0];
   if(ordinaryOnly)return {status:"ordinary_tiktok_scan",inspected:list.length,results:ordinaryResults,deferrals};
   if(scheduleOutcomes.length){
     return {...scheduleOutcomes[scheduleOutcomes.length-1],schedule_commits:scheduleCommits,schedule_outcomes:scheduleOutcomes};

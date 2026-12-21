@@ -163,9 +163,13 @@ test("P0 #1542: automatic failed/source healers refuse ambiguous saved Remotion 
   assert.match(repair, /current = await airtableFetch\(env, env\.AIRTABLE_OUTPUT_TABLE_ID, row\.id\)/);
   assert.match(repair, /f\(current, "Remotion_Job_ID"\)/);
   assert.match(repair, /f\(current, "Final_File_URL"\)/);
-  assert.match(failed, /\{Remotion_Job_ID\}=""/);
+  // Widened Failed scan includes stale Remotion_Job_ID tips; still refuse a
+  // landed Final_File_URL and re-read before mutation.
+  assert.doesNotMatch(failed, /\{Remotion_Job_ID\}=""/);
   assert.match(failed, /\{Final_File_URL\}=""/);
   assert.match(failed, /const current = await airtableFetch\(env, outputTable, row\.id\)/);
   assert.match(failed, /skipped: "ambiguous_or_changed_render"/);
-  assert.doesNotMatch(failed, /Remotion_Job_ID: ""/);
+  assert.match(failed, /R5_FAILED_FINALIZE/);
+  assert.match(failed, /failedRenderRequeueFields\(current\)/);
+  assert.match(failed, /cleared_stale_job/);
 });

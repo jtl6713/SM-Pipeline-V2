@@ -1,0 +1,150 @@
+name: Recovery Worker 4874 Protected Post-Source Readback
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-priority-post-source-4874.yml'
+      - 'deploy/recovery-priority-post-source-4874.json'
+      - 'repair/scripts/recovery-shadow-canary-4874*'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-priority-post-source-4874.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          set -euo pipefail
+          node --test apps/studio-api/recovery-priority-admission.test.mjs apps/studio-api/recovery-priority-production-contract.test.mjs apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          marker=deploy/recovery-priority-post-source-4874.json
+          if test -f "$marker"; then
+            jq -e '.schema==1 and .operation=="verify_post_source_release_only" and .target=="studio-recovery-worker" and .ideas_owner_epoch==2 and ((.phase=="ideas_post_reservation" and .production_owner_epoch==1) or (.phase=="both_active" and .production_owner_epoch==2)) and (.source_release_run|test("^[0-9]+$")) and (.prior_denial_run|test("^[0-9]+$")) and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and ((.expected_source_version|if type=="string" then test("^[0-9a-f-]{36}$") else false end) or (.expected_source_version==null and (.source_release_sha|if type=="string" then test("^[0-9a-f]{40}$") else false end))) and (.previous_idea_slot|type=="number" and .>=0 and floor==.) and ((.source_min_observed_at|fromdateiso8601)>0)' "$marker"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then exit 1; fi
+  readback:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify protected source release and independently verified target denial
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          m=deploy/recovery-priority-post-source-4874.json
+          sr="$(jq -er '.source_release_run' "$m")"
+          dr="$(jq -er '.prior_denial_run' "$m")"
+          mkdir -p /tmp/recovery-source-4874 /tmp/recovery-denial-4874
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr" > /tmp/recovery-source-4874/run.json
+          jq -e '.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/deploy-cloudflare-worker-production.yml"' /tmp/recovery-source-4874/run.json
+          aid="$(jq -r '.source_artifact_id // empty' "$m")"
+          if [ -n "$aid" ]; then
+            # A protected run may be retried and publish multiple artifacts
+            # with the same name. Bind the exact successful attempt artifact.
+            [[ "$aid" =~ ^[0-9]+$ ]]
+            [ -n "$(jq -r '.source_release_sha // empty' "$m")" ]
+            attempt="$(jq -er '.run_attempt' /tmp/recovery-source-4874/run.json)"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr/attempts/$attempt" > /tmp/recovery-source-4874/attempt.json
+            jq -e '.conclusion=="success"' /tmp/recovery-source-4874/attempt.json
+            started="$(jq -er '.run_started_at' /tmp/recovery-source-4874/attempt.json)"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > /tmp/recovery-source-4874/artifact.json
+            digest="$(jq -er '.source_artifact_digest|select(test("^sha256:[0-9a-f]{64}$"))' "$m")"
+            sha="$(jq -er '.source_release_sha' "$m")"
+            jq -e --arg sr "$sr" --arg sha "$sha" --arg started "$started" --arg digest "$digest" '
+              .name==("studio-api-production-deploy-"+$sr) and .expired==false and
+              (.workflow_run.id|tostring)==$sr and .workflow_run.head_sha==$sha and
+              .created_at >= $started and .digest==$digest' /tmp/recovery-source-4874/artifact.json
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > /tmp/recovery-source-4874/source.zip
+            printf '%s  %s\n' "${digest#sha256:}" /tmp/recovery-source-4874/source.zip | sha256sum -c -
+            unzip -p /tmp/recovery-source-4874/source.zip postdeploy-contract-sanitized.json > /tmp/recovery-source-4874/postdeploy-contract-sanitized.json
+          else
+            gh run download "$sr" -n "studio-api-production-deploy-$sr" -D /tmp/recovery-source-4874
+          fi
+          # The immutable protected release run and exact commit can pin the
+          # sanitized artifact when the operator cannot open its ZIP locally.
+          # Still verify the exact active source UUID against that artifact.
+          sha="$(jq -r '.source_release_sha // empty' "$m")"
+          if [ -n "$sha" ]; then
+            jq -e --arg sha "$sha" '.head_sha==$sha' /tmp/recovery-source-4874/run.json
+          fi
+          v="$(jq -er '.version_id|select(type=="string" and test("^[0-9a-f-]{36}$"))' /tmp/recovery-source-4874/postdeploy-contract-sanitized.json)"
+          jq -e --arg v "$v" '.version_id==$v and .core_ok==true' /tmp/recovery-source-4874/postdeploy-contract-sanitized.json
+          expected="$(jq -r '.expected_source_version // empty' "$m")"
+          if [ -n "$expected" ]; then test "$v" = "$expected"; else test -n "$sha"; fi
+          printf 'Verified protected source version %s\n' "$v"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$dr" > /tmp/recovery-denial-4874/run.json
+          jq -e '.event=="push" and .head_branch=="main" and (.conclusion=="success" or .conclusion=="failure") and .path==".github/workflows/recovery-priority-production-4874-denied-readback.yml"' /tmp/recovery-denial-4874/run.json
+          gh run download "$dr" -n recovery-priority-production-4874-existing-denial -D /tmp/recovery-denial-4874
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const m=JSON.parse(fs.readFileSync('deploy/recovery-priority-post-source-4874.json'));
+          const d=JSON.parse(fs.readFileSync('/tmp/recovery-denial-4874/recovery-shadow-4874-priority-production-denied.json'));
+          assert.equal(d.status,'verified');assert.equal(d.temporaryBridgeDeleted,true);
+          assert.equal(d.targetVersion,m.expected_worker_version);
+          const p=d.evidence.agents.find(a=>a.agent==='stuck_production').intervention;
+          assert.equal(p.status,'not_owner');assert.equal(p.owner,'legacy');assert.equal(p.epoch,1);
+          NODE
+      - name: Read exact natural post-release evidence without deploying or forcing any scheduled job
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          m=deploy/recovery-priority-post-source-4874.json
+          phase="$(jq -er '.phase' "$m")"
+          export RECOVERY_SHADOW_EXPECTED_VERSION="$(jq -er '.expected_worker_version' "$m")"
+          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.version_id' /tmp/recovery-source-4874/postdeploy-contract-sanitized.json)"
+          export RECOVERY_SHADOW_REQUIRE_PRIORITY_TRIAGE=true
+          min_marker="$(date -u -d "$(jq -er '.source_min_observed_at' "$m")" +%s%3N)"
+          min_release="$(date -u -d "$(jq -er '.updated_at' /tmp/recovery-source-4874/run.json)" +%s%3N)"
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(( min_marker > min_release ? min_marker : min_release ))"
+          export RECOVERY_SHADOW_ACTIVATION_AT="$RECOVERY_SHADOW_MIN_OBSERVED_AT"
+          export RECOVERY_PRIORITY_MIN_SLOT="$(jq -er '.previous_idea_slot' "$m")"
+          if [ "$phase" = ideas_post_reservation ]; then
+            node repair/scripts/recovery-shadow-canary-4874.mjs priority-production-denied
+            node repair/scripts/recovery-shadow-canary-4874.mjs priority-ownership-inspect
+            node repair/scripts/recovery-shadow-canary-4874.mjs ideas-active-readback
+            node --input-type=module <<'NODE'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const h=JSON.parse(fs.readFileSync('recovery-shadow-4874-priority-production-denied.json'));
+          const s=JSON.parse(fs.readFileSync('recovery-shadow-4874-ideas-active-readback.json'));
+          const a=h.evidence.agents.find(x=>x.agent==='asset_ready_ideas').intervention;
+          const r=s.evidence.asset_ready_ideas.lastReceipt;
+          assert.equal(h.status,'verified');assert.equal(s.status,'verified');
+          assert.equal(h.temporaryBridgeDeleted,true);assert.equal(s.temporaryBridgeDeleted,true);
+          assert.equal(h.sourceVersion,s.targetVersion);assert.equal(Math.floor(a.startedAt/60000),r.slot);
+          assert.ok(r.at>=a.startedAt&&r.at<=a.finishedAt);assert.equal(r.native.errors,0);
+          assert.equal(s.evidence.stuck_production.owner,'legacy');assert.equal(s.evidence.stuck_production.epoch,1);
+          console.log(JSON.stringify({sourceVersion:s.targetVersion,targetVersion:h.targetVersion,ideaSlot:r.slot,ideasNative:r.native,productionOwner:'legacy',productionEpoch:1}));
+          NODE
+          else
+            node repair/scripts/recovery-shadow-canary-4874.mjs priority-production-active
+            node repair/scripts/recovery-shadow-canary-4874.mjs priority-ownership-inspect
+            node repair/scripts/recovery-shadow-canary-4874.mjs both-active-readback
+            node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import {verifyBothActiveEvidence} from './repair/scripts/recovery-shadow-canary-4874.mjs';
+          const h=JSON.parse(fs.readFileSync('recovery-shadow-4874-priority-production-active.json'));
+          const s=JSON.parse(fs.readFileSync('recovery-shadow-4874-both-active-readback.json'));
+          console.log(JSON.stringify({sourceVersion:s.targetVersion,targetVersion:h.targetVersion,...verifyBothActiveEvidence(h,s)}));
+          NODE
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-priority-post-source-4874
+          path: recovery-shadow-4874-*.json
+          if-no-files-found: warn

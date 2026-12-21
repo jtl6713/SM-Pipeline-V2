@@ -94,6 +94,71 @@ class ScopedMixTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"authority conflicts"):
             attached_binding(None,self.output(),JOB,status,rest_output=read_output,rest_receipt=read_receipt)
 
+    def test_selected_story_remix_uses_exact_old_props_and_new_claim(self):
+        identity = {"selected_ids": ["recAAAAAAAAAAAAAA"], "selection_revision": "old"}
+        old_props = {**self.payload, "filename": "studio-old.mp4",
+                     "selected_photo_render_identity": identity,
+                     "studio_selected_photo_admission_v1": {"claim_id": "old"},
+                     "clips": [{"src": "exact-photo", "durationFrames": 300}],
+                     "durationInFrames": 300, "voiceover": {"url": "exact-voice", "volume": 1}}
+        self.row.update(studio_output_type="Story", selected_assets={"selected_photo_render_identity": identity})
+        self.row["error_messages"][KEY].update(source_identity=identity, previous_claim_id="old")
+        self.receipt["source_snapshot"] = {"identity": identity, "props": deepcopy(old_props), "prior_claim_id": "old"}
+        assert not self.launch({"filename":"studio-mix.mp4", "clips":[]})["processed"]
+        assert self.receipt["state"] == "claimed"
+        assert self.launch()["processed"]
+        body, claim = self.renderer.calls[-1]
+        assert claim == REV
+        assert body["clips"] == old_props["clips"]
+        assert body["voiceover"]["url"] == "exact-voice"
+        assert body["voiceover"]["volume"] == .8
+        assert body["music"]["volume"] == .5
+        assert body["filename"] == "studio-mix.mp4"
+        assert "studio_selected_photo_admission_v1" not in body
+        assert body["selected_photo_render_identity"] == identity
+        assert self.renderer.calls[0] == self.renderer.calls[1]
+        assert self.receipt["source_snapshot"]["props"] == old_props
+
+    def test_selected_story_remix_fences_mismatched_or_live_prior_source(self):
+        identity = {"selected_ids": ["recAAAAAAAAAAAAAA"]}
+        self.row.update(studio_output_type="Story", selected_assets={"selected_photo_render_identity": identity})
+        self.row["error_messages"][KEY].update(source_identity=identity, previous_claim_id="old")
+        self.receipt["source_snapshot"] = {"identity": identity, "props": {**self.payload, "selected_photo_render_identity": identity}, "prior_claim_id": "old"}
+        self.row["error_messages"]["Studio_Selected_Photo_Render_Claim"] = {"claim_id":"old"}
+        assert not self.launch()["processed"]
+        del self.row["error_messages"]["Studio_Selected_Photo_Render_Claim"]
+        self.row["selected_assets"]["selected_photo_render_identity"] = {"selected_ids":["different"]}
+        assert not self.launch()["processed"]
+        assert not self.renderer.calls
+
+    def test_corrective_remix_frozen_body_and_lost_ack(self):
+        body = {**self.payload, "clips": [{"src": "canonical-master", "durationFrames": 900}], "durationInFrames": 900}
+        selection = {"selected_clips": [{"id": "same-source"}]}
+        self.row.update(selected_assets=selection, render_clip_list=body["clips"], render_total_frames=900,
+                        studio_effective_voiceover_mode="Yes", studio_effective_background_music_mode="Yes")
+        self.row["error_messages"][KEY]["corrective"] = True
+        self.receipt.update(actor="operator", previous_job="old-render")
+        self.receipt["mix"]["corrective"] = {"selected_assets": deepcopy(selection), "plan": {
+            "revision_id": REV, "output_record_id": ID, "expected_job_id": "old-render", "actor": "operator",
+            "required_audio": {"music": True, "voiceover": True}, "payload": deepcopy(body)}}
+        assert not self.launch({"filename": "tampered.mp4"})["processed"]
+        assert self.receipt["state"] == "claimed"
+        assert self.launch()["processed"]
+        assert self.renderer.calls == [(body, REV), (body, REV)]
+        assert isolated(self.output())
+
+    def test_corrective_remix_refuses_changed_source_or_audio(self):
+        body = {**self.payload, "clips": [{"src": "canonical-master"}], "durationInFrames": 900}
+        self.row.update(selected_assets={"selected_clips": []}, render_clip_list=body["clips"], render_total_frames=900,
+                        studio_effective_voiceover_mode="No", studio_effective_background_music_mode="Yes")
+        self.row["error_messages"][KEY]["corrective"] = True
+        self.receipt.update(actor="operator", previous_job="old-render")
+        self.receipt["mix"]["corrective"] = {"selected_assets": deepcopy(self.row["selected_assets"]), "plan": {
+            "revision_id": REV, "output_record_id": ID, "expected_job_id": "old-render", "actor": "operator",
+            "required_audio": {"music": True, "voiceover": True}, "payload": body}}
+        assert not self.launch()["processed"]
+        assert not self.renderer.calls
+
     def test_completed_revision_stays_isolated_from_old_shared_plans(self):
         from studio_produce.shared_render import is_shared_render_eligible, propagate_render_result
         output = {"id": ID, "fields": {"Aspect_Ratio": "9:16", "Studio_Output_Type": "Reel",

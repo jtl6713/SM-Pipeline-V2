@@ -1,0 +1,81 @@
+name: Issue 3396 independent 9842bcb Runner source acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/scripts/issue3396-9842bcb-remote-source.ps1', '.github/scripts/verify-3396-9842bcb-source.py', '.github/workflows/issue3396-9842bcb-source-observation.yml']
+  push:
+    branches: [main]
+    paths: ['.github/scripts/issue3396-9842bcb-remote-source.ps1', '.github/scripts/verify-3396-9842bcb-source.py', '.github/workflows/issue3396-9842bcb-source-observation.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3396-9842bcb-source-observation
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue3396-9842bcb-remote-source.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'PowerShell parse failed'}
+          python .github/scripts/verify-3396-9842bcb-source.py --self-test
+          if($LASTEXITCODE -ne 0){throw 'receipt fixture failed'}
+          python -c "import runpy; d=runpy.run_path('.github/scripts/verify-3396-9842bcb-source.py'); print('expected_managed_count='+str(d['inventory']()[0]))"
+          if($LASTEXITCODE -ne 0){throw 'inventory failed'}
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify existing source and health without cutover or status write
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o "$tmp/catalog.json" -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' "$tmp/catalog.json" >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          jq -Rs '{command:.,confirm:true}' .github/scripts/issue3396-9842bcb-remote-source.ps1 >"$tmp/request.json"
+          job=''
+          for attempt in $(seq 1 24); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/status" >"$tmp/status.json"
+            if ! jq -e '.ok==true and has("activeJobId") and .activeJobId==null' "$tmp/status.json" >/dev/null; then sleep 10; continue; fi
+            code=$(curl -sS --max-time 20 -o "$tmp/start.json" -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @"$tmp/request.json")
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' "$tmp/start.json"); break; fi
+            [[ "$code" == 409 ]] || { echo "source_observation_http=$code"; exit 1; }
+            sleep 10
+          done
+          [[ "$job" =~ ^[a-f0-9-]{36}$ ]]
+          echo "source_observation_job=$job"
+          for attempt in $(seq 1 90); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >"$tmp/job.json"
+            state=$(jq -r '.job.status' "$tmp/job.json")
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python3 .github/scripts/verify-3396-9842bcb-source.py "$tmp/job.json" "$job"
+          curl -fsS --max-time 20 -H 'Cache-Control: no-cache' 'https://render.chicagoshining.com/health' | jq -e '.ok==true and .remotionMaxConcurrent==3 and .remotionExecutionCapacity.enabled==true and .remotionExecutionCapacity.configured==3 and .admissionFence.admissionClosed==false' >/dev/null
+          echo 'RUNNER3396_RENDERER_CAP3=PASS'
+          echo 'Read-only source evidence; no production status authorized.'

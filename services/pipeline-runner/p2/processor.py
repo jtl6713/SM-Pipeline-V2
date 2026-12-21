@@ -358,6 +358,7 @@ def process_request(
     content_item_record_id: str | None = None,
     test_run_id: str | None = None,
     dry_run: bool = False,
+    trigger_p3: bool = True,
 ) -> dict[str, Any]:
     if not content_item_record_id:
         return {
@@ -458,7 +459,7 @@ def process_request(
             content_record_id=rechecked["id"],
             test_run_id=test_run,
             source="P2 silent-thumbnail branch (python)",
-        )
+        ) if trigger_p3 else {"skipped": "owned_producer_handoff"}
         return {
             "processed": True,
             "route": "silent_thumbnail",
@@ -714,7 +715,7 @@ def process_request(
             if want_thumbnail
             else "P2 optional-thumbnail branch (python)"
         )
-        p3 = _trigger_p3(content_record_id=item["id"], test_run_id=test_run, source=p3_source)
+        p3 = _trigger_p3(content_record_id=item["id"], test_run_id=test_run, source=p3_source) if trigger_p3 else {"skipped": "owned_producer_handoff"}
         return {
             "processed": True,
             "route": "voiceover_thumbnail" if want_thumbnail else "voiceover_only",

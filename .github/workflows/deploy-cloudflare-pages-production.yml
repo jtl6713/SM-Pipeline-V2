@@ -253,9 +253,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override|0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress|0\.6\.1179-verified-library-media' apps/studio-web/index.html; then exit 0; fi
+          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override|0\.6\.1184-story-remix-4324|0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress|0\.6\.1179-verified-library-media|0\.6\.1192-photo-set-resume-4522|0\.6\.1194-recovery-hold-clarity|0\.6\.1200-profile-handoff-4632|0\.6\.1201-profile-handoff-4632|0\.6\.1202-hialeah-photo-picker-3334|0\.6\.1203-existing-photo-selection' apps/studio-web/index.html; then exit 0; fi
           attempts=60
-          if grep -Eq '0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress|0\.6\.1179-verified-library-media' apps/studio-web/index.html; then attempts=300; fi
+          if grep -Eq '0\.6\.1184-story-remix-4324|0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress|0\.6\.1179-verified-library-media|0\.6\.1192-photo-set-resume-4522|0\.6\.1194-recovery-hold-clarity|0\.6\.1200-profile-handoff-4632|0\.6\.1201-profile-handoff-4632|0\.6\.1202-hialeah-photo-picker-3334|0\.6\.1203-existing-photo-selection' apps/studio-web/index.html; then attempts=300; fi
           for attempt in $(seq 1 "$attempts"); do
             state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
               --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
@@ -271,6 +271,26 @@ jobs:
           done
           echo "Exact Worker deployment not verified; refusing Pages upload." >&2
           exit 1
+
+      - name: Require exact verified #4615 Worker before mode-media Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq '0.6.1204-idea-mode-media-separation' apps/studio-web/index.html; then exit 0; fi
+          worker_sha=9ba2a41a1a2bf423aa89a1d62e6316cf46cf5cc9
+          git fetch --no-tags --depth=1 origin "$worker_sha"
+          if ! git diff --quiet "$worker_sha" "$GITHUB_SHA" -- apps/studio-api; then
+            echo "Worker source changed since the exact #4615 release; refusing Pages upload." >&2
+            exit 1
+          fi
+          state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$worker_sha/status" --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
+          if [[ "$state" != "success" ]]; then
+            echo "Exact #4615 Worker deployment not verified; refusing Pages upload." >&2
+            exit 1
+          fi
+          echo "idea_mode_media_worker_verified=$worker_sha"
 
       - name: Deploy staged files to existing Pages production branch
         shell: bash
@@ -620,6 +640,17 @@ jobs:
             require_match 'Limited production pilot: approve one Chicago Instagram Reel at a time.' /tmp/custom-factory-canary.js "Factory canary operator guidance"
             require_match 'selectable > limit' /tmp/custom-factory-canary.js "Factory single-output limit"
             echo "factory_chicago_canary_live_asset_verify=PASS"
+          fi
+          if grep -Fq '/assets/autonomous-handoff-health-1201.js?' apps/studio-web/index.html; then
+            HANDOFF_URL=$(grep -oE '/assets/autonomous-handoff-health-1201\.js\?[^"[:space:]]+' apps/studio-web/index.html | head -n 1)
+            test -n "$HANDOFF_URL"
+            require_match "$HANDOFF_URL" /tmp/custom-index.html "Ideas handoff cache-busted asset"
+            curl -fsS "${ACCESS_HEADERS[@]}" "$CUSTOM_URL$HANDOFF_URL" -o /tmp/custom-ideas-handoff.js
+            require_match 'handoff_profile_id=' /tmp/custom-ideas-handoff.js "Scoped Ideas API"
+            require_match 'result.profile_id!==profile' /tmp/custom-ideas-handoff.js "Profile response fence"
+            cmp apps/studio-web/assets/autonomous-handoff-health-1201.js /tmp/custom-ideas-handoff.js
+            echo "ideas_handoff_custom_domain_exact_bytes=PASS"
+            echo "ideas_handoff_custom_domain_asset_verify=PASS"
           fi
           echo "custom_domain_verified_ui=$EXPECTED_LABEL"
           echo "custom_domain_verified_build_id=$EXPECTED_BUILD_ID"

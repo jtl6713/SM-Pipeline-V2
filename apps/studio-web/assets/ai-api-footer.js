@@ -1,31 +1,19 @@
 (() => {
   const endpoint = "/api/ai-api";
-  const CACHE_KEY = "studio.ai_api_status_v1";
+  // No persisted status across reload or sign-in boundaries.
   let current = "OpenAI";
   let lastPayload = null;
   let revision = 0;
   let switching = false;
-
-  function readCache() {
-    try {
-      const raw = sessionStorage.getItem(CACHE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : null;
-    } catch {
-      return null;
-    }
+  let checkedAt = 0;
+  let statusSuffix = "· not verified";
+  const reads = window.StudioDemandRefresh.create();
+  function paintAge() {
+    const label = document.getElementById("aiApiFreshness");
+    if (label) label.textContent = window.StudioDemandRefresh.age(checkedAt) + " " + statusSuffix;
   }
 
-  function writeCache(payload) {
-    try {
-      sessionStorage.setItem(CACHE_KEY, JSON.stringify(payload || {}));
-    } catch {
-      /* ignore */
-    }
-  }
-
-  function render(payload = {}, { stale = false } = {}) {
+  function render(payload = {}, { stale = false, preferenceVerified = !stale } = {}) {
     const host = document.getElementById("aiApiFooter");
     if (!host) return;
     lastPayload = payload;
@@ -48,7 +36,7 @@
       ? ('<span class="ai-api-primary-hit" title="Last PRIMARY OpenAI hit' + (primaryAt ? (" at " + primaryAt) : "") + '">PRIMARY hit: ' + primaryBits.join(" · ") + "</span>")
       : "";
     const staleNote = stale
-      ? '<span class="ai-api-stale" title="Airtable was busy — showing the last known preference">· cached</span>'
+      ? '<span class="ai-api-stale" title="Showing last known preference; current status not verified">· cached</span>'
       : "";
     host.innerHTML = [
       '<span class="ai-api-footer-label"><strong>AI API:</strong> <span class="ai-api-dot" aria-hidden="true">🟢</span> ',
@@ -56,44 +44,61 @@
       '<span class="ai-api-failover">' + (failoverEnabled ? (next + ' Failover') : (next + ' Standby · disabled')) + '</span>',
       '<button type="button" class="ai-api-toggle" id="aiApiToggle">Make ' + next + ' Preferred</button>',
       currentProvider ? '<span class="ai-api-current" title="Provider that handled the most recent successful AI request">Current: ' + currentProvider + (failover ? ' (failover)' : '') + '</span>' : '',
-      primaryLabel
+      primaryLabel,
+      '<span id="aiApiFreshness" role="status" class="ai-api-stale"></span> <button type="button" class="ai-api-toggle" id="aiApiRefresh">Refresh</button>'
     ].join("");
-    document.getElementById("aiApiToggle")?.addEventListener("click", toggle);
+    const toggleButton=document.getElementById("aiApiToggle");
+    if(toggleButton) { toggleButton.disabled=!preferenceVerified; toggleButton.addEventListener("click", toggle); }
+    document.getElementById("aiApiRefresh")?.addEventListener("click", () => load("manual"));
+    paintAge();
   }
 
-  async function load() {
+  function load(reason = "reload") {
     const host = document.getElementById("aiApiFooter");
-    if (!host || switching) return;
+    if (!host || switching) return Promise.resolve();
     const startedRevision = revision;
-    try {
+    return reads.run("footer", reason, async () => {
       const response = await fetch(endpoint, {
-        credentials: "same-origin",
+        credentials: "same-origin", cache: "no-store",
         headers: { Accept: "application/json" },
         signal: AbortSignal.timeout(6000),
       });
-      if (!response.ok) throw new Error("AI API status unavailable");
+      if (!response.ok) { const error=new Error("AI API status unavailable"); error.status=response.status; throw error; }
       const payload = await response.json();
+      if (!["OpenAI", "Azure"].includes(payload?.preferred_provider)) throw new Error("Invalid provider status");
+      return payload;
+    }, payload => {
       if (startedRevision !== revision || switching) return;
-      if(payload.settings_cached && lastPayload) { render(lastPayload, { stale: true }); return; }
-      writeCache(payload);
+      if (payload.settings_cached) {
+        statusSuffix = "· cached / unverified";
+        render(payload, { stale: true });
+        return;
+      }
+      checkedAt = Date.now();
+      statusSuffix = payload.runner_connected === false ? "· runner status unavailable" : "· preference checked";
       render(payload);
-    } catch {
+    }, error => {
       if (startedRevision !== revision || switching) return;
-      const cached = lastPayload || readCache();
+      statusSuffix = "· refresh failed";
+      if (error?.status===401 || error?.status===403) { lastPayload=null; checkedAt=0; }
+      const cached = lastPayload;
       if (cached) {
         render(cached, { stale: true });
         return;
       }
-      // Default preferred so the strip never looks dead when Airtable is cooling down.
-      render({ preferred_provider: current || "OpenAI", failover_enabled: true }, { stale: true });
-    }
+      host.innerHTML = '<span id="aiApiFreshness" role="status"></span> <button type="button" class="ai-api-toggle" id="aiApiRefresh">Refresh AI API</button>';
+      document.getElementById("aiApiRefresh")?.addEventListener("click", () => load("manual"));
+      paintAge();
+    });
   }
 
   async function toggle(event) {
-    if(switching) return;
+    if(switching || event?.currentTarget?.disabled) return;
     const previous = lastPayload || { preferred_provider: current };
     switching = true;
     revision++;
+    reads.invalidate();
+    statusSuffix = "· switching";
     let button = event?.currentTarget;
     const next = current === "OpenAI" ? "Azure" : "OpenAI";
     render({ ...previous, preferred_provider: next });
@@ -114,11 +119,14 @@
       if (!response.ok) throw new Error(payload?.error || payload?.message || "Could not switch AI API");
       if(payload.preferred_provider !== next) throw new Error("Server did not confirm the requested AI provider");
       switching = false;
-      writeCache({ ...previous, ...payload });
-      render({ ...previous, ...payload });
+      // PATCH confirms only the preference, not the other runner fields.
+      checkedAt = Date.now();
+      statusSuffix = "· preference confirmed; other status unverified";
+      render({ ...previous, ...payload }, { stale: true, preferenceVerified: true });
     } catch (error) {
       switching = false;
-      render(previous);
+      statusSuffix = "· change unconfirmed";
+      render(previous, { stale: true });
       const message = document.createElement("span");
       message.setAttribute("role", "alert");
       message.textContent = "AI preference was not confirmed: " + (error?.message || "Could not switch AI API") + ". Please try again.";
@@ -126,9 +134,8 @@
     }
   }
 
-  const boot = readCache();
-  if (boot) render(boot, { stale: true });
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", load, { once: true });
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => load("reload"), { once: true });
   else load();
-  window.setInterval(load, 60000);
+  // Local text only; never fetch on a timer.
+  window.setInterval(paintAge, 60000);
 })();

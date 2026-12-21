@@ -154,3 +154,52 @@ test("authoritative Airtable refresh filters terminal output history and promote
   assert.match(build, /filterFormula: profileOutputFormula/);
   assert.match(build, /filterFormula: studioOverviewUnpromotedIdeaFormula\(profileFormula\)/);
 });
+
+test("manual refresh startup and ownership failure enter terminal failure handling", () => {
+  const start=functions04.indexOf("export async function runStudioProfilesOverviewForceRefresh");
+  const end=functions04.indexOf("/*__STUDIO_WORKER_END:runStudioProfilesOverviewForceRefresh__*/",start);
+  const force=functions04.slice(start,end);
+  assert.match(force,/try \{\s*const started = await patchProfilesOverviewRefreshState/);
+  assert.match(force,/if \(!started\?\.updated\) throw new Error/);
+  assert.match(force,/catch \(error\) \{[\s\S]*status: "failed"/);
+});
+test("Worker deploy reports Home refresh verdict separately from deployment success", () => {
+  const workflow=fs.readFileSync(path.join(here,"../../.github/workflows/deploy-cloudflare-worker-production.yml"),"utf8");
+  const canary=workflow.slice(workflow.indexOf("id: verify_home_overview_refresh"),workflow.indexOf("- name: Verify Factory batch rollout"));
+  assert.match(canary,/verified=false/);
+  assert.match(canary,/verified=true[\s\S]*overview_force_refresh_production=PASS/);
+  const status=workflow.slice(workflow.indexOf("- name: Publish Studio API production deployment status"),workflow.indexOf("- name: Roll back to captured production version"));
+  assert.match(status,/HOME_OVERVIEW_VERIFIED/);
+  assert.match(status,/DEGRADED: Home overview refresh unverified/);
+  assert.match(status,/production\/studio-home-overview/);
+});
+
+test("canonical Home profile authorization succeeds before durable refresh claim, no partial lease on source failure", ()=>{
+  const start=functions04.indexOf("export async function startProfilesOverviewForceRefresh");
+  const end=functions04.indexOf("/*__STUDIO_WORKER_END:startProfilesOverviewForceRefresh__*/",start);
+  const route=functions04.slice(start,end);
+  assert.ok(route.indexOf("canonicalHome:true") < route.indexOf("const claim = await claimProfilesOverviewRefresh"));
+  assert.match(route,/Canonical Supabase Home profile resolution unavailable; previous inventory retained and no refresh claimed/);
+  assert.match(route,/claim.state,\{auditObservation,resolvedProfiles,initialVisibilityFence\}/);
+  assert.ok(route.indexOf("initialVisibilityFence=await readHomeVisibilityFence") < route.indexOf("resolvedProfiles = await resolveAuthorizedContentProfiles"));
+  assert.match(route,/homeVisibilityFenceEnabled\(env\).*audit_observation/);
+  const resolver=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  assert.match(resolver,/options.canonicalHome === true\s*\? await listSupabaseContentProfiles\(env,\{limit:100,strict:true,signal:options.signal\}\)/);
+});
+
+test("preclaim canonical source failures expose a bounded reason without leaking source details",()=>{
+  const route=functions04.slice(functions04.indexOf("export async function startProfilesOverviewForceRefresh"),functions04.indexOf("/*__STUDIO_WORKER_END:startProfilesOverviewForceRefresh__*/"));
+  assert.match(route,/failure_stage:"canonical_profile_resolution",failure_code:failureCode/);
+  for(const code of ["source_circuit_open","source_timeout","authorized_scope_empty","source_scope_incomplete","source_http_unavailable","source_resolution_failed"])assert.ok(route.includes(code));
+  assert.doesNotMatch(route,/refresh:\{[^}]*error:message/);
+});
+
+test("canonical warm and cold Home refreshes acquire the same durable ownership before scanning",()=>{
+  const background=functions04.slice(functions04.indexOf("export async function refreshStudioProfilesOverviewSnapshot"),functions04.indexOf("/*__STUDIO_WORKER_END:refreshStudioProfilesOverviewSnapshot__*/"));
+  assert.match(background,/if \(supabase\) \{[\s\S]*const claim = await claimProfilesOverviewRefresh[\s\S]*origin:"background"[\s\S]*if \(!claim.claimed\) return snapshot\?\.rows[\s\S]*runStudioProfilesOverviewForceRefresh/);
+  const cold=functions04.slice(functions04.indexOf("export async function profilesOverview("),functions04.indexOf("/*__STUDIO_WORKER_END:profilesOverview__*/"));
+  assert.match(cold,/if \(snapshotOnly\) return respondProfilesOverviewSoft/);
+  assert.match(cold,/if \(supabase\) \{[\s\S]*const pending = scheduleStudioProfilesOverviewRefresh/);
+  const force=functions04.slice(functions04.indexOf("export async function runStudioProfilesOverviewForceRefresh"),functions04.indexOf("/*__STUDIO_WORKER_END:runStudioProfilesOverviewForceRefresh__*/"));
+  assert.match(force,/cache.inflight && studioHomeReadSource\(env\) !== "supabase"/);
+});

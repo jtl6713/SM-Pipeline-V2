@@ -38,6 +38,17 @@ def test_repeated_poll_keeps_completion_link_valid(monkeypatch, provider_status,
             return record
         def update_record(self, table, record_id, fields):
             record["fields"].update(fields)
+
+        def get_ttd2_poll_record(self, record_id):
+            assert record_id == record["id"]
+            return record
+
+        def commit_ttd2_poll_receipt(self, record_id, fields, *, expected_lock_at, expected_publish_id):
+            assert record_id == record["id"]
+            assert record["fields"]["Publish_Locked_By"] == "TTD2"
+            assert record["fields"]["Publish_Locked_At"] == expected_lock_at
+            assert record["fields"]["TikTok_Draft_Publish_ID"] == expected_publish_id
+            record["fields"].update(fields)
     class Settings:
         def __init__(self, client):
             pass
@@ -92,6 +103,17 @@ def test_pre_email_polls_converge_on_stable_token(monkeypatch, provider_status):
             return record
 
         def update_record(self, table, record_id, fields):
+            record["fields"].update(fields)
+
+        def get_ttd2_poll_record(self, record_id):
+            assert record_id == record["id"]
+            return record
+
+        def commit_ttd2_poll_receipt(self, record_id, fields, *, expected_lock_at, expected_publish_id):
+            assert record_id == record["id"]
+            assert record["fields"]["Publish_Locked_By"] == "TTD2"
+            assert record["fields"]["Publish_Locked_At"] == expected_lock_at
+            assert record["fields"]["TikTok_Draft_Publish_ID"] == expected_publish_id
             record["fields"].update(fields)
 
     class Settings:

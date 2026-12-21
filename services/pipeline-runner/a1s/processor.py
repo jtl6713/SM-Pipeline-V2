@@ -150,7 +150,7 @@ def _catalog_records(client: AirtableClient, threshold: int) -> list[dict[str, A
     )
     return client.list_records(
         MEDIA_ASSETS_TABLE, formula=formula, max_records=200,
-        fields=["Asset Name", "Google Drive File ID", "File_Size_Bytes", "MIME_Type"],
+        fields=["Google Drive File ID"],  # Catalog identity is the only consumed field.
     )
 
 

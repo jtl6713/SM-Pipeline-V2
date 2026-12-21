@@ -94,7 +94,7 @@ Each idea should normally have exactly one Suggested_Format value.
 Treat Vertical Short Video, Longform Video, and Story as video-capable formats when the idea needs motion, narration, clips, or timed visual beats.
 
 PLATFORM FIT
-Use Suggested_Platforms based on natural fit, not every platform every time:
+Use Suggested_Platforms based on natural editorial fit, not every platform every time. These are recommendations; the automatic production policy resolves actual supported destinations from enabled Content Profile platforms and formats. A multi-photo brief may become a narrated short video where the profile supports it:
 - Vertical Short Video: Instagram, TikTok, YouTube Shorts, Facebook
 - Carousel: Instagram, Facebook, TikTok
 - Photo Set: Instagram, Facebook, Threads

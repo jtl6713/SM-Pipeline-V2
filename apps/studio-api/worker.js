@@ -1,14 +1,24 @@
+import {recordScheduledHomeInventoryAudit} from "./home-inventory-zero-parity.mjs";
+import {validateExistingCandidateAssignment} from './idea-auto-selected-admission.mjs';
+import { recoverCompletedCaptions } from "./completed-caption-recovery.mjs";
+import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
 import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-functions-01.mjs";
 import {airtableShapedOutputFromSupabase as scopedShape} from "./supabase-pipeline-reads.mjs";
 import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
-import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
+import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
+import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
+import { automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
+import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction} from "./recovery-priority-adapters.mjs";
+import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
+import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
+import { recordDashboardWarmReceipt, warmOutcome } from "./recovery-shadow-warm-receipt.mjs";
 import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth, postHomePastDueDeskIncident } from "./publication-health-3096.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
 import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
@@ -22,6 +32,7 @@ import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMainten
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import { SAVED_FINISH_HEARTBEAT, savedFinishTick, runSavedFacebookFinishCron } from "./facebook-saved-finish-cron.mjs";
 import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
+import {makeDashboardRowCache} from "./home-dashboard-delta-scan.mjs";
 import {runPreDueClockRebook,preDueCommittedIds} from "./predue-rebook.mjs";
 import {runPreDueWeedRepair,preDueWeedCommittedIds} from "./predue-weed.mjs";
 import {runPreDueStampHygiene,preDueHygieneCommittedIds} from "./predue-hygiene.mjs";
@@ -45,11 +56,19 @@ import { supabaseRest as adminHoldSupabaseRest, supabaseCircuitOpen as recoveryS
 import {
   shouldRunQualityFactoryHandoffCron,
   runQualityFactoryHandoffCron,
+  guardedQualityFactoryHandoffMinute,
+  readQualityFactoryPreview,
+  readClaimQualityPreview,
 } from "./quality-factory-handoff-cron.mjs";
+import {inspectNextSettledRender,sharedRenderQaPreferred} from "./quality-render-claim-4403.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
+import { resumeMiamiFanout4522 } from "./miami-fanout-recovery-4522.mjs";
+import { resumeCityIslandFormat4522 } from "./city-island-format-recovery-4522.mjs";
+import { completeOwnerFeedback4324 } from "./owner-feedback-completion-4324.mjs";
+import { resolveStudioCronAuthorization } from "./worker-functions-01.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
 import { loadAuthoritativeFactoryCorrection } from "./factory-correction-authority.mjs";
 import { readFactoryClaimsDiagnostic } from "./factory-timing-r2-inspector.mjs";
@@ -122,7 +141,10 @@ import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-
 import { studioHealStaleMissingSlideshowSkip } from "./stale-missing-slideshow-heal.mjs";
 import { studioHealFbReelReadyPublic } from "./fb-reel-ready-public-heal.mjs";
 import { studioHealPastDueProactiveArm } from "./past-due-proactive-arm-heal.mjs";
+import { studioAlignPastDueClocks, studioClearDeadInstagramStoryContainers, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
+import { studioHealIgCarouselFailedParentRecreate } from "./carousel-failed-parent-recreate.mjs";
+import { studioHealIgCarouselFailedParentChildRecreate } from "./carousel-failed-parent-child-recreate.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
   scheduleMissAirtableSyncTargets,
@@ -789,11 +811,13 @@ import {
   studioHealAwaitingApprovalStaleRfr,
   studioHealPhantomRerender,
   studioHealSharedRenderStrand,
+  studioHealPartialRenderStall,
   studioHealLiveFailedPublishStatus,
   studioHealTtd0RouteBlankDraft,
   studioHealTtdProcessingMissingPublishId,
   studioHealFacebookRateLimitRearm,
   studioHealFailedStatuses,
+  studioHealAmbiguousInstagramReelFailure,
   studioHealIgCarouselTooManyChildren,
   studioHealIgCarouselChildVerificationRace,
   studioHealIgCarouselChildPollFailure,
@@ -849,6 +873,7 @@ import {
   getPlaceReviews,
   postPlaceReviewAction,
   promoteProductionRequestViaI3I4,
+  finalizeProductionRequestPromotion,
   studioNyc20261121HandoffCron,
   studioRecoverFreeSkylineFerryFanoutCron,
   studioRecoverEmptyPlatformOutputCron,
@@ -983,6 +1008,7 @@ import {
   getOutputRoute,
   readStudioProfilesOverviewSnapshot,
   refreshStudioProfilesOverviewSnapshot,
+  runHomeInventoryQualityAudit,
   profilesOverview,
   startProfilesOverviewForceRefresh,
   getProfilesOverviewRefreshStatus,
@@ -1058,11 +1084,18 @@ const STUDIO_DEFAULT_DUCKED_MUSIC_VOLUME = 0.0504;
 
 export default {
   async fetch(request, env, ctx) {
-    env = productionModeReleaseEnv(env);
+    env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/api/internal/qa-agent/"))
-        return await handleQaAgentRoute({request,url,env,respond});
+        return await handleQaAgentRoute({request,url,env,respond,fetchHistoricalDrive:fetchGoogleDriveVideo,
+          readCorrectiveBytes:(media,key,size)=>readClaimQualityPreview(media,key,size,{
+            previewBucket:env.QA_RENDER_PREVIEWS,
+            getSecret:async()=>{
+              const settings=await studioActivePipelineSettings(env,["R2_UPLOAD_WORKER_SECRET"],undefined,{requireSupabase:true});
+              return settings.R2_UPLOAD_WORKER_SECRET;
+            }
+          })});
 
       if (request.method === "OPTIONS") {
         return corsPreflight(request, env);
@@ -1516,7 +1549,73 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1220-photo-save-handoff-4384",
+          // Previous release: 0.10.1224-fb-story-rts-cdn-arm-975a
+          // Previous release: 0.10.1225-tt-handoff-manual-975a
+          // Previous release: 0.10.1226-concurrent-dispatch-4403
+          // Previous release: 0.10.1229-story-remix-4324
+          // Previous release: 0.10.1232-pastdue-tt-drive-waiting-975a
+          // Previous release: 0.10.1233-candidate-watch-volume
+          // Previous release: 0.10.1234-pastdue-arm-guarded-975a
+          // Previous release: 0.10.1235-pastdue-native-gallery-rebook-975a
+          // Previous release: 0.10.1236-partial-render-stall
+          // Previous release: 0.10.1237-partial-render-guard
+          // Previous release: 0.10.1238-partial-render-priority
+          // Previous release: 0.10.1239-pastdue-surge-clear-975a
+          // Previous release: 0.10.1240-short-music-continues
+          // Previous release: 0.10.1241-inprod-blank-render-requeue-975a
+          // Previous release: 0.10.1242-idea-auto-admission-3094
+          // Previous release: 0.10.1243-miami-gallery-prod-count-975a
+          // Previous release: 0.10.1244-prepare-preserve-media-4273
+          // Previous release: 0.10.1252-city-island-format-recovery-4522
+          // Previous release: 0.10.1253-pastdue-guarded-finish-975a
+          // Previous release: 0.10.1254-pastdue-reel-cdn-975a
+          // Previous release: 0.10.1255-city-island-guarded-cron-4522
+          // Previous release: 0.10.1256-pastdue-arm-note-admit-975a
+          // Previous release: 0.10.1263-recovery-hold-clarity
+          // Previous release: 0.10.1266-qa-preview-transport-3094
+          // Previous release: 0.10.1267-pastdue-select-clock-975a
+          // Previous release: 0.10.1268-pastdue-ttd1-minute-975a
+          // Previous release: 0.10.1269-qa-retry-review-release-3094
+          // Previous release: 0.10.1270-streamed-qa-preview-3094
+          // Previous release: 0.10.1271-canonical-qa-preview-bucket-3094
+          // Previous release: 0.10.1272-pastdue-story-expire-975a
+          // Previous release: 0.10.1273-pastdue-zero-975a
+          // Previous release: 0.10.1277-exact-photo-ownership-4615
+          // Previous release: 0.10.1279-pastdue-sixteen-975a
+          // Previous release: 0.10.1280-pastdue-auto-remain-975a
+          // Previous release: 0.10.1281-pastdue-reel-stale-lock-975a
+          // Previous release: 0.10.1282-pastdue-fb-photo-ids-975a
+          // Previous release: 0.10.1283-pastdue-story-still-975a
+          // Previous release: 0.10.1284-hialeah-photo-picker-3334
+          // Previous release: 0.10.1285-existing-photo-selection
+          // Previous release: 0.10.1286-failed-reel-hold-unblock-975a
+          // Previous release: 0.10.1314-pastdue-hold-map-975a (verify 522 rolled back)
+          // Previous release: 0.10.1315-pastdue-hold-map-975a (census partial rolled back)
+          // Previous release: 0.10.1322-factory-timeout-recovery-2959
+          // Previous release: 0.10.1325-recovery-dashboard-holds-4874
+          // Previous release: 0.10.1327-private-ready-release-4874
+          // Previous release: 0.10.1328-pastdue-fb-reel-mae-975a
+          // Previous release: 0.10.1334-lean-tiktok-monitor-5098
+          // Previous release: 0.10.1335-management-scan-egress-975a
+          // Previous release: 0.10.1336-lean-recovery-scans-975a
+          // Previous release: 0.10.1337-lean-receipt-write-975a
+          // Previous release: 0.10.1338-lean-receipt-eligibility-975a
+          // Previous release: 0.10.1339-lean-receipt-absent-evidence-975a
+          // Previous release: 0.10.1340-gallery-handoff-lean-receipt-975a
+          // Previous release: 0.10.1341-compact-preflight-digest-5098
+          // Previous release: 0.10.1342-agent-lean-discovery-5098
+          // Previous release: 0.10.1345-pastdue-carousel-recreate-fence-975a
+          // Previous release: 0.10.1347-recovery-agent-egress-5098
+          // Previous release: 0.10.1349-ready-pressure-coalescing-5098
+          // Previous release: 0.10.1351-compact-pressure-plan-5098
+          // Previous release: 0.10.1352-pastdue-ig-reel-cdn-asset-975a
+          // Previous release: 0.10.1353-pressure-family-identity-5098
+          // Previous release: 0.10.1354-pastdue-ig-reel-publishing-lock-975a
+          // Previous release: 0.10.1355-pastdue-carousel-expired-children-975a
+          version: "0.10.1369-committed-fanout-discovery-4874",
+          studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
+          studio_concurrent_render_trial: concurrentRenderTrial(env),
+          studio_concurrent_render_claim_protocol: 1,
           scoped_mix_4324_enabled: scopedMixEnabled(env),
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
@@ -4235,10 +4334,11 @@ export default {
       }
 
       if (storyboardHandoffMatch) {
-        if(request.method!=="POST")throw new HttpError(405,"Method not allowed");
-        assertWriteRequest(request,env);
+        if(request.method!=="POST"&&request.method!=="GET")throw new HttpError(405,"Method not allowed");
         requirePermission(authorization,"ideas_promote");
         requirePermission(authorization,"production_configure");
+        if(request.method==="GET")return await approveStoryFirstAutomaticHandoff(request,env,url,authorization);
+        assertWriteRequest(request,env);
         return await withOutputApprovalLock(env.STUDIO_MEDIA,storyboardHandoffMatch[1],
           ()=>approveStoryFirstAutomaticHandoff(request,env,url,authorization));
       }
@@ -4752,6 +4852,24 @@ export default {
         assertWriteRequest(request, env);
         requirePermission(authorization, "outputs_review");
         const input=await request.clone().json().catch(()=>null);
+        if(input?.action==="corrective_remix_options"||input?.action==="plan_corrective_remix_single"||input?.action==="apply_corrective_remix_single"){
+          try {
+            const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
+            let profile;
+            const authorize=async p=>{await scopedAuthorizeProfile(env,authorization,p);profile=p;};
+            const row=await loadScopedMixOutput(env,id,authorize);
+            if(input.action==="corrective_remix_options")return respond(request,env,{ok:true,...await correctiveRemixOptions(env,{row,profile})});
+            const plan=await prepareCorrectiveRemix(env,{row,profile,revisionId:input.revision_id,actor,input});
+            if(input.action==="plan_corrective_remix_single"){
+              // Preview only; never return private source URLs or a reusable write payload.
+              return respond(request,env,{ok:true,revision_id:plan.revision_id,output_record_id:id,expected_job_id:plan.expected_job_id,
+                required_audio:plan.required_audio,source_corrections:plan.evidence.sources.map(s=>s.clip_id),
+                fresh_human_review_required:true,publication_authorized:false,release_enabled:correctiveRemixReleaseEnabled(row)});
+            }
+            const result=await acceptCorrectiveRemix(env,{row,plan});
+            return respond(request,env,{ok:true,...result,message:"Corrective revision accepted; only this output will render, and publication remains held."});
+          }catch(error){throw new HttpError(error?.status||503,String(error?.message||error));}
+        }
         if(input?.action==="apply_audio_mix_single"||input?.action==="check_audio_mix_single"){
           try {
             const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
@@ -4860,7 +4978,7 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
-    env = productionModeReleaseEnv(env);
+    env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
     // Airtable-retirement evidence: the existing every-minute cron writes
     // one positive durable heartbeat at five-minute cadence. This is
     // independent of GitHub's best-effort hourly schedule and never invokes
@@ -4876,30 +4994,44 @@ export default {
     }
     // #3289: read-only, bounded dashboard snapshot preparation. Existing
     // minute trigger only; no new cron, no production or provider admission.
-    if (collectorCron === "* * * * *" && collectorMinute % 5 === 1
-        && !windowsOutageState().active && studioWriteSource(env) === "supabase"
-        && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()) {
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 1) {
       ctx.waitUntil((async () => {
-        const rows = await dashboardActiveProfiles(env, {activeOnly:true,limit:100});
-        if (!Array.isArray(rows) || !rows.length || rows.length > 20) return;
-        const profiles = rows.map(p => {
-          const m=mapDashboardProfile(p);
-          return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};
-        });
-        await refreshDashboardCache(env, profiles);
-        const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
-        const health=await recordPastDueHealth(env.STUDIO_MEDIA,head,{
-          alarm: async (event) => {
-            console.error("HOME_PAST_DUE_ALARM_4038", JSON.stringify(event));
-            const desk = await postHomePastDueDeskIncident(env, event);
-            console.info("HOME_PAST_DUE_DESK_4038", JSON.stringify(desk));
-          },
-        });
-        console.info("HOME_PAST_DUE_HEALTH_4038",JSON.stringify(health));
-        // #4038 acceptance: durable Chicago-calendar zero streak toward N=7.
-        const streak=await recordPastDueZeroStreak(env.STUDIO_MEDIA,head);
-        console.info("HOME_PAST_DUE_ZERO_STREAK_4038",JSON.stringify(streak));
-      })().catch(error => console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160))));
+        const startedAt=Date.now();let outcome="warm_exception",profileCount=null,headObservedAt=null;
+        try {
+          if(windowsOutageState().active){outcome="outage_fenced";return;}
+          if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env)){outcome="canonical_unavailable";return;}
+          if(recoverySupabaseCircuitOpen()){outcome="circuit_open";return;}
+          const rows = await dashboardActiveProfiles(env, {activeOnly:true,limit:100});
+          if (!Array.isArray(rows) || !rows.length || rows.length > 20){outcome="scope_unavailable";return;}
+          const profiles = rows.map(p => {
+            const m=mapDashboardProfile(p);
+            return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};
+          });
+          profileCount=profiles.length;
+          // Same existing cadence, shared CAS lease, outage/circuit protection,
+          // scheduled-only freshness headroom and no force/new scan path.
+          const result=await refreshDashboardCache(env, profiles, {scheduledWarm:true});
+          outcome=warmOutcome(result);
+          const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
+          headObservedAt=Number.isFinite(head?.observedAt)?head.observedAt:null;
+          const health=await recordPastDueHealth(env.STUDIO_MEDIA,head,{
+            alarm: async (event) => {
+              console.error("HOME_PAST_DUE_ALARM_4038", JSON.stringify(event));
+              const desk = await postHomePastDueDeskIncident(env, event);
+              console.info("HOME_PAST_DUE_DESK_4038", JSON.stringify(desk));
+            },
+          });
+          console.info("HOME_PAST_DUE_HEALTH_4038",JSON.stringify(health));
+          const streak=await recordPastDueZeroStreak(env.STUDIO_MEDIA,head);
+          console.info("HOME_PAST_DUE_ZERO_STREAK_4038",JSON.stringify(streak));
+        } catch(error) {
+          console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160));
+        } finally {
+          // Telemetry failure cannot replace source results or start work.
+          try{await recordDashboardWarmReceipt(env.STUDIO_MEDIA,{scheduledAt,startedAt,outcome,profileCount,headObservedAt});}
+          catch{console.warn("HOME_WARM_RECEIPT_4874 unavailable");}
+        }
+      })());
     }
     // #3334: candidate-only listening has its own bounded scheduler owner.
     // Do not wait for legacy matching, asset transfer, or archive cooldown.
@@ -4922,10 +5054,32 @@ export default {
         disabled:env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED==="true",
       });
       if (env.STUDIO_MEDIA && candidateWatchHealthy()) ctx.waitUntil(
-        runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
-          rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
-          limit:collectorCron==="* * * * *"?2:1,minuteCadence:collectorCron==="* * * * *",healthy:candidateWatchHealthy,
-        }),{healthy:candidateWatchHealthy})
+        openIdeasAgentWatchWindow(env.STUDIO_MEDIA,{cron:collectorCron,scheduledAt,guarded:windowsOutageGuardedScheduler(),
+          outageActive:windowsOutageState().active,routingEnabled:env.STUDIO_PRODUCTION_MODE_ROUTING==="true"})
+        .then(window=>{
+          if(window.reserved)return {status:"reserved_for_dedicated_ideas_agent"};
+          const watchHealthy=()=>candidateWatchHealthy()&&(window.deadlineAt===null||Date.now()<window.deadlineAt);
+          return runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
+          rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true,automaticDiscovery:true,healthy:watchHealthy}),
+          existingLibraryRejectReason:adminMediaRejectReason,
+          validateExistingAssignment:validateExistingCandidateAssignment,
+          authorizeExistingAssignment:async profileId=>{
+            if(!watchHealthy()||env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return false;
+            const profile=await recoveryReadProfile4615(env,profileId);
+            return profile?.id===profileId&&profile.fields?.Active===true&&profile.fields.Autonomous_Produce_Enabled===true;
+          },
+          limit:collectorCron==="* * * * *"?CANDIDATE_WATCH_MINUTE_RANK_LIMIT:1,minuteCadence:collectorCron==="* * * * *",healthy:watchHealthy,
+        }).then(async result=>{
+          if(result?.status==="inventory_unavailable" || collectorCron!=="* * * * *" || !watchHealthy() || env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return result;
+          try {
+            const readiness=await runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor:'legacy',candidateWatchHealthy:watchHealthy});
+            return {...result,automatic_readiness:readiness};
+          } catch(error) {
+            console.warn("AUTOMATIC_NARRATED_READINESS_4615 deferred",String(error?.message||error).slice(0,120));
+            return result;
+          }
+        }),{healthy:watchHealthy});
+        })
         .then(result=>console.info("CANDIDATE_MEDIA_WATCH_3334",JSON.stringify(result)))
         .catch(()=>console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
     }
@@ -4937,6 +5091,26 @@ export default {
       ctx.waitUntil(runSelectedVoPending(env,{
         rest:selectedVoPendingRest,shape:selectedVoPendingShape,
         authorize:email=>resolveAuthorization({headers:{get:name=>String(name).toLowerCase()==="cf-access-authenticated-user-email"?email:""}},env),
+        verifyRecovery:async(row,idea,authorization,ids)=>{
+          if(windowsOutageState().active||windowsOutageProductionPaused()||recoverySupabaseCircuitOpen()||
+              env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return false;
+          const profileId=idea.fields.Content_Profile[0];
+          const profiles=await resolveAuthorizedContentProfiles(env,authorization);
+          if(!profiles.some(profile=>profile.id===profileId)||
+              await recoveryResolveProfile4615(env,profileId)!==row.content_profile_id)return false;
+          const profile=await recoveryReadProfile4615(env,profileId);
+          if(profile?.fields?.Active!==true||profile.fields.Autonomous_Produce_Enabled!==true)return false;
+          const requests=await recoveryOpenRequests4615(env,idea.id);
+          if(!Array.isArray(requests)||requests.length)return false;
+          const drives=new Set();
+          for(const id of ids){
+            const asset=await studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id);
+            const verified=asset?.id===id&&automaticNarratedAsset(idea.fields,asset,profileId,adminMediaRejectReason);
+            if(!verified||drives.has(verified.drive))return false;
+            drives.add(verified.drive);
+          }
+          return !windowsOutageState().active&&!windowsOutageProductionPaused()&&!recoverySupabaseCircuitOpen();
+        },
         execute:(intent,authorization)=>{
           requirePermission(authorization,"ideas_promote");
           requirePermission(authorization,"production_configure");
@@ -4974,6 +5148,94 @@ export default {
         .then(receipt=>console.info("QA_NATIVE_GALLERY_HANDOFF_3743",JSON.stringify(receipt)))
         .catch(()=>console.warn("QA_NATIVE_GALLERY_HANDOFF_3743_UNAVAILABLE")));
     }
+    // #4403: same coalesced R4 admission on the existing minute trigger.
+    // The function itself checks the authoritative source, health and circuit.
+    if (collectorCron === "* * * * *" && env.STUDIO_CONCURRENT_RENDER_TRIAL === "true"
+        && !windowsOutageState().active && !windowsOutageProductionPaused()
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && !recoverySupabaseCircuitOpen()) {
+      ctx.waitUntil(studioAdmitRenderQueue(env,{limit:80})
+        .then(result=>console.info("4403 minute render refill",JSON.stringify({admitted_count:result?.admitted_count||0,reason:result?.reason,capacity_reason:result?.capacity_reason||result?.busy?.reason||null,refill_stop:result?.refill_stop||null})))
+        .catch(()=>console.warn("4403 minute render refill deferred")));
+    }
+    // #4403: keep technical inspection independently enabled after a cap
+    // rollback, and use the existing governed quality cadence/lease.
+    const renderClaimQaHealthy=()=> (env.STUDIO_CONCURRENT_RENDER_QA_ENABLED==="true" ||
+      env.STUDIO_CONCURRENT_RENDER_TRIAL==="true") &&
+      env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED!=="true" &&
+      env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED!=="true" &&
+      !windowsOutageState().active && !windowsOutageProductionPaused() &&
+      studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase" &&
+      studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen() && !!env.STUDIO_MEDIA;
+    const renderClaimQaOptions={
+      healthy:renderClaimQaHealthy,
+      preferShared:sharedRenderQaPreferred(scheduledAt),
+      // Alternate new QA, historical transient reinspection and verified
+      // review release using the existing governed slot, not another producer.
+      recovery:{enabled:true,mode:["new","retry","new","verified"][Math.floor(scheduledAt/300000)%4]},
+      // Use the same governed single-claim QA slot; never fall back to Airtable
+      // settings or unauthenticated/public preview bytes.
+      readPreview:(key,size)=>readClaimQualityPreview(env.STUDIO_MEDIA,key,size,{
+        previewBucket:env.QA_RENDER_PREVIEWS,
+        getSecret:async()=>{
+          const settings=await studioActivePipelineSettings(env,["R2_UPLOAD_WORKER_SECRET"],undefined,{requireSupabase:true});
+          return settings.R2_UPLOAD_WORKER_SECRET;
+        }
+      }),
+      write:(path,body)=>adminHoldSupabaseRest(env,path,{method:"POST",body,headers:{Prefer:"return=representation"}}),
+    };
+    // #4522: continue only a separately reviewed, committed exact retirement.
+    // The guarded scheduler returns before the legacy branch; this bounded owner
+    // must run independently without reopening any legacy publication lanes.
+    // The ordinary builders and promotion endpoint retain their own checks.
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 1
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true"
+        && !windowsOutageState().active && !windowsOutageProductionPaused()
+        && !recoverySupabaseCircuitOpen() && studioPhase6WriteSource(env) === "supabase"
+        && Number.isFinite(scheduledAt) && scheduledAt <= Date.now()
+        && Date.now() - scheduledAt < 60000) {
+      ctx.waitUntil(resumeCityIslandFormat4522({
+        read:path=>adminHoldSupabaseRest(env,path),bucket:env.STUDIO_MEDIA,
+        runnerReady:async()=>{
+          const root=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+          if(!root)return false;
+          try{
+            const res=await fetch(root+"/health",{redirect:"manual",signal:AbortSignal.timeout(6000)}),h=await res.json();
+            return res.ok&&h.ok===true&&h.studio_native_gallery_fanout_release_4522===true&&h.studio_write_source==="supabase"
+              &&h.supabase_pipeline_writes===true&&h.workload_governor_enabled===true&&h.recovery_read_only!==true;
+          }catch{return false;}
+        },
+        runStage:async(stage,plan)=>{
+          const authorization=await resolveStudioCronAuthorization(env);
+          const id="recJ0BBYDZLaHt6G0";
+          if(stage==="complete-missing"){
+            const idea=await loadAuthorizedIdea(env,"rec0b6e1f24a7f437",authorization);
+            const result=await finalizeProductionRequestPromotion(env,id,idea,ctx,{recoveryHold:true,skipDirectiveSync:true,cityIslandMissingOnly:true});
+            if(result?.supersededByRequestId||result?.outputFanout?.enabled_output_count!==3)throw Error("Exact City Island missing-only continuation not verified");
+            return;
+          }
+          const body=stage==="plan"?{platforms:plan.platforms,package:plan.package,overrides:plan.overrides,extras:plan.extras,skip_fbs1_guard:true}
+            :stage==="promote"?{revision_approve:true}:{};
+          const path="/api/production-requests/"+id+"/"+(stage==="promote"?"promote":stage);
+          const url=new URL("https://studio.chicagoshining.com"+path);
+          const request=new Request(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+          const result=stage==="plan"?await buildItem4OutputPlan(request,env,url,authorization)
+            :stage==="variants"?await prepareItem4Variants(request,env,url,authorization,ctx)
+            :await promoteProductionRequestViaI3I4(request,env,url,authorization,ctx);
+          if(!result?.ok)throw new Error("Recovery stage HTTP "+String(result?.status||"unknown"));
+        },
+      }).then(result=>{console.info("CITY_ISLAND_FORMAT_4522",JSON.stringify(result));})
+        .catch(error=>console.warn("CITY_ISLAND_FORMAT_4522 unavailable",String(error?.message||error))));
+    }
+    // #4324: exact already-accepted owner corrections. No general legacy scheduler reopening.
+    if(collectorCron==="* * * * *" && collectorMinute%5===2 && renderClaimQaHealthy() && Number.isFinite(scheduledAt) && scheduledAt<=Date.now() && Date.now()-scheduledAt<60000){
+      ctx.waitUntil(completeOwnerFeedback4324({read:path=>adminHoldSupabaseRest(env,path),write:renderClaimQaOptions.write,bucket:env.STUDIO_MEDIA,
+        runnerReady:async()=>{const root=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");if(!root)return false;try{const res=await fetch(root+"/health",{redirect:"manual",signal:AbortSignal.timeout(6000)}),h=await res.json();return res.ok&&h.ok===true&&h.studio_write_source==="supabase"&&h.supabase_pipeline_writes===true&&h.workload_governor_enabled===true&&h.recovery_read_only!==true;}catch{return false;}},
+        finalizeLa:async()=>{const auth=await resolveStudioCronAuthorization(env);const idea=await loadAuthorizedIdea(env,"recIBtPL5vchDSzKd",auth);return finalizeProductionRequestPromotion(env,"recb8pbWzuM6ZA3Zm",idea,ctx,{recoveryHold:true});},
+        verifyLa:()=>factoryVerifyProducerRevisions(env,{onlyRequestId:"recb8pbWzuM6ZA3Zm"}),
+      }).then(result=>console.info("OWNER_FEEDBACK_4324",JSON.stringify(result))).catch(error=>console.warn("OWNER_FEEDBACK_4324",String(error?.message||error))));
+    }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {
       const fastQuality = !windowsOutageState().active && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true" && !!env.STUDIO_MEDIA;
@@ -4983,12 +5245,17 @@ export default {
       // existing authenticated Factory approvals. All other scheduled paths,
       // including publisher reconciliation and provider continuations, stay off.
       if (!windowsOutageProductionPaused() && collectorCron === "* * * * *" && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
-        // Restore the ordinary four-candidate watchdog scan, independently of
+        // Run the ordinary 25-candidate watchdog scan, independently of
         // ready-to-produce dispatch. The Runner governor still owns the same
         // producer concurrency, queue leases and retry limits.
         if (collectorMinute % 5 === 2 && env.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false" && !recoverySupabaseCircuitOpen()) {
-          ctx.waitUntil(resumeStaleStudioProductionJobs(env, { maxCandidates: 4, scheduledTime: scheduledAt || Date.now() })
+          ctx.waitUntil(resumeStaleStudioProductionJobs(env, { maxCandidates: 25, scheduledTime: scheduledAt || Date.now() })
             .catch(error => console.warn("3159 staged production watchdog deferred", String(error?.message || error))));
+          // The legacy light-cron copy of this heal sits below the guarded
+          // return and does not run. Resume Rendering N/M leftovers here.
+          ctx.waitUntil(studioHealPartialRenderStall(env, { limit: 4 })
+            .then(rows => console.info("Partial render stall heal", JSON.stringify(rows)))
+            .catch(error => console.warn("partial render stall heal failed", String(error?.message || error))));
         }
         // #4090: the guarded return bypasses the legacy Submitted fanout sweep.
         // Restore only the versioned preapproval lane, not the broad legacy
@@ -5000,7 +5267,7 @@ export default {
             && Date.now() - scheduledAt < 60000) {
           // Existing same-minute ready-queue admission must not race this
           // older, already-owned request for the single shared Worker slot.
-          ctx.waitUntil(studioHealPromotedMissingFanout(env, { limit: 4, ctx, guardedSelectedPhotoOnly: true })
+          ctx.waitUntil(runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor:'legacy',guarded:true,limit:4})
             .catch(error => console.warn("4090 guarded selected-photo fanout recovery deferred", String(error?.message || error)))
             .then(() => studioReadyProductionCronResume(env, ctx))
             .catch(error => console.warn("3159 staged production recovery deferred", String(error?.message || error))));
@@ -5024,11 +5291,40 @@ export default {
             const email=await studioReconcileTiktokDrafts(env,{limit:4,ordinaryOnly:true,guardedEmailOnly:true});
             console.info("3466 ordinary TikTok continuation",JSON.stringify({poll,email}));
           })().catch(()=>console.warn("3466 ordinary TikTok continuation unavailable")));
+          // Ready for Assets / Waiting for Schedule videos already past their
+          // slot never reach TTD0 while the guarded scheduler is on. Admit
+          // only those past-due rows. The fresh-video lane keeps the next slot.
+          ctx.waitUntil(Promise.resolve().then(() => studioReconcileTiktokDrafts(env, { limit: 2, pastDueAdmission: true }))
+            .then((results) => console.info("past-due TTD0/TTD1 admission", JSON.stringify({
+              checked: results.length,
+              results,
+            })))
+            .catch((error) => console.warn("past-due TTD0/TTD1 admission unavailable", error)));
         }
         if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
-          ctx.waitUntil(runStagedFreshVideoPublish(env)
-            .then(result=>console.info("3159 staged fresh video",JSON.stringify(result)))
-            .catch(()=>console.warn("3159 staged fresh video unavailable; no replay")));
+          ctx.waitUntil((async () => {
+            // A dead Story container (upload error, no post id) blocks the
+            // fresh-video create. Clear it before admission, in this same
+            // turn, so the create sees a row with no container.
+            try {
+              const cleared = await studioClearDeadInstagramStoryContainers(env, { limit: 2 });
+              if (cleared?.cleared?.length) {
+                console.info("3159 cleared dead IG Story containers", JSON.stringify(cleared));
+              }
+            } catch (error) {
+              console.warn("3159 dead IG Story container clear failed", String(error?.message || error));
+            }
+            try {
+              const aligned = await studioAlignPastDueClocks(env, { limit: 16 });
+              if (aligned?.patched?.length) {
+                console.info("3159 past-due clock align", JSON.stringify(aligned));
+              }
+            } catch (error) {
+              console.warn("3159 past-due clock align failed", String(error?.message || error));
+            }
+            const result = await runStagedFreshVideoPublish(env);
+            console.info("3159 staged fresh video", JSON.stringify(result));
+          })().catch(() => console.warn("3159 staged fresh video unavailable; no replay")));
         }
         // #4038: AP0C–AP5C / FB0–FB3 / FBS4 / YT0–YTS3 lived only on the legacy
         // light/heavy branch, which the guarded scheduler return never reaches.
@@ -5049,6 +5345,16 @@ export default {
               results,
             })))
             .catch((error) => console.warn("3159 guarded carousel reconcile failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealIgCarouselFailedParentRecreate(env, { limit: 2 })
+            .then((result) => console.info("3159 guarded IG failed-parent recreate",
+              JSON.stringify(result)))
+            .catch((error) => console.warn("3159 guarded IG failed-parent recreate failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealIgCarouselFailedParentChildRecreate(env, { limit: 1 })
+            .then((result) => console.info("3159 guarded IG failed-parent child recreate",
+              JSON.stringify(result)))
+            .catch((error) => console.warn("3159 guarded IG failed-parent child recreate failed",
               String(error?.message || error))));
           ctx.waitUntil(studioHealIgCarouselParentReadyRestore(env, { limit: 4 })
             .then((result) => console.info("3159 guarded IG parent-ready restore",
@@ -5119,6 +5425,111 @@ export default {
             .then((pulses) => console.info("3159 guarded IG AP1C verify-race heal",
               JSON.stringify({ count: Array.isArray(pulses) ? pulses.length : 0 })))
             .catch((error) => console.warn("3159 guarded IG AP1C verify-race heal failed",
+              String(error?.message || error))));
+          // Past Due proactive arm lived only on legacy light/heavy (after this
+          // guarded return). Zero Studio_Past_Due_Proactive_Arm_Heal_v1 receipts
+          // on matching RTP/Publishing tips while GUARDED_SCHEDULER stayed true.
+          // Overnight ~30-tip waves need limit 24+ so arm keeps pace with tip arrivals.
+          // Clear dead Story containers and align clocks BEFORE arm so a dead
+          // tip is not poll-armed in the same tick that create needs a blank row.
+          ctx.waitUntil((async () => {
+            try {
+              const cleared = await studioClearDeadInstagramStoryContainers(env, { limit: 2 });
+              if (cleared?.cleared?.length) {
+                console.info("3159 guarded dead IG Story clear", JSON.stringify(cleared));
+              }
+            } catch (error) {
+              console.warn("3159 guarded dead IG Story clear failed", String(error?.message || error));
+            }
+            try {
+              const aligned = await studioAlignPastDueClocks(env, { limit: 16 });
+              if (aligned?.patched?.length) {
+                console.info("3159 guarded past-due clock align", JSON.stringify(aligned));
+              }
+            } catch (error) {
+              console.warn("3159 guarded past-due clock align failed", String(error?.message || error));
+            }
+            const healed = await studioHealPastDueProactiveArm(env, { limit: 24 });
+            if (!healed?.dirtyIds?.length) {
+              if (healed?.matched || healed?.scanned) {
+                console.info("3159 guarded Past Due proactive arm idle", JSON.stringify({
+                  scanned: healed.scanned, matched: healed.matched,
+                  failed: healed.failed?.length || 0,
+                }));
+              }
+              return;
+            }
+            await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+              records: healed.dirtyIds.map((id) => ({ id })),
+            });
+            console.info("3159 guarded Past Due proactive arm", JSON.stringify(healed));
+          })().catch((error) => console.warn("3159 guarded Past Due proactive arm failed",
+            String(error?.message || error))));
+          ctx.waitUntil(studioHealTikTokEmailedHandoffPastDue(env, { limit: 8 })
+            .then(async (handoff) => {
+              if (!handoff?.dirtyIds?.length) return;
+              await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: handoff.dirtyIds.map((id) => ({ id })),
+              });
+              console.info("3159 guarded TikTok handoff Home Past Due heal", JSON.stringify(handoff));
+            })
+            .catch((error) => console.warn("3159 guarded TikTok handoff Home Past Due heal failed",
+              String(error?.message || error))));
+          // Existing-container IG Story poll lived only on the light cron, which
+          // this minute tick returns before. Poll does not create a container.
+          ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 4 })
+            .then((results) => console.info("3159 guarded IG Story poll", JSON.stringify({
+              checked: results.length, results, new_containers: 0,
+            })))
+            .catch((error) => console.warn("3159 guarded IG Story poll failed",
+              String(error?.message || error))));
+          // Reel continuation lived only on the legacy light cron, which this
+          // minute tick returns before. 8426 had a live container and never resumed.
+          ctx.waitUntil(studioReconcilePublishingInstagramReels(env, { limit: 1 })
+            .then((results) => console.info("3159 guarded IG Reel poll", JSON.stringify({
+              checked: results.length, results, new_containers: 0,
+            })))
+            .catch((error) => console.warn("3159 guarded IG Reel poll failed",
+              String(error?.message || error))));
+          // Failed-status heal lives on the heavy cron, which this return
+          // never reaches. One ambiguous Reel: poll the saved media id first.
+          ctx.waitUntil(studioHealAmbiguousInstagramReelFailure(env, { limit: 1 })
+            .then((results) => console.info("3159 guarded ambiguous IG Reel", JSON.stringify(results)))
+            .catch((error) => console.warn("3159 guarded ambiguous IG Reel failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealFbReelReadyPublic(env, { limit: 4 })
+            .then(async (healed) => {
+              if (!healed?.dirtyIds?.length) return;
+              await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: healed.dirtyIds.map((id) => ({ id })),
+              });
+              console.info("3159 guarded FB Reel Ready-to-Render public heal", JSON.stringify(healed));
+            })
+            .catch((error) => console.warn("3159 guarded FB Reel Ready-to-Render public heal failed",
+              String(error?.message || error))));
+          // FBS3 create was stranded on the heavy cron. Limit 1, and the
+          // reconcile itself skips rate-limit parks and rows without a
+          // public URL. Kept separate from the public-URL heal so a scan
+          // error cannot skip the create.
+          ctx.waitUntil(studioReconcileFacebookReels(env, { limit: 4 })
+            .then((results) => console.info("3159 guarded FBS3", JSON.stringify({
+              checked: Array.isArray(results) ? results.length : 0, results,
+            })))
+            .catch((error) => console.warn("3159 guarded FBS3 failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioFinishPastDueGuardedCreates(env)
+            .then((result) => console.info("3159 guarded past-due create finish", JSON.stringify(result)))
+            .catch((error) => console.warn("3159 guarded past-due create finish failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealStaleMissingSlideshowSkip(env, { limit: 4 })
+            .then(async (healed) => {
+              if (!healed?.dirtyIds?.length) return;
+              await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: healed.dirtyIds.map((id) => ({ id })),
+              });
+              console.info("3159 guarded stale missing_slideshow heal", JSON.stringify(healed));
+            })
+            .catch((error) => console.warn("3159 guarded stale missing_slideshow heal failed",
               String(error?.message || error))));
         }
         ctx.waitUntil(factoryBatchCronResume(env, ctx).catch(error => console.warn("3159 staged Factory recovery deferred", String(error?.message || error))));
@@ -5225,7 +5636,7 @@ export default {
             .then(result => console.info("3159 staged R4 metadata", JSON.stringify(result)))
             .catch(error => console.warn("3159 staged R4 metadata unavailable", String(error?.message || error))));
         }
-        if (collectorMinute % 5 === 3 && r4CronAdmissionAllowed({
+        if (env.STUDIO_CONCURRENT_RENDER_TRIAL !== "true" && collectorMinute % 5 === 3 && r4CronAdmissionAllowed({
           writeSource: studioWriteSource(env),
           supabaseConfigured: studioSupabaseConfigured(env),
           airtableCooldownMs: airtableCooldownWaitMs(),
@@ -5239,10 +5650,27 @@ export default {
         }
         if (collectorMinute % 5 === 4) {
           ctx.waitUntil((async () => {
+            // Caption-only completion is part of the existing nonpublishing
+            // metadata/QA lane; keep the original approval mutex and circuit.
+            if (env.STUDIO_4632_CAPTION_RECOVERY_DISABLED !== "true" && env.STUDIO_MEDIA &&
+                !windowsOutageState().active && !windowsOutageProductionPaused() &&
+                !recoverySupabaseCircuitOpen() && studioWriteSource(env)==="supabase" &&
+                Number.isFinite(scheduledAt) && scheduledAt<=Date.now() && Date.now()-scheduledAt<60000) {
+              try {
+                const repaired=await recoverCompletedCaptions({
+                  read:(path,options)=>adminHoldSupabaseRest(env,path,options),
+                  withLock:(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
+                  limit:4,
+                });
+                console.info("4632 completed caption recovery",JSON.stringify(repaired));
+              }catch(error){console.warn("4632 caption recovery unavailable",String(error?.message||error).slice(0,160));}
+            }
             // No exact-canary repair callback in this recovery phase.
             if (env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true") {
               await runQualityFactoryHandoffCron({
                 read: path => adminHoldSupabaseRest(env, path),
+                readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
+                minute: guardedQualityFactoryHandoffMinute(collectorMinute),
                 limit: 4,
                 logger: receipt => console.info("3159 staged Quality handoff", JSON.stringify(receipt)),
               });
@@ -5309,7 +5737,7 @@ export default {
           let qualification;
           try{qualification=await runQualificationWatchdog(args);}catch{qualification={status:"unavailable",alert:true,reason:"watchdog_failed"};}
           if(qualification.alert)console.warn("3159_QUALIFICATION_HEARTBEAT",JSON.stringify(qualification));
-          const readiness=await runPreDueReadiness(args);
+          const readiness=await runPreDueReadiness({...args,deltaCache:makeDashboardRowCache(env,"predue")});
           // #4038: schedule-only weed + live stamp hygiene before clock repair.
           // Still no provider storm (no FBS3/yt0/TTD pulse) from this lease.
           let weed={status:"skipped"};
@@ -5394,10 +5822,37 @@ export default {
       for(const lane of qualityLanes){
         ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,lane,async()=>{
           if(lane==="quality"){
+            // Read the durable Home generation and investigate any suspicious
+            // profile zero under the existing scheduled Quality lease. This
+            // read-only check never mutates publishing, approval or snapshots.
+            const homeInventory=await runHomeInventoryQualityAudit(env);
+            console.info("QA-HOME-PROFILE-ZERO scheduled",JSON.stringify(homeInventory));
+            await recordScheduledHomeInventoryAudit(env.STUDIO_MEDIA,homeInventory,scheduledAt)
+              .catch(()=>console.warn("QA-HOME-PROFILE-ZERO scheduled evidence unavailable"));
             // Existing one-shot exact parent/plan/ownership and held-output
             // recovery. Never make an approval or provider operation here.
             if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};
+            // The guarded scheduler returns before the legacy QA cron.
+            // Inspect one settled claim on this SAME quality lease before
+            // existing Becky/fanout recovery; no second competing owner.
+            if(renderClaimQaHealthy()){
+              const receipt=await inspectNextSettledRender({
+                read:path=>adminHoldSupabaseRest(env,path),
+                readPreview:(key,size)=>readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
+                ...renderClaimQaOptions,
+              });
+              console.info("QA_CONCURRENT_RENDER_4403",JSON.stringify(receipt));
+            }
             const result=await studioRecoverEmptyPlatformOutputCron(env,ctx);
+            // The guarded return bypasses the legacy reservation Quality sweep.
+            // Reuse its exact fenced recovery on this SAME Quality lease;
+            // at most two quarantined lanes, with no ordinary drift scan.
+            if(capacityHealthy()&&scheduleReservationAuthorityEnabled(env)){
+              try{
+                const reservationRecovery=await studioScheduleReservationQualitySweep(env,{limit:100,quarantineOnly:true,healthy:capacityHealthy});
+                if(reservationRecovery?.attempted)console.info("4874_GUARDED_RESERVATION_RECOVERY",JSON.stringify(reservationRecovery));
+              }catch{console.warn("4874_GUARDED_RESERVATION_RECOVERY unavailable");}
+            }
             return {status:result?.status||null,skipped:result?.skipped||null,verified:result?.verified===true};
           }
           // Technical-only receipt; the adapter retains CAS, media, and
@@ -5486,7 +5941,7 @@ export default {
       && env.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false";
     if (independentProduceWatchdog && collectorCron === "* * * * *" && collectorMinute % 5 === 2) {
       ctx.waitUntil(resumeStaleStudioProductionJobs(env, {
-        maxCandidates: 4,
+        maxCandidates: 25,
         scheduledTime: Number.isFinite(scheduledAt) && scheduledAt > 1e12 ? scheduledAt : Date.now(),
       }).then(pulses => console.info("Independent production watchdog", JSON.stringify(pulses)))
         .catch(error => console.warn("Independent production watchdog unavailable", String(error?.message || error))));
@@ -5504,18 +5959,9 @@ export default {
     })) {
       ctx.waitUntil(runQualityFactoryHandoffCron({
         read: path=>adminHoldSupabaseRest(env,path),
-        readPreview: async (key,size) => {
-          // Quality Agent is a read-only independent observer, not R5.
-          // Never read an arbitrary user URL or a large/unbounded object.
-          if(!env.STUDIO_MEDIA || !/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
-              || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024) return null;
-          const head=await env.STUDIO_MEDIA.head(key);
-          if(!head || head.size!==size || !head.etag) return null;
-          const object=await env.STUDIO_MEDIA.get(key,{onlyIf:{etagMatches:head.etag}});
-          if(!object || object.size!==size || !object.body || typeof object.arrayBuffer!=="function") return null;
-          return await object.arrayBuffer();
-        },
+        readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
         limit:4,minute:collectorMinute,
+        renderClaimQa: renderClaimQaHealthy() ? renderClaimQaOptions : null,
         canaryRecordId: env.QUALITY_FACTORY_HANDOFF_REPAIR_CANARY_RECORD_ID || null,
         repair: report=>recoverNativeReviewWithRebuild(env,report),
         logger: receipt=>console.info("QA_FACTORY_HANDOFF_E2E_2846",
@@ -5612,6 +6058,23 @@ export default {
         resume:id=>enqueueStudioProductionJob(env,id,{resume:true}),
       }).then(result=>{if(!result.skipped)console.info("QA_NATIVE_GALLERY_COMPANIONS_2873",JSON.stringify(result));})
         .catch(()=>console.warn("QA_NATIVE_GALLERY_COMPANIONS_2873 unavailable")));
+    }
+    // #4522: exact held Miami galleries, only after the new Runner is live.
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 4
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true") {
+      ctx.waitUntil(resumeMiamiFanout4522({
+        read:path=>adminHoldSupabaseRest(env,path),bucket:env.STUDIO_MEDIA,
+        runnerReady:async()=>{
+          const root=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+          if(!root)return false;
+          try {
+            const res=await fetch(root+"/health",{signal:AbortSignal.timeout(6000)}),h=await res.json();
+            return res.ok&&h.ok===true&&h.studio_native_gallery_fanout_release_4522===true&&h.studio_write_source==="supabase"&&h.supabase_pipeline_writes===true&&h.workload_governor_enabled===true&&h.recovery_read_only!==true;
+          }catch{return false;}
+        },resume:id=>enqueueStudioProductionJob(env,id,{resume:true}),
+      }).then(result=>{if(result.results?.length)console.info("QA_MIAMI_FANOUT_4522",JSON.stringify(result));})
+        .catch(()=>console.warn("QA_MIAMI_FANOUT_4522 unavailable")));
     }
     // Issue #2593: after Runner music-view fix, resume only the already-
     // recovered C2239's exact, no-publish-held Studio Produce job once.
@@ -5764,7 +6227,7 @@ export default {
     // Render admission must not wait for the multi-minute Factory and publish
     // maintenance chain. One bounded, independent admission on the five-minute
     // cron; never approvals, scheduling, or public publishing.
-    if (r4CronAdmissionAllowed({
+    if (env.STUDIO_CONCURRENT_RENDER_TRIAL !== "true" && r4CronAdmissionAllowed({
       writeSource: studioWriteSource(env),
       supabaseConfigured: studioSupabaseConfigured(env),
       airtableCooldownMs: airtableCooldownWaitMs(),
@@ -5794,6 +6257,25 @@ export default {
       .catch(error => console.warn("SCHEDULING_APPROVAL_TECHNICAL_PREFLIGHT unavailable",
         error instanceof Error ? error.message : String(error))));
 
+    // Legacy light/heavy backup only — guarded minute path owns Past Due arm
+    // while WINDOWS_OUTAGE_GUARDED_SCHEDULER remains true (see 3159 block above).
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 24 })
+      .then(async (healed) => {
+        if (!healed?.dirtyIds?.length) {
+          if (healed?.matched || healed?.scanned) {
+            console.info("Past Due proactive arm heal idle", JSON.stringify({
+              scanned: healed.scanned, matched: healed.matched, failed: healed.failed?.length || 0,
+            }));
+          }
+          return;
+        }
+        await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+          records: healed.dirtyIds.map((id) => ({ id })),
+        });
+        console.info("Past Due proactive arm heal", JSON.stringify(healed));
+      })
+      .catch((error) => console.warn("Past Due proactive arm heal unavailable", error)));
+
     // Production approval recovery must not sit behind dozens of unrelated
     // awaited publish/Factory jobs. Schedule one independent bounded sweep,
     // before the main cron workload, or stalled Submitted requests never move.
@@ -5802,7 +6284,7 @@ export default {
     // Supabase is the write/read SoR: an Airtable-only cooldown must not
     // silently suppress the bounded, Supabase-backed Submitted recovery pass.
     if (studioPhase6WriteSource(env) === "supabase" || airtableCooldownWaitMs() <= AIRTABLE_SLOT_FAIL_FAST_MS) {
-      ctx.waitUntil(studioHealPromotedMissingFanout(env, { limit: cadence.heavy ? 8 : 4, ctx })
+      ctx.waitUntil(runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor:'legacy',guarded:false,limit:cadence.heavy?8:4})
         .catch(error => console.warn("Independent Submitted approval/fanout recovery failed", error)));
     } else {
       console.warn("Independent Submitted approval/fanout recovery skipped: Airtable cooldown");
@@ -5922,16 +6404,16 @@ export default {
         console.info("FB Reel Ready-to-Render public heal", JSON.stringify(healed));
       })
       .catch((error) => console.warn("FB Reel Ready-to-Render public heal unavailable", error)));
-    // Past-due Ready to Schedule / RESCUE_SKIP container poll (6835 / 11419 class).
-    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 6 })
+    // Legacy late backup for tips that tip mid-tick when guarded fence lifts.
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 16 })
       .then(async (healed) => {
         if (!healed?.dirtyIds?.length) return;
         await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
           records: healed.dirtyIds.map((id) => ({ id })),
         });
-        console.info("Past Due proactive arm heal", JSON.stringify(healed));
+        console.info("Past Due proactive arm heal late", JSON.stringify(healed));
       })
-      .catch((error) => console.warn("Past Due proactive arm heal unavailable", error)));
+      .catch((error) => console.warn("Past Due proactive arm heal late unavailable", error)));
     // Existing YouTube upload-job YTS1 GET polls were stranded late behind
     // heavy maintenance. Confirm the EXACT saved job ID; never upload again.
     // Light-only, bounded and independent of the heavy YTS1 pipeline sweep.
@@ -5972,7 +6454,7 @@ export default {
     // exact saved container only; no new container or hold release.
     // The heavy invocation was removed to prevent two concurrent publishers.
     if (!cadence.heavy && airtableCooldownWaitMs() <= AIRTABLE_SLOT_FAIL_FAST_MS) {
-      ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 1 })
+      ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 4 })
         .then((results) => console.info("Instagram saved-Story continuation", JSON.stringify({
           checked: results.length,
           published: results.filter((x) => x.status === "story_published").length,
@@ -6227,6 +6709,14 @@ export default {
         await studioHealSharedRenderStrand(env, { limit: 12 });
       } catch (error) {
         console.warn("shared-render strand heal failed", error);
+      }
+      // Parent job frozen at Rendering N/M after siblings finished. Resume
+      // unparks the governor so Story narration reconcile and the leftover
+      // Ready for Render row can continue. Does not Approve.
+      try {
+        await studioHealPartialRenderStall(env, { limit: 4 });
+      } catch (error) {
+        console.warn("partial render stall heal failed", error);
       }
       // A3 has its own bounded minute-trigger owner above.
       // On heavy ticks only, examine bounded canonical pre-Factory candidates.
@@ -7757,6 +8247,8 @@ const AZ_SCHEDULE_LEAD_MS = 10 * 60 * 1000;
 /*__STUDIO_WORKER_EXTRACT:studioHealPhantomRerender__*/
 /** Shared 9:16 Reel/Short/Video Draft stranded without Final_File_URL after canonical finished. */
 /*__STUDIO_WORKER_EXTRACT:studioHealSharedRenderStrand__*/
+/** Rendering N/M with finished siblings and a Ready-for-Render or Story-narration leftover. */
+/*__STUDIO_WORKER_EXTRACT:studioHealPartialRenderStall__*/
 /** Publish_Status=Failed while Platform_Post_ID / Published_At already prove live. */
 /*__STUDIO_WORKER_EXTRACT:studioHealLiveFailedPublishStatus__*/
 /** TTD0_ROUTE with CDN MP4 but blank TikTok_Draft_Type. */
@@ -7765,6 +8257,7 @@ const AZ_SCHEDULE_LEAD_MS = 10 * 60 * 1000;
 /*__STUDIO_WORKER_EXTRACT:studioHealTtdProcessingMissingPublishId__*/
 /** Graph 368 park expired → restore Auto_Publish and pulse FBS3. */
 /*__STUDIO_WORKER_EXTRACT:studioHealFacebookRateLimitRearm__*/
+/*__STUDIO_WORKER_EXTRACT:studioHealAmbiguousInstagramReelFailure__*/
 /*__STUDIO_WORKER_EXTRACT:studioHealFailedStatuses__*/
 /*__STUDIO_WORKER_EXTRACT:studioHealIgCarouselTooManyChildren__*/
 /*__STUDIO_WORKER_EXTRACT:studioHealIgCarouselChildVerificationRace__*/
@@ -8491,6 +8984,7 @@ const STUDIO_INSIGHTS_DISCOVERY_QUERIES = Object.freeze({
 /*__STUDIO_WORKER_EXTRACT:studioRecoverFreeSkylineFerryFanoutCron__*/
 /*__STUDIO_WORKER_EXTRACT:studioRecoverEmptyPlatformOutputCron__*/
 /*__STUDIO_WORKER_EXTRACT:studioResumeFreeSkylineHeldProduceCron__*/
+/*__STUDIO_WORKER_EXTRACT:bindFinishedVideoPromotionOwner__*/
 /*__STUDIO_WORKER_EXTRACT:finalizeProductionRequestPromotion__*/
 // A blank Voiceover_URL with a Drive file id is a read we already paid for.
 // Clearing that id made the next P2 pulse buy the same sentence again
@@ -8961,7 +9455,6 @@ const PHASE6_R4_SCENARIO_ID = 5556716;
 const PHASE6_R5_SCENARIO_ID = 5565333;
 const PHASE6_RR1_SCENARIO_ID = 5576363;
 const PHASE6_RR2_SCENARIO_ID = 5576353;
-const STUDIO_R5_DONE_HOOK_TOKEN = "r5done_7kqp2nvm4w8x1c9h3z";
 
 /*__STUDIO_WORKER_EXTRACT:phase6RecordIdFromPath__*/
 /*__STUDIO_WORKER_EXTRACT:phase6ParseJson__*/
@@ -9048,6 +9541,10 @@ const STUDIO_R3_WORK_FORMULA = 'AND({Test_Run_ID}=BLANK(),AND({Asset_Selection_S
 const STUDIO_T1_WORK_FORMULA = 'AND({Test_Run_ID}=BLANK(),OR({Render_Status}="Ready for Render",{Render_Status}="Waiting in Render Queue"),{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0,{Format}!="Story",{Studio_Output_Type}!="Story",OR({Timing_Status}=BLANK(),{Timing_Status}="Pending"),OR({Music_URL}!="",{Selected_Music_URL}!=""))';
 const STUDIO_R4_WORK_FORMULA = 'AND({Test_Run_ID}=BLANK(),AND({Render_Status}="Ready for Render",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0,{Final_File_URL}=""))';
 const STUDIO_RENDER_QUEUE_CANDIDATE_FORMULA = 'AND({Test_Run_ID}=BLANK(),OR({Render_Status}="Ready for Render",{Render_Status}="Waiting in Render Queue"),{Remotion_Job_ID}="",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0,{Final_File_URL}="")';
+// Blank Render_Status with a complete Selected package never matched the Ready|Waiting
+// queue formula, so tips idled In Production. Waiting without a Remotion_Job_ID is
+// included so the heal can stamp Ready and hand off to T1/admit.
+const STUDIO_INPROD_BLANK_RENDER_FORMULA = 'AND({Test_Run_ID}=BLANK(),{Published_At}=BLANK(),{Do_Not_Publish}=0,{Output_Status}="In Production",{Asset_Selection_Status}="Selected",OR({Render_Status}=BLANK(),{Render_Status}="Ready for Render",{Render_Status}="Ready to Render",{Render_Status}="Waiting in Render Queue"),{Remotion_Job_ID}="",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0,{Final_File_URL}="")';
 const STUDIO_RENDER_QUEUE_ACTIVE_FORMULA = 'AND({Test_Run_ID}=BLANK(),{Render_Status}="Rendering",{Remotion_Job_ID}!="",{Final_File_URL}="")';
 const STUDIO_RR1_WORK_FORMULA = 'AND({Test_Run_ID}=BLANK(),{Output_Status}="Ready for Review",{Review_Email_Sent_At}=BLANK(),OR({Review_Status}=BLANK(),{Review_Status}=""),OR(AND({Render_Status}="Rendered",{Final_File_URL}!=""),AND({Render_Status}="Native Photo Route",OR({Studio_Preview_URL}!="",{Thumbnail_URL}!="",{Selected_Assets_JSON}!="")),AND({Platform}="TikTok",{Studio_Output_Type}="Multi-Photo",{Composition_ID}="",{Render_Clip_List_JSON}!=""),AND({Platform}="Instagram",{Studio_Output_Type}="Carousel",{Composition_ID}="",{Selected_Assets_JSON}!=""),AND({Platform}="Facebook",{Studio_Output_Type}="Multi-Image Post",{Composition_ID}="",{Selected_Assets_JSON}!="")))';
 const STUDIO_CONTINUATION_CANDIDATE_FORMULA = 'AND({Test_Run_ID}=BLANK(),{Production_Request_Output}!=BLANK(),{Published_At}=BLANK(),NOT({Output_Status}="Published"),NOT({Output_Status}="Approved for Publishing"))';
@@ -9588,6 +10085,7 @@ const studioProfilesOverviewCache = {
 /*__STUDIO_WORKER_EXTRACT:respondProfilesOverviewSoft__*/
 /*__STUDIO_WORKER_EXTRACT:rememberProfilesOverviewSnapshot__*/
 /*__STUDIO_WORKER_EXTRACT:readStudioProfilesOverviewSnapshotFromR2__*/
+/*__STUDIO_WORKER_EXTRACT:runHomeInventoryQualityAudit__*/
 /*__STUDIO_WORKER_EXTRACT:readStudioProfilesOverviewSnapshot__*/
 /*__STUDIO_WORKER_EXTRACT:writeStudioProfilesOverviewSnapshot__*/
 /*__STUDIO_WORKER_EXTRACT:verifyStudioProfilesOverviewSnapshot__*/
@@ -10243,12 +10741,12 @@ export {
   PHASE6_R5_SCENARIO_ID,
   PHASE6_RR1_SCENARIO_ID,
   PHASE6_RR2_SCENARIO_ID,
-  STUDIO_R5_DONE_HOOK_TOKEN,
   STUDIO_R2_WORK_FORMULA,
   STUDIO_R3_WORK_FORMULA,
   STUDIO_T1_WORK_FORMULA,
   STUDIO_R4_WORK_FORMULA,
   STUDIO_RENDER_QUEUE_CANDIDATE_FORMULA,
+  STUDIO_INPROD_BLANK_RENDER_FORMULA,
   STUDIO_RENDER_QUEUE_ACTIVE_FORMULA,
   STUDIO_RR1_WORK_FORMULA,
   STUDIO_CONTINUATION_CANDIDATE_FORMULA,

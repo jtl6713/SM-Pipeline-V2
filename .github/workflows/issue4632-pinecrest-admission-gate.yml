@@ -1,0 +1,140 @@
+name: Issue 4632 Pinecrest observed preparation admission
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue4632-pinecrest-admission-gate.py','.github/workflows/issue4632-pinecrest-admission-gate.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue4632-pinecrest-admission-gate.py','.github/workflows/issue4632-pinecrest-admission-gate.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python -m py_compile repair/scripts/issue4632-pinecrest-admission-gate.py
+          python repair/scripts/issue4632-pinecrest-admission-gate.py --self-test
+          python -m py_compile repair/scripts/issue4632-pinecrest-scene8-replacement.py
+          python repair/scripts/issue4632-pinecrest-scene8-replacement.py --self-test
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -f apps/studio-api/tests/pinecrest-scene8-replacement-4632.sql
+  recover:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    concurrency:
+      group: chicagoshining-studio-api-production-deploy
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Protected exact scene reconciliation and original producer
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue4632-pinecrest-scene8-replacement.py')
+          gate=Path('repair/scripts/issue4632-pinecrest-admission-gate.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          gate_hash=hashlib.sha256(gate.read_bytes()).hexdigest()
+          gate_url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{gate.as_posix()}'
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue4632-pinecrest-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "$gate=Join-Path $env:TEMP ('pinecrest-admission-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{gate_url}' -OutFile $gate -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $gate -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{gate_hash}'){{throw 'admission_source_hash_mismatch'}};"
+            "try{& python $gate $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp,$gate -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          # Recheck only when the previous host window explicitly attests that
+          # it never entered the recovery script. Any admitted/ambiguous/failed
+          # host execution is terminal: the paid scene fence is never retried.
+          stop=$((SECONDS + 180))
+          for window in $(seq 1 5); do
+            (( SECONDS < stop )) || break
+            idle_deadline=$((SECONDS + 60))
+            idle=false
+            while (( SECONDS < idle_deadline )); do
+              curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
+              jq -e '.ok==true and has("activeJobId")' /tmp/ops-idle.json >/dev/null
+              if jq -e '.activeJobId==null' /tmp/ops-idle.json >/dev/null; then idle=true; break; fi
+              sleep 5
+            done
+            if [[ "$idle" != true ]]; then echo "protected_ops_busy_window=$window"; continue; fi
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+            [[ "$code" == 202 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            job=$(jq -er '.job.id' /tmp/start.json)
+            echo "audit_job_id=$job; window=$window"
+            for attempt in $(seq 1 75); do
+              curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+              state=$(jq -r '.job.status' /tmp/status.json)
+              [[ "$state" == ok || "$state" == failed ]] && break
+              sleep 4
+            done
+            python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          log=job.get('log','') or ''
+          ready=False; not_ready=False; entered=False; observations=0
+          for line in log.splitlines():
+              for m in re.finditer(r'(?:PINECREST_4632|PINECREST_PREPARATION_STATUS)=\{[^\r\n]*\}',line):
+                  try:
+                      prefix,value=m.group(0).split('=',1);event=json.loads(value)
+                  except ValueError:
+                      continue
+                  if prefix=='PINECREST_4632':entered=True
+                  else:observations+=1
+                  print(prefix+'='+json.dumps(event,separators=(',',':')))
+              # Match markers with a word boundary, including host line prefixes.
+              if re.search(r'\bPINECREST_PREPARATION_READY\b',line):ready=True
+              if re.search(r'\bPINECREST_PREPARATION_NOT_READY\b',line):not_ready=True
+          assert job['status']=='ok', 'protected_host_failed_no_replay'
+          if ready or entered:
+              assert ready and entered and not not_ready, 'ambiguous_admission_no_replay'
+              outcome='entered'
+          else:
+              assert not_ready and observations>=7, 'missing_nonadmission_proof_no_replay'
+              outcome='not_admitted'
+          Path('/tmp/outcome').write_text(outcome)
+          print('bounded_window_outcome='+outcome)
+          PY
+            if [[ "$(cat /tmp/outcome)" == entered ]]; then exit 0; fi
+            sleep 2
+          done
+          echo "preparation_window_exhausted_without_paid_call"

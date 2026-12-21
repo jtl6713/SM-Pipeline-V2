@@ -408,3 +408,131 @@ def test_async_override_upload_reuses_identical_processing_and_completed_job(mon
         **{**params, "content": b"different-image-content"}
     )
     assert different != first
+
+
+def test_existing_confirmed_official_mark_preserves_exact_bytes_and_source_lineage(monkeypatch):
+    import hashlib
+    from studio_library import processor
+    source = b"exact existing branded original"
+    reference = b"authenticated mark"
+    initial = {"decision": "review", "indicators": ["watermark"],
+               "evidence": "Ambiguous corner mark", "frames_checked": 1}
+    monkeypatch.setattr(processor, "screen_asset", lambda **kw: initial)
+    monkeypatch.setattr(processor, "_official_mark_reference", lambda: reference)
+    def review(**kw):
+        assert kw["content"] == source and kw["reference"] == reference
+        return {"decision": "clean", "official_mark_verified": True,
+                "reference_sha256": hashlib.sha256(reference).hexdigest(),
+                "source_sha256": hashlib.sha256(source).hexdigest()}
+    monkeypatch.setattr(processor, "review_existing_photo_official_mark", review)
+    monkeypatch.setattr(processor, "_watermark_payload", lambda **kw: (
+        _ for _ in ()).throw(AssertionError("do not apply a second mark")))
+    calls = []
+    class Drive:
+        def download_file(self, file_id):
+            assert file_id == "sourceDrive"
+            return source, "image/jpeg"
+        def upload_and_share(self, folder, filename, content, mime):
+            assert content == source
+            calls.append((folder, filename, mime))
+            return {"id": "derivedDrive"}
+    monkeypatch.setattr(processor, "GoogleDriveClient", Drive)
+    result = processor.watermark_existing_drive_asset(
+        file_id="sourceDrive", filename="old.jpg", mime_type="image/jpeg", profile_name="ChicagoShining")
+    assert result["watermarked"] and result["existing_first_party_mark_verified"]
+    assert result["source_google_drive_file_id"] == "sourceDrive"
+    assert result["google_drive_file_id"] == "derivedDrive"
+    assert result["source_sha256"] == hashlib.sha256(source).hexdigest()
+    assert len(calls) == 1
+
+
+def test_official_mark_hold_is_not_cleared_by_generic_crop_review(monkeypatch):
+    import pytest
+    from studio_library import processor
+    initial = {"decision": "review", "indicators": ["logo"],
+               "evidence": "Ambiguous corner mark", "frames_checked": 1}
+    monkeypatch.setattr(processor, "screen_asset", lambda **kw: initial)
+    monkeypatch.setattr(processor, "_official_mark_reference", lambda: b"authenticated mark")
+    monkeypatch.setattr(processor, "review_existing_photo_official_mark", lambda **kw: initial)
+    monkeypatch.setattr(processor, "review_existing_photo_overlay", lambda **kw: (
+        _ for _ in ()).throw(AssertionError("official-mark hold cannot use crop review")))
+    class Drive:
+        def download_file(self, file_id):
+            assert file_id == "sourceDrive"
+            return b"held-photo", "image/jpeg"
+        def upload_and_share(self, *args):
+            raise AssertionError("hold cannot upload")
+    monkeypatch.setattr(processor, "GoogleDriveClient", Drive)
+    with pytest.raises(ValueError, match="third-party overlay review"):
+        processor.watermark_existing_drive_asset(
+            file_id="sourceDrive", filename="old.jpg", mime_type="image/jpeg",
+            profile_name="ChicagoShining")
+
+
+def test_non_logo_review_can_use_detailed_crop_review(monkeypatch):
+    from studio_library import processor
+    initial = {"decision": "review", "indicators": ["source_url"],
+               "evidence": "Ambiguous scene text", "frames_checked": 1}
+    cleaned = {"decision": "clean", "indicators": [],
+               "evidence": "Detailed full-photo + four overlapping crop review: physical sign",
+               "frames_checked": 1}
+    monkeypatch.setattr(processor, "screen_asset", lambda **kw: initial)
+    monkeypatch.setattr(processor, "eligible_official_mark_review", lambda *a, **k: False)
+    monkeypatch.setattr(processor, "review_existing_photo_overlay", lambda **kw: cleaned)
+    monkeypatch.setattr(processor, "_watermark_payload", lambda **kw: {
+        "bytes": b"branded", "filename": "old.jpg", "mime_type": "image/jpeg", "watermarked": True})
+    class Drive:
+        def download_file(self, file_id):
+            return b"held-photo", "image/jpeg"
+        def upload_and_share(self, folder, filename, content, mime):
+            assert content == b"branded"
+            return {"id": "derivedDrive"}
+    monkeypatch.setattr(processor, "GoogleDriveClient", Drive)
+    result = processor.watermark_existing_drive_asset(
+        file_id="sourceDrive", filename="old.jpg", mime_type="image/jpeg",
+        profile_name="ChicagoShining")
+    assert result["google_drive_file_id"] == "derivedDrive"
+
+
+def test_existing_true_block_never_downloads_reference_or_uploads(monkeypatch):
+    import pytest
+    from studio_library import processor
+    class Drive:
+        def download_file(self, file_id):
+            assert file_id == "sourceDrive"
+            return b"blocked", "image/jpeg"
+        def upload_and_share(self, *args):
+            raise AssertionError("hold cannot upload")
+    monkeypatch.setattr(processor, "GoogleDriveClient", Drive)
+    monkeypatch.setattr(processor, "screen_asset", lambda **kw: {
+        "decision": "blocked", "indicators": ["watermark"], "evidence": "Stock mark", "frames_checked": 1})
+    monkeypatch.setattr(processor, "_official_mark_reference", lambda: (
+        _ for _ in ()).throw(AssertionError("no reference on true block")))
+    with pytest.raises(ValueError, match="third-party overlay review"):
+        processor.watermark_existing_drive_asset(
+            file_id="sourceDrive", filename="old.jpg", mime_type="image/jpeg", profile_name="ChicagoShining")
+
+
+def test_official_reference_identity_is_checked_and_reused(monkeypatch):
+    import hashlib
+    import pytest
+    from studio_library import processor
+    data = b"pinned reference bytes"
+    calls = []
+    class Drive:
+        def download_file(self, file_id):
+            calls.append(file_id)
+            return data, "image/png"
+    monkeypatch.setattr(processor, "GoogleDriveClient", Drive)
+    monkeypatch.setattr(processor, "OFFICIAL_CHICAGO_MARK_SHA256", hashlib.sha256(data).hexdigest())
+    processor._official_mark_reference.cache_clear()
+    try:
+        assert processor._official_mark_reference() == data
+        assert processor._official_mark_reference() == data
+        assert calls == [processor.OFFICIAL_CHICAGO_MARK_DRIVE_ID]
+        processor._official_mark_reference.cache_clear()
+        monkeypatch.setattr(processor, "OFFICIAL_CHICAGO_MARK_SHA256", "0"*64)
+        with pytest.raises(ValueError, match="identity unverified"):
+            processor._official_mark_reference()
+    finally:
+        processor._official_mark_reference.cache_clear()

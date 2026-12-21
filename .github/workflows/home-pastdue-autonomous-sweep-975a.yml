@@ -2,6 +2,7 @@
 # Discovers due Approved tips and publishes via runner pulses / Graph Stories.
 # 2026-12-06d: continue clears incomplete V2 selected_assets, AP3C before parent, AP5C.
 # 2026-12-07: pulse IG/FB Reels; continue ttd1-3 + fbs3/fbs4; dual cron (GH schedule was push-only).
+# 2026-12-17e: re-run after #5012 fence merge — drain remain 7102/7451/9777/10011/12994/13120.
 name: Home Past Due autonomous sweep
 on:
   schedule:

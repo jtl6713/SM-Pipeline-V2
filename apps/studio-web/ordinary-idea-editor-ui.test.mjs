@@ -137,7 +137,7 @@ test("queued card uses assigned count only and shows actual retry reason and age
  const html=ctx.ideaInlineWatchHtml(idea);
  assert.match(html,/6 assigned photos · minimum not set/);assert.match(ctx.ideaInlineWatchHtml({...idea,required_new_image_count:8}),/6 assigned photos \/ 8 required · 2 more needed/);assert.doesNotMatch(html,/3 matching|Last scan|role="switch"/);assert.match(html,/suspended/);
  assert.equal(ctx.ideaStatusLabel(idea),"Queued for production");assert.equal(ctx.ideaStatusLabel({...idea,is_on_hold:true}),"On Hold");
- const d=ctx.selectedVoQueueDescription(idea,Date.parse("2026-12-06T01:12:00Z"));assert.match(d,/capacity or circuit restriction/);assert.match(d,/12 min queued/);assert.match(d,/Last attempt/);
+ const d=ctx.selectedVoQueueDescription(idea,Date.parse("2026-12-06T01:12:00Z"));assert.match(d,/Waiting for production capacity or circuit recovery/);assert.match(d,/12 min queued/);assert.match(d,/Last attempt/);
  assert.match(ctx.ideaInlineWatchHtml({...idea,selected_vo_pending:null}),/6 assigned photos/);
 });
 

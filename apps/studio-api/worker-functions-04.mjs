@@ -1,9 +1,21 @@
+import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
+import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
+import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof } from "./photo-ready-auto-route.mjs";
+import { scopedAutonomousHandoffHealth } from "./autonomous-handoff-health-4632.mjs";
+import { readProductionPressure, createProductionPressureReadCoalescer } from "./production-intake-pressure.mjs";
+import { recordCommittedFamilyObservation } from "./recovery-shadow-family-observation.mjs";
+import { recordIdeaQualificationObservations } from "./recovery-shadow-idea-qualification.mjs";
+import { automaticSelectedIdeaAdmission, automaticSelectedDraftCandidate, automaticSelectedDraftAdmission, verifyEmptySelectedDraftRequest, qualifyAutomaticSelection, nativeSelectionIdentity, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
+import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
 import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
-import {ordinaryTikTokSchedule} from "./staged-fresh-video-policy.mjs";
+import {ordinaryTikTokSchedule,FRESH_VIDEO_OUTPUT_TYPES} from "./staged-fresh-video-policy.mjs";
+import {PUBLISH_NOW_RECEIPT,publishNowReceipt,explicitPublishNowReceiptAligned,commitCanonicalPublishNowPatch} from "./publish-now-command.mjs";
+import {commitFinishedVideoImmediate} from "./finished-video-immediate-release.mjs";
+import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
 import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
 import { automaticEzIdeaKind, automaticEzAcceptanceMarked, automaticEzAcceptedContext, automaticEzIntakeEnabled, hasAutomaticEzIntakeMarker, automaticEzDestinationPlanMatches } from "./automatic-ez-intake.mjs";
@@ -11,7 +23,7 @@ import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./man
 import { carouselCronCandidateAdmission } from "./carousel-cron-legacy-admission.mjs";
 import { pulseBlankParentCarouselRepair } from "./carousel-blank-parent-repair.mjs";
 import {listReconcileDeskOrAirtable,clearFreshYoutubeRetryCooldown} from "./reconcile-desk-or-airtable.mjs";
-import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
+import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { globalWorkloadEnabled, globalWorkloadAdmission, globalWorkloadRpc, startGlobalWorkloadHeartbeat } from "./global-workload-coordinator.mjs";
 import { protectedMediaReworkSummary } from "./factory-protected-media-rework.mjs";
 import {
@@ -23,10 +35,11 @@ import { metaReviewRecoverySummary } from "./meta-review-recovery-attention.mjs"
 import { matchNewlyCreatedIdeaPhotos } from "./worker-functions-03.mjs";
 import { readIgPublishLease, markIgLeaseRecovered, igPublishLeaseEnabled } from "./qa-ig-publish-lease.mjs";
 import { evaluateReviewPackage, verifyReviewImages, factoryReviewVisibility, factoryApprovalHoldReleaseEligibility } from "./review-package-readiness.mjs";
-import { PREFLIGHT_KEY, verifiedSchedulingPreflight } from "./scheduling-approval-preflight.mjs";
+import { PREFLIGHT_KEY, verifiedSchedulingPreflightCompact } from "./scheduling-approval-preflight.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { autonomousPlanOutputSpilloverRepair } from "./autonomous-plan-output-recovery.mjs";
 import { item4DestinationParity } from "./item4-plan-integrity.mjs";
+import { ownerPhotoSetPlan, ownerPhotoSetPlanMatches, ownerPhotoSetResumeType, ownerPhotoSetReplanContext, ownerPhotoPrepareEvidence, enqueueOwnerPhotoPrepare } from "./owner-photo-set-plan-4522.mjs";
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { verifyFactoryRenderedMedia } from "./factory-producer-render-evidence.mjs";
 import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.mjs";
@@ -54,6 +67,7 @@ import { verifyExistingProviderReceipt } from "./exception-recovery-receipt.mjs"
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
 import { buildFrozenCensusPartition, buildFrozenQaPartition } from "./exception-observation-partitions.mjs";
 import { QA_HOME_FAILED_CANDIDATE_FORMULA, qaHomePastDueCandidateFormula, classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
+import { auditHomeInventoryZeros, inspectHomeInventorySnapshot } from "./home-inventory-zero-parity.mjs";
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { readExceptionRecoveryCensusCache, persistExceptionRecoveryCensusCache } from "./exception-recovery-census-cache.mjs";
 import { FB3_ACTION, RECEIPT_REPAIR_ACTION, executeFb3AdminRecovery, executeApprovedReceiptRepair } from "./exception-recovery-actions.mjs";
@@ -80,12 +94,15 @@ import {
   publishProfilesOverviewGeneration,
 } from "./profiles-overview-refresh.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
+import {notifyStudioProfileSummary} from "./profile-summary-controller.mjs";
+import {studioInvalidateHotReads,membershipAllowsBrand} from "./worker-functions-01.mjs";
 import { reconcileCreativeMasterAtFactoryApproval } from "./creative-master-factory-guard.mjs";
 import { creativeSettingName, parseCreativeGuidance, resolveCreativeGuidance, validateCreativeGuidancePatch } from "./profile-creative-guidance.mjs";
 import { ownerGenerationSettingName, parseOwnerGenerationGuidance, validateOwnerGenerationPrompt, effectiveGenerationLayers, effectiveGenerationPrompt } from "./owner-generation-guidance.mjs";
 import { resolveOwnerOrganizationForProfile, loadOwnerGenerationForProfile } from "./owner-generation-supabase.mjs";
 import {
   reconcileScheduleReservation,
+  readScheduleReservationLane,
   scheduleReservationAuthorityEnabled,
   scheduleReservationLaneEnabled,
   SCHEDULE_RESERVATION_STATES,
@@ -93,10 +110,14 @@ import {
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
 import {
   listScheduleReservationSnapshots,
+  heldSeedDriftPriority,
+  orderedReservationDriftCandidates,
+  stillHeldSeedDriftCandidate,
   readScheduleReservationQualityLatest,
   scheduleReservationAuthoritativeIso,
   scheduleReservationDriftFinding,
   scheduleReservationRecoveryObservation,
+  recoverFactoryDeleteReservation,
   scheduleReservationSnapshotFindings,
   writeScheduleReservationQualityLatest,
 } from "./schedule-reservation-quality.mjs";
@@ -106,9 +127,10 @@ import {
   factoryBatchDrain, factoryBatchRetry, factoryBatchSummary, factoryBatchCounts,
   factoryBatchQualitySignals, factoryBatchNeedsAttention, factoryBatchReconcile, factoryBatchCronScan,
   factoryBatchReadProfileClaim,
-  factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchFailureRouted, factoryBatchFailure,
-  factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied,
+  factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates, factoryBatchFailureRouted, factoryBatchFailure,
+  factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied, factoryBatchRecoverExactRetirement,
   factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce, factoryBatchRetryOriginalIntentOnce,
+  factoryBatchRetrySupabaseOutageOnce,
   factoryBatchReconcileSupabaseApprovalReceipts,
   factoryBatchLock, factoryBatchUnlock,
   factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
@@ -116,6 +138,7 @@ import {
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
+  readyProductionRecordAdmissionDeferral,
   readyProductionRead,
   readyProductionEnqueue,
   readyProductionRecoverVerifiedVibeBridge,
@@ -124,10 +147,13 @@ import {
   readyProductionListPage,
   readyProductionOutputsAwaitingFinalApproval,
   readyProductionSelectJobs,
+  overduePhotoReadyClaim,
+  readyProductionRecoverPhotoReadyRematch,
+  readyProductionAssetWaitOnSameSelection,
 } from "./ready-production-queue.mjs";
 import { factoryGlobalPolicy, factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
-  factorySupabaseApprovalRows, factorySupabaseApprovalDisposition,
+  factorySupabaseApprovalRows, factorySupabaseApprovalReceiptRows, factorySupabaseApprovalDisposition,
   factorySupabaseGroupPreflight, factorySupabaseApproveOutput,
 } from "./factory-supabase-approval.mjs";
 import { factoryHeldReviewDecision } from "./factory-held-review.mjs";
@@ -135,7 +161,8 @@ import { releaseFactoryHoldInSupabase } from "./factory-hold-release.mjs";
 import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryReview} from "./factory-review-resolve.mjs";
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
-import { originalFactoryIntent, originalIntentCoversGallery, isOriginalIntentFailure } from "./factory-original-intent.mjs";
+import { originalFactoryIntent, originalIntentCoversGallery, originalIntentCoversSupabaseOutage, isOriginalIntentFailure } from "./factory-original-intent.mjs";
+import { factoryOutageCopyRequiresReview } from "./factory-copy-alignment.mjs";
 import { factoryObservedApprovalProgress, factoryCanonicalCompletedReceiptRead } from "./factory-approval-observed-progress.mjs";
 import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discovery.mjs";
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
@@ -183,6 +210,7 @@ import {
   listSupabaseReadyAutomaticLibraryDrafts,
   listOpenSupabaseIdeaBatches,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestRefsForIdea,
   readSupabasePipelineSetting,
   listSupabasePipelineSettingsByNames,
   readSupabaseShapedOutput,
@@ -750,6 +778,8 @@ import {
   item4SyncPlanOutputs,
   item4ParseJson,
   item4AssetManifest,
+  item4PlanHasVideo,
+  loadAuthorizedIdea,
   studioPickSharedAudioMixFields,
   studioSharedRenderRerenderFields,
   studioPatchSiblingVerticalShortOutputs,
@@ -908,6 +938,12 @@ import {
   studioParkStaleYoutubeQuotaPolls,
   overlayLiveTikTokPublishRows,
 } from "./worker-functions-03.mjs";
+
+// Compatibility exports keep existing Worker and sibling imports stable.
+import { finishAutonomousProductionRequest, listPromotedOrphanIdeas } from "./worker-functions-06.mjs";
+export * from "./worker-functions-05.mjs";
+export * from "./worker-functions-06.mjs";
+export { studioProfilesOverviewRowsHealthy, autonomousHasUsableItem4Plan };
 
 export async function healStaleManualFlagsOnPublishedRecord(env, record) {
   const patch = staleManualFlagsOnPublishedFields(record?.fields || record);
@@ -1121,6 +1157,23 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
   } catch (error) {
     console.warn("youtube manual-publish rearm failed", error);
   }
+  // An accepted YTP1 upload can persist its job ID before its stage
+  // advances to YT2. Never re-arm or re-upload these jobs; use only YTS1.
+  // The native runner independently revalidates the exact stranded state.
+  if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
+    try {
+      const stranded = await listSupabaseDeskHealOutputs(env, {
+        kind: "youtube_yt1_saved_job", limit: Math.min(2, limit), sortDirection: "asc",
+      });
+      for (const row of stranded) {
+        const poll = await studioPulseYtRecord(env, "yts1", "YTS1", row);
+        results.push({ id: row.id, stage: "yts1_saved_yt1_job", ok: poll?.ok !== false,
+          skipped: poll?.skipped || false, existing_upload_job_only: true });
+      }
+    } catch (error) {
+      console.warn("youtube saved YT1 upload poll unavailable", String(error?.message || error).slice(0, 150));
+    }
+  }
   // Already-published Shorts used to stay at YT2 / processing Not Started and
   // fill this scan, so live unpublished uploads never reached YTS2.
   try {
@@ -1154,6 +1207,7 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
     {
       stage: "yt0",
       target: "YT0",
+      deskKind: "youtube_yt0",
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="YouTube",{Auto_Publish_Enabled}=1,{Do_Not_Publish}=0,{YouTube_Video_ID}="",{Platform_Post_ID}="",OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW()),{YouTube_Scheduled_Publish_At}!=""),OR({YouTube_Stage}="",{YouTube_Stage}="YT0",AND({Publish_Retry_Eligible}=1,FIND("YT0",UPPER({Publish_Error_Stage}&""))>0)),OR({Publish_Next_Retry_At}=BLANK(),IS_BEFORE({Publish_Next_Retry_At},NOW())))',
     },
     {
@@ -1231,6 +1285,7 @@ async function studioListTiktokReconcileOutputs(env, kind, airtableList, ordinar
       limit: airtableList.limit,
       sortDirection: airtableList.sortDirection,
       requireAutoPublish: kind === "ttd2_processing" ? true : undefined,
+      publishMonitorDiscoveryOnly: kind === "ttd2_processing",
       ordinaryOnly,
     });
   }
@@ -1316,11 +1371,15 @@ export async function studioReconcileTiktokDrafts(env, options = {}) {
   // A confirmed inbox delivery can notify the owner without authorizing a
   // fresh upload. The broad stage scan must never compete with the guarded
   // initial publisher, even if a future caller forgets the email-only option.
-  if (windowsOutageGuardedScheduler() || options.guardedEmailOnly === true) {
+  // pastDueAdmission runs TTD0/TTD1 for rows already past their slot. The
+  // guarded email-only return stays in force for every other caller so a
+  // fresh-video tick and this scan do not both create a draft.
+  if ((windowsOutageGuardedScheduler() || options.guardedEmailOnly === true) && options.pastDueAdmission !== true) {
     if (options.guardedEmailOnly !== true || !env.STUDIO_MEDIA ||
         studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) return [];
     const candidates = await listSupabaseDeskHealOutputs(env, {
       kind: "ttd3_email", limit: Math.max(1, Math.min(4, Number(options.limit || 2))), sortDirection: "asc",ordinaryOnly:options.ordinaryOnly===true,
+      publishMonitorDiscoveryOnly: true,
     });
     const outcomes = [];
     for (const candidate of candidates) {
@@ -1375,7 +1434,10 @@ export async function studioReconcileTiktokDrafts(env, options = {}) {
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="TikTok",{Do_Not_Publish}=0,{TikTok_Draft_Delivered_At}!="",{TikTok_Draft_Email_Sent_At}="",{Manual_Completion_Status}="Required",OR({TikTok_Draft_Status}="Draft Delivered — Manual Action Required",{TikTok_Draft_Status}="Manual Completion Received",AND({TikTok_Draft_Status}="Retry Pending",FIND("TTD3",UPPER({Publish_Error_Stage}&""))>0)))',
     },
   ];
-  for (const scan of scans) {
+  const stageScans = options.pastDueAdmission === true
+    ? scans.filter((scan) => scan.stage === "ttd0" || scan.stage === "ttd1")
+    : scans;
+  for (const scan of stageScans) {
     let rows = [];
     try {
       if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
@@ -1399,6 +1461,14 @@ export async function studioReconcileTiktokDrafts(env, options = {}) {
     }
     for (const row of rows) {
       try {
+        if (options.pastDueAdmission === true) {
+          const dueMs = Date.parse(String(f(row, "Scheduled_Post_Date") || ""));
+          const hold = String(f(row, "Publish_Hold_Reason") || "").trim();
+          if (hold || !Number.isFinite(dueMs) || dueMs > Date.now()) {
+            results.push({ id: row.id, stage: scan.stage, skipped: hold ? "publish_hold" : "not_past_due" });
+            continue;
+          }
+        }
         let current = row;
         if (scan.stage === "ttd0") current = await studioPromoteDuePublishStatus(env, row);
         const pulsed = await scan.pulse(env, current);
@@ -1521,10 +1591,7 @@ export async function studioReconcileFacebookReelFinalizes(env, options = {}) {
 /*__STUDIO_WORKER_END:studioReconcileFacebookReelFinalizes__*/
 
 export async function studioReconcileFacebookPhotos(env, options = {}) {
-  // Graph publish hold blocks creation, NOT finalization of a confirmed
-  // pre-existing Facebook post. Unlike FB0/FB1/FB2, FB3 only reconciles
-  // Platform_Post_ID, which was already assigned by the publishing provider.
-  // Do not re-dispatch or create a new post while Graph publishing is held.
+  // FB3 finalizes an existing post. A Graph hold blocks new FB0/FB1/FB2 creates.
   const graphPublishHeld = studioFacebookGraphPublishHeld(env);
   if (pipelineStageBackend(env, "FB0").mode !== "python") return [];
   const limit = Number(options.limit || 3);
@@ -1534,6 +1601,7 @@ export async function studioReconcileFacebookPhotos(env, options = {}) {
     {
       stage: "fb3",
       pulse: studioPulseFb3,
+      deskKind: "facebook_fb3_finalize",
       formula: 'AND({Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Platform_Post_ID}!="",{Publish_Status}!="Published")',
     },
     {
@@ -1961,6 +2029,9 @@ export async function studioHealStoryCompanionDriftAtomic(env, row) {
     },
     plan: async ({ occupied_reservations: durableReservations }) => {
       const authoritative = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id);
+      // An explicit schedule may have committed while the scan waited for the lane.
+      if (f(authoritative, "Studio_Scheduled_At"))
+        throw new HttpError(409, "Story companion drift skipped: authoritative manual schedule is present");
       const previousRaw = String(f(authoritative, "Scheduled_Post_Date") || "").trim();
       const previousMs = Date.parse(previousRaw);
       if (!Number.isFinite(previousMs)) {
@@ -2054,7 +2125,7 @@ export function studioScheduleReservationPublished(record) {
 
 /*__STUDIO_WORKER_END:studioScheduleReservationPublished__*/
 
-export async function studioReconcileReservationDriftAtomic(env, snapshot, reservation, record) {
+export async function studioReconcileReservationDriftAtomic(env, snapshot, reservation, record, {heldSeedOnly=false}={}) {
   const profileId = String(snapshot?.lane?.content_profile_id || "").trim();
   const platform = String(snapshot?.lane?.platform || f(record, "Platform") || "").trim();
   const outputType = String(
@@ -2087,10 +2158,25 @@ export async function studioReconcileReservationDriftAtomic(env, snapshot, reser
     legacy: async () => {
       throw new HttpError(503, "Reservation drift reconciliation unexpectedly entered legacy mode");
     },
-    plan: async ({ occupied_reservations: durableReservations }) => {
+    plan: async ({ occupied_reservations: durableReservations, token }) => {
       const authoritative = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, outputId);
       if (studioScheduleReservationPublished(authoritative)) {
         throw new HttpError(409, "Published reservation drift requires Needs Eyes");
+      }
+      if(heldSeedOnly){
+        const live=await readScheduleReservationLane(env,{content_profile_id:profileId,platform});
+        const exact=Array.isArray(live?.recent_reservations)
+          ? live.recent_reservations.filter(x=>x.platform_output_record_id===outputId) : [];
+        if(!stillHeldSeedDriftCandidate(authoritative)||
+          await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+outputId+".json")!==null||
+          live?.ok!==true||live.lane?.content_profile_id!==profileId||live.lane?.platform!==platform||
+          live.lock?.owner_operation_id!==operationId||live.lock?.fencing_generation!==token?.fencing_generation||
+          live.active_reservation?.platform_output_record_id!==outputId||live.quarantine||
+          exact.length!==1||exact[0].reservation_id!==reservation.reservation_id||
+          exact[0].fencing_generation!==reservation.fencing_generation||
+          exact[0].scheduled_iso!==reservation.scheduled_iso||
+          exact[0].content_item_id!==reservation.content_item_id||exact[0].output_type!==reservation.output_type)
+          throw new HttpError(409,"Held production reservation changed under acquired authority");
       }
       const currentIso = scheduleReservationAuthoritativeIso(authoritative);
       if (currentIso) {
@@ -2127,6 +2213,9 @@ export async function studioReconcileReservationDriftAtomic(env, snapshot, reser
     verify: async (_record, plan) => {
       const verified = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, outputId);
       const currentIso = scheduleReservationAuthoritativeIso(verified);
+      if(heldSeedOnly && (!stillHeldSeedDriftCandidate(verified)||
+        await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+outputId+".json")!==null))
+        throw new HttpError(409,"Held production reservation changed before verification");
       if (currentIso !== String(plan.selectedIso || "")) {
         throw new HttpError(409, "Authoritative schedule changed during reservation drift reconciliation");
       }
@@ -2154,6 +2243,36 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
   const snapshots = await listScheduleReservationSnapshots(env.STUDIO_MEDIA, {
     limit: Math.max(1, Math.min(250, Number(options.limit) || 100)),
   });
+  // Guarded scheduler: restore only exact quarantine reconciliation on the
+  // existing Quality lease. No ordinary drift scan, publication or scheduling
+  // write. Durable cursor prevents an ambiguous lane starving other profiles.
+  if (options.quarantineOnly === true) {
+    const healthy=typeof options.healthy==="function"?options.healthy:()=>false;
+    const candidates=snapshots.filter(s=>s?.quarantine&&s?.lane?.lock_key&&s?.lane?.content_profile_id&&s?.lane?.platform)
+      .sort((a,b)=>a.lane.lock_key.localeCompare(b.lane.lock_key));
+    const key="studio/state/schedule-quality/guarded-quarantine-cursor.json";
+    let cursor="";
+    try {const saved=await env.STUDIO_MEDIA.get(key);cursor=String((saved&&await saved.json())?.last_lane||"");}catch{}
+    const ordered=[...candidates.filter(s=>s.lane.lock_key>cursor),...candidates.filter(s=>s.lane.lock_key<=cursor)];
+    const report={enabled:true,quarantine_only:true,lanes_scanned:snapshots.length,finding_count:candidates.length,recovered_count:0,attempted:0,unresolved:0};
+    for(const snapshot of ordered.slice(0,2)){
+      if(!healthy())break;
+      const lane={content_profile_id:snapshot.lane.content_profile_id,platform:snapshot.lane.platform};
+      report.attempted++;
+      try{
+        const recovered=await recoverFactoryDeleteReservation({
+          lane,
+          readLane:args=>readScheduleReservationLane(env,args),
+          readOutput:id=>{if(!healthy())throw Error("schedule_quality_unavailable");return airtableFetch(env,env.AIRTABLE_OUTPUT_TABLE_ID,id);},
+          reconcile:args=>{if(!healthy())throw Error("schedule_quality_unavailable");return reconcileScheduleReservation(env,args);},
+        });
+        if(recovered)report.recovered_count++;else report.unresolved++;
+      }catch{report.unresolved++;}
+      cursor=snapshot.lane.lock_key;
+    }
+    if(report.attempted)await env.STUDIO_MEDIA.put(key,JSON.stringify({last_lane:cursor}));
+    return report;
+  }
   const findings = [];
   const recoveries = [];
   const maxDriftReads = Math.max(0, Math.min(100, Number(options.maxDriftReads) || 40));
@@ -2245,7 +2364,18 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
       }
     }
 
-    for (const reservation of snapshot?.recent_reservations || []) {
+  }
+
+  // Reserve at most half the existing drift-read budget for exact held
+  // production seeds. The live full lane read avoids the 64-entry snapshot
+  // truncation. Normal drift reconciliation retains the remaining budget.
+  const priority = studioSupabaseConfigured(env)
+    ? await heldSeedDriftPriority({
+        read: path => supabaseRest(env,path),
+        readLane: args => readScheduleReservationLane(env,args),
+      }, Math.floor(maxDriftReads/2))
+    : [];
+  for (const {snapshot,reservation,priority:heldPriority} of orderedReservationDriftCandidates(snapshots,priority)) {
       if (driftReads >= maxDriftReads) break;
       const outputId = String(reservation?.platform_output_record_id || "").trim();
       if (!outputId) continue;
@@ -2257,12 +2387,28 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
         console.warn("schedule reservation drift read failed", outputId, error);
         continue;
       }
+      if (heldPriority && !stillHeldSeedDriftCandidate(record)) continue;
       const drift = scheduleReservationDriftFinding(snapshot, reservation, record, nowMs);
       if (!drift) continue;
       findings.push(drift);
       if (!drift.needs_eyes && options.recover !== false) {
         try {
+          if (heldPriority) {
+            await withOutputApprovalLock(env.STUDIO_MEDIA,outputId,async()=>{
+              const fresh=await airtableFetch(env,env.AIRTABLE_OUTPUT_TABLE_ID,outputId);
+              if(!stillHeldSeedDriftCandidate(fresh)||
+                await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+outputId+".json")!==null)
+                throw new HttpError(409,"Held production reservation evidence changed");
+              await studioReconcileReservationDriftAtomic(env,snapshot,reservation,fresh,{heldSeedOnly:true});
+              const after=await readScheduleReservationLane(env,{content_profile_id:snapshot.lane.content_profile_id,platform:snapshot.lane.platform});
+              if(after?.ok!==true||after.lane?.content_profile_id!==snapshot.lane.content_profile_id||
+                after.lane?.platform!==snapshot.lane.platform||!Array.isArray(after.recent_reservations)||
+                after.recent_reservations.some(x=>x.platform_output_record_id===outputId))
+                throw new HttpError(409,"Held production reservation vacate not verified");
+            });
+          } else {
           await studioReconcileReservationDriftAtomic(env, snapshot, reservation, record);
+          }
           drift.auto_recovered = true;
           drift.status = "reconciled";
           recoveries.push({
@@ -2278,7 +2424,6 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
           console.warn("schedule reservation drift reconciliation failed", outputId, error);
         }
       }
-    }
   }
 
   const activeFindings = findings.filter((row) => row?.auto_recovered !== true);
@@ -2288,6 +2433,7 @@ export async function studioScheduleReservationQualitySweep(env, options = {}) {
     scanned_at: new Date(nowMs).toISOString(),
     lanes_scanned: snapshots.length,
     drift_records_read: driftReads,
+    held_seed_priority_candidates: priority.length,
     finding_count: activeFindings.length,
     findings: activeFindings,
     recovered_count: recoveries.length,
@@ -2691,7 +2837,7 @@ export async function studioReconcileFacebookVideoCovers(env, options = {}) {
  */
 export async function studioReconcilePublishingInstagramStories(env, options = {}) {
   if (pipelineStageBackend(env, "AP1_IGS").mode !== "python") return [];
-  const limit = Math.max(1, Math.min(2, Number(options.limit || 1)));
+  const limit = Math.max(1, Math.min(4, Number(options.limit || 1)));
   const formula = 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Story",'
     + '{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Published_At}=BLANK(),'
     + '{Review_Status}="Approved",{Output_Status}="Approved for Publishing",'
@@ -2701,11 +2847,16 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
     + 'OR({IG_Story_Last_Attempt_At}=BLANK(),DATETIME_DIFF(NOW(),{IG_Story_Last_Attempt_At},"minutes")>=6))';
   let rows = [];
   try {
-    rows = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
+    rows = await listReconcileDeskOrAirtable(env, {
+      deskKind: "instagram_story_container_poll",
       limit: Math.max(limit * 6, 12),
-      filterFormula: formula,
+      formula,
       sortField: "IG_Story_Last_Attempt_At",
       sortDirection: "asc",
+      listRecords,
+      listSupabaseDeskHealOutputs,
+      studioWriteSource,
+      studioSupabaseConfigured,
     });
   } catch (error) {
     console.warn("instagram story existing-container continuation scan failed", error);
@@ -2716,7 +2867,9 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
   for (const candidate of rows) {
     if (processed >= limit) break;
     try {
-      const row = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, candidate.id);
+      const row = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
+        ? (await readSupabaseShapedOutput(env, candidate.id)) || await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, candidate.id)
+        : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, candidate.id);
       const container = String(f(row, "IG_Story_Container_ID") || "");
       const expected = String(f(candidate, "IG_Story_Container_ID") || "");
       const reply = String(f(row, "IG_Story_Response_JSON") || "");
@@ -2729,6 +2882,7 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
           || Boolean(f(row, "IG_Story_Post_ID")) || Boolean(f(row, "Platform_Post_ID"))
           || Boolean(f(row, "Published_At")) || Boolean(f(row, "Test_Run_ID"))
           || Boolean(f(row, "Do_Not_Publish")) || !Boolean(f(row, "Auto_Publish_Enabled"))
+          || Boolean(String(f(row, "Publish_Hold_Reason") || "").trim())
           || String(f(row, "Review_Status") || "") !== "Approved"
           || String(f(row, "Output_Status") || "") !== "Approved for Publishing"
           || !["", "Automated"].includes(String(f(row, "Publish_Method") || "").trim())
@@ -2736,7 +2890,13 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
           || String(f(row, "IG_Story_Status") || "") !== "Publishing"
           || errStage === "AP1_IGS_PUBLISHED_UNVERIFIED"
           || !(instagramStoryReplyAllowsContinuation(reply)
-            || instagramStoryRateLimitScratch(errStage, errMsg, dispatchNote))
+            || instagramStoryRateLimitScratch(errStage, errMsg, dispatchNote)
+            || (/PUBLISHED/i.test(reply) && /not confirmed|receipt verification/i.test(`${reply} ${errMsg}`))
+            // Graph already said PUBLISHED and no Story id was saved (11012).
+            // One poll lets the runner record the unverified receipt. It does
+            // not stamp Published and it does not create another container.
+            || (/status_code['"]?\s*[:=]\s*['"]PUBLISHED['"]/i.test(reply)
+              && !String(f(row, "IG_Story_Post_ID") || "").trim()))
           || (Number.isFinite(checked) && Date.now() - checked < 6 * 60 * 1000)) {
         results.push({ id: candidate.id, skipped: "identity_or_prior_publish_uncertain", new_containers: 0 });
         continue;
@@ -2758,11 +2918,7 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
 
 export async function studioReconcilePublishingInstagramReels(env, options = {}) {
   if (pipelineStageBackend(env, "AP1_IG").mode !== "python") return [];
-  // Resume only previously created Graph containers. This reconciliation
-  // never creates another container or bypasses publication holds.
-  // One canary-sized existing-container continuation per light tick; allow
-  // discovery across the first 24 eligible records so stale/unsafe candidates
-  // do not monopolize the scan. Never select blank media or unknown provenance.
+  // Resume existing Graph containers only; never create another or bypass publication holds.
   const limit = Math.max(1, Math.min(2, Number(options.limit || 1)));
   let rows = [];
   try {
@@ -3142,11 +3298,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
       && !markerIso);
   const existingNotes = String(f(record, "Review_Notes") || "").trim();
   const prepared = await studioEnsureNativePublishSlides(env, record);
-  // The cycle identity must be stable across retries of one approval attempt,
-  // but must change after a send-back even when the same finished file is reused.
-  // Factory send-back stamps Review_Decision_At, so combining it with the
-  // render/file identity prevents an old committed reservation from short-
-  // circuiting a legitimate later re-approval.
+  // Approval cycle identity survives retries but changes after send-back, even with reused files.
   const approvalArtifact = String(
     f(record, "Final_File_ID")
     || f(record, "Remotion_Job_ID")
@@ -3389,10 +3541,10 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   checkpoint("approval_lease_wait_started");
   return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
   checkpoint("approval_lease_acquired");
-  // Re-read under the shared output lease. Pipeline, single
-  // Approve, and Factory batch cannot concurrently commit two approvals for
-  // the same record. Never trust a caller's earlier Ready for Review snapshot.
+  // Re-read under the shared approval lease; never trust a stale caller snapshot.
   const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
+  if (typeof options.finishedDestinationGuard === "function" && !await options.finishedDestinationGuard(current))
+    throw new HttpError(409,"Finished Video destination owner or readiness changed under approval lease");
   const currentOutput = String(f(current, "Output_Status") || "").trim();
   const currentPublish = String(f(current, "Publish_Status") || "").trim();
   const currentReview = String(f(current, "Review_Status") || "").trim();
@@ -3403,11 +3555,34 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
       currentOutput === "Approved for Publishing" || currentReview === "Approved") {
     return { ...current, __already_approved: true };
   }
-  if (Boolean(f(current, "Do_Not_Publish"))) {
-    throw new HttpError(409, "Do_Not_Publish outputs cannot be approved for live publishing");
+  if (Boolean(f(current, "Do_Not_Publish")) || String(f(current, "Publish_Hold_Reason") || "").trim()) {
+    throw new HttpError(409, "An active publishing hold must be resolved by its owning workflow before live approval");
   }
   if (!studioOutputReadyForPublishApproval(current)) {
     throw new HttpError(409, "This output is not ready for publishing approval");
+  }
+  // An explicitly authorized completed-video immediate release is not a
+  // calendar reservation. Keep the shared output mutex and exact owner guard,
+  // then use a canonical revision CAS so unrelated MAE lanes cannot block it.
+  if (options.finishedVideoImmediate === true && payload.publish_now === true &&
+      payload.scheduled_post_date === "immediate" && typeof options.finishedDestinationGuard === "function" &&
+      /^Finished Video Publish Now authorization rec[A-Za-z0-9]{14}$/.test(String(note || ""))) {
+    if (studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
+      throw new HttpError(503,"Canonical immediate release unavailable");
+    return commitFinishedVideoImmediate({
+      rest:(path,opts)=>supabaseRest(env,path,opts), id,
+      readCurrent:async outputId=>airtableFetch(env,env.AIRTABLE_OUTPUT_TABLE_ID,outputId),
+      guard:options.finishedDestinationGuard,
+      makeFields:async row=>{
+        const timeZone=options.timeZone || await studioScheduleTimeZoneForRecord(env,row,payload);
+        const schedule=studioPublishScheduleFields({scheduled_post_date:"immediate",timezone:timeZone},row,{timeZone,forceWrite:true});
+        return {Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Method:"Automated",
+          Auto_Publish_Enabled:true,Review_Decision_At:stamp,Do_Not_Publish:false,
+          Review_Notes:[String(f(row,"Review_Notes")||"").trim(),note,`Studio Pipeline approved for publishing at ${stamp}.`].filter(Boolean).join("\n\n"),
+          ...studioPublishHandoffFields(row,{scheduledPostDate:schedule.Scheduled_Post_Date}),...schedule,
+          Publish_Asset_URL:f(row,"Publish_Asset_URL")};
+      },
+    });
   }
   const existingNotes = String(f(current, "Review_Notes") || "").trim();
   let record = current;
@@ -3451,11 +3626,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   const publishNowImmediate = Boolean(
     payload?.publish_now === true || rawIn.toLowerCase() === "immediate"
   );
-  // Manual override and Publish Now keep exact operator intent. Factory Approve,
-  // Pipeline Approve, and Approve All set recheckBestSlot so scheduling happens
-  // at click time from the centralized MAE-first / balanced-overflow engine.
-  // A blank Scheduled_Post_Date is what Make and the worker treat as due, so
-  // writing nothing publishes the post immediately.
+  // Preserve explicit publish intent; otherwise recalculate MAE at approval.
   const recheckBestSlot = options.recheckBestSlot === true
     || (options.recheckBestSlot !== false
       && !publishNowImmediate
@@ -3504,7 +3675,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     requestedRaw = pickLaneIso(occupiedMs || []);
   }
 
-  // Share occupancy across batch approvals to prevent slot collisions and timeouts.
+  // Refresh occupancy unless an explicit or immediate slot applies.
   if (
     !options.skipOccupancyRefresh
     && !publishNowImmediate
@@ -3533,7 +3704,6 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
       exactOverride,
       storyCompanion,
       timeZone,
-      // Publish Now must store "now". Leaving the date blank is the same as due.
       forceWrite: publishNowImmediate,
     },
   );
@@ -3552,14 +3722,13 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     ...scheduleFields,
   };
   const prepared = await studioEnsureNativePublishSlides(env, record);
-  // Handoff must not clobber schedule-aware Publish_Status / TikTok draft labels.
+  // Preserve schedule-aware handoff fields.
   const preparedHandoff = studioPublishHandoffFields(prepared, {
     scheduledPostDate: scheduleFields.Scheduled_Post_Date || f(prepared, "Scheduled_Post_Date") || scheduledIso,
   });
   checkpoint("schedule_write_started");
   const updated = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, prepared.id || id, {
     method: "PATCH",
-    // Explicit write-through below is the single Supabase mirror for this path.
     skipSupabaseWriteThrough: true,
     maeSupabaseVerify: true,
     body: JSON.stringify({ fields: { ...fields, ...preparedHandoff, ...scheduleFields,
@@ -3568,12 +3737,10 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   checkpoint("schedule_write_finished");
   if (!options.skipOccupancyRefresh) studioInvalidateOccupiedScheduleCache();
   // Keep Factory and Pipeline readback coherent.
-  // Without write-through, Approved rows stay "Ready for Review" in Pipeline.
   checkpoint("supabase_sync_started");
   const writeThrough = studioSupabaseWriteThroughOutput(env, updated, "approve");
   if (Array.isArray(options.writeThroughQueue)) {
     options.writeThroughQueue.push(writeThrough);
-    // Deferred write-through has no completed checkpoint in this approval.
   } else {
     await writeThrough;
     checkpoint("supabase_sync_finished");
@@ -5238,6 +5405,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
   const doNotPublish = Boolean(f(existing, "Do_Not_Publish"));
   const productionPublishApprove = action === "approve_for_publishing" || ((action === "approve" || action === "approved") && !doNotPublish);
   if (productionPublishApprove) {
+    if (String(f(existing, "Publish_Hold_Reason") || "").trim()) throw new HttpError(409, "An active publishing hold must be resolved before live approval");
     const publishStatus = String(f(existing, "Publish_Status") || "").trim();
     const outputStatus = String(f(existing, "Output_Status") || "").trim();
     if (publishStatus === "Published" || outputStatus === "Published") {
@@ -5323,7 +5491,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
       return respond(request, env, {
         ok: false,
         action: "approve_for_publishing",
-        error: error instanceof Error ? error.message : String(error),
+        error: "Approval failed. Check the output status and retry if it is still awaiting approval.",
       }, 500);
     }
   }
@@ -5724,6 +5892,9 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       }
     } catch (error) {
       console.warn("supabase profiles overview read failed", error);
+      // Retain the actual canonical failure in the durable refresh receipt.
+      // Keep the stable prefix used by the protected deploy canary.
+      throw new Error("Supabase Home output inventory unavailable; Airtable fallback disabled: "+String(error?.message||error).slice(0,180));
     }
   }
   if (studioHomeReadSource(env) === "supabase" && !usedSupabaseOutputs) {
@@ -5791,7 +5962,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     studioProfilesOverviewCache.ideasSource = "supabase";
   }
 
-  return profileList.map((profile) => {
+  const overviewRows = profileList.map((profile) => {
     const profileOutputs = (outputRows || []).filter((row) => studioOverviewRowMatchesProfile(row, profile));
     // Skip produce-job hydration — overview only needs studio_state + schedule fields.
     const mappedOutputs = profileOutputs.map((row) => mappedById.get(row.id) || mapOutput(row, null));
@@ -5848,6 +6019,14 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       read_source: readSource,
     };
   });
+  if (usedSupabaseOutputs && !options.observation) {
+    const audit = await auditHomeInventoryZeros(overviewRows, path=>supabaseRest(env,path,{signal:AbortSignal.timeout(3000)}));
+    if (audit.findings.length) {
+      console.warn("QA-HOME-PROFILE-ZERO: refusing suspect overview generation",audit.findings);
+      throw new Error("Supabase Home output inventory zero conflicts with approved output evidence");
+    }
+  }
+  return overviewRows;
 }
 /*__STUDIO_WORKER_END:buildStudioProfilesOverviewRows__*/
 
@@ -5858,7 +6037,7 @@ export function isAirtableCoolingError(error) {
 }
 /*__STUDIO_WORKER_END:isAirtableCoolingError__*/
 
-export function respondProfilesOverviewSoft(request, env, { records = [], cached = false, stale = false, cooling = false, refreshing = false, snapshot = false } = {}) {
+export function respondProfilesOverviewSoft(request, env, { records = [], cached = false, stale = false, cooling = false, refreshing = false, snapshot = false, sourceEvidence = null } = {}) {
   // Never HTTP 429 the home overview — cold isolates + Airtable cooldown used to
   // paint a red banner on every Studio open even when the selected-profile feed
   // could still recover. Soft 200 keeps the shell usable.
@@ -5871,6 +6050,8 @@ export function respondProfilesOverviewSoft(request, env, { records = [], cached
     refreshing: Boolean(refreshing),
     snapshot: Boolean(snapshot),
     snapshot_at: Number(meta.at || 0) || null,
+    sourceCurrentness: sourceEvidence?.sourceCurrentness || "unknown",
+    sourceVerifiedAt: sourceEvidence?.sourceVerifiedAt || null,
     snapshot_generation: meta.generation || null,
     observation_id: meta.observation_id || null,
     ideas_at: Number(meta.ideasAt || 0) || null,
@@ -5927,6 +6108,7 @@ function profilesOverviewSnapshotView() {
     schemaVersion: cache.schemaVersion || 0,
     generation: String(cache.generation || ""),
     observation_id: cache.observation_id || null,
+    visibilityFence: cache.visibilityFence || null,
     ideasAt: Number(cache.ideasAt || 0),
     ideasSource: String(cache.ideasSource || cache.rows?.[0]?.ideas_source || ""),
     readSource: String(cache.readSource || cache.rows?.[0]?.read_source || ""),
@@ -5949,6 +6131,7 @@ export function rememberProfilesOverviewSnapshot(snapshot) {
   studioProfilesOverviewCache.schemaVersion = Number(snapshot.schemaVersion || 0);
   studioProfilesOverviewCache.generation = String(snapshot.generation || "");
   studioProfilesOverviewCache.observation_id = snapshot.observation_id || null;
+  studioProfilesOverviewCache.visibilityFence = snapshot.visibilityFence || null;
   if (snapshot.ideasAt != null) studioProfilesOverviewCache.ideasAt = Number(snapshot.ideasAt) || 0;
   const readSource = String(snapshot.readSource || rows[0]?.read_source || studioProfilesOverviewCache.readSource || "");
   if (readSource) studioProfilesOverviewCache.readSource = readSource;
@@ -5975,6 +6158,22 @@ export async function readStudioProfilesOverviewSnapshotFromR2(env) {
   return object.json();
 }
 /*__STUDIO_WORKER_END:readStudioProfilesOverviewSnapshotFromR2__*/
+
+// Protected scheduled Quality Agent uses the same read-only witness as the
+// Home guard, but examines the existing generation without a user request.
+export async function runHomeInventoryQualityAudit(env) {
+  env=withSupabaseEgressLane(env,'quality_home_witness');
+  if(studioHomeReadSource(env)!=="supabase"||!studioSupabaseConfigured(env))
+    return {signature:"QA-HOME-PROFILE-ZERO",status:"unavailable",reason:"canonical_source_unavailable",findings:[]};
+  try{
+    const snapshot=await readStudioProfilesOverviewSnapshotFromR2(env);
+    const signal=AbortSignal.timeout(3000);
+    return await inspectHomeInventorySnapshot(snapshot,path=>supabaseRest(env,path,{signal}));
+  }catch(error){
+    return {signature:"QA-HOME-PROFILE-ZERO",status:"unavailable",reason:String(error?.message||error).slice(0,160),findings:[]};
+  }
+}
+/*__STUDIO_WORKER_END:runHomeInventoryQualityAudit__*/
 
 export async function readStudioProfilesOverviewSnapshot(env, options = {}) {
   const cache = studioProfilesOverviewCache;
@@ -6033,6 +6232,7 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
     schemaVersion: 6,
     generation,
     ...(extra.observation_id ? {observation_id: extra.observation_id} : {}),
+    visibilityFence: extra.visibilityFence || null,
     ideasAt,
     readSource,
     ideasSource: String(extra.ideasSource || studioProfilesOverviewCache.ideasSource || merged?.[0]?.ideas_source || ""),
@@ -6089,15 +6289,29 @@ export async function verifyStudioProfilesOverviewSnapshot(env, expectedGenerati
 
 export async function refreshStudioProfilesOverviewSnapshot(env, authorization, { forceIdeas = false } = {}) {
   const cache = studioProfilesOverviewCache;
-  if (cache.inflight) return cache.inflight;
   const supabase = studioHomeReadSource(env) === "supabase";
+  if (supabase) {
+    // The manual and background paths must acquire the SAME durable singleton
+    // before any full source read, including across Worker isolates. A caller
+    // that loses the claim only observes the retained complete generation.
+    const snapshot = await readStudioProfilesOverviewSnapshot(env, {forceDurable:true});
+    const claim = await claimProfilesOverviewRefresh(env, {
+      baselineSnapshotAt:Number(snapshot?.at||0),
+      baselineGeneration:String(snapshot?.generation||""),
+      origin:"background",
+    });
+    if (!claim.claimed) return snapshot?.rows || cache.rows || [];
+    const verified = await runStudioProfilesOverviewForceRefresh(env, authorization, claim.state);
+    return verified?.rows || [];
+  }
   // Supabase output refresh does not wait on Airtable cooldown. The Airtable
   // fallback still does, so a cooling base cannot start a full overview scan.
   if (!supabase && airtableCooldownWaitMs() > AIRTABLE_SLOT_FAIL_FAST_MS) return cache.rows || [];
   const run = (async () => {
+    const scopeOptions = supabase ? {canonicalHome:true,signal:AbortSignal.timeout(5000)} : {};
     const profiles = authorization
-      ? await resolveAuthorizedContentProfiles(env, authorization)
-      : (await listContentProfileRecords(env)).filter((record) => Boolean(f(record, "Active")));
+      ? await resolveAuthorizedContentProfiles(env, authorization,scopeOptions)
+      : (supabase ? await listSupabaseContentProfiles(env,{limit:100,strict:true,signal:scopeOptions.signal}) : await listContentProfileRecords(env)).filter((record) => Boolean(f(record, "Active")));
     if (!profiles?.length) return cache.rows || [];
     const observedAt = Date.now();
     const rows = await buildStudioProfilesOverviewRows(env, profiles, { forceIdeas, atMs: observedAt });
@@ -6247,6 +6461,7 @@ export async function profilesOverview(request, env, authorization, ctx) {
           .catch(error => { console.warn('Home Ideas count reconciliation failed', String(error?.message || error)); return summary.records; });
         return respond(request, env, {
           ok: true, cached: true, stale: false, snapshot: true,
+          sourceCurrentness: "unknown", sourceVerifiedAt: null,
           summary_version: summary.version,
           last_authoritative_event_at: summary.last_authoritative_event_at,
           last_reconciled_at: summary.last_reconciled_at,
@@ -6262,6 +6477,7 @@ export async function profilesOverview(request, env, authorization, ctx) {
   }
   const url = new URL(request.url);
   const minGeneration = String(url.searchParams.get("min_generation") || "");
+  const snapshotOnly = url.searchParams.get("snapshot_only")==="1";
   const [snapshot, refreshRecord] = await Promise.all([
     readStudioProfilesOverviewSnapshot(env, { minGeneration }),
     readProfilesOverviewRefreshStateRecord(env).catch(() => null),
@@ -6272,13 +6488,41 @@ export async function profilesOverview(request, env, authorization, ctx) {
   const freshMs = studioProfilesOverviewFreshMs(snapshot);
   const homeSupabase = studioHomeReadSource(env) === "supabase";
   const snapshotSupabase = studioProfilesOverviewReadSource(snapshot) === "supabase";
+  // Protected preflight is an observation, not a second background scan.
+  if (snapshotOnly) return respondProfilesOverviewSoft(request, env, {
+    records:snapshot?.rows||[], cached:Boolean(snapshot?.rows?.length),
+    stale:!snapshot?.complete||age>=freshMs, refreshing:manualRefreshing,
+    snapshot:snapshot?.complete===true,
+  });
   if (snapshot?.rows?.length && snapshot.complete === true && snapshot.schemaVersion === 6 && age < freshMs && (!homeSupabase || snapshotSupabase)) {
+    // Scope is independently canonical; a legacy summary or a mixed-generation
+    // Ideas patch cannot be certified by a prior source witness.
+    let sourceEvidence=null;
+    if (snapshotSupabase && snapshot.visibilityFence && authorization?.authorized && homeVisibilityFenceEnabled(env)) {
+      try {
+        const scopeRows=await supabaseRest(env,"content_profiles?active=eq.true&select=airtable_record_id,org:platform_setup->Organization,brand:platform_setup->Brand&limit=21",
+          {signal:AbortSignal.timeout(1500),headers:{Prefer:"count=none"}});
+        // Use the same canonical organization/brand policy as the full
+        // resolver, without transferring the platform setup document.
+        const org=authorization?.organization?.record_id;
+        const profiles=Array.isArray(scopeRows)&&scopeRows.length<21&&org&&authorization?.authorized
+          &&scopeRows.every(row=>/^rec[A-Za-z0-9]{14}$/.test(row?.airtable_record_id||"")&&(row.org==null||Array.isArray(row.org))&&(row.brand==null||Array.isArray(row.brand)))
+          ?scopeRows.filter(row=>(!row.org?.length||row.org.includes(org))&&membershipAllowsBrand(authorization,row.brand||[])).map(row=>({id:row.airtable_record_id})):[];
+        const scope=studioProfilesOverviewAuthKey(profiles);
+        if (scope===snapshot.authKey && scope===studioProfilesOverviewAuthKey(snapshot.rows)) {
+          sourceEvidence=await checkHomeVisibilityFence(snapshot.visibilityFence,scope,snapshot.at,
+            ()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options)));
+          if (profilesOverviewSnapshotView().generation!==snapshot.generation) sourceEvidence=null;
+        }
+      } catch { /* unchanged is never inferred from an unavailable witness */ }
+    }
     if (!manualRefreshing) scheduleStudioProfilesOverviewIdeasRefresh(ctx, env, authorization);
     return respondProfilesOverviewSoft(request, env, {
       records: snapshot.rows,
       cached: true,
       snapshot: true,
       refreshing: manualRefreshing,
+      sourceEvidence,
     });
   }
   if (snapshot?.rows?.length) {
@@ -6314,6 +6558,17 @@ export async function profilesOverview(request, env, authorization, ctx) {
     });
   }
   const supabase = studioHomeReadSource(env) === "supabase";
+  if (supabase) {
+    // Cold canonical requests use the same singleton owner as warm refreshes.
+    // Never start the legacy inline build as a second unowned source scan.
+    const pending = scheduleStudioProfilesOverviewRefresh(ctx, env, authorization);
+    try {
+      const rows = await raceStudioOverviewBudget(pending, STUDIO_PROFILES_OVERVIEW_BUILD_BUDGET_MS, "overview-build");
+      return respondProfilesOverviewSoft(request,env,{records:rows,cached:Boolean(rows.length),snapshot:Boolean(rows.length),refreshing:!rows.length});
+    } catch (error) {
+      return respondProfilesOverviewSoft(request,env,{records:cache.rows||[],cached:Boolean(cache.rows?.length),stale:true,refreshing:true,snapshot:Boolean(cache.rows?.length)});
+    }
+  }
   const coolMs = airtableCooldownWaitMs();
   if (!supabase && coolMs > AIRTABLE_SLOT_FAIL_FAST_MS) {
     return respondProfilesOverviewSoft(request, env, { records: [], cooling: true });
@@ -6435,27 +6690,35 @@ function profilesOverviewRefreshFailureComponents(error) {
   return { outputs: "failed", ideas: "failed" };
 }
 
-export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false}={}) {
+export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false,resolvedProfiles=null,initialVisibilityFence=null}={}) {
   const operationId = String(refreshState?.operation_id || "");
   const startedMs = Date.now();
-  await patchProfilesOverviewRefreshState(env, operationId, {
-    status: "refreshing",
-    started_at: new Date(startedMs).toISOString(),
-    error: "",
-    component_status: { outputs: "refreshing", ideas: "refreshing" },
-  });
   try {
+    const started = await patchProfilesOverviewRefreshState(env, operationId, {
+      status: "refreshing",
+      started_at: new Date(startedMs).toISOString(),
+      error: "",
+      component_status: { outputs: "refreshing", ideas: "refreshing" },
+    });
+    if (!started?.updated) throw new Error("Forced Home refresh startup ownership not verified");
     const cache = studioProfilesOverviewCache;
-    if (cache.inflight) {
+    if (cache.inflight && studioHomeReadSource(env) !== "supabase") {
       try {
         await raceStudioOverviewBudget(cache.inflight, 250, "overview-existing-build");
       } catch (error) {
         console.warn("profiles overview force refresh superseding slow background rebuild", error);
       }
     }
-    const profiles = await raceStudioOverviewBudget(
-      resolveAuthorizedContentProfiles(env, authorization),
-      1500,
+    const canonicalHome = studioHomeReadSource(env)==="supabase";
+    const readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options));
+    const beforeFence=canonicalHome&&!auditObservation&&homeVisibilityFenceEnabled(env)
+      ?(resolvedProfiles?initialVisibilityFence:await readFence()):null;
+    const scopeOptions = canonicalHome ? {canonicalHome:true,signal:AbortSignal.timeout(5000)} : {};
+    const profiles = resolvedProfiles || await raceStudioOverviewBudget(
+      authorization ? resolveAuthorizedContentProfiles(env, authorization, scopeOptions)
+        : (canonicalHome ? listSupabaseContentProfiles(env,{limit:100,strict:true,signal:scopeOptions.signal}) : listContentProfileRecords(env))
+          .then(rows=>rows.filter(record=>Boolean(f(record,"Active")))),
+      canonicalHome ? 5_500 : 1500,
       "overview-force-resolve",
     );
     if (!profiles?.length) throw new Error("Profiles overview refresh resolved no authorized profiles");
@@ -6479,11 +6742,14 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
     validateStudioProfilesOverviewRows(rows, profiles);
     const snapshotAt = observation ? Date.parse(observation.observed_at)
       : manualObservedAt;
+    const afterFence=beforeFence?await readFence():null;
+    const visibilityFence=beforeFence&&afterFence&&rows.every(row=>row.read_source==="supabase"&&row.ideas_source==="supabase")
+      ?sealHomeVisibilityFence(beforeFence,afterFence,studioProfilesOverviewAuthKey(profiles),snapshotAt):null;
     if(snapshotAt<=Number(refreshState?.baseline_snapshot_at||0))
       throw new Error("Frozen observation is not newer than previous Home generation");
     const owner = await readProfilesOverviewRefreshStateRecord(env);
     if (owner?.state?.operation_id !== operationId || owner.state.status !== "refreshing") throw new Error("Forced Home refresh ownership superseded");
-    const generation = `manual-${operationId}`;
+    const generation = `${refreshState.origin==="background"?"background":"manual"}-${operationId}`;
     const snapshot = await writeStudioProfilesOverviewSnapshot(
       env,
       rows,
@@ -6491,6 +6757,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       {
         at: snapshotAt,
         generation,
+        visibilityFence,
         ...(observation?{observation_id:observation.id}:{}),
         durableRequired: true,
         preserveRowIdeas: true,
@@ -6569,9 +6836,36 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
     });
   }
 
+  // Resolve and authorize canonical Home scope while the HTTP request is
+  // still live. A failed lookup must not leave a durable operation refreshing.
+  let resolvedProfiles = null,initialVisibilityFence=null;
+  if (studioHomeReadSource(env) === "supabase") {
+    if(homeVisibilityFenceEnabled(env)&&new URL(request.url).searchParams.get("audit_observation")!=="1")
+      initialVisibilityFence=await readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options));
+    try {
+      resolvedProfiles = await resolveAuthorizedContentProfiles(env, authorization, {
+        canonicalHome:true,signal:AbortSignal.timeout(5000),
+      });
+      if (!resolvedProfiles.length) throw new Error("No authorized content profiles");
+    } catch (error) {
+      const message = String(error?.message || error || "");
+      const failureCode = /circuit open/i.test(message) ? "source_circuit_open"
+        : /timeout|timed out|aborted|PGRST003|57014/i.test(message) || error?.name === "TimeoutError" || error?.name === "AbortError" ? "source_timeout"
+        : /No authorized content profiles/i.test(message) ? "authorized_scope_empty"
+        : /incomplete|invalid data|inventory unavailable/i.test(message) ? "source_scope_incomplete"
+        : /failed (429|500|502|503|504|522):/i.test(message) ? "source_http_unavailable"
+        : "source_resolution_failed";
+      console.warn("canonical Home profile resolution unavailable", {failure_code:failureCode, detail:message.slice(0,200)});
+      return respond(request, env, {
+        ok:false,accepted:false,status:"unavailable",
+        refresh:{status:"failed",failure_stage:"canonical_profile_resolution",failure_code:failureCode,error:"Canonical Supabase Home profile resolution unavailable; previous inventory retained and no refresh claimed."},
+      },503);
+    }
+  }
   const claim = await claimProfilesOverviewRefresh(env, {
     baselineSnapshotAt: Number(snapshot?.at || 0),
     baselineGeneration: String(snapshot?.generation || ""),
+    origin:"manual",
   });
   if (!claim.claimed) {
     return respond(request, env, {
@@ -6583,7 +6877,7 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
   }
 
   const auditObservation = new URL(request.url).searchParams.get("audit_observation")==="1";
-  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation});
+  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation,resolvedProfiles,initialVisibilityFence});
   if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null));
   else await run;
   return respond(request, env, {
@@ -6721,2494 +7015,6 @@ export function pipelineSettingValue(records, name) {
 }
 
 /*__STUDIO_WORKER_END:pipelineSettingValue__*/
-
-export function repairJson(value, fallback = null) {
-  if (!value) return fallback;
-  if (typeof value === "object") return value;
-  try { return JSON.parse(String(value)); } catch { return fallback; }
-}
-/*__STUDIO_WORKER_END:repairJson__*/
-
-export function repairIsoMs(value) {
-  const ms = Date.parse(String(value || ""));
-  return Number.isFinite(ms) ? ms : NaN;
-}
-/*__STUDIO_WORKER_END:repairIsoMs__*/
-
-export function repairString(value, name, max = 160) {
-  const text = String(value || "").trim();
-  if (!text || text.length > max) throw new HttpError(400, `${name} is required and must be <= ${max} characters`);
-  return text;
-}
-/*__STUDIO_WORKER_END:repairString__*/
-
-export function repairRecordIds(value, name) {
-  const ids = Array.isArray(value) ? value.map((v) => String(v || "").trim()).filter(Boolean) : [];
-  if (!ids.length) throw new HttpError(400, `${name} must contain at least one exact Airtable record ID`);
-  if (ids.length > 20 || ids.some((id) => !/^rec[A-Za-z0-9]{14}$/.test(id))) {
-    throw new HttpError(400, `${name} contains an invalid Airtable record ID`);
-  }
-  return [...new Set(ids)];
-}
-/*__STUDIO_WORKER_END:repairRecordIds__*/
-
-export function repairLeaseState(record) {
-  const contract = repairJson(record?.fields?.Request_JSON, {}) || {};
-  const state = repairJson(record?.fields?.Result_JSON, {}) || {};
-  return {
-    record_id: record?.id || null,
-    contract,
-    state,
-    status: String(record?.fields?.Status || ""),
-    scenario_id: Number(record?.fields?.Scenario_ID || contract.scenario_id || 0),
-    test_run_id: String(contract.test_run_id || record?.fields?.Correlation_ID || ""),
-    lease_id: String(contract.lease_id || ""),
-    expires_at: String(contract.expires_at || ""),
-    operations_used: Number(state.operations_used || 0),
-    runs_used: Number(state.runs_used || 0),
-  };
-}
-/*__STUDIO_WORKER_END:repairLeaseState__*/
-
-export async function repairLeaseRecords(env, scenarioId = null) {
-  const formulas = ['{Status}="Processing"', `FIND("${REPAIR_LEASE_NOTE_PREFIX}", {Notes}&"")>0`];
-  if (Number.isInteger(Number(scenarioId)) && Number(scenarioId) > 0) formulas.push(`{Scenario_ID}=${Number(scenarioId)}`);
-  return listRecords(env, REPAIR_LEASE_TABLE_ID, {
-    limit: 50,
-    sortField: "Requested_At",
-    sortDirection: "desc",
-    filterFormula: `AND(${formulas.join(",")})`,
-  });
-}
-/*__STUDIO_WORKER_END:repairLeaseRecords__*/
-
-export async function repairClearR4LeaseToken(env, lease) {
-  if (Number(lease?.scenario_id) !== 5556716) return { cleared: 0 };
-  const token = String(lease?.lease_id || lease?.contract?.lease_id || "");
-  if (!token) return { cleared: 0 };
-  const allowed = Array.isArray(lease?.contract?.allowed_platform_output_record_ids) ? lease.contract.allowed_platform_output_record_ids : [];
-  let cleared = 0;
-  for (const recordId of allowed) {
-    const record = await airtableFetch(env, "Platform Outputs", recordId);
-    if (String(record?.fields?.Studio_Render_Request_ID || "") !== token) continue;
-    await airtableFetch(env, "Platform Outputs", recordId, {
-      method: "PATCH",
-      body: JSON.stringify({ fields: { Studio_Render_Request_ID: "" }, typecast: true }),
-    });
-    cleared += 1;
-  }
-  return { cleared };
-}
-/*__STUDIO_WORKER_END:repairClearR4LeaseToken__*/
-
-export async function repairCloseLease(env, lease, status, resultPatch = {}) {
-  if (!lease?.record_id) return;
-  await repairClearR4LeaseToken(env, lease);
-  const state = { ...(lease.state || {}), ...resultPatch, state: status, closed_at: new Date().toISOString() };
-  await airtableFetch(env, REPAIR_LEASE_TABLE_ID, lease.record_id, {
-    method: "PATCH",
-    body: JSON.stringify({ fields: {
-      Status: status === "failed" ? "Failed" : "Succeeded",
-      Result_JSON: JSON.stringify(state),
-      Completed_At: new Date().toISOString(),
-      Error_Message: status === "failed" ? String(resultPatch.error || "Repair lease failed") : "",
-    } }),
-  });
-}
-/*__STUDIO_WORKER_END:repairCloseLease__*/
-
-export async function repairVerifyOutputRecord(env, recordId, allowPublicPublish = false, expectedTestRunId = null) {
-  const record = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, recordId);
-  if (!record?.id) throw new HttpError(404, `Platform Output ${recordId} not found`);
-  const fields = record.fields || {};
-  const durableTestRunId = String(fields.Test_Run_ID || "").trim();
-  if (expectedTestRunId !== null) {
-    const expected = String(expectedTestRunId || "").trim();
-    if (!expected) throw new HttpError(409, `Test execution requires a non-empty test_run_id for Platform Output ${recordId}`);
-    if (!durableTestRunId) throw new HttpError(409, `Platform Output ${recordId} is not tagged with a durable Test_Run_ID`);
-    if (durableTestRunId !== expected) {
-      throw new HttpError(409, `Platform Output ${recordId} Test_Run_ID does not match this test_run_id`);
-    }
-  }
-  if (!allowPublicPublish && fields.Do_Not_Publish !== true) {
-    throw new HttpError(409, `Test mode requires Do_Not_Publish on Platform Output ${recordId}`);
-  }
-  return {
-    id: record.id,
-    output_id: fields.Output_ID ?? null,
-    platform: fields.Platform?.name || fields.Platform || null,
-    do_not_publish: fields.Do_Not_Publish === true,
-    test_run_id: durableTestRunId || null,
-    output_status: fields.Output_Status?.name || fields.Output_Status || null,
-  };
-}
-/*__STUDIO_WORKER_END:repairVerifyOutputRecord__*/
-
-export async function repairSweepExpiredLeases(env, scenarioId = null) {
-  const records = await repairLeaseRecords(env, scenarioId);
-  const results = [];
-  const now = Date.now();
-  for (const record of records) {
-    const lease = repairLeaseState(record);
-    const expiry = repairIsoMs(lease.expires_at);
-    const exhausted = lease.operations_used >= Number(lease.contract.max_operations || 0) || lease.runs_used >= Number(lease.contract.max_runs || 0);
-    if (!(Number.isFinite(expiry) && expiry <= now) && !exhausted) continue;
-    let stopped = null;
-    let error = null;
-    try { stopped = await phase6StopScenarioVerified(env, lease.scenario_id, 2); }
-    catch (e) { error = e instanceof Error ? e.message : String(e); }
-    await repairCloseLease(env, lease, error || stopped?.inactive !== true ? "failed" : "expired", {
-      reason: exhausted ? "budget-exhausted" : "lease-expired",
-      scenario_stopped: stopped?.inactive === true,
-      stop_result: stopped || null,
-      error,
-    });
-    results.push({ lease_id: lease.lease_id, scenario_id: lease.scenario_id, exhausted, stopped: stopped?.inactive === true, error });
-  }
-  return results;
-}
-
-/*__STUDIO_WORKER_END:repairSweepExpiredLeases__*/
-
-export async function repairVerifyContentItemRecord(env, recordId, expectedTestRunId) {
-  if (!/^rec[A-Za-z0-9]{14}$/.test(String(recordId || ""))) throw new HttpError(400, "Invalid Content Item record ID");
-  const record = await airtableFetch(env, "Content Items", recordId);
-  const fields = record?.fields || {};
-  const durableTestRunId = String(fields.Test_Run_ID || "").trim();
-  if (!durableTestRunId || durableTestRunId !== String(expectedTestRunId || "").trim()) {
-    throw new HttpError(403, `Content Item ${recordId} Test_Run_ID does not exactly match the repair lease`);
-  }
-  return record;
-}
-/*__STUDIO_WORKER_END:repairVerifyContentItemRecord__*/
-
-export async function repairAcquireLease(env, input, authorization) {
-  const testRunId = repairString(input.test_run_id, "test_run_id");
-  const leaseId = repairString(input.lease_id, "lease_id");
-  const scenarioId = Number(input.scenario_id);
-  const maxRuns = Number(input.max_runs);
-  const maxOperations = Number(input.max_operations);
-  const expiresAt = repairString(input.expires_at, "expires_at");
-  const allowedOutputs = Array.isArray(input.allowed_platform_output_record_ids) && input.allowed_platform_output_record_ids.length
-    ? repairRecordIds(input.allowed_platform_output_record_ids, "allowed_platform_output_record_ids")
-    : [];
-  const allowedContentItems = Array.isArray(input.allowed_content_item_record_ids) && input.allowed_content_item_record_ids.length
-    ? repairRecordIds(input.allowed_content_item_record_ids, "allowed_content_item_record_ids")
-    : [];
-  const denyFixtures = Array.isArray(input.deny_fixture_record_ids) ? input.deny_fixture_record_ids.map(String) : [];
-  const allowPublicPublish = input.allow_public_publish === true;
-
-  if (!Number.isInteger(scenarioId) || !REPAIR_CONTROL_SCENARIOS.has(scenarioId)) throw new HttpError(403, `Scenario ${scenarioId} is not repair-control allowlisted`);
-  if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 5) throw new HttpError(400, "max_runs must be an integer from 1 to 5");
-  if (!Number.isInteger(maxOperations) || maxOperations < 1 || maxOperations > 50) throw new HttpError(400, "max_operations must be an integer from 1 to 50");
-  const expiryMs = repairIsoMs(expiresAt);
-  const delta = expiryMs - Date.now();
-  if (!Number.isFinite(expiryMs) || delta < REPAIR_LEASE_MIN_MS || delta > REPAIR_LEASE_MAX_MS) {
-    throw new HttpError(400, "expires_at must be between 1 and 30 minutes in the future");
-  }
-  if (!allowedOutputs.length && !allowedContentItems.length) throw new HttpError(400, "A repair lease requires at least one exact resource allowlist");
-  if (denyFixtures.some((id) => allowedOutputs.includes(id) || allowedContentItems.includes(id))) throw new HttpError(400, "deny fixture cannot also be allowlisted");
-  if (allowPublicPublish) {
-    if (allowedContentItems.length || allowedOutputs.length !== 1 || !repairString(input.explicit_publish_platform, "explicit_publish_platform", 40)) {
-      throw new HttpError(400, "Public publish test mode requires exactly one output and explicit_publish_platform");
-    }
-  }
-
-  const existingLeases = (await repairLeaseRecords(env, scenarioId)).map(repairLeaseState).filter((l) => l.lease_id !== leaseId);
-  const nowMs = Date.now();
-  const staleLeases = existingLeases.filter((l) => {
-    const expiry = repairIsoMs(l.expires_at);
-    const exhausted = l.operations_used >= Number(l.contract.max_operations || 0) || l.runs_used >= Number(l.contract.max_runs || 0);
-    return (Number.isFinite(expiry) && expiry <= nowMs) || exhausted;
-  });
-  const activeOverlaps = existingLeases.filter((l) => !staleLeases.includes(l));
-  if (activeOverlaps.length) throw new HttpError(409, `Scenario ${scenarioId} already has an active repair lease`);
-  if (staleLeases.length) {
-    const staleWithRuns = staleLeases.filter((l) => l.runs_used > 0);
-    let stopped = null;
-    if (staleWithRuns.length) {
-      try { stopped = await phase6StopScenarioVerified(env, scenarioId, 2); }
-      catch (e) { throw new HttpError(502, `Could not verify scenario ${scenarioId} inactive before replacing stale repair lease: ${e instanceof Error ? e.message : String(e)}`); }
-      if (stopped?.inactive !== true) throw new HttpError(502, `Could not verify scenario ${scenarioId} inactive before replacing stale repair lease`);
-    }
-    for (const stale of staleLeases) {
-      await repairCloseLease(env, stale, "expired", {
-        reason: stale.runs_used > 0 ? "lease-expired-before-reacquire-scenario-stopped" : "lease-expired-before-reacquire-no-runs",
-        scenario_stopped: stale.runs_used > 0 ? stopped?.inactive === true : null,
-        replacement_lease_id: leaseId,
-        replacement_test_run_id: testRunId,
-      });
-    }
-  }
-
-  const outputs = [];
-  for (const id of allowedOutputs) outputs.push(await repairVerifyOutputRecord(env, id, allowPublicPublish, testRunId));
-  const contentItems = [];
-  for (const id of allowedContentItems) contentItems.push(await repairVerifyContentItemRecord(env, id, testRunId));
-
-  const contract = {
-    kind: REPAIR_LEASE_NOTE_PREFIX,
-    lease_id: leaseId,
-    test_run_id: testRunId,
-    scenario_id: scenarioId,
-    expires_at: new Date(expiryMs).toISOString(),
-    max_runs: maxRuns,
-    max_operations: maxOperations,
-    allowed_platform_output_record_ids: allowedOutputs,
-    allowed_content_item_record_ids: allowedContentItems,
-    deny_fixture_record_ids: denyFixtures,
-    allow_public_publish: allowPublicPublish,
-    explicit_publish_platform: allowPublicPublish ? String(input.explicit_publish_platform) : null,
-  };
-  const now = new Date().toISOString();
-  const created = await airtableFetch(env, REPAIR_LEASE_TABLE_ID, "", {
-    method: "POST",
-    body: JSON.stringify({ records: [{ fields: {
-      Command_ID: `REPAIR-LEASE-${Date.now()}-${scenarioId}`,
-      Action: "GET_SCENARIO",
-      Scenario_ID: scenarioId,
-      Scenario_Name: `Repair activation lease ${scenarioId}`,
-      Request_JSON: JSON.stringify(contract),
-      Write_Approved: false,
-      Activation_Approved: false,
-      Status: "Processing",
-      Result_JSON: JSON.stringify({ kind: REPAIR_LEASE_NOTE_PREFIX, state: "active", operations_used: 0, runs_used: 0, acquired_at: now }),
-      Requested_At: now,
-      Started_At: now,
-      Requested_By: String(authorization?.email || "studio-admin"),
-      Correlation_ID: testRunId,
-      Notes: `${REPAIR_LEASE_NOTE_PREFIX} ${leaseId}; exact resource allowlist enforced; standalone RUN disabled; only stage-specific guarded pulses permitted.`,
-    } }], typecast: true }),
-  });
-  const record = created?.records?.[0];
-  if (!record?.id) throw new HttpError(502, "Could not persist repair lease");
-  return { lease: repairLeaseState(record), outputs, content_items: contentItems };
-}
-/*__STUDIO_WORKER_END:repairAcquireLease__*/
-
-export async function repairFindLease(env, input) {
-  const scenarioId = Number(input.scenario_id);
-  const leaseId = repairString(input.lease_id, "lease_id");
-  const testRunId = repairString(input.test_run_id, "test_run_id");
-  if (!Number.isInteger(scenarioId) || !REPAIR_CONTROL_SCENARIOS.has(scenarioId)) throw new HttpError(403, `Scenario ${scenarioId} is not repair-control allowlisted`);
-  const exactMarker = `${REPAIR_LEASE_NOTE_PREFIX} ${leaseId};`;
-  const formula = `AND({Status}="Processing",{Scenario_ID}=${scenarioId},{Correlation_ID}=${JSON.stringify(testRunId)},FIND(${JSON.stringify(exactMarker)}, {Notes}&"")>0)`;
-  const params = new URLSearchParams();
-  params.set("pageSize", "2");
-  params.set("maxRecords", "2");
-  params.set("filterByFormula", formula);
-  params.set("sort[0][field]", "Requested_At");
-  params.set("sort[0][direction]", "desc");
-  const body = await airtableFetch(env, REPAIR_LEASE_TABLE_ID, `?${params.toString()}`);
-  const candidates = (Array.isArray(body?.records) ? body.records : []).map(repairLeaseState);
-  const lease = candidates.find((l) => l.lease_id === leaseId && l.test_run_id === testRunId && l.scenario_id === scenarioId);
-  if (!lease) throw new HttpError(409, "Active repair lease not found or does not match test_run_id");
-  if (repairIsoMs(lease.expires_at) <= Date.now()) throw new HttpError(409, "Repair lease has expired");
-  return lease;
-}
-/*__STUDIO_WORKER_END:repairFindLease__*/
-
-export async function repairReserveBudget(env, lease, { operationCost = 1, runCost = 0, action = "operation" } = {}) {
-  const maxOperations = Number(lease.contract.max_operations || 0);
-  const maxRuns = Number(lease.contract.max_runs || 0);
-  const nextOps = lease.operations_used + operationCost;
-  const nextRuns = lease.runs_used + runCost;
-  if (nextOps > maxOperations || nextRuns > maxRuns) {
-    let stop = null;
-    try { stop = await phase6StopScenarioVerified(env, lease.scenario_id, 2); } catch {}
-    await repairCloseLease(env, lease, "expired", { reason: "budget-exhausted-before-operation", attempted_action: action, scenario_stopped: stop?.inactive === true });
-    throw new HttpError(409, "Repair lease operation/run budget exhausted; scenario shutdown requested");
-  }
-  lease.operations_used = nextOps;
-  lease.runs_used = nextRuns;
-  lease.state = { ...(lease.state || {}), state: "active", operations_used: nextOps, runs_used: nextRuns, last_action: action, updated_at: new Date().toISOString() };
-  await airtableFetch(env, REPAIR_LEASE_TABLE_ID, lease.record_id, {
-    method: "PATCH",
-    body: JSON.stringify({ fields: { Result_JSON: JSON.stringify(lease.state) } }),
-  });
-  return lease;
-}
-
-/*__STUDIO_WORKER_END:repairReserveBudget__*/
-
-export function repairScenarioModuleById(flow, moduleId) {
-  for (const node of flow || []) {
-    if (Number(node?.id) === Number(moduleId)) return node;
-    for (const route of node?.routes || []) {
-      const found = repairScenarioModuleById(route?.flow || [], moduleId);
-      if (found) return found;
-    }
-  }
-  return null;
-}
-/*__STUDIO_WORKER_END:repairScenarioModuleById__*/
-
-export function repairScenarioModuleIds(flow, out = []) {
-  for (const node of flow || []) {
-    out.push(Number(node?.id));
-    for (const route of node?.routes || []) repairScenarioModuleIds(route?.flow || [], out);
-  }
-  return out;
-}
-/*__STUDIO_WORKER_END:repairScenarioModuleIds__*/
-
-export async function repairReadMakeBlueprint(env, scenarioId) {
-  const raw = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: "GET" });
-  const wrapped = raw?.blueprint ?? raw?.response?.blueprint ?? raw;
-  const blueprint = typeof wrapped === "string" ? repairJson(wrapped, null) : wrapped;
-  if (!blueprint || typeof blueprint !== "object" || Array.isArray(blueprint)) throw new HttpError(502, `Make scenario ${scenarioId} returned an invalid blueprint`);
-  return { blueprint, original_payload: typeof wrapped === "string" ? wrapped : JSON.stringify(blueprint) };
-}
-/*__STUDIO_WORKER_END:repairReadMakeBlueprint__*/
-
-export function repairP1Eligibility(fields) {
-  const contentStatus = String(fields?.Content_Status || "");
-  const scriptStatus = String(fields?.Script_Status || "");
-  const linkedProfile = Array.isArray(fields?.Content_Profile) ? fields.Content_Profile.length > 0 : Boolean(fields?.Content_Profile);
-  return (
-    ["Idea Approved", "Ready for Script"].includes(contentStatus) &&
-    linkedProfile &&
-    Boolean(String(fields?.Content_Title || "").trim()) &&
-    Boolean(String(fields?.Idea_Summary || "").trim()) &&
-    fields?.Do_Not_Produce !== true &&
-    !String(fields?.Script || "").trim() &&
-    !String(fields?.Caption || "").trim() &&
-    ["", "Not Started", "Ready"].includes(scriptStatus)
-  );
-}
-/*__STUDIO_WORKER_END:repairP1Eligibility__*/
-
-export async function repairWaitForP1Package(env, recordId, expectedTestRunId, timeoutMs = 90000) {
-  const started = Date.now();
-  let last = await airtableFetch(env, "Content Items", recordId);
-  while (Date.now() - started < timeoutMs) {
-    const fields = last?.fields || {};
-    if (String(fields.Test_Run_ID || "") !== expectedTestRunId) throw new HttpError(409, "P1 target durable Test_Run_ID changed during pulse");
-    if (String(fields.Script_Status || "") === "Generated" && String(fields.Script || "").trim()) {
-      return { matched: true, record: last };
-    }
-    await new Promise((resolve) => setTimeout(resolve, 2500));
-    last = await airtableFetch(env, "Content Items", recordId);
-  }
-  return { matched: false, record: last };
-}
-/*__STUDIO_WORKER_END:repairWaitForP1Package__*/
-
-export async function repairPulseP1TestSelector(env, lease, input, action) {
-  const P1_SCENARIO_ID = STUDIO_P1_SCENARIO_ID;
-  if (lease.scenario_id !== P1_SCENARIO_ID) throw new HttpError(403, `pulse_p1_test_selector is limited to P1 scenario ${P1_SCENARIO_ID}`);
-  const recordId = repairString(input.content_item_record_id, "content_item_record_id", 32);
-  const allowlist = Array.isArray(lease.contract.allowed_content_item_record_ids) ? lease.contract.allowed_content_item_record_ids : [];
-  if (!allowlist.includes(recordId)) throw new HttpError(403, `Content Item ${recordId} is outside this test_run_id allowlist`);
-  if ((lease.contract.deny_fixture_record_ids || []).includes(recordId)) throw new HttpError(403, `Content Item ${recordId} is an explicit denial fixture`);
-
-  const target = await repairVerifyContentItemRecord(env, recordId, lease.test_run_id);
-  if (!repairP1Eligibility(target?.fields || {})) throw new HttpError(409, `Content Item ${recordId} does not satisfy the P1 package eligibility contract`);
-
-  if (pipelineStageBackend(env, "P1").mode === "python") {
-    await repairReserveBudget(env, lease, { operationCost: 30, runCost: 1, action });
-    let failure = null;
-    let observed = null;
-    try {
-      try {
-        await item4PulseP1Python(env, {
-          contentItemId: recordId,
-          testRunId: lease.test_run_id,
-          maxRuns: 1,
-        });
-      } catch (error) {
-        console.warn("P1 python pulse returned before Airtable wait", error);
-      }
-      observed = await repairWaitForP1Package(env, recordId, lease.test_run_id, 90000);
-      if (!observed?.matched) throw new HttpError(502, `P1 did not generate a package for exact Content Item ${recordId} within 90 seconds`);
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-    }
-    if (failure) {
-      try { await repairCloseLease(env, lease, "failed", { reason: "p1-python-pulse-failed", error: failure }); } catch {}
-      throw new HttpError(502, failure);
-    }
-    try { await repairCloseLease(env, lease, "released", { reason: "p1-python-one-run-complete", exact_content_item_record_id: recordId, operations_used: lease.operations_used, runs_used: lease.runs_used }); } catch {}
-    const finalFields = observed?.record?.fields || {};
-    return {
-      action,
-      lease,
-      backend: "python",
-      target_record_id: recordId,
-      exact_selector: true,
-      observed_script_status: String(finalFields.Script_Status || ""),
-      script_generated: Boolean(String(finalFields.Script || "").trim()),
-      durable_test_run_id: String(finalFields.Test_Run_ID || ""),
-      scenario_started: false,
-      scenario_stopped: true,
-      selector_restored: true,
-      schedule_preserved: true,
-    };
-  }
-
-  const beforeState = await phase6ScenarioState(env, P1_SCENARIO_ID);
-  if (beforeState.isActive) throw new HttpError(409, "P1 must be OFF before Test Mode selector pulse");
-  const originalScheduling = JSON.stringify(beforeState?.scenario?.scheduling || {});
-  const scheduling = beforeState?.scenario?.scheduling || {};
-  if (String(scheduling.type || "") !== "on-demand") {
-    throw new HttpError(409, `P1 canonical on-demand schedule is not present: ${originalScheduling}`);
-  }
-  if (beforeState?.scenario?.hookId != null) throw new HttpError(409, "P1 unexpectedly has a webhook identity; refusing selector pulse");
-
-  const read = await repairReadMakeBlueprint(env, P1_SCENARIO_ID);
-  const originalBlueprint = read.blueprint;
-  const originalModuleIds = repairScenarioModuleIds(originalBlueprint?.flow || []).sort((a, b) => a - b);
-  const root = repairScenarioModuleById(originalBlueprint?.flow || [], 1);
-  const mapper = root?.mapper || {};
-  if (!root || root.module !== "airtable:ActionSearchRecords") throw new HttpError(409, "P1 Module 1 is not the expected Airtable Search Records selector");
-  if (String(mapper.table || "") !== "Content Items" || String(mapper.view || "") !== "P1 - Ready for Package Generation") {
-    throw new HttpError(409, "P1 Module 1 table/view contract drifted");
-  }
-  if (String(mapper.formula || "") !== "{Test_Run_ID}=BLANK()" || String(mapper.maxRecords || "") !== "10") {
-    throw new HttpError(409, `P1 production selector is not at the verified baseline; formula=${String(mapper.formula || "")}, maxRecords=${String(mapper.maxRecords || "")}`);
-  }
-
-  const patched = JSON.parse(JSON.stringify(originalBlueprint));
-  const patchedRoot = repairScenarioModuleById(patched?.flow || [], 1);
-  patchedRoot.mapper.formula = `AND(RECORD_ID()=${JSON.stringify(recordId)},{Test_Run_ID}=${JSON.stringify(lease.test_run_id)})`;
-  patchedRoot.mapper.maxRecords = "1";
-
-  await repairReserveBudget(env, lease, { operationCost: 30, runCost: 1, action });
-
-  let patchedLive = false;
-  let started = false;
-  let stop = null;
-  let restored = false;
-  let failure = null;
-  let observed = null;
-  try {
-    await phase6MakeApiJson(env, `/scenarios/${P1_SCENARIO_ID}?confirmed=true`, {
-      method: "PATCH",
-      body: JSON.stringify({ blueprint: JSON.stringify(patched) }),
-    });
-    patchedLive = true;
-
-    const verifyPatched = await repairReadMakeBlueprint(env, P1_SCENARIO_ID);
-    const verifyRoot = repairScenarioModuleById(verifyPatched.blueprint?.flow || [], 1);
-    if (String(verifyRoot?.mapper?.formula || "") !== String(patchedRoot.mapper.formula) || String(verifyRoot?.mapper?.maxRecords || "") !== "1") {
-      throw new HttpError(502, "P1 exact Test Mode selector did not verify live before activation");
-    }
-    const patchedIds = repairScenarioModuleIds(verifyPatched.blueprint?.flow || []).sort((a, b) => a - b);
-    if (JSON.stringify(patchedIds) !== JSON.stringify(originalModuleIds)) throw new HttpError(502, "P1 module topology changed while installing exact selector");
-
-    await phase6SetScenarioActive(env, P1_SCENARIO_ID, true);
-    started = true;
-    try { await phase6RunScenario(env, P1_SCENARIO_ID); } catch (error) {
-      if (!phase6RunAlreadyActiveError(error)) throw error;
-    }
-    observed = await repairWaitForP1Package(env, recordId, lease.test_run_id, 90000);
-    if (!observed?.matched) throw new HttpError(502, `P1 did not generate a package for exact Content Item ${recordId} within 90 seconds`);
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-  } catch (error) {
-    failure = error instanceof Error ? error.message : String(error);
-  } finally {
-    try { stop = await phase6StopScenarioVerified(env, P1_SCENARIO_ID, 4); } catch (error) {
-      if (!failure) failure = error instanceof Error ? error.message : String(error);
-    }
-    if (patchedLive) {
-      try {
-        await phase6MakeApiJson(env, `/scenarios/${P1_SCENARIO_ID}?confirmed=true`, {
-          method: "PATCH",
-          body: JSON.stringify({ blueprint: read.original_payload }),
-        });
-        const verifyRestore = await repairReadMakeBlueprint(env, P1_SCENARIO_ID);
-        const restoredRoot = repairScenarioModuleById(verifyRestore.blueprint?.flow || [], 1);
-        const restoredIds = repairScenarioModuleIds(verifyRestore.blueprint?.flow || []).sort((a, b) => a - b);
-        const finalState = await phase6ScenarioState(env, P1_SCENARIO_ID);
-        restored = (
-          String(restoredRoot?.mapper?.formula || "") === "{Test_Run_ID}=BLANK()" &&
-          String(restoredRoot?.mapper?.maxRecords || "") === "10" &&
-          JSON.stringify(restoredIds) === JSON.stringify(originalModuleIds) &&
-          finalState.isActive === false &&
-          JSON.stringify(finalState?.scenario?.scheduling || {}) === originalScheduling &&
-          finalState?.scenario?.hookId == null
-        );
-        if (!restored && !failure) failure = "P1 production blueprint/state did not verify fully restored";
-      } catch (error) {
-        restored = false;
-        if (!failure) failure = error instanceof Error ? error.message : String(error);
-      }
-    }
-
-    if (stop?.inactive !== true && !failure) failure = "P1 did not verify inactive after pulse";
-    if (failure || !restored) {
-      try { await repairCloseLease(env, lease, "failed", { reason: "p1-test-selector-pulse-failed", scenario_stopped: stop?.inactive === true, selector_restored: restored, error: failure || "restore verification failed" }); } catch {}
-    } else {
-      try { await repairCloseLease(env, lease, "released", { reason: "p1-test-selector-one-run-complete", scenario_stopped: true, selector_restored: true, exact_content_item_record_id: recordId, operations_used: lease.operations_used, runs_used: lease.runs_used }); } catch {}
-    }
-  }
-
-  if (failure || !restored) throw new HttpError(502, failure || "P1 Test Mode selector pulse failed restoration verification");
-  const finalFields = observed?.record?.fields || {};
-  return {
-    action,
-    lease,
-    target_record_id: recordId,
-    exact_selector: true,
-    observed_script_status: String(finalFields.Script_Status || ""),
-    script_generated: Boolean(String(finalFields.Script || "").trim()),
-    durable_test_run_id: String(finalFields.Test_Run_ID || ""),
-    scenario_started: started,
-    scenario_stopped: stop?.inactive === true,
-    selector_restored: restored,
-    schedule_preserved: true,
-  };
-}
-
-/*__STUDIO_WORKER_END:repairPulseP1TestSelector__*/
-
-export function repairItem7CanonicalMaxRecords(scenarioId) {
-  const sid = Number(scenarioId);
-  if (sid === 5557966) return "10";
-  if (sid === 5565333) return "5";
-  if (sid === 5576363) return "10";
-  return "1";
-}
-/*__STUDIO_WORKER_END:repairItem7CanonicalMaxRecords__*/
-
-export function repairItem7StageCheckpoint(scenarioId, fields = {}) {
-  if (scenarioId === 5569495) {
-    return {
-      complete: String(fields.Asset_Selection_Status || "") === "Selected" && Boolean(String(fields.Selected_Assets_JSON || "").trim()) && Number(fields.Selected_Clip_Count || 0) > 0,
-      failed: String(fields.Asset_Selection_Status || "") === "Failed",
-      summary: { asset_selection_status: fields.Asset_Selection_Status || null, selected_clip_count: Number(fields.Selected_Clip_Count || 0), selected_assets_present: Boolean(String(fields.Selected_Assets_JSON || "").trim()) },
-    };
-  }
-  if (scenarioId === 5557966) {
-    return {
-      complete: String(fields.Render_Status || "") === "Ready for Render" && Boolean(String(fields.Composition_ID || "").trim()) && Boolean(String(fields.Output_Filename || "").trim()) && Boolean(String(fields.Render_Clip_List_JSON || "").trim()) && Number(fields.Render_Total_Frames || 0) > 0,
-      failed: String(fields.Render_Status || "") === "Failed",
-      summary: { render_status: fields.Render_Status || null, composition_id: fields.Composition_ID || null, output_filename: fields.Output_Filename || null, render_total_frames: Number(fields.Render_Total_Frames || 0), render_clip_list_present: Boolean(String(fields.Render_Clip_List_JSON || "").trim()) },
-    };
-  }
-  if (scenarioId === 5565333) {
-    return {
-      complete: String(fields.Render_Status || "") === "Rendered" && Boolean(String(fields.Final_File_URL || "").trim()) && Boolean(String(fields.Final_File_ID || "").trim()),
-      // R5 pre-marks Failed during upload; timeout/exhaustion is terminal.
-      failed: false,
-      summary: { render_status: fields.Render_Status || null, final_file_url: fields.Final_File_URL || null, final_file_id: fields.Final_File_ID || null, studio_preview_url: fields.Studio_Preview_URL || null, studio_preview_r2_key: fields.Studio_Preview_R2_Key || null },
-    };
-  }
-  if (scenarioId === 5576363) {
-    return {
-      complete: String(fields.Review_Status || "") === "Review Sent" && Boolean(String(fields.Review_Email_Sent_At || "").trim()),
-      failed: false,
-      summary: { review_status: fields.Review_Status || null, review_email_sent_at: fields.Review_Email_Sent_At || null },
-    };
-  }
-  throw new HttpError(403, `Scenario ${scenarioId} is not an Item 7 exact-stage scenario`);
-}
-/*__STUDIO_WORKER_END:repairItem7StageCheckpoint__*/
-
-export async function repairReadItem7Output(env, recordId, testRunId) {
-  const record = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, recordId);
-  if (!record?.id) throw new HttpError(404, `Platform Output ${recordId} not found`);
-  const fields = record.fields || {};
-  if (String(fields.Test_Run_ID || "").trim() !== testRunId) throw new HttpError(409, `Platform Output ${recordId} escaped Item 7 Test_Run_ID isolation`);
-  if (fields.Do_Not_Publish !== true) throw new HttpError(409, `Platform Output ${recordId} must remain Do_Not_Publish=true during Item 7`);
-  return record;
-}
-/*__STUDIO_WORKER_END:repairReadItem7Output__*/
-
-export async function repairWaitItem7Checkpoint(env, scenarioId, recordId, testRunId, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  let last = null;
-  // ITEM7_SUBREQUEST_RESERVE_V4: keep the long R2/R3/RR1 wait window, but cap
-  // checkpoint reads so the same Worker invocation always has capacity left for
-  // exact execution stop, scenario deactivation, selector rollback, verification,
-  // and lease close. Six 15s reads cover the 90s window instead of ~15 6s reads.
-  const pollMs = 15000;
-  while (Date.now() < deadline) {
-    const record = await repairReadItem7Output(env, recordId, testRunId);
-    const checkpoint = repairItem7StageCheckpoint(scenarioId, record.fields || {});
-    last = { record, checkpoint };
-    if (checkpoint.complete || checkpoint.failed) return last;
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)));
-  }
-  return last;
-}
-/*__STUDIO_WORKER_END:repairWaitItem7Checkpoint__*/
-
-export async function repairPulseItem7ExactStage(env, lease, input, action) {
-  const scenarioId = Number(input.scenario_id);
-  const config = ITEM7_EXACT_STAGE_CONFIG[scenarioId];
-  if (!config || lease.scenario_id !== scenarioId) throw new HttpError(403, `pulse_item7_exact_stage is not authorized for scenario ${scenarioId}`);
-  const recordId = repairString(input.platform_output_record_id, "platform_output_record_id", 32);
-  const allowlist = Array.isArray(lease.contract.allowed_platform_output_record_ids) ? lease.contract.allowed_platform_output_record_ids : [];
-  if (!allowlist.includes(recordId)) throw new HttpError(403, `Platform Output ${recordId} is outside this Item 7 lease allowlist`);
-  if ((lease.contract.deny_fixture_record_ids || []).includes(recordId)) throw new HttpError(403, `Platform Output ${recordId} is an explicit denial fixture`);
-  await repairVerifyOutputRecord(env, recordId, false, lease.test_run_id);
-
-  const requestedCycles = Math.max(1, Number(input.max_cycles || 1));
-  const maxCycles = Math.min(config.max_cycles, requestedCycles);
-  if (!Number.isInteger(maxCycles) || maxCycles < 1) throw new HttpError(400, "max_cycles must be a positive integer");
-
-  const beforeState = await phase6ScenarioState(env, scenarioId);
-  if (beforeState.isActive) throw new HttpError(409, `${config.stage} must be OFF before Item 7 exact-stage pulse`);
-  if (beforeState?.scenario?.hookId != null) throw new HttpError(409, `${config.stage} unexpectedly has a webhook identity; refusing scheduled-stage seizure`);
-  const originalScheduling = JSON.stringify(beforeState?.scenario?.scheduling || {});
-
-  let read = await repairReadMakeBlueprint(env, scenarioId);
-  let originalBlueprint = read.blueprint;
-  let root = repairScenarioModuleById(originalBlueprint?.flow || [], 1);
-  if (!root || root.module !== "airtable:ActionSearchRecords") throw new HttpError(409, `${config.stage} Module 1 is not the expected Airtable Search Records selector`);
-  let originalFormula = String(root?.mapper?.formula || "");
-  let strandedSelectorRecovered = false;
-
-  // Prior invocation may hit the subrequest ceiling before selector rollback.
-  // Recover only matching output/Test_Run_ID selector with scenario verified OFF.
-  if (!originalFormula.includes('{Test_Run_ID}=BLANK()')) {
-    const exactRunToken = `{Test_Run_ID}=${JSON.stringify(lease.test_run_id)}`;
-    const exactWrapper = `AND(RECORD_ID()=${JSON.stringify(recordId)},`;
-    if (!originalFormula.startsWith(exactWrapper) || !originalFormula.endsWith(")") || !originalFormula.includes(exactRunToken)) {
-      throw new HttpError(409, `${config.stage} production selector no longer contains the verified Test_Run_ID exclusion`);
-    }
-    let recoveredFormula = originalFormula.slice(exactWrapper.length, -1).replace(exactRunToken, '{Test_Run_ID}=BLANK()');
-    if (scenarioId === 5569495) recoveredFormula = recoveredFormula.replace('{Do_Not_Publish}=1', 'NOT({Do_Not_Publish})');
-    if (!recoveredFormula.includes('{Test_Run_ID}=BLANK()')) throw new HttpError(409, `${config.stage} stranded selector recovery could not reconstruct Test_Run_ID exclusion`);
-    if (scenarioId === 5569495 && !recoveredFormula.includes('NOT({Do_Not_Publish})')) throw new HttpError(409, "R2 stranded selector recovery could not reconstruct Do_Not_Publish exclusion");
-
-    const recoveredBlueprint = JSON.parse(JSON.stringify(originalBlueprint));
-    const recoveredRoot = repairScenarioModuleById(recoveredBlueprint?.flow || [], 1);
-    recoveredRoot.mapper.formula = recoveredFormula;
-    recoveredRoot.mapper.maxRecords = repairItem7CanonicalMaxRecords(scenarioId);
-    await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, { method: "PATCH", body: JSON.stringify({ blueprint: JSON.stringify(recoveredBlueprint) }) });
-    read = await repairReadMakeBlueprint(env, scenarioId);
-    originalBlueprint = read.blueprint;
-    root = repairScenarioModuleById(originalBlueprint?.flow || [], 1);
-    originalFormula = String(root?.mapper?.formula || "");
-    if (originalFormula !== recoveredFormula || String(root?.mapper?.maxRecords || "") !== (repairItem7CanonicalMaxRecords(scenarioId))) throw new HttpError(502, `${config.stage} stranded selector recovery did not verify live`);
-    strandedSelectorRecovered = true;
-  }
-
-  // ITEM7_R3_CANONICAL_MAXRECORDS_V7: R3 production intentionally batches up to 10;
-  // ITEM7_R5_CANONICAL_MAXRECORDS_V8: R5 production intentionally batches up to 5;
-  // ITEM7_RR1_CANONICAL_MAXRECORDS_V9: RR1 production intentionally batches up to 10;
-  // the temporary exact Item 7 selector uses maxRecords=1 and must restore the
-  // canonical production value after every success, failure, retry, or cleanup.
-  const canonicalMaxRecords = repairItem7CanonicalMaxRecords(scenarioId);
-  const originalSerialized = JSON.stringify(originalBlueprint);
-  const originalIds = repairScenarioModuleIds(originalBlueprint?.flow || []).sort((a, b) => a - b);
-  if (String(root?.mapper?.maxRecords || "") !== canonicalMaxRecords) throw new HttpError(409, `${config.stage} canonical maxRecords drifted; expected ${canonicalMaxRecords}`);
-  if (!originalFormula.includes('{Test_Run_ID}=BLANK()')) throw new HttpError(409, `${config.stage} production selector no longer contains the verified Test_Run_ID exclusion`);
-  if (scenarioId === 5569495 && !originalFormula.includes('NOT({Do_Not_Publish})')) throw new HttpError(409, "R2 production selector no longer contains the verified Do_Not_Publish exclusion");
-
-  let exactFormula = originalFormula.replaceAll('{Test_Run_ID}=BLANK()', `{Test_Run_ID}=${JSON.stringify(lease.test_run_id)}`);
-  if (scenarioId === 5569495) exactFormula = exactFormula.replace('NOT({Do_Not_Publish})', '{Do_Not_Publish}=1');
-  exactFormula = `AND(RECORD_ID()=${JSON.stringify(recordId)},${exactFormula})`;
-
-  const patched = JSON.parse(JSON.stringify(originalBlueprint));
-  const patchedRoot = repairScenarioModuleById(patched?.flow || [], 1);
-  patchedRoot.mapper.formula = exactFormula;
-  patchedRoot.mapper.maxRecords = "1";
-
-  await repairReserveBudget(env, lease, { operationCost: Math.min(90, 20 + (maxCycles * 5)), runCost: maxCycles, action });
-
-  let patchedLive = false, restored = false, failure = null, stop = null, observed = null, cyclesRun = 0;
-  try {
-    await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, { method: "PATCH", body: JSON.stringify({ blueprint: JSON.stringify(patched) }) });
-    patchedLive = true;
-    const verifyPatched = await repairReadMakeBlueprint(env, scenarioId);
-    const verifyRoot = repairScenarioModuleById(verifyPatched.blueprint?.flow || [], 1);
-    const verifyIds = repairScenarioModuleIds(verifyPatched.blueprint?.flow || []).sort((a, b) => a - b);
-    if (String(verifyRoot?.mapper?.formula || "") !== exactFormula || String(verifyRoot?.mapper?.maxRecords || "") !== "1") throw new HttpError(502, `${config.stage} exact Item 7 selector did not verify live`);
-    if (JSON.stringify(verifyIds) !== JSON.stringify(originalIds)) throw new HttpError(502, `${config.stage} module topology changed while installing exact selector`);
-
-    for (let cycle = 1; cycle <= maxCycles; cycle += 1) {
-      cyclesRun = cycle;
-      await phase6SetScenarioActive(env, scenarioId, true);
-      // ITEM7: activation≠executed; stop only this lease's execution id.
-      const exactRun = await phase6RunScenario(env, scenarioId, null);
-      const exactExecutionId = exactRun.executionId;
-      observed = await repairWaitItem7Checkpoint(env, scenarioId, recordId, lease.test_run_id, config.wait_ms_per_cycle);
-      // Reserve stop/rollback subrequests: one normal stop attempt first, then
-      // exact execution force-stop and up to three verification attempts.
-      stop = await phase6StopScenarioVerified(env, scenarioId, 1);
-      let exactExecutionStop = null;
-      if (stop?.inactive !== true) {
-        exactExecutionStop = await phase6StopExactScenarioExecution(env, scenarioId, exactExecutionId);
-        stop = await phase6StopScenarioVerified(env, scenarioId, 3);
-      }
-      if (stop?.inactive !== true) {
-        throw new HttpError(502, `${config.stage} did not verify inactive after exact cycle ${cycle}; execution_id=${exactExecutionId}; exact_execution_stop=${JSON.stringify(exactExecutionStop)}; scenario_stop=${JSON.stringify(stop)}`);
-      }
-      if (observed?.checkpoint?.failed) throw new HttpError(502, `${config.stage} reported a failed checkpoint: ${JSON.stringify(observed.checkpoint.summary)}`);
-      if (observed?.checkpoint?.complete) break;
-      if (cycle < maxCycles) await new Promise((resolve) => setTimeout(resolve, 3000));
-    }
-    if (!observed?.checkpoint?.complete) throw new HttpError(502, `${config.stage} did not reach its exact Item 7 checkpoint after ${cyclesRun} cycle(s)`);
-  } catch (error) {
-    failure = error instanceof Error ? error.message : String(error);
-  } finally {
-    try { stop = await phase6StopScenarioVerified(env, scenarioId, 4); } catch (error) { if (!failure) failure = error instanceof Error ? error.message : String(error); }
-    if (patchedLive) {
-      try {
-        await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, { method: "PATCH", body: JSON.stringify({ blueprint: read.original_payload }) });
-        const verifyRestore = await repairReadMakeBlueprint(env, scenarioId);
-        const restoredState = await phase6ScenarioState(env, scenarioId);
-        restored = JSON.stringify(verifyRestore.blueprint) === originalSerialized && restoredState.isActive === false && JSON.stringify(restoredState?.scenario?.scheduling || {}) === originalScheduling;
-        if (!restored && !failure) failure = `${config.stage} exact selector rollback did not verify byte-for-byte`;
-      } catch (error) { if (!failure) failure = error instanceof Error ? error.message : String(error); }
-    }
-    if (failure || !restored) {
-      try { await repairCloseLease(env, lease, "failed", { reason: "item7-exact-stage-pulse-failed", stage: config.stage, scenario_stopped: stop?.inactive === true, selector_restored: restored, cycles_run: cyclesRun, error: failure || "restore verification failed" }); } catch {}
-    } else {
-      try { await repairCloseLease(env, lease, "released", { reason: "item7-exact-stage-pulse-complete", stage: config.stage, scenario_stopped: true, selector_restored: true, exact_platform_output_record_id: recordId, cycles_run: cyclesRun, checkpoint: observed?.checkpoint?.summary || null }); } catch {}
-    }
-  }
-  if (failure || !restored) throw new HttpError(502, failure || `${config.stage} Item 7 exact-stage restoration failed`);
-  return { stage: config.stage, scenario_id: scenarioId, platform_output_record_id: recordId, test_run_id: lease.test_run_id, cycles_run: cyclesRun, checkpoint: observed?.checkpoint?.summary || null, scenario_started: true, scenario_stopped: stop?.inactive === true, selector_restored: true, schedule_preserved: true, do_not_publish_preserved: true, stranded_selector_recovered: strandedSelectorRecovered };
-}
-/*__STUDIO_WORKER_END:repairPulseItem7ExactStage__*/
-
-export async function repairCleanupItem7ExactStage(env, lease, input) {
-  const scenarioId = Number(input.scenario_id);
-  const config = ITEM7_EXACT_STAGE_CONFIG[scenarioId];
-  if (!config || lease.scenario_id !== scenarioId) throw new HttpError(403, `cleanup_item7_exact_stage is not authorized for scenario ${scenarioId}`);
-  const recordId = repairString(input.platform_output_record_id, "platform_output_record_id", 32);
-  const allowlist = Array.isArray(lease.contract.allowed_platform_output_record_ids) ? lease.contract.allowed_platform_output_record_ids : [];
-  if (!allowlist.includes(recordId)) throw new HttpError(403, `Platform Output ${recordId} is outside this Item 7 lease allowlist`);
-  if ((lease.contract.deny_fixture_record_ids || []).includes(recordId)) throw new HttpError(403, `Platform Output ${recordId} is an explicit denial fixture`);
-  await repairVerifyOutputRecord(env, recordId, false, lease.test_run_id);
-
-  const beforeState = await phase6ScenarioState(env, scenarioId);
-  const originalScheduling = JSON.stringify(beforeState?.scenario?.scheduling || {});
-  const stop = await phase6StopScenarioVerified(env, scenarioId, 4);
-  if (stop?.inactive !== true) throw new HttpError(502, `${config.stage} cleanup did not verify inactive`);
-
-  let read = await repairReadMakeBlueprint(env, scenarioId);
-  let blueprint = read.blueprint;
-  let root = repairScenarioModuleById(blueprint?.flow || [], 1);
-  if (!root || root.module !== "airtable:ActionSearchRecords") throw new HttpError(409, `${config.stage} Module 1 is not the expected Airtable Search Records selector`);
-  let formula = String(root?.mapper?.formula || "");
-  let selectorRestored = false;
-  let alreadyCanonical = false;
-
-  const canonicalMaxRecords = repairItem7CanonicalMaxRecords(scenarioId);
-  if (formula.includes('{Test_Run_ID}=BLANK()')) {
-    if (scenarioId === 5569495 && !formula.includes('NOT({Do_Not_Publish})')) throw new HttpError(409, "R2 canonical cleanup selector is missing Do_Not_Publish exclusion");
-    if (String(root?.mapper?.maxRecords || "") !== canonicalMaxRecords) throw new HttpError(409, `${config.stage} canonical cleanup maxRecords drifted; expected ${canonicalMaxRecords}`);
-    selectorRestored = true;
-    alreadyCanonical = true;
-  } else {
-    const exactRunToken = `{Test_Run_ID}=${JSON.stringify(lease.test_run_id)}`;
-    const exactWrapper = `AND(RECORD_ID()=${JSON.stringify(recordId)},`;
-    if (!formula.startsWith(exactWrapper) || !formula.endsWith(")") || !formula.includes(exactRunToken)) {
-      throw new HttpError(409, `${config.stage} cleanup refused a selector that is not the exact leased Output/Test_Run_ID selector`);
-    }
-    let recoveredFormula = formula.slice(exactWrapper.length, -1).replace(exactRunToken, '{Test_Run_ID}=BLANK()');
-    if (scenarioId === 5569495) recoveredFormula = recoveredFormula.replace('{Do_Not_Publish}=1', 'NOT({Do_Not_Publish})');
-    if (!recoveredFormula.includes('{Test_Run_ID}=BLANK()')) throw new HttpError(409, `${config.stage} cleanup could not reconstruct Test_Run_ID exclusion`);
-    if (scenarioId === 5569495 && !recoveredFormula.includes('NOT({Do_Not_Publish})')) throw new HttpError(409, "R2 cleanup could not reconstruct Do_Not_Publish exclusion");
-
-    const recoveredBlueprint = JSON.parse(JSON.stringify(blueprint));
-    const recoveredRoot = repairScenarioModuleById(recoveredBlueprint?.flow || [], 1);
-    recoveredRoot.mapper.formula = recoveredFormula;
-    recoveredRoot.mapper.maxRecords = canonicalMaxRecords;
-    await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, { method: "PATCH", body: JSON.stringify({ blueprint: JSON.stringify(recoveredBlueprint) }) });
-
-    const verify = await repairReadMakeBlueprint(env, scenarioId);
-    const verifyRoot = repairScenarioModuleById(verify.blueprint?.flow || [], 1);
-    const verifyState = await phase6ScenarioState(env, scenarioId);
-    selectorRestored = String(verifyRoot?.mapper?.formula || "") === recoveredFormula && String(verifyRoot?.mapper?.maxRecords || "") === canonicalMaxRecords && verifyState.isActive === false;
-    if (!selectorRestored) throw new HttpError(502, `${config.stage} cleanup selector restoration did not verify live`);
-    if (JSON.stringify(verifyState?.scenario?.scheduling || {}) !== originalScheduling) throw new HttpError(502, `${config.stage} cleanup changed scenario scheduling`);
-  }
-
-  await repairCloseLease(env, lease, "failed", {
-    reason: "item7-exact-stage-fresh-cleanup",
-    stage: config.stage,
-    scenario_stopped: true,
-    selector_restored: selectorRestored,
-    exact_platform_output_record_id: recordId,
-    cleanup_only: true,
-  });
-
-  return {
-    stage: config.stage,
-    scenario_id: scenarioId,
-    platform_output_record_id: recordId,
-    test_run_id: lease.test_run_id,
-    scenario_stopped: true,
-    selector_restored: selectorRestored,
-    already_canonical: alreadyCanonical,
-    lease_terminalized: true,
-  };
-}
-/*__STUDIO_WORKER_END:repairCleanupItem7ExactStage__*/
-
-export function item6Choice(value) {
-  if (value && typeof value === "object" && !Array.isArray(value)) return value.name || value.id || null;
-  return value ?? null;
-}
-/*__STUDIO_WORKER_END:item6Choice__*/
-
-export function item6Platform(fields) {
-  return String(item6Choice(fields?.Platform) || "").trim();
-}
-/*__STUDIO_WORKER_END:item6Platform__*/
-
-export function item6SnapshotFieldNames(fields) {
-  const platform = item6Platform(fields);
-  return [...ITEM6_REPLACE_COMMON_FIELDS, ...(ITEM6_REPLACE_PLATFORM_FIELDS[platform] || [])];
-}
-/*__STUDIO_WORKER_END:item6SnapshotFieldNames__*/
-
-export function item6PublicationSnapshot(record) {
-  const fields = record?.fields || {};
-  const names = item6SnapshotFieldNames(fields);
-  const values = {};
-  for (const name of names) values[name] = Object.prototype.hasOwnProperty.call(fields, name) ? fields[name] : null;
-  return { schema: "ITEM6_LAST_GOOD_V1", record_id: record.id, platform: item6Platform(fields), captured_at: new Date().toISOString(), fields: values };
-}
-/*__STUDIO_WORKER_END:item6PublicationSnapshot__*/
-
-export function item6ParseSnapshot(value, recordId) {
-  let snapshot;
-  try { snapshot = typeof value === "string" ? JSON.parse(value) : value; } catch { snapshot = null; }
-  if (!snapshot || snapshot.schema !== "ITEM6_LAST_GOOD_V1" || snapshot.record_id !== recordId || !snapshot.fields || typeof snapshot.fields !== "object") {
-    throw new HttpError(409, `Platform Output ${recordId} does not have a valid Item 6 last-good snapshot`);
-  }
-  return snapshot;
-}
-/*__STUDIO_WORKER_END:item6ParseSnapshot__*/
-
-export function item6Identity(fields) {
-  const platform = item6Platform(fields);
-  const first = (...values) => values.map(v => String(v || "").trim()).find(Boolean) || null;
-  if (platform === "Instagram") return first(fields.Platform_Post_ID, fields.IG_Carousel_Published_Media_ID, fields.IG_Story_Post_ID, fields.Platform_Post_URL);
-  if (platform === "Facebook") return first(fields.Platform_Post_ID, fields.FB_Slideshow_Meta_Video_ID, fields.Platform_Post_URL);
-  if (platform === "TikTok") return first(fields.Platform_Post_ID, fields.Manual_Published_URL, fields.TikTok_Draft_Public_Post_IDs_JSON, fields.Platform_Post_URL);
-  if (platform === "YouTube") return first(fields.YouTube_Video_ID, fields.Platform_Post_ID, fields.Platform_Post_URL);
-  return first(fields.Platform_Post_ID, fields.Platform_Post_URL);
-}
-/*__STUDIO_WORKER_END:item6Identity__*/
-
-export function item6IdentityFromSnapshot(snapshot) {
-  return item6Identity({ Platform: snapshot.platform, ...(snapshot.fields || {}) });
-}
-/*__STUDIO_WORKER_END:item6IdentityFromSnapshot__*/
-
-export function item6SafeJson(value, fallback = null) {
-  if (value === null || value === undefined || value === "") return fallback;
-  if (typeof value === "object") return value;
-  try { return JSON.parse(String(value)); } catch { return fallback; }
-}
-/*__STUDIO_WORKER_END:item6SafeJson__*/
-
-export async function item6LoadAllowedOutput(env, lease, input) {
-  const recordId = repairString(input.platform_output_record_id, "platform_output_record_id", 32);
-  if (!lease.contract.allowed_platform_output_record_ids.includes(recordId)) throw new HttpError(403, `Platform Output ${recordId} is outside this test_run_id allowlist`);
-  await repairVerifyOutputRecord(env, recordId, lease.contract.allow_public_publish === true, lease.contract.test_run_id);
-  const record = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, recordId);
-  if (!record?.id) throw new HttpError(404, `Platform Output ${recordId} not found`);
-  return record;
-}
-/*__STUDIO_WORKER_END:item6LoadAllowedOutput__*/
-
-export async function item6PatchOutput(env, recordId, fields) {
-  return airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, recordId, { method: "PATCH", body: JSON.stringify({ fields, typecast: true }) });
-}
-/*__STUDIO_WORKER_END:item6PatchOutput__*/
-
-export function item6PrepareResetPatch(record, transactionId, fingerprint) {
-  const fields = record.fields || {};
-  const platform = item6Platform(fields);
-  const patch = {};
-  for (const name of ITEM6_REPLACE_COMMON_FIELDS) patch[name] = null;
-  patch.Publish_Status = "Ready";
-  patch.Publish_Attempt_Count = 0;
-  patch.Publish_Retry_Eligible = false;
-  patch.Manual_Fallback_Required = false;
-  for (const name of ITEM6_REPLACE_PLATFORM_FIELDS[platform] || []) patch[name] = null;
-  if (platform === "YouTube") patch.YouTube_Idempotency_Key = `item6:${record.id}:${transactionId}:${fingerprint}`.slice(0, 250);
-  return patch;
-}
-/*__STUDIO_WORKER_END:item6PrepareResetPatch__*/
-
-export function item6ObsoleteInventory(snapshot) {
-  const fields = snapshot.fields || {};
-  return {
-    schema: "ITEM6_OBSOLETE_V1", platform: snapshot.platform, captured_at: snapshot.captured_at,
-    canonical_identity: item6IdentityFromSnapshot(snapshot), platform_post_id: fields.Platform_Post_ID || null,
-    platform_media_id: fields.Platform_Media_ID || null, platform_post_url: fields.Platform_Post_URL || null,
-    instagram_story_post_id: fields.IG_Story_Post_ID || null, instagram_carousel_media_id: fields.IG_Carousel_Published_Media_ID || null,
-    facebook_slideshow_video_id: fields.FB_Slideshow_Meta_Video_ID || null,
-    tiktok_public_post_ids: item6SafeJson(fields.TikTok_Draft_Public_Post_IDs_JSON, fields.TikTok_Draft_Public_Post_IDs_JSON || null),
-    youtube_video_id: fields.YouTube_Video_ID || null
-  };
-}
-/*__STUDIO_WORKER_END:item6ObsoleteInventory__*/
-
-export async function item6ReplaceControlAction(env, action, lease, input) {
-  const record = await item6LoadAllowedOutput(env, lease, input);
-  const fields = record.fields || {};
-  const transactionId = repairString(input.replace_transaction_id, "replace_transaction_id", 120);
-  const fingerprint = repairString(input.replace_fingerprint, "replace_fingerprint", 250);
-  const currentTxn = String(fields.Replace_Transaction_ID || "").trim();
-  const currentFingerprint = String(fields.Replace_Fingerprint || "").trim();
-  const state = String(fields.Replace_State || "").trim();
-  const now = new Date().toISOString();
-
-  if (currentTxn && currentTxn !== transactionId && ITEM6_REPLACE_ACTIVE_STATES.has(state)) throw new HttpError(409, `Platform Output ${record.id} already has active replacement transaction ${currentTxn}`);
-  if (currentTxn === transactionId && currentFingerprint && currentFingerprint !== fingerprint) throw new HttpError(409, `Replacement transaction ${transactionId} fingerprint mismatch`);
-
-  if (action === "replace_transaction_state") {
-    return { action, output: { id: record.id, output_id: fields.Output_ID ?? null, platform: item6Platform(fields), test_run_id: fields.Test_Run_ID || null }, replace: {
-      transaction_id: currentTxn || null, fingerprint: currentFingerprint || null, state: state || null,
-      cleanup_state: fields.Replace_Cleanup_State || null, started_at: fields.Replace_Started_At || null,
-      updated_at: fields.Replace_Updated_At || null, has_last_good_snapshot: Boolean(String(fields.Replace_Last_Good_JSON || "").trim())
-    }};
-  }
-
-  await repairReserveBudget(env, lease, { operationCost: 1, action });
-
-  if (action === "prepare_replace_transaction") {
-    if (currentTxn === transactionId && currentFingerprint === fingerprint && ITEM6_REPLACE_ACTIVE_STATES.has(state)) return { action, idempotent: true, output: { id: record.id, output_id: fields.Output_ID ?? null }, replace: { transaction_id: transactionId, fingerprint, state } };
-    if (state === "Complete" && currentTxn === transactionId && currentFingerprint === fingerprint) return { action, idempotent: true, complete: true, output: { id: record.id, output_id: fields.Output_ID ?? null }, replace: { transaction_id: transactionId, fingerprint, state } };
-    const snapshot = item6PublicationSnapshot(record);
-    const oldIdentity = item6IdentityFromSnapshot(snapshot);
-    if (!oldIdentity) throw new HttpError(409, `Platform Output ${record.id} has no durable published identity to replace`);
-    const updated = await item6PatchOutput(env, record.id, {
-      Replace_Transaction_ID: transactionId, Replace_State: "Prepared", Replace_Fingerprint: fingerprint,
-      Replace_Last_Good_JSON: JSON.stringify(snapshot), Replace_Obsolete_JSON: null, Replace_Cleanup_State: null,
-      Replace_Cleanup_Attempt_Count: 0, Replace_Error: null, Replace_Started_At: now, Replace_Updated_At: now
-    });
-    return { action, idempotent: false, output: { id: record.id, output_id: fields.Output_ID ?? null, platform: snapshot.platform }, replace: { transaction_id: transactionId, fingerprint, state: "Prepared", last_good_identity: oldIdentity }, record: { id: updated.id } };
-  }
-
-  if (currentTxn !== transactionId || currentFingerprint !== fingerprint) throw new HttpError(409, `Replacement transaction ${transactionId} is not the current transaction for Platform Output ${record.id}`);
-  const snapshot = item6ParseSnapshot(fields.Replace_Last_Good_JSON, record.id);
-  const oldIdentity = item6IdentityFromSnapshot(snapshot);
-
-  if (action === "begin_replace_transaction") {
-    if (lease.contract.allow_public_publish !== true) throw new HttpError(403, "Replacement publishing requires a lease with allow_public_publish=true");
-    if (fields.Do_Not_Publish === true) throw new HttpError(409, `Platform Output ${record.id} is still Do_Not_Publish`);
-    const explicitPlatform = String(lease.contract.explicit_publish_platform || "").trim();
-    if (!explicitPlatform || explicitPlatform !== item6Platform(fields)) throw new HttpError(409, "Replacement platform does not match the lease explicit_publish_platform");
-    if (state === "Publishing") return { action, idempotent: true, output: { id: record.id }, replace: { transaction_id: transactionId, fingerprint, state } };
-    if (state !== "Prepared") throw new HttpError(409, `Replacement begin requires Prepared state, found ${state || "blank"}`);
-    const reset = item6PrepareResetPatch(record, transactionId, fingerprint);
-    const updated = await item6PatchOutput(env, record.id, { ...reset, Replace_State: "Publishing", Replace_Cleanup_State: null, Replace_Error: null, Replace_Updated_At: now });
-    return { action, idempotent: false, output: { id: record.id, output_id: fields.Output_ID ?? null, platform: item6Platform(fields) }, replace: { transaction_id: transactionId, fingerprint, state: "Publishing", last_good_identity: oldIdentity }, record: { id: updated.id } };
-  }
-
-  if (action === "verify_replace_transaction") {
-    if (!["Publishing", "Verified", "Cleanup Pending", "Manual Cleanup Required", "Complete"].includes(state)) throw new HttpError(409, `Replacement verification requires Publishing or later state, found ${state || "blank"}`);
-    const newIdentity = item6Identity(fields);
-    const expectedIdentity = String(input.expected_new_platform_identity || "").trim();
-    if (!newIdentity) throw new HttpError(409, `Platform Output ${record.id} has no replacement publication identity yet`);
-    if (oldIdentity && newIdentity === oldIdentity) throw new HttpError(409, "Replacement identity is still the last-good publication identity");
-    if (expectedIdentity && expectedIdentity !== newIdentity) throw new HttpError(409, "Observed replacement identity does not match expected_new_platform_identity");
-    if (["Verified", "Cleanup Pending", "Manual Cleanup Required", "Complete"].includes(state)) return { action, idempotent: true, output: { id: record.id }, replace: { transaction_id: transactionId, fingerprint, state, old_identity: oldIdentity, new_identity: newIdentity, cleanup_state: fields.Replace_Cleanup_State || null } };
-    const obsolete = item6ObsoleteInventory(snapshot);
-    const updated = await item6PatchOutput(env, record.id, { Replace_State: "Manual Cleanup Required", Replace_Obsolete_JSON: JSON.stringify(obsolete), Replace_Cleanup_State: "Manual Cleanup Required", Replace_Error: null, Replace_Updated_At: now });
-    return { action, idempotent: false, output: { id: record.id, output_id: fields.Output_ID ?? null, platform: item6Platform(fields) }, replace: { transaction_id: transactionId, fingerprint, state: "Manual Cleanup Required", old_identity: oldIdentity, new_identity: newIdentity, cleanup_state: "Manual Cleanup Required" }, record: { id: updated.id } };
-  }
-
-  if (action === "rollback_replace_transaction") {
-    if (state === "Rolled Back") return { action, idempotent: true, output: { id: record.id }, replace: { transaction_id: transactionId, fingerprint, state } };
-    if (!["Prepared", "Publishing", "Failed"].includes(state)) throw new HttpError(409, `Replacement rollback is not allowed from ${state || "blank"}`);
-    const observedIdentity = item6Identity(fields);
-    if (state === "Publishing" && observedIdentity && observedIdentity !== oldIdentity) {
-      await item6PatchOutput(env, record.id, { Replace_State: "Manual Cleanup Required", Replace_Cleanup_State: "Manual Cleanup Required", Replace_Error: "Rollback refused because a new external publication identity is already present; clean up the new object before restoring last-good state.", Replace_Updated_At: now });
-      throw new HttpError(409, "Rollback refused because replacement publication already exists; cleanup is required before last-good restoration");
-    }
-    const restore = { ...(snapshot.fields || {}) };
-    const updated = await item6PatchOutput(env, record.id, { ...restore, Replace_State: "Rolled Back", Replace_Cleanup_State: null, Replace_Error: String(input.rollback_reason || "").trim() || null, Replace_Updated_At: now });
-    return { action, idempotent: false, output: { id: record.id, output_id: fields.Output_ID ?? null, platform: snapshot.platform }, replace: { transaction_id: transactionId, fingerprint, state: "Rolled Back", restored_identity: oldIdentity }, record: { id: updated.id } };
-  }
-
-  if (action === "complete_replace_cleanup") {
-    if (state === "Complete") return { action, idempotent: true, output: { id: record.id, output_id: fields.Output_ID ?? null, platform: item6Platform(fields) }, replace: { transaction_id: transactionId, fingerprint, state: "Complete", cleanup_state: fields.Replace_Cleanup_State || "Complete" } };
-    if (!["Manual Cleanup Required", "Cleanup Pending", "Verified"].includes(state)) throw new HttpError(409, `Cleanup completion is not allowed from ${state || "blank"}`);
-    const evidence = input.cleanup_evidence;
-    if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) throw new HttpError(400, "cleanup_evidence object is required");
-    if (evidence.verified !== true) throw new HttpError(409, "cleanup_evidence.verified must be true before completing replacement cleanup");
-    const platform = item6Platform(fields);
-    const currentIdentity = item6Identity(fields);
-    const obsolete = item6SafeJson(fields.Replace_Obsolete_JSON, null);
-    if (!obsolete || obsolete.schema !== "ITEM6_OBSOLETE_V1") throw new HttpError(409, "Stored obsolete publication inventory is missing or invalid");
-    if (!oldIdentity || obsolete.canonical_identity !== oldIdentity) throw new HttpError(409, "Stored obsolete publication identity does not match the last-good snapshot");
-    if (!currentIdentity || currentIdentity === oldIdentity) throw new HttpError(409, "Replacement publication identity is not durably distinct from the obsolete publication");
-    if (String(evidence.transaction_id || "").trim() !== transactionId) throw new HttpError(409, "cleanup_evidence.transaction_id does not match the active replacement transaction");
-    if (String(evidence.replace_fingerprint || "").trim() !== fingerprint) throw new HttpError(409, "cleanup_evidence.replace_fingerprint does not match the active replacement fingerprint");
-    if (String(evidence.platform || "").trim() !== platform) throw new HttpError(409, "cleanup_evidence.platform does not match the Platform Output");
-    if (String(evidence.obsolete_identity || "").trim() !== oldIdentity) throw new HttpError(409, "cleanup_evidence.obsolete_identity does not match the stored obsolete publication");
-    if (String(evidence.current_identity || "").trim() !== currentIdentity) throw new HttpError(409, "cleanup_evidence.current_identity does not match the replacement publication");
-    const verification = evidence.verification && typeof evidence.verification === "object" && !Array.isArray(evidence.verification) ? evidence.verification : null;
-    if (!verification || verification.obsolete_absent !== true || verification.replacement_present !== true) throw new HttpError(409, "cleanup_evidence.verification must prove obsolete_absent=true and replacement_present=true");
-    const method = String(evidence.verification_method || "").trim();
-    if (!["platform_api", "platform_ui_manual", "platform_reconciliation"].includes(method)) throw new HttpError(409, "cleanup_evidence.verification_method is not an approved verification method");
-    const verifiedAt = Date.parse(String(evidence.verified_at || ""));
-    if (!Number.isFinite(verifiedAt)) throw new HttpError(409, "cleanup_evidence.verified_at must be a valid timestamp");
-    const updated = await item6PatchOutput(env, record.id, { Replace_State: "Complete", Replace_Cleanup_State: "Complete", Replace_Cleanup_Attempt_Count: Number(fields.Replace_Cleanup_Attempt_Count || 0) + 1, Replace_Error: null, Replace_Updated_At: now });
-    return { action, idempotent: false, output: { id: record.id, output_id: fields.Output_ID ?? null, platform }, replace: { transaction_id: transactionId, fingerprint, state: "Complete", cleanup_state: "Complete", old_identity: oldIdentity, new_identity: currentIdentity, cleanup_evidence: evidence }, record: { id: updated.id } };
-  }
-
-  throw new HttpError(400, `Unsupported Item 6 replacement action ${action}`);
-}/*__STUDIO_WORKER_END:item6ReplaceControlAction__*/
-
-export async function repairRecoverItem7ExactSelector(env, input) {
-  const confirm = repairString(input.confirm, "confirm", 96);
-  if (confirm !== "RECOVER-ITEM7-EXACT-SELECTOR-V1") throw new HttpError(400, "Item 7 exact selector recovery confirmation is required");
-  const scenarioId = Number(input.scenario_id);
-  const config = ITEM7_EXACT_STAGE_CONFIG[scenarioId];
-  if (!config) throw new HttpError(403, `Scenario ${scenarioId} is outside the Item 7 exact-stage allowlist`);
-  const recordId = repairString(input.platform_output_record_id, "platform_output_record_id", 32);
-  const testRunId = repairString(input.test_run_id, "test_run_id", 160);
-  // ITEM7_SELECTOR_RECOVERY_V6_1: repairVerifyOutputRecord already enforces the
-  // exact Test_Run_ID and Do_Not_Publish=true when allowPublicPublish=false.
-  // Its return value is a normalized projection (not the raw Airtable fields),
-  // so do not redundantly re-read output.fields.Do_Not_Publish here.
-  await repairVerifyOutputRecord(env, recordId, false, testRunId);
-
-  const beforeState = await phase6ScenarioState(env, scenarioId);
-  if (beforeState.isActive) throw new HttpError(409, `${config.stage} must be inactive before standalone selector recovery`);
-  const schedulingBefore = JSON.stringify(beforeState?.scenario?.scheduling || {});
-
-  const read = await repairReadMakeBlueprint(env, scenarioId);
-  const blueprint = read.blueprint;
-  const root = repairScenarioModuleById(blueprint?.flow || [], 1);
-  if (!root || root.module !== "airtable:ActionSearchRecords") throw new HttpError(409, `${config.stage} Module 1 is not the expected Airtable Search Records selector`);
-  const formula = String(root?.mapper?.formula || "");
-  const canonicalMaxRecords = repairItem7CanonicalMaxRecords(scenarioId);
-
-  if (formula.includes('{Test_Run_ID}=BLANK()')) {
-    if (String(root?.mapper?.maxRecords || "") !== canonicalMaxRecords) throw new HttpError(409, `${config.stage} canonical selector maxRecords drifted; expected ${canonicalMaxRecords}`);
-    if (scenarioId === 5569495 && !formula.includes('NOT({Do_Not_Publish})')) throw new HttpError(409, "R2 canonical selector is missing Do_Not_Publish exclusion");
-    return { stage: config.stage, scenario_id: scenarioId, platform_output_record_id: recordId, test_run_id: testRunId, scenario_stopped: true, selector_restored: true, already_canonical: true, schedule_preserved: true };
-  }
-
-  if (String(root?.mapper?.maxRecords || "") !== "1") throw new HttpError(409, `${config.stage} stranded exact selector maxRecords is not 1`);
-
-  const exactWrapper = `AND(RECORD_ID()=${JSON.stringify(recordId)},`;
-  const exactRunToken = `{Test_Run_ID}=${JSON.stringify(testRunId)}`;
-  if (!formula.startsWith(exactWrapper) || !formula.endsWith(")") || !formula.includes(exactRunToken)) {
-    throw new HttpError(409, `${config.stage} recovery refused selector: it is not the exact requested Output/Test_Run_ID selector`);
-  }
-  if (scenarioId === 5569495 && !formula.includes('{Do_Not_Publish}=1')) throw new HttpError(409, "R2 exact selector does not carry the required Do_Not_Publish=1 test guard");
-
-  let canonical = formula.slice(exactWrapper.length, -1).replace(exactRunToken, '{Test_Run_ID}=BLANK()');
-  if (scenarioId === 5569495) canonical = canonical.replace('{Do_Not_Publish}=1', 'NOT({Do_Not_Publish})');
-  if (!canonical.includes('{Test_Run_ID}=BLANK()')) throw new HttpError(409, `${config.stage} could not reconstruct the production Test_Run_ID exclusion`);
-  if (scenarioId === 5569495 && !canonical.includes('NOT({Do_Not_Publish})')) throw new HttpError(409, "R2 could not reconstruct the production Do_Not_Publish exclusion");
-
-  const patched = JSON.parse(JSON.stringify(blueprint));
-  const patchedRoot = repairScenarioModuleById(patched?.flow || [], 1);
-  patchedRoot.mapper.formula = canonical;
-  patchedRoot.mapper.maxRecords = canonicalMaxRecords;
-  await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, { method: "PATCH", body: JSON.stringify({ blueprint: JSON.stringify(patched) }) });
-
-  const verifyRead = await repairReadMakeBlueprint(env, scenarioId);
-  const verifyRoot = repairScenarioModuleById(verifyRead.blueprint?.flow || [], 1);
-  const afterState = await phase6ScenarioState(env, scenarioId);
-  const schedulePreserved = JSON.stringify(afterState?.scenario?.scheduling || {}) === schedulingBefore;
-  const selectorRestored = afterState.isActive === false && String(verifyRoot?.mapper?.formula || "") === canonical && String(verifyRoot?.mapper?.maxRecords || "") === canonicalMaxRecords;
-  if (!selectorRestored) throw new HttpError(502, `${config.stage} standalone selector recovery did not verify live`);
-  if (!schedulePreserved) throw new HttpError(502, `${config.stage} standalone selector recovery changed scenario scheduling`);
-
-  return { stage: config.stage, scenario_id: scenarioId, platform_output_record_id: recordId, test_run_id: testRunId, scenario_stopped: true, selector_restored: true, already_canonical: false, schedule_preserved: true };
-}
-/*__STUDIO_WORKER_END:repairRecoverItem7ExactSelector__*/
-
-export async function repairControlAction(env, input) {
-  const action = repairString(input.action, "action", 40).toLowerCase();
-  if (action === "recover_item7_exact_selector") return repairRecoverItem7ExactSelector(env, input);
-  const lease = await repairFindLease(env, input);
-
-  if (["replace_transaction_state", "prepare_replace_transaction", "begin_replace_transaction", "verify_replace_transaction", "rollback_replace_transaction", "complete_replace_cleanup"].includes(action)) {
-    return item6ReplaceControlAction(env, action, lease, input);
-  }
-
-  if (action === "assert_output_allowed") {
-    await repairReserveBudget(env, lease, { operationCost: 1, action });
-    const recordId = repairString(input.platform_output_record_id, "platform_output_record_id", 32);
-    if (!lease.contract.allowed_platform_output_record_ids.includes(recordId)) {
-      throw new HttpError(403, `Platform Output ${recordId} is outside this test_run_id allowlist`);
-    }
-    const output = await repairVerifyOutputRecord(env, recordId, lease.contract.allow_public_publish === true, lease.contract.test_run_id);
-    return { action, lease, output };
-  }
-
-  if (action === "run" || action === "activate") {
-    throw new HttpError(409, "Standalone ACTIVATE/RUN is intentionally disabled. Repair scenarios must use an exact one-run pulse or wait until stage-specific addressing is verified.");
-  }
-
-  if (action === "pulse_p1_test_selector") {
-    return await repairPulseP1TestSelector(env, lease, input, action);
-  }
-
-  if (action === "pulse_item7_exact_stage") {
-    return await repairPulseItem7ExactStage(env, lease, input, action);
-  }
-
-  if (action === "cleanup_item7_exact_stage") {
-    return await repairCleanupItem7ExactStage(env, lease, input);
-  }
-
-  if (action === "pulse_r4_scheduled_selector") {
-    if (lease.scenario_id !== 5556716) throw new HttpError(403, "pulse_r4_scheduled_selector is limited to R4 scenario 5556716");
-    const recordId = repairString(input.platform_output_record_id, "platform_output_record_id", 32);
-    if (!lease.contract.allowed_platform_output_record_ids.includes(recordId)) {
-      throw new HttpError(403, `Platform Output ${recordId} is outside this test_run_id allowlist`);
-    }
-    if (lease.contract.deny_fixture_record_ids.includes(recordId)) {
-      throw new HttpError(403, `Platform Output ${recordId} is an explicit denial fixture`);
-    }
-    const output = await repairVerifyOutputRecord(env, recordId, lease.contract.allow_public_publish === true, lease.contract.test_run_id);
-    const selectorFormula = 'AND({Render_Status}="Ready for Render",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0)';
-    const eligible = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, { limit: 3, filterFormula: selectorFormula });
-    if (eligible.length !== 1 || eligible[0]?.id !== recordId) {
-      throw new HttpError(409, `R4 scheduled-selector pulse requires exactly one eligible Platform Output and it must be ${recordId}`);
-    }
-    await repairReserveBudget(env, lease, { operationCost: 6, runCost: 1, action });
-    const before = await phase6ScenarioState(env, lease.scenario_id);
-    const observedScheduling = repairInspectorClone(before?.scenario?.scheduling || {});
-    if (before.isActive) throw new HttpError(409, "R4 must be OFF before scheduled-selector pulse");
-    if (observedScheduling?.type !== "on-demand") {
-      throw new HttpError(409, `R4 canonical on-demand schedule is not present: ${JSON.stringify(observedScheduling)}`);
-    }
-    let stop = null;
-    let failure = null;
-    try {
-      await phase6SetScenarioActive(env, lease.scenario_id, true);
-      try { await phase6RunScenario(env, lease.scenario_id); } catch (error) {
-        if (!phase6RunAlreadyActiveError(error)) throw error;
-      }
-      const observed = await phase6WaitForOutputStatus(env, recordId, (record) => {
-        const status = String(f(record, "Render_Status") || "");
-        return ["Rendering", "Rendered", "Failed"].includes(status);
-      }, 24000, 3000);
-      if (!observed?.matched) throw new HttpError(502, `R4 scheduled selector did not advance Platform Output ${recordId} within 24 seconds`);
-      const afterFields = observed?.record?.fields || {};
-      return {
-        action,
-        lease,
-        target_record_id: recordId,
-        selector_eligible_count: eligible.length,
-        selector_target_only: true,
-        observed_status: String(afterFields.Render_Status || ""),
-        remotion_job_id_present: Boolean(afterFields.Remotion_Job_ID),
-        remotion_status_url_present: Boolean(afterFields.Remotion_Status_URL),
-        scenario_was_active: before.isActive,
-        schedule_preserved: true,
-      };
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-      throw error;
-    } finally {
-      try { stop = await phase6StopScenarioVerified(env, lease.scenario_id, 3); } catch (stopError) {
-        if (!failure) failure = stopError instanceof Error ? stopError.message : String(stopError);
-      }
-      if (stop?.inactive !== true || failure) {
-        try { await repairCloseLease(env, lease, "failed", { reason: "r4-scheduled-selector-pulse-failed", scenario_stopped: stop?.inactive === true, error: failure || "R4 did not verify inactive" }); } catch {}
-      } else {
-        try { await repairCloseLease(env, lease, "released", { reason: "r4-scheduled-selector-one-run-complete", scenario_stopped: true, selector_target_only: true, operations_used: lease.operations_used, runs_used: lease.runs_used }); } catch {}
-      }
-    }
-  }
-
-  if (action === "pulse_r4_exact_output") {
-    if (lease.scenario_id !== 5556716) throw new HttpError(403, "pulse_r4_exact_output is limited to R4 scenario 5556716");
-    const recordId = repairString(input.platform_output_record_id, "platform_output_record_id", 32);
-    if (!lease.contract.allowed_platform_output_record_ids.includes(recordId)) {
-      throw new HttpError(403, `Platform Output ${recordId} is outside this test_run_id allowlist`);
-    }
-    if (lease.contract.deny_fixture_record_ids.includes(recordId)) {
-      throw new HttpError(403, `Platform Output ${recordId} is an explicit denial fixture`);
-    }
-
-    const target = await airtableFetch(env, "Platform Outputs", recordId);
-    const fields = target?.fields || {};
-    if (lease.contract.allow_public_publish !== true && fields.Do_Not_Publish !== true) {
-      throw new HttpError(403, "R4 repair pulse requires Do_Not_Publish=true unless the lease explicitly allows publishing");
-    }
-    if (String(fields.Render_Status || "") !== "Ready for Render") throw new HttpError(409, "Target output is not Ready for Render");
-    for (const required of ["Composition_ID", "Output_Filename", "Render_Clip_List_JSON", "Render_Total_Frames"]) {
-      if (fields[required] === null || fields[required] === undefined || fields[required] === "" || fields[required] === 0) {
-        throw new HttpError(409, `Target output is missing required R4 field ${required}`);
-      }
-    }
-    const platformOutputId = String(fields.Output_ID ?? "").trim();
-    if (!platformOutputId) throw new HttpError(409, "Target output is missing Output_ID");
-    const attemptNumber = Number.isInteger(Number(input?.attempt_number)) && Number(input.attempt_number) > 0 ? Number(input.attempt_number) : 1;
-    const intendedStage = repairString(input?.intended_stage || "R4", "intended_stage", 20).toUpperCase();
-    if (intendedStage !== "R4") throw new HttpError(409, "R4 exact pulse requires intended_stage=R4");
-    const idempotencyKey = repairString(
-      input?.idempotency_key || `${lease.test_run_id}:R4:${recordId}:${attemptNumber}`,
-      "idempotency_key",
-      180,
-    );
-    const runInput = {
-      test_run_id: lease.test_run_id,
-      output_record_id: recordId,
-      platform_output_id: platformOutputId,
-      intended_stage: "R4",
-      attempt_number: attemptNumber,
-      idempotency_key: idempotencyKey,
-    };
-
-    await repairReserveBudget(env, lease, { operationCost: 8, runCost: 1, action });
-    const before = await phase6ScenarioState(env, lease.scenario_id);
-    const beforeJobId = String(fields.Remotion_Job_ID || "");
-    const originalScheduling = { type: "indefinitely", interval: 900 };
-    const observedScheduling = repairInspectorClone(before?.scenario?.scheduling || {});
-    let schedulingTemporarilyChanged = false;
-    let originalPulseInterface = null;
-    let interfaceTemporarilyRequired = false;
-    let failure = null;
-    let stop = null;
-    let exactTargetConsumed = false;
-    let finalTarget = target;
-    try {
-      if (String(observedScheduling?.type || "") !== "on-demand") {
-        await phase6MakeApiJson(env, `/scenarios/${lease.scenario_id}?confirmed=true`, {
-          method: "PATCH",
-          body: JSON.stringify({ scheduling: JSON.stringify({ type: "on-demand" }) }),
-        });
-        schedulingTemporarilyChanged = true;
-      }
-      const pulseInterfaceBody = await phase6MakeApiJson(env, `/scenarios/${lease.scenario_id}/interface`, { method: "GET" });
-      const pulseInterface = pulseInterfaceBody?.interface || pulseInterfaceBody?.response?.interface || {};
-      originalPulseInterface = {
-        input: repairInspectorClone(Array.isArray(pulseInterface?.input) ? pulseInterface.input : []),
-        output: repairInspectorClone(Array.isArray(pulseInterface?.output) ? pulseInterface.output : []),
-      };
-      const requiredPulseInputs = originalPulseInterface.input.map((item) => ({ ...item, required: true }));
-      await phase6MakeApiJson(env, `/scenarios/${lease.scenario_id}/interface`, {
-        method: "PATCH",
-        body: JSON.stringify({ interface: { input: requiredPulseInputs, output: originalPulseInterface.output } }),
-      });
-      interfaceTemporarilyRequired = true;
-      if (!before.isActive) await phase6SetScenarioActive(env, lease.scenario_id, true);
-      const execution = await phase6RunScenario(env, lease.scenario_id, runInput);
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-      const executionState = await phase6WaitForScenarioExecution(env, lease.scenario_id, execution.executionId, 30000, 5000);
-      if (!executionState.done || !executionState.success) {
-        const detail = JSON.stringify(executionState.details || {}).slice(0, 1600);
-        throw new HttpError(502, `R4 Make execution ${execution.executionId} ended ${executionState.status}: ${detail}`);
-      }
-      for (let i = 0; i < 6; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-        finalTarget = await airtableFetch(env, "Platform Outputs", recordId);
-        const currentFields = finalTarget?.fields || {};
-        const status = String(currentFields.Render_Status || "");
-        const currentJobId = String(currentFields.Remotion_Job_ID || "");
-        if (status !== "Ready for Render" || (currentJobId && currentJobId !== beforeJobId)) {
-          exactTargetConsumed = true;
-          break;
-        }
-      }
-      if (!exactTargetConsumed) {
-        const detail = JSON.stringify(executionState.details || {}).slice(0, 1600);
-        throw new HttpError(504, `R4 exact input execution ${execution.executionId} did not advance the target; status=${executionState.status}; details=${detail}`);
-      }
-      return {
-        action,
-        lease,
-        platform_output_record_id: recordId,
-        platform_output_id: platformOutputId,
-        intended_stage: "R4",
-        attempt_number: attemptNumber,
-        idempotency_key: idempotencyKey,
-        execution_id: execution.executionId,
-        exact_input_dispatched: true,
-        exact_target_consumed: true,
-        final_render_status: String(finalTarget?.fields?.Render_Status || ""),
-        final_remotion_job_id_present: Boolean(finalTarget?.fields?.Remotion_Job_ID),
-      };
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-      throw error;
-    } finally {
-      try { stop = await phase6StopScenarioVerified(env, lease.scenario_id, 2); } catch (stopError) {
-        if (!failure) failure = stopError instanceof Error ? stopError.message : String(stopError);
-      }
-      if (interfaceTemporarilyRequired && originalPulseInterface) {
-        try {
-          await phase6MakeApiJson(env, `/scenarios/${lease.scenario_id}/interface`, {
-            method: "PATCH",
-            body: JSON.stringify({ interface: originalPulseInterface }),
-          });
-        } catch (interfaceError) {
-          if (!failure) failure = interfaceError instanceof Error ? interfaceError.message : String(interfaceError);
-        }
-      }
-      {
-        try {
-          await phase6MakeApiJson(env, `/scenarios/${lease.scenario_id}?confirmed=true`, {
-            method: "PATCH",
-            body: JSON.stringify({ scheduling: JSON.stringify(originalScheduling) }),
-          });
-          const restored = await phase6ScenarioState(env, lease.scenario_id);
-          if (JSON.stringify(restored?.scenario?.scheduling || {}) !== JSON.stringify(originalScheduling) || restored?.isActive) {
-            throw new Error("R4 scheduling/OFF state did not verify after pulse");
-          }
-        } catch (scheduleError) {
-          if (!failure) failure = scheduleError instanceof Error ? scheduleError.message : String(scheduleError);
-        }
-      }
-      try { await repairClearR4LeaseToken(env, lease); } catch (cleanupError) {
-        if (!failure) failure = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
-      }
-      if (stop?.inactive !== true || failure) {
-        try { await repairCloseLease(env, lease, "failed", { reason: "r4-exact-pulse-failed", scenario_stopped: stop?.inactive === true, error: failure || "R4 did not verify inactive" }); } catch {}
-      } else {
-        try { await repairCloseLease(env, lease, "released", { reason: "r4-exact-one-run-complete", scenario_stopped: true, exact_input_dispatched: true, exact_target_consumed: exactTargetConsumed, operations_used: lease.operations_used, runs_used: lease.runs_used }); } catch {}
-      }
-    }
-  }
-
-  if (action === "pulse_admin_bridge") {
-    if (lease.scenario_id !== 5893243) throw new HttpError(403, "pulse_admin_bridge is limited to MAKE-ADMIN-BRIDGE 5893243");
-    const exactQueueRecordId = repairString(input.exact_make_admin_command_record_id, "exact_make_admin_command_record_id", 32);
-    const pending = await listRecords(env, REPAIR_LEASE_TABLE_ID, {
-      limit: 10,
-      sortField: "Requested_At",
-      sortDirection: "asc",
-      filterFormula: '{Status}="Pending"',
-    });
-    if (pending.length !== 1 || pending[0]?.id !== exactQueueRecordId) {
-      throw new HttpError(409, `MAKE-ADMIN-BRIDGE pulse requires exactly one Pending command and it must be ${exactQueueRecordId}`);
-    }
-    await repairReserveBudget(env, lease, { operationCost: 6, runCost: 1, action });
-    const before = await phase6ScenarioState(env, lease.scenario_id);
-    let execution = null;
-    let stop = null;
-    let failure = null;
-    try {
-      if (!before.isActive) await phase6SetScenarioActive(env, lease.scenario_id, true);
-      execution = await phase6RunScenario(env, lease.scenario_id, null);
-      return { action, lease, exact_make_admin_command_record_id: exactQueueRecordId, execution_id: execution.executionId, before: { isActive: before.isActive } };
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-      throw error;
-    } finally {
-      try { stop = await phase6StopScenarioVerified(env, lease.scenario_id, 2); } catch (stopError) {
-        if (!failure) failure = stopError instanceof Error ? stopError.message : String(stopError);
-      }
-      if (stop?.inactive !== true) {
-        try { await repairCloseLease(env, lease, "failed", { reason: "pulse-finally-shutdown-failed", error: failure || "Scenario did not verify inactive" }); } catch {}
-      } else if (!failure) {
-        try { await repairCloseLease(env, lease, "released", { reason: "one-run-pulse-complete", scenario_stopped: true, operations_used: lease.operations_used, runs_used: lease.runs_used }); } catch {}
-      }
-    }
-  }
-
-  if (action === "state") {
-    await repairReserveBudget(env, lease, { operationCost: 1, action });
-    return { action, lease, scenario: await phase6ScenarioState(env, lease.scenario_id) };
-  }
-
-  if (action === "deactivate" || action === "release") {
-    await repairReserveBudget(env, lease, { operationCost: 3, action });
-    const before = await phase6ScenarioState(env, lease.scenario_id);
-    if (before.isActive) await phase6SetScenarioActive(env, lease.scenario_id, false);
-    const after = await phase6ScenarioState(env, lease.scenario_id);
-    if (after.isActive) throw new HttpError(502, `Scenario ${lease.scenario_id} did not become inactive`);
-    await repairCloseLease(env, lease, "released", { reason: action, scenario_stopped: true, operations_used: lease.operations_used, runs_used: lease.runs_used });
-    return { action, lease: { ...lease, status: "released" }, before: { isActive: before.isActive }, after: { isActive: after.isActive } };
-  }
-
-  throw new HttpError(400, `Unsupported repair control action: ${action}`);
-}
-
-/*__STUDIO_WORKER_END:repairControlAction__*/
-
-export async function repairSha256Hex(value) {
-  const bytes = new TextEncoder().encode(String(value || ""));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-/*__STUDIO_WORKER_END:repairSha256Hex__*/
-
-export function repairMakeAdminFindModule19(blueprint) {
-  const matches = [];
-  const walk = (flow) => {
-    for (const node of Array.isArray(flow) ? flow : []) {
-      if (Number(node?.id) === 19) matches.push(node);
-      for (const route of Array.isArray(node?.routes) ? node.routes : []) walk(route?.flow);
-    }
-  };
-  walk(blueprint?.flow);
-  if (matches.length !== 1) throw new HttpError(409, `Expected exactly one MAKE-ADMIN module 19; found ${matches.length}`);
-  const module = matches[0];
-  if (module?.module !== "airtable:ActionUpdateRecords") throw new HttpError(409, "MAKE-ADMIN module 19 type changed unexpectedly");
-  if (module?.metadata?.designer?.name !== "19 - Record GET_BLUEPRINT Result") throw new HttpError(409, "MAKE-ADMIN module 19 name changed unexpectedly");
-  return module;
-}
-/*__STUDIO_WORKER_END:repairMakeAdminFindModule19__*/
-
-export async function repairMakeAdminModule19(env) {
-  const scenarioId = 5893243;
-  const expectedScenarioName = "MAKE-ADMIN-BRIDGE v1.3 - Airtable Controlled Make API - Direct Webhook Runner";
-  const resultField = "fldduyTQgkdN6E1wI";
-  const errorField = "fld6x1xtUD3CxmXdv";
-  const oldResult = "{{18.data}}";
-  const oldError = '{{if(18.statusCode >= 200; if(18.statusCode < 300; ""; 18.data); 18.data)}}';
-  const newResult = '{"blueprint_omitted":true,"scenario_id":"{{1.Scenario_ID}}","http_status":"{{18.statusCode}}"}';
-  const newError = '{{if(18.statusCode >= 200; if(18.statusCode < 300; ""; "GET_BLUEPRINT failed; response body omitted"); "GET_BLUEPRINT failed; response body omitted")}}';
-
-  const stateBefore = await phase6ScenarioState(env, scenarioId);
-  if (stateBefore?.isActive) throw new HttpError(409, "MAKE-ADMIN-BRIDGE must be OFF before module 19 repair");
-  if (String(stateBefore?.scenario?.name || "") !== expectedScenarioName) throw new HttpError(409, "MAKE-ADMIN-BRIDGE scenario name changed unexpectedly");
-
-  const live = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: "GET" });
-  const liveBlueprint = live?.response?.blueprint || live?.blueprint;
-  if (!liveBlueprint || typeof liveBlueprint !== "object") throw new HttpError(502, "Make blueprint response did not contain a blueprint object");
-  const original = JSON.parse(JSON.stringify(liveBlueprint));
-  const patched = JSON.parse(JSON.stringify(liveBlueprint));
-  const module = repairMakeAdminFindModule19(patched);
-  const record = module?.mapper?.record || {};
-
-  if (record[resultField] === newResult && record[errorField] === newError) {
-    const stateAlready = await phase6ScenarioState(env, scenarioId);
-    if (stateAlready?.isActive) throw new HttpError(409, "MAKE-ADMIN-BRIDGE became active during idempotent verification");
-    return {
-      scenario_id: scenarioId,
-      scenario_name: expectedScenarioName,
-      module_id: 19,
-      already_repaired: true,
-      scenario_off_before: true,
-      scenario_off_after: true,
-      full_blueprint_omitted: true,
-      blueprint_sha256: await repairSha256Hex(JSON.stringify(liveBlueprint)),
-    };
-  }
-
-  if (record[resultField] !== oldResult) throw new HttpError(409, "MAKE-ADMIN module 19 Result_JSON mapping no longer matches the expected unsafe baseline");
-  if (record[errorField] !== oldError) throw new HttpError(409, "MAKE-ADMIN module 19 Error_Message mapping no longer matches the expected unsafe baseline");
-  record[resultField] = newResult;
-  record[errorField] = newError;
-
-  const reverted = JSON.parse(JSON.stringify(patched));
-  const revertedRecord = repairMakeAdminFindModule19(reverted)?.mapper?.record || {};
-  revertedRecord[resultField] = oldResult;
-  revertedRecord[errorField] = oldError;
-  if (JSON.stringify(reverted) !== JSON.stringify(original)) throw new HttpError(500, "Module 19 patch construction changed more than the two approved mappings");
-
-  const originalSha = await repairSha256Hex(JSON.stringify(original));
-  const patchedSha = await repairSha256Hex(JSON.stringify(patched));
-  let applied = false;
-  try {
-    await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, {
-      method: "PATCH",
-      body: JSON.stringify({ blueprint: JSON.stringify(patched) }),
-    });
-    applied = true;
-    const after = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: "GET" });
-    const actual = after?.response?.blueprint || after?.blueprint;
-    if (!actual || JSON.stringify(actual) !== JSON.stringify(patched)) throw new HttpError(502, "Post-write MAKE-ADMIN blueprint does not exactly match the intended module 19 patch");
-    const actualRecord = repairMakeAdminFindModule19(actual)?.mapper?.record || {};
-    if (actualRecord[resultField] !== newResult || actualRecord[errorField] !== newError) throw new HttpError(502, "MAKE-ADMIN module 19 bounded mappings did not verify");
-    const stateAfter = await phase6ScenarioState(env, scenarioId);
-    if (stateAfter?.isActive) throw new HttpError(409, "MAKE-ADMIN-BRIDGE became active during module 19 repair");
-    return {
-      scenario_id: scenarioId,
-      scenario_name: expectedScenarioName,
-      module_id: 19,
-      changed_mapper_fields: [resultField, errorField],
-      scenario_off_before: true,
-      scenario_off_after: true,
-      exact_postwrite_verification: true,
-      full_blueprint_omitted: true,
-      original_sha256: originalSha,
-      patched_sha256: patchedSha,
-    };
-  } catch (error) {
-    if (applied) {
-      try {
-        await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, {
-          method: "PATCH",
-          body: JSON.stringify({ blueprint: JSON.stringify(original) }),
-        });
-        const rolled = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: "GET" });
-        const rolledBlueprint = rolled?.response?.blueprint || rolled?.blueprint;
-        const rolledState = await phase6ScenarioState(env, scenarioId);
-        if (!rolledBlueprint || JSON.stringify(rolledBlueprint) !== JSON.stringify(original) || rolledState?.isActive) {
-          throw new Error("rollback verification failed");
-        }
-      } catch (rollbackError) {
-        throw new HttpError(500, `MAKE-ADMIN module 19 repair failed and rollback could not be verified: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
-      }
-    }
-    throw error;
-  }
-}
-
-/*__STUDIO_WORKER_END:repairMakeAdminModule19__*/
-
-export function repairInspectorClone(value, depth = 0) {
-  if (depth > 10) return "[depth-limit]";
-  if (value == null || typeof value === "number" || typeof value === "boolean") return value;
-  if (typeof value === "string") return value.length > 4000 ? `${value.slice(0, 4000)}...[truncated:${value.length}]` : value;
-  if (Array.isArray(value)) return value.slice(0, 100).map((item) => repairInspectorClone(item, depth + 1));
-  if (typeof value === "object") {
-    const out = {};
-    for (const [key, child] of Object.entries(value)) {
-      if (/token|secret|password|authorization|api[_-]?key/i.test(key)) {
-        out[key] = "[redacted]";
-      } else {
-        out[key] = repairInspectorClone(child, depth + 1);
-      }
-    }
-    return out;
-  }
-  return String(value);
-}
-
-/*__STUDIO_WORKER_END:repairInspectorClone__*/
-
-export function repairProbeModuleIndex(blueprint) {
-  const found = [];
-  const walk = (flow, routePath = []) => {
-    for (const node of Array.isArray(flow) ? flow : []) {
-      found.push({
-        id: Number(node?.id || 0),
-        module: String(node?.module || ''),
-        version: node?.version ?? null,
-        name: String(node?.metadata?.designer?.name || ''),
-        parameters: repairInspectorClone(node?.parameters || {}),
-        mapper: repairInspectorClone(node?.mapper || {}),
-        route_path: routePath,
-      });
-      const routes = Array.isArray(node?.routes) ? node.routes : [];
-      routes.forEach((route, index) => walk(route?.flow, [...routePath, { parent_module_id: node?.id, route_index: index }]));
-    }
-  };
-  walk(blueprint?.flow);
-  return found;
-}
-/*__STUDIO_WORKER_END:repairProbeModuleIndex__*/
-
-export async function repairProbeMakeStartScenarioSchema(env) {
-  const anchorState = await phase6ScenarioState(env, 5556716);
-  const teamId = Number(anchorState?.scenario?.teamId || anchorState?.scenario?.team?.id || 0);
-  if (!Number.isInteger(teamId) || teamId <= 0) throw new HttpError(502, 'Make scenario metadata did not expose a usable teamId');
-
-  const evidence = {
-    team_id: teamId,
-    template_catalog: { attempted: true, accessible: false, templates_scanned: 0, scenario_service_modules: [], error: null },
-    scratch: { created: false, deleted: false, scenario_id: null, interface_set: false, scheduling_type: 'on-demand', modules_after_interface: [] },
-  };
-
-  try {
-    const list = await phase6MakeApiJson(
-      env,
-      '/templates/public?usedApps%5B%5D=scenario-service&pg%5Blimit%5D=20&pg%5Boffset%5D=0',
-      { method: 'GET' },
-    );
-    const templates = list?.templatesPublic || list?.response?.templatesPublic || [];
-    if (Array.isArray(templates)) {
-      evidence.template_catalog.accessible = true;
-      const moduleMap = new Map();
-      for (const template of templates.slice(0, 20)) {
-        const templateUrl = String(template?.url || '');
-        if (!templateUrl) continue;
-        try {
-          const bpBody = await phase6MakeApiJson(env, `/templates/public/${encodeURIComponent(templateUrl)}/blueprint`, { method: 'GET' });
-          const bp = bpBody?.blueprint || bpBody?.response?.blueprint;
-          if (!bp || typeof bp !== 'object') continue;
-          evidence.template_catalog.templates_scanned += 1;
-          for (const mod of repairProbeModuleIndex(bp)) {
-            if (!/scenario/i.test(mod.module) && !/scenario/i.test(mod.name)) continue;
-            const key = `${mod.module}|${mod.version}|${mod.name}`;
-            if (!moduleMap.has(key)) moduleMap.set(key, mod);
-          }
-        } catch {}
-      }
-      evidence.template_catalog.scenario_service_modules = [...moduleMap.values()].slice(0, 40);
-    }
-  } catch (error) {
-    evidence.template_catalog.error = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
-  }
-
-  const scratchName = `REPAIR-SCRATCH-START-SCENARIO-PROBE-${Date.now()}`;
-  const scratchBlueprint = {
-    name: scratchName,
-    flow: [],
-    metadata: {
-      version: 1,
-      scenario: {
-        roundtrips: 1,
-        maxErrors: 3,
-        autoCommit: true,
-        autoCommitTriggerLast: true,
-        sequential: false,
-        confidential: false,
-        dataloss: false,
-        dlq: false,
-        freshVariables: false,
-      },
-      designer: { orphans: [] },
-    },
-  };
-
-  let scratchId = null;
-  try {
-    const created = await phase6MakeApiJson(env, '/scenarios?confirmed=true', {
-      method: 'POST',
-      body: JSON.stringify({
-        blueprint: JSON.stringify(scratchBlueprint),
-        teamId,
-        scheduling: JSON.stringify({ type: 'on-demand' }),
-      }),
-    });
-    scratchId = Number(created?.scenario?.id || created?.response?.scenario?.id || 0);
-    if (!Number.isInteger(scratchId) || scratchId <= 0) throw new HttpError(502, 'Make scratch scenario creation did not return an id');
-    evidence.scratch.created = true;
-    evidence.scratch.scenario_id = scratchId;
-
-    const iface = await phase6MakeApiJson(env, `/scenarios/${scratchId}/interface`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        interface: {
-          input: [{ name: 'output_record_id', type: 'text', default: null, required: true, multiline: false }],
-          output: [],
-        },
-      }),
-    });
-    const ifaceObj = iface?.interface || iface?.response?.interface || {};
-    evidence.scratch.interface_set = Array.isArray(ifaceObj?.input) && ifaceObj.input.some((item) => item?.name === 'output_record_id');
-
-    const after = await phase6MakeApiJson(env, `/scenarios/${scratchId}/blueprint?draft=false`, { method: 'GET' });
-    const bp = after?.response?.blueprint || after?.blueprint;
-    evidence.scratch.modules_after_interface = repairProbeModuleIndex(bp || {}).slice(0, 20);
-  } finally {
-    if (Number.isInteger(scratchId) && scratchId > 0) {
-      try {
-        await phase6MakeApiJson(env, `/scenarios/${scratchId}`, { method: 'DELETE' });
-        evidence.scratch.deleted = true;
-      } catch (error) {
-        evidence.scratch.delete_error = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
-      }
-    }
-  }
-
-  if (evidence.scratch.created && !evidence.scratch.deleted) throw new HttpError(500, 'Disposable Make scratch scenario could not be verified deleted');
-  return evidence;
-}
-/*__STUDIO_WORKER_END:repairProbeMakeStartScenarioSchema__*/
-
-export async function repairListMakeScenariosCompact(env) {
-  const anchorScenarioId = 5556716;
-  const anchorState = await phase6ScenarioState(env, anchorScenarioId);
-  const teamId = Number(anchorState?.scenario?.teamId || anchorState?.scenario?.team?.id || 0);
-  if (!Number.isInteger(teamId) || teamId <= 0) throw new HttpError(502, 'Make scenario metadata did not expose a usable teamId');
-
-  const body = await phase6MakeApiJson(
-    env,
-    `/scenarios?teamId=${teamId}&pg%5Blimit%5D=100&pg%5Boffset%5D=0&pg%5BsortBy%5D=id&pg%5BsortDir%5D=desc`,
-    { method: 'GET' },
-  );
-  const scenarios = body?.scenarios || body?.response?.scenarios || [];
-  if (!Array.isArray(scenarios)) throw new HttpError(502, 'Make list scenarios response did not contain scenarios');
-  const compact = scenarios.slice(0, 100).map((scenario) => ({
-    id: Number(scenario?.id || 0),
-    name: String(scenario?.name || ''),
-    is_active: scenario?.isActive === true,
-    scheduling_type: String(scenario?.scheduling?.type || ''),
-    hook_id_present: scenario?.hookId != null,
-    type: String(scenario?.type || ''),
-  }));
-  const onDemand = compact.filter((scenario) => scenario.scheduling_type === 'on-demand').slice(0, 30);
-  const inputDetails = [];
-  for (const scenario of onDemand) {
-    try {
-      const ifaceBody = await phase6MakeApiJson(env, `/scenarios/${scenario.id}/interface`, { method: 'GET' });
-      const iface = ifaceBody?.interface || ifaceBody?.response?.interface || {};
-      const input = Array.isArray(iface?.input) ? iface.input : [];
-      inputDetails.push({
-        id: scenario.id,
-        name: scenario.name,
-        is_active: scenario.is_active,
-        input_count: input.length,
-        inputs: input.slice(0, 20).map((item) => ({
-          name: String(item?.name || ''),
-          type: String(item?.type || ''),
-          required: item?.required === true,
-        })),
-      });
-    } catch (error) {
-      inputDetails.push({
-        id: scenario.id,
-        name: scenario.name,
-        is_active: scenario.is_active,
-        input_count: null,
-        inputs: [],
-        interface_error: error instanceof Error ? error.message.slice(0, 240) : String(error).slice(0, 240),
-      });
-    }
-  }
-  return {
-    team_id: teamId,
-    returned_count: compact.length,
-    page_limit: 100,
-    scenarios: compact,
-    on_demand_with_interfaces: inputDetails,
-  };
-}
-/*__STUDIO_WORKER_END:repairListMakeScenariosCompact__*/
-
-export async function repairInspectMakeScenarioModules(env, scenarioId, requestedIds) {
-  const id = Number(scenarioId);
-  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, "scenario_id must be a positive integer");
-  const wanted = new Set((Array.isArray(requestedIds) ? requestedIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0));
-  if (wanted.size > 20) throw new HttpError(400, "At most 20 module_ids may be inspected");
-  const state = await phase6ScenarioState(env, id);
-  const live = await phase6MakeApiJson(env, `/scenarios/${id}/blueprint?draft=false`, { method: "GET" });
-  const blueprint = live?.response?.blueprint || live?.blueprint;
-  if (!blueprint || typeof blueprint !== "object") throw new HttpError(502, "Make blueprint response did not contain a blueprint object");
-  const found = [];
-  const walk = (flow, routePath = []) => {
-    for (const node of Array.isArray(flow) ? flow : []) {
-      const nodeId = Number(node?.id);
-      if (!wanted.size || wanted.has(nodeId)) {
-        found.push({
-          route_path: routePath,
-          module: repairInspectorClone({
-            id: node?.id,
-            module: node?.module,
-            version: node?.version,
-            parameters: node?.parameters,
-            mapper: node?.mapper,
-            metadata: node?.metadata,
-          }),
-        });
-      }
-      const routes = Array.isArray(node?.routes) ? node.routes : [];
-      routes.forEach((route, index) => walk(route?.flow, [...routePath, { parent_module_id: node?.id, route_index: index, filter: repairInspectorClone(route?.filter || null) }]));
-    }
-  };
-  walk(blueprint?.flow);
-  if (wanted.size) {
-    const foundIds = new Set(found.map((x) => Number(x?.module?.id)));
-    const missing = [...wanted].filter((x) => !foundIds.has(x));
-    if (missing.length) throw new HttpError(404, `Requested Make module(s) not found: ${missing.join(",")}`);
-  }
-  return {
-    scenario_id: id,
-    scenario_name: String(state?.scenario?.name || ""),
-    scenario_active: Boolean(state?.isActive),
-    module_count_returned: found.length,
-    modules: found,
-  };
-}
-
-/*__STUDIO_WORKER_END:repairInspectMakeScenarioModules__*/
-
-export function repairR4FindModule(blueprint, moduleId) {
-  const matches = [];
-  const walk = (flow) => {
-    for (const node of Array.isArray(flow) ? flow : []) {
-      if (Number(node?.id) === Number(moduleId)) matches.push(node);
-      for (const route of Array.isArray(node?.routes) ? node.routes : []) walk(route?.flow);
-    }
-  };
-  walk(blueprint?.flow);
-  if (matches.length !== 1) throw new HttpError(409, `Expected exactly one R4 module ${moduleId}; found ${matches.length}`);
-  return matches[0];
-}
-/*__STUDIO_WORKER_END:repairR4FindModule__*/
-
-export function repairR4ModuleMap(blueprint) {
-  const map = new Map();
-  const walk = (flow) => {
-    for (const node of Array.isArray(flow) ? flow : []) {
-      const id = Number(node?.id);
-      if (!Number.isInteger(id) || map.has(id)) throw new HttpError(409, `R4 blueprint contains an invalid or duplicate module id: ${node?.id}`);
-      map.set(id, node);
-      for (const route of Array.isArray(node?.routes) ? node.routes : []) walk(route?.flow);
-    }
-  };
-  walk(blueprint?.flow);
-  return map;
-}
-/*__STUDIO_WORKER_END:repairR4ModuleMap__*/
-
-export async function repairR4TokenSelector(env) {
-  const scenarioId = 5556716;
-  const expectedNamePrefix = 'R4 - Start Remotion Render';
-  const tokenFieldId = 'fld8BooS423HQr3KS';
-  const broadFormula = 'AND({Render_Status}="Ready for Render",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0)';
-  const exactFormula = 'AND({Studio_Render_Request_ID}!="",{Render_Status}="Ready for Render",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0)';
-
-  const stateBefore = await phase6ScenarioState(env, scenarioId);
-  if (stateBefore?.isActive) throw new HttpError(409, 'R4 must be OFF before token-selector repair');
-  const scenarioName = String(stateBefore?.scenario?.name || '');
-  if (!scenarioName.startsWith(expectedNamePrefix)) throw new HttpError(409, `R4 scenario name changed unexpectedly: ${scenarioName}`);
-
-  const live = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: 'GET' });
-  const liveBlueprint = live?.response?.blueprint || live?.blueprint;
-  if (!liveBlueprint || typeof liveBlueprint !== 'object') throw new HttpError(502, 'R4 live blueprint response did not contain a blueprint object');
-  const original = JSON.parse(JSON.stringify(liveBlueprint));
-  const originalMap = repairR4ModuleMap(original);
-  const module1 = originalMap.get(1);
-  const module2 = originalMap.get(2);
-  if (module1?.module !== 'airtable:ActionSearchRecords' || String(module1?.mapper?.maxRecords || '') !== '1') throw new HttpError(409, 'R4 module 1 no longer matches the approved SearchRecords baseline');
-  if (module2?.module !== 'airtable:ActionUpdateRecords' || module2?.mapper?.id !== '{{1.id}}') throw new HttpError(409, 'R4 module 2 no longer consumes module 1 by record id');
-
-  const currentFormula = String(module1?.mapper?.formula || '');
-  const currentClear = module2?.mapper?.record?.[tokenFieldId] === '';
-  if (currentFormula === exactFormula && currentClear) {
-    return { scenario_id: scenarioId, scenario_name: scenarioName, already_repaired: true, changed_modules: [1,2], scenario_off_before: true, scenario_off_after: true };
-  }
-  if (currentFormula !== broadFormula) throw new HttpError(409, 'R4 module 1 selector no longer matches the approved broad-selector baseline');
-
-  const patched = JSON.parse(JSON.stringify(original));
-  const patchedMap = repairR4ModuleMap(patched);
-  const p1 = patchedMap.get(1);
-  const p2 = patchedMap.get(2);
-  p1.mapper.formula = exactFormula;
-  p1.metadata = p1.metadata || {};
-  p1.metadata.designer = p1.metadata.designer || {};
-  p1.metadata.designer.name = 'Find Exact Tokened Platform Output Ready for Render - Rerender Safe';
-  p2.mapper.record = p2.mapper.record || {};
-  p2.mapper.record[tokenFieldId] = '';
-
-  if (patchedMap.size !== originalMap.size) throw new HttpError(500, 'R4 token-selector repair changed module count');
-  for (const [id, module] of originalMap) {
-    if (id === 1 || id === 2) continue;
-    if (JSON.stringify(module) !== JSON.stringify(patchedMap.get(id))) throw new HttpError(500, `R4 token-selector repair changed unrelated module ${id}`);
-  }
-  const originalTop = JSON.parse(JSON.stringify(original)); delete originalTop.flow;
-  const patchedTop = JSON.parse(JSON.stringify(patched)); delete patchedTop.flow;
-  if (JSON.stringify(originalTop) !== JSON.stringify(patchedTop)) throw new HttpError(500, 'R4 token-selector repair changed unrelated blueprint metadata');
-
-  let applied = false;
-  try {
-    await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, { method: 'PATCH', body: JSON.stringify({ blueprint: JSON.stringify(patched) }) });
-    applied = true;
-    const after = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: 'GET' });
-    const actual = after?.response?.blueprint || after?.blueprint;
-    const actualMap = repairR4ModuleMap(actual);
-    const a1 = actualMap.get(1), a2 = actualMap.get(2);
-    if (String(a1?.mapper?.formula || '') !== exactFormula || a2?.mapper?.record?.[tokenFieldId] !== '') throw new HttpError(502, 'R4 exact token selector did not verify after write');
-    if (actualMap.size !== originalMap.size) throw new HttpError(502, 'R4 post-write module count changed');
-    for (const [id, module] of originalMap) {
-      if (id === 1 || id === 2) continue;
-      if (JSON.stringify(module) !== JSON.stringify(actualMap.get(id))) throw new HttpError(502, `R4 post-write verification found unrelated module change ${id}`);
-    }
-    const stateAfter = await phase6ScenarioState(env, scenarioId);
-    if (stateAfter?.isActive) throw new HttpError(409, 'R4 became active during token-selector repair');
-    return { scenario_id: scenarioId, scenario_name: scenarioName, changed_modules: [1,2], preserved_module_count: originalMap.size - 2, exact_formula: true, module2_clears_token: true, scenario_off_before: true, scenario_off_after: true, exact_postwrite_verification: true };
-  } catch (error) {
-    if (applied) {
-      await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, { method: 'PATCH', body: JSON.stringify({ blueprint: JSON.stringify(original) }) });
-      const rolled = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: 'GET' });
-      const rolledBlueprint = rolled?.response?.blueprint || rolled?.blueprint;
-      const rolledState = await phase6ScenarioState(env, scenarioId);
-      if (!rolledBlueprint || JSON.stringify(rolledBlueprint) !== JSON.stringify(original) || rolledState?.isActive) throw new HttpError(500, 'R4 token-selector repair failed and rollback could not be verified');
-    }
-    throw error;
-  }
-}
-/*__STUDIO_WORKER_END:repairR4TokenSelector__*/
-
-export async function repairR4ExactOutputEntry(env) {
-  const scenarioId = 5556716;
-  const expectedNamePrefix = 'R4 - Start Remotion Render';
-  const outputTableId = 'tblrlPeboBthkplH0';
-  const outputBaseId = 'appe33zkZn35yirTL';
-  const expectedFormula = 'AND({Render_Status}="Ready for Render",{Composition_ID}!="",{Output_Filename}!="",{Render_Clip_List_JSON}!="",{Render_Total_Frames}>0)';
-  const exactRecordExpression = '{{var.input.output_record_id}}';
-  const legacyNullRecordExpression = '{{input.output_record_id}}';
-  const requiredInputs = [
-    { name: 'test_run_id', type: 'text', default: null, required: false, multiline: false },
-    { name: 'output_record_id', type: 'text', default: null, required: false, multiline: false },
-    { name: 'platform_output_id', type: 'text', default: null, required: false, multiline: false },
-    { name: 'intended_stage', type: 'text', default: 'R4', required: false, multiline: false },
-    { name: 'attempt_number', type: 'number', default: 1, required: false },
-    { name: 'idempotency_key', type: 'text', default: null, required: false, multiline: false },
-  ];
-
-  const canonicalScheduling = { type: 'indefinitely', interval: 900 };
-  let stateBefore = await phase6ScenarioState(env, scenarioId);
-  if (stateBefore?.isActive) throw new HttpError(409, 'R4 must be OFF before exact-output entrance repair');
-  let schedulingRestored = false;
-  if (JSON.stringify(stateBefore?.scenario?.scheduling || {}) !== JSON.stringify(canonicalScheduling)) {
-    await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, {
-      method: 'PATCH',
-      body: JSON.stringify({ scheduling: JSON.stringify(canonicalScheduling) }),
-    });
-    stateBefore = await phase6ScenarioState(env, scenarioId);
-    if (stateBefore?.isActive || JSON.stringify(stateBefore?.scenario?.scheduling || {}) !== JSON.stringify(canonicalScheduling)) {
-      throw new HttpError(502, 'R4 canonical scheduling restore did not verify');
-    }
-    schedulingRestored = true;
-  }
-  const scenarioName = String(stateBefore?.scenario?.name || '');
-  if (!scenarioName.startsWith(expectedNamePrefix)) throw new HttpError(409, `R4 scenario name changed unexpectedly: ${scenarioName}`);
-
-  const live = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: 'GET' });
-  const liveBlueprint = live?.response?.blueprint || live?.blueprint;
-  if (!liveBlueprint || typeof liveBlueprint !== 'object') throw new HttpError(502, 'R4 live blueprint response did not contain a blueprint object');
-  const interfaceBody = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/interface`, { method: 'GET' });
-  const liveInterface = interfaceBody?.interface || interfaceBody?.response?.interface || {};
-  const originalInterface = {
-    input: Array.isArray(liveInterface?.input) ? repairInspectorClone(liveInterface.input) : [],
-    output: Array.isArray(liveInterface?.output) ? repairInspectorClone(liveInterface.output) : [],
-  };
-
-  const existingMap = repairR4ModuleMap(liveBlueprint);
-  const existing1 = existingMap.get(1);
-  if (!existing1) throw new HttpError(409, 'R4 module 1 is missing');
-  const hasExactInterface = requiredInputs.every((required) =>
-    originalInterface.input.some((actual) => actual?.name === required.name && actual?.type === required.type && actual?.required === false)
-  );
-  if (existing1?.module === 'airtable:ActionGetRecord' && existing1?.mapper?.id === exactRecordExpression && hasExactInterface) {
-    const stateAlready = await phase6ScenarioState(env, scenarioId);
-    if (stateAlready?.isActive) throw new HttpError(409, 'R4 became active during idempotent exact-entry verification');
-    return {
-      scenario_id: scenarioId,
-      scenario_name: scenarioName,
-      already_repaired: true,
-      changed_modules: [1],
-      interface_inputs: requiredInputs.map((item) => item.name),
-      exact_record_expression: exactRecordExpression,
-      preserved_module_count: existingMap.size - 1,
-      scenario_off_before: true,
-      scenario_off_after: true,
-      no_webhook_required: true,
-      make_interface_inputs_optional: true,
-      invocation_contract_enforced_by_worker: true,
-      scheduling_restored: schedulingRestored,
-    };
-  }
-
-  const migratingLegacyNullInput =
-    existing1?.module === 'airtable:ActionGetRecord' &&
-    existing1?.mapper?.id === legacyNullRecordExpression &&
-    existing1?.mapper?.base === outputBaseId &&
-    existing1?.mapper?.table === outputTableId &&
-    String(existing1?.metadata?.designer?.name || '') === '1 - Get Exact Platform Output';
-  if (!migratingLegacyNullInput) {
-    // ITEM7_R4_EXACT_ENTRY_DRIFT_V8: a later Test Mode hardening pass reintroduced
-    // SearchRecords while retaining the exact-entry module label. Accept only that
-    // known one-record drift (or the original approved broad selector) so the
-    // existing exact-entry migration can restore GetRecord without touching Modules 2+.
-    if (existing1?.module !== 'airtable:ActionSearchRecords') throw new HttpError(409, `R4 module 1 type changed unexpectedly: ${existing1?.module}`);
-    const liveName = String(existing1?.metadata?.designer?.name || '');
-    const approvedNames = new Set([
-      'Find One Platform Output Ready for Render - Rerender Safe - Cache Concurrency Guard',
-      '1 - Get Exact Platform Output',
-    ]);
-    if (!approvedNames.has(liveName)) throw new HttpError(409, `R4 module 1 name changed unexpectedly: ${liveName}`);
-    const testModeGuardedFormula = `AND({Test_Run_ID}=BLANK(),${expectedFormula})`;
-    const liveFormula = String(existing1?.mapper?.formula || '');
-    if (![expectedFormula, testModeGuardedFormula].includes(liveFormula) || String(existing1?.mapper?.maxRecords || '') !== '1') {
-      throw new HttpError(409, 'R4 module 1 selector no longer matches an approved exact-entry migration baseline');
-    }
-  }
-  const module2 = existingMap.get(2);
-  if (module2?.module !== 'airtable:ActionUpdateRecords' || module2?.mapper?.id !== '{{1.id}}') {
-    throw new HttpError(409, 'R4 module 2 no longer consumes module 1 by exact record id');
-  }
-
-  const original = JSON.parse(JSON.stringify(liveBlueprint));
-  const patched = JSON.parse(JSON.stringify(liveBlueprint));
-  const exactRecord = repairR4FindModule(patched, 1);
-  const originalX = Number(exactRecord?.metadata?.designer?.x || 0);
-  const originalY = Number(exactRecord?.metadata?.designer?.y || 0);
-  exactRecord.module = 'airtable:ActionGetRecord';
-  exactRecord.mapper = { id: exactRecordExpression, base: outputBaseId, table: outputTableId, useColumnId: false };
-  exactRecord.metadata = { designer: { x: originalX, y: originalY, name: '1 - Get Exact Platform Output' } };
-
-  const patchedMap = repairR4ModuleMap(patched);
-  const originalMap = repairR4ModuleMap(original);
-  if (patchedMap.size !== originalMap.size) throw new HttpError(500, 'R4 exact-entry patch changed the module count');
-  for (const [id, module] of originalMap) {
-    if (id === 1) continue;
-    if (JSON.stringify(module) !== JSON.stringify(patchedMap.get(id))) throw new HttpError(500, `R4 exact-entry patch changed unrelated module ${id}`);
-  }
-  const originalTop = JSON.parse(JSON.stringify(original)); delete originalTop.flow;
-  const patchedTop = JSON.parse(JSON.stringify(patched)); delete patchedTop.flow;
-  if (JSON.stringify(originalTop) !== JSON.stringify(patchedTop)) throw new HttpError(500, 'R4 exact-entry patch changed unrelated blueprint metadata');
-
-  const patchedInterface = { input: requiredInputs, output: originalInterface.output };
-  let blueprintApplied = false;
-  let interfaceApplied = false;
-  try {
-    await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, {
-      method: 'PATCH',
-      body: JSON.stringify({ blueprint: JSON.stringify(patched) }),
-    });
-    blueprintApplied = true;
-    await phase6MakeApiJson(env, `/scenarios/${scenarioId}/interface`, {
-      method: 'PATCH',
-      body: JSON.stringify({ interface: patchedInterface }),
-    });
-    interfaceApplied = true;
-
-    const after = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: 'GET' });
-    const actual = after?.response?.blueprint || after?.blueprint;
-    if (!actual || typeof actual !== 'object') throw new HttpError(502, 'R4 post-write blueprint could not be read');
-    const actualMap = repairR4ModuleMap(actual);
-    const actual1 = actualMap.get(1);
-    if (actual1?.module !== 'airtable:ActionGetRecord' || actual1?.mapper?.id !== exactRecordExpression || actual1?.mapper?.base !== outputBaseId || actual1?.mapper?.table !== outputTableId) {
-      throw new HttpError(502, 'R4 exact GetRecord module did not verify');
-    }
-    if (actualMap.size !== originalMap.size) throw new HttpError(502, 'R4 post-write module count changed unexpectedly');
-    for (const [id, module] of originalMap) {
-      if (id === 1) continue;
-      if (JSON.stringify(module) !== JSON.stringify(actualMap.get(id))) throw new HttpError(502, `R4 post-write verification found unrelated module change ${id}`);
-    }
-    const afterInterfaceBody = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/interface`, { method: 'GET' });
-    const actualInterface = afterInterfaceBody?.interface || afterInterfaceBody?.response?.interface || {};
-    const actualInputs = Array.isArray(actualInterface?.input) ? actualInterface.input : [];
-    if (!requiredInputs.every((required) => actualInputs.some((actualInput) => actualInput?.name === required.name && actualInput?.type === required.type && actualInput?.required === false))) {
-      throw new HttpError(502, 'R4 exact input interface did not verify');
-    }
-    const stateAfter = await phase6ScenarioState(env, scenarioId);
-    if (stateAfter?.isActive) throw new HttpError(409, 'R4 became active during exact-output entrance repair');
-    return {
-      scenario_id: scenarioId,
-      scenario_name: scenarioName,
-      changed_modules: [1],
-      interface_inputs: requiredInputs.map((item) => item.name),
-      exact_record_expression: exactRecordExpression,
-      preserved_module_count: originalMap.size - 1,
-      scenario_off_before: true,
-      scenario_off_after: true,
-      exact_postwrite_verification: true,
-      no_webhook_required: true,
-      make_interface_inputs_optional: true,
-      invocation_contract_enforced_by_worker: true,
-    };
-  } catch (error) {
-    let rollbackError = null;
-    try {
-      if (blueprintApplied) {
-        await phase6MakeApiJson(env, `/scenarios/${scenarioId}?confirmed=true`, {
-          method: 'PATCH',
-          body: JSON.stringify({ blueprint: JSON.stringify(original) }),
-        });
-      }
-      if (interfaceApplied || blueprintApplied) {
-        await phase6MakeApiJson(env, `/scenarios/${scenarioId}/interface`, {
-          method: 'PATCH',
-          body: JSON.stringify({ interface: originalInterface }),
-        });
-      }
-      const rolled = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/blueprint?draft=false`, { method: 'GET' });
-      const rolledBlueprint = rolled?.response?.blueprint || rolled?.blueprint;
-      const rolledInterfaceBody = await phase6MakeApiJson(env, `/scenarios/${scenarioId}/interface`, { method: 'GET' });
-      const rolledInterface = rolledInterfaceBody?.interface || rolledInterfaceBody?.response?.interface || {};
-      const rolledState = await phase6ScenarioState(env, scenarioId);
-      const interfaceMatches = JSON.stringify({
-        input: Array.isArray(rolledInterface?.input) ? rolledInterface.input : [],
-        output: Array.isArray(rolledInterface?.output) ? rolledInterface.output : [],
-      }) === JSON.stringify(originalInterface);
-      if (!rolledBlueprint || JSON.stringify(rolledBlueprint) !== JSON.stringify(original) || !interfaceMatches || rolledState?.isActive) {
-        throw new Error('R4 blueprint/interface rollback verification failed');
-      }
-    } catch (rollbackFailure) {
-      rollbackError = rollbackFailure instanceof Error ? rollbackFailure.message : String(rollbackFailure);
-    }
-    if (rollbackError) throw new HttpError(500, `R4 exact-entry repair failed and rollback could not be verified: ${rollbackError}`);
-    throw error;
-  }
-}
-
-/*__STUDIO_WORKER_END:repairR4ExactOutputEntry__*/
-
-export async function repairInspectMakeBlueprintHistory(env, scenarioId, moduleId) {
-  const id = Number(scenarioId);
-  const targetModuleId = Number(moduleId || 900);
-  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, "scenario_id must be a positive integer");
-  if (!Number.isInteger(targetModuleId) || targetModuleId <= 0) throw new HttpError(400, "module_id must be a positive integer");
-
-  const rawVersions = await phase6MakeApiJson(env, `/scenarios/${id}/blueprints`, { method: "GET" });
-  const rawCandidates = rawVersions?.response?.scenariosBlueprints
-    ?? rawVersions?.scenariosBlueprints
-    ?? rawVersions?.response?.blueprints
-    ?? rawVersions?.blueprints
-    ?? (Array.isArray(rawVersions?.response) ? rawVersions.response : null)
-    ?? (Array.isArray(rawVersions) ? rawVersions : null)
-    ?? [];
-  const candidates = Array.isArray(rawCandidates) ? rawCandidates : (rawCandidates && typeof rawCandidates === "object" ? [rawCandidates] : []);
-
-  const versions = [];
-  const recent = candidates.slice(0, 60);
-  for (const version of recent) {
-    const blueprintId = Number(version?.id ?? version?.blueprintId ?? version?.blueprint_id ?? version?.version);
-    if (!Number.isInteger(blueprintId) || blueprintId <= 0) continue;
-    const body = await phase6MakeApiJson(env, `/scenarios/${id}/blueprint?blueprintId=${blueprintId}`, { method: "GET" });
-    const blueprint = body?.response?.blueprint || body?.blueprint;
-    let target = null;
-    const walk = (flow) => {
-      for (const node of Array.isArray(flow) ? flow : []) {
-        if (Number(node?.id) === targetModuleId) target = node;
-        for (const route of Array.isArray(node?.routes) ? node.routes : []) walk(route?.flow);
-      }
-    };
-    if (blueprint && typeof blueprint === "object") walk(blueprint.flow);
-    versions.push({
-      blueprint_id: blueprintId,
-      created_at: String(version?.createdAt || version?.created_at || version?.created || version?.timestamp || ""),
-      is_draft: Boolean(version?.draft ?? version?.isDraft ?? version?.is_draft),
-      target_module_present: Boolean(target),
-      target_module_type: target ? String(target?.module || "") : null,
-      target_hook_id: target ? Number(target?.parameters?.hook || target?.mapper?.hook || 0) || null : null,
-      target_module_name: target ? String(target?.metadata?.designer?.name || "") : null,
-    });
-  }
-  return {
-    scenario_id: id,
-    module_id: targetModuleId,
-    version_count_returned: versions.length,
-    versions,
-  };
-}
-
-/*__STUDIO_WORKER_END:repairInspectMakeBlueprintHistory__*/
-
-export async function repairInspectMakeExecution(env, scenarioId, executionId) {
-  const id = Number(scenarioId);
-  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, "scenario_id must be a positive integer");
-  const execution = repairString(executionId, "execution_id", 100);
-  if (!/^[A-Za-z0-9_-]{8,100}$/.test(execution)) throw new HttpError(400, "execution_id format is invalid");
-  const body = await phase6MakeApiJson(env, `/scenarios/${id}/executions/${execution}`, { method: "GET" });
-  const details = body?.response || body?.execution || body || {};
-  return {
-    scenario_id: id,
-    execution_id: execution,
-    status: String(details?.status || ""),
-    details: repairInspectorClone(details),
-  };
-}
-/*__STUDIO_WORKER_END:repairInspectMakeExecution__*/
-
-export async function adminRepairControlStatus(request, env) {
-  const records = await repairLeaseRecords(env);
-  const leases = records.map(repairLeaseState).map((l) => ({
-    lease_id: l.lease_id,
-    test_run_id: l.test_run_id,
-    scenario_id: l.scenario_id,
-    expires_at: l.expires_at,
-    operations_used: l.operations_used,
-    max_operations: Number(l.contract.max_operations || 0),
-    runs_used: l.runs_used,
-    max_runs: Number(l.contract.max_runs || 0),
-    allowed_platform_output_record_ids: l.contract.allowed_platform_output_record_ids || [],
-    allowed_content_item_record_ids: l.contract.allowed_content_item_record_ids || [],
-    allow_public_publish: l.contract.allow_public_publish === true,
-  }));
-  return respond(request, env, { ok: true, repair_control: "lease-v1", run_enabled: false, leases });
-}
-/*__STUDIO_WORKER_END:adminRepairControlStatus__*/
-
-export async function adminRepairControl(request, env, authorization) {
-  const input = await request.json();
-  const action = repairString(input?.action, "action", 40).toLowerCase();
-  if (action === "probe_make_start_scenario_schema") {
-    const confirm = repairString(input?.confirm, "confirm", 80);
-    if (confirm !== "PROBE-MAKE-START-SCENARIO-SCHEMA-V1") throw new HttpError(400, "Start Scenario schema probe confirmation is required");
-    const probe = await repairProbeMakeStartScenarioSchema(env);
-    return respond(request, env, { ok: true, action, probe });
-  }
-  if (action === "list_make_scenarios_compact") {
-    const confirm = repairString(input?.confirm, "confirm", 80);
-    if (confirm !== "LIST-MAKE-SCENARIOS-COMPACT-V1") throw new HttpError(400, "Compact Make scenario inventory confirmation is required");
-    const inventory = await repairListMakeScenariosCompact(env);
-    return respond(request, env, { ok: true, action, inventory });
-  }
-  if (action === "repair_r4_token_selector") {
-    const confirm = repairString(input?.confirm, "confirm", 80);
-    if (confirm !== "REPAIR-R4-TOKEN-SELECTOR-V1") throw new HttpError(400, "Exact R4 token selector confirmation is required");
-    const repaired = await repairR4TokenSelector(env);
-    return respond(request, env, { ok: true, action, repaired });
-  }
-  if (action === "repair_r4_exact_output_entry") {
-    const confirm = repairString(input?.confirm, "confirm", 80);
-    if (confirm !== "REPAIR-R4-EXACT-OUTPUT-ENTRY-V1") throw new HttpError(400, "Exact R4 entrance repair confirmation is required");
-    const repaired = await repairR4ExactOutputEntry(env);
-    return respond(request, env, { ok: true, action, repaired });
-  }
-  if (action === "inspect_make_execution") {
-    const confirm = repairString(input?.confirm, "confirm", 80);
-    if (confirm !== "INSPECT-MAKE-EXECUTION-V1") throw new HttpError(400, "Exact Make execution inspection confirmation is required");
-    const inspected = await repairInspectMakeExecution(env, input?.scenario_id, input?.execution_id);
-    return respond(request, env, { ok: true, action, inspected });
-  }
-  if (action === "inspect_make_scenario") {
-    const confirm = repairString(input?.confirm, "confirm", 80);
-    if (confirm !== "INSPECT-MAKE-MODULES-V1") throw new HttpError(400, "Exact Make module inspection confirmation is required");
-    const inspected = await repairInspectMakeScenarioModules(env, input?.scenario_id, input?.module_ids);
-    return respond(request, env, { ok: true, action, inspected });
-  }
-  if (action === "inspect_make_blueprint_history") {
-    const confirm = repairString(input?.confirm, "confirm", 80);
-    if (confirm !== "INSPECT-MAKE-BLUEPRINT-HISTORY-V1") throw new HttpError(400, "Make blueprint history inspection confirmation is required");
-    const inspected = await repairInspectMakeBlueprintHistory(env, input?.scenario_id, input?.module_id);
-    return respond(request, env, { ok: true, action, inspected });
-  }
-  if (action === "repair_make_admin_module19") {
-    const confirm = repairString(input?.confirm, "confirm", 80);
-    if (confirm !== "REPAIR-MAKE-ADMIN-MODULE19-V1") throw new HttpError(400, "Exact module 19 repair confirmation is required");
-    const repaired = await repairMakeAdminModule19(env);
-    return respond(request, env, { ok: true, action, repaired });
-  }
-  if (action === "sweep") {
-    return respond(request, env, { ok: true, action, swept: await repairSweepExpiredLeases(env) });
-  }
-  if (action === "acquire") {
-    const result = await repairAcquireLease(env, input, authorization);
-    return respond(request, env, { ok: true, action, ...result });
-  }
-  const result = await repairControlAction(env, input);
-  return respond(request, env, { ok: true, ...result });
-}
-/*__STUDIO_WORKER_END:adminRepairControl__*/
-
-export async function adminMakeDeployPage(request, env, authorization) {
-  const displayName = String(authorization?.user?.display_name || authorization?.email || "Studio admin");
-  const html = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ChicagoShining Studio Admin Deploy</title>
-<style>
-body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#f3f7f7;color:#102829;margin:0}
-main{max-width:900px;margin:40px auto;background:white;border:1px solid #d7e4e3;border-radius:16px;padding:28px}
-h1{margin-top:0} label{display:block;font-weight:650;margin:16px 0 6px}
-input,textarea{width:100%;box-sizing:border-box;padding:10px;border:1px solid #bfd1d0;border-radius:8px}
-button{margin-top:20px;background:#087f78;color:white;border:0;border-radius:9px;padding:12px 18px;font-weight:700;cursor:pointer}
-pre{background:#102829;color:#dff8f5;padding:16px;border-radius:10px;white-space:pre-wrap;overflow:auto}
-.note{background:#fff8df;border:1px solid #ecd98d;padding:12px;border-radius:8px}
-</style>
-</head>
-<body><main>
-<h1>Studio Admin — Make Blueprint Deploy</h1>
-<p>Signed in as ${escapeHtml(displayName)}. This deployer uses the Studio API Worker's server-side Airtable credential and reads the Make API credential from Pipeline Settings. No local AIRTABLE_PAT is used or requested.</p>
-<div class="note"><strong>Safety:</strong> The current live blueprint is backed up to the Make Admin Queue before the Make PATCH is attempted. Scheduling/activation are not changed.</div>
-<label>Scenario ID</label><input id="scenario" type="number" value="5556716">
-<label>Expected current name</label><input id="expected" value="R4 - Start Remotion Render v2.4.1 - Remotion Props toString Fix">
-<label>Blueprint JSON file</label><input id="file" type="file" accept=".json,application/json">
-<label>Correlation ID</label><input id="correlation" value="P020-PHASE6-R4-V25">
-<button id="deploy">Validate, back up, and deploy</button>
-<pre id="out">Ready.</pre>
-<script>
-const out=document.getElementById('out');
-document.getElementById('deploy').addEventListener('click', async () => {
-  const f=document.getElementById('file').files[0];
-  if(!f){out.textContent='Choose the blueprint JSON file first.';return;}
-  let blueprint;
-  try{ blueprint=JSON.parse(await f.text()); }catch(e){out.textContent='Invalid JSON: '+e.message;return;}
-  const body={
-    scenario_id:Number(document.getElementById('scenario').value),
-    expected_current_name:document.getElementById('expected').value.trim(),
-    correlation_id:document.getElementById('correlation').value.trim(),
-    blueprint
-  };
-  out.textContent='Working...';
-  try{
-    const r=await fetch('/api/admin/make-deploy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const t=await r.text();
-    out.textContent=t;
-  }catch(e){out.textContent='Request failed: '+e.message;}
-});
-</script>
-</main></body></html>`;
-  return respondHtml(request, env, html);
-}
-/*__STUDIO_WORKER_END:adminMakeDeployPage__*/
-
-export function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
-}
-/*__STUDIO_WORKER_END:escapeHtml__*/
-
-export async function adminMakeDeploy(request, env, authorization) {
-  const input = await request.json();
-  const scenarioId = Number(input?.scenario_id);
-  const expectedCurrentName = String(input?.expected_current_name || "").trim();
-  const correlationId = String(input?.correlation_id || `STUDIO-MAKE-DEPLOY-${Date.now()}`).trim();
-  const blueprint = input?.blueprint;
-
-  if (!Number.isInteger(scenarioId) || scenarioId <= 0) {
-    throw new HttpError(400, "scenario_id must be a positive integer");
-  }
-  if (!blueprint || typeof blueprint !== "object" || Array.isArray(blueprint)) {
-    throw new HttpError(400, "blueprint must be a JSON object");
-  }
-  const newName = String(blueprint?.name || "").trim();
-  if (!newName) throw new HttpError(400, "blueprint.name is required");
-
-  const settings = await listPipelineSettingsForAdmin(env);
-  const makeApiBase = pipelineSettingValue(settings, "MAKE_API_BASE_URL").replace(/\/+$/, "");
-  const makeApiToken = pipelineSettingValue(settings, "MAKE_API_TOKEN");
-  if (!makeApiBase || !makeApiToken) {
-    throw new HttpError(500, "Active MAKE_API_BASE_URL and MAKE_API_TOKEN are required in Pipeline Settings");
-  }
-
-  const makeHeaders = {
-    Authorization: `Token ${makeApiToken}`,
-    Accept: "application/json",
-    "Content-Type": "application/json",
-  };
-
-  const liveResponse = await fetch(`${makeApiBase}/scenarios/${scenarioId}/blueprint?draft=false`, {
-    method: "GET",
-    headers: makeHeaders,
-  });
-  const liveText = await liveResponse.text();
-  let liveBody;
-  try { liveBody = liveText ? JSON.parse(liveText) : {}; } catch { liveBody = { raw: liveText }; }
-  if (!liveResponse.ok) {
-    throw new HttpError(liveResponse.status, `Make live blueprint read failed (${liveResponse.status})`);
-  }
-
-  const liveBlueprint = liveBody?.response?.blueprint || liveBody?.blueprint || null;
-  if (!liveBlueprint || typeof liveBlueprint !== "object") {
-    throw new HttpError(502, "Make did not return a usable live blueprint");
-  }
-  const liveName = String(liveBlueprint?.name || "").trim();
-
-  if (expectedCurrentName && liveName !== expectedCurrentName && liveName !== newName) {
-    throw new HttpError(
-      409,
-      `Live scenario name "${liveName}" does not match expected baseline "${expectedCurrentName}" or requested target "${newName}". No write attempted.`
-    );
-  }
-
-  if (liveName === newName) {
-    return respond(request, env, {
-      ok: true,
-      already_deployed: true,
-      scenario_id: scenarioId,
-      live_name: liveName,
-      local_airtable_pat_used: false,
-    });
-  }
-
-  const requestedAt = new Date().toISOString();
-  const backupBlueprint = JSON.stringify(liveBlueprint);
-  const proposedBlueprint = JSON.stringify(blueprint);
-
-  const auditCreate = await airtableFetch(env, "Make Admin Queue", "", {
-    method: "POST",
-    body: JSON.stringify({
-      records: [{
-        fields: {
-          Command_ID: `STUDIO-ADMIN-${Date.now()}`,
-          Action: "UPDATE_BLUEPRINT",
-          Scenario_ID: scenarioId,
-          Scenario_Name: newName,
-          Proposed_Blueprint_JSON_Original: proposedBlueprint,
-          Write_Approved: true,
-          Status: "Processing",
-          Backup_Blueprint_Wrapper_2: backupBlueprint,
-          Requested_At: requestedAt,
-          Started_At: requestedAt,
-          Requested_By: String(authorization?.email || "studio-admin"),
-          Correlation_ID: correlationId,
-          Notes: "Server-side Studio Admin deployment. Uses Cloudflare Worker AIRTABLE_PAT and Make API credentials stored in Pipeline Settings; no local AIRTABLE_PAT. Live blueprint backed up before PATCH. Scheduling/activation unchanged.",
-        },
-      }],
-      typecast: true,
-    }),
-  });
-  const auditId = auditCreate?.records?.[0]?.id;
-  if (!auditId) throw new HttpError(502, "Could not create Make Admin Queue audit record");
-
-  let patchBody = null;
-  let patchStatus = null;
-  try {
-    const patchResponse = await fetch(`${makeApiBase}/scenarios/${scenarioId}`, {
-      method: "PATCH",
-      headers: makeHeaders,
-      body: JSON.stringify({ blueprint: proposedBlueprint }),
-    });
-    patchStatus = patchResponse.status;
-    const patchText = await patchResponse.text();
-    try { patchBody = patchText ? JSON.parse(patchText) : {}; } catch { patchBody = { raw: patchText }; }
-    if (!patchResponse.ok) {
-      throw new Error(`Make scenario PATCH failed (${patchResponse.status})`);
-    }
-
-    const verifyResponse = await fetch(`${makeApiBase}/scenarios/${scenarioId}/blueprint?draft=false`, {
-      method: "GET",
-      headers: makeHeaders,
-    });
-    const verifyText = await verifyResponse.text();
-    let verifyBody;
-    try { verifyBody = verifyText ? JSON.parse(verifyText) : {}; } catch { verifyBody = { raw: verifyText }; }
-    if (!verifyResponse.ok) throw new Error(`Make post-deploy blueprint read failed (${verifyResponse.status})`);
-    const verifiedBlueprint = verifyBody?.response?.blueprint || verifyBody?.blueprint || null;
-    const verifiedName = String(verifiedBlueprint?.name || "").trim();
-    if (verifiedName !== newName) {
-      throw new Error(`Post-deploy verification mismatch. Expected "${newName}", got "${verifiedName}"`);
-    }
-
-    const completedAt = new Date().toISOString();
-    await airtableFetch(env, "Make Admin Queue", auditId, {
-      method: "PATCH",
-      body: JSON.stringify({
-        fields: {
-          Status: "Succeeded",
-          Completed_At: completedAt,
-          Result_JSON: JSON.stringify({
-            ok: true,
-            scenario_id: scenarioId,
-            previous_name: liveName,
-            deployed_name: verifiedName,
-            make_patch_status: patchStatus,
-            local_airtable_pat_used: false,
-          }),
-          Error_Message: "",
-        },
-      }),
-    });
-
-    return respond(request, env, {
-      ok: true,
-      scenario_id: scenarioId,
-      previous_name: liveName,
-      deployed_name: verifiedName,
-      audit_record_id: auditId,
-      backup_preserved: true,
-      scheduling_changed: false,
-      activation_changed: false,
-      local_airtable_pat_used: false,
-    });
-  } catch (error) {
-    try {
-      await airtableFetch(env, "Make Admin Queue", auditId, {
-        method: "PATCH",
-        body: JSON.stringify({
-          fields: {
-            Status: "Failed",
-            Completed_At: new Date().toISOString(),
-            Error_Message: String(error?.message || error),
-            Result_JSON: JSON.stringify({
-              ok: false,
-              scenario_id: scenarioId,
-              make_patch_status: patchStatus,
-              local_airtable_pat_used: false,
-            }),
-          },
-        }),
-      });
-    } catch {}
-    throw error instanceof HttpError ? error : new HttpError(502, String(error?.message || error));
-  }
-}
-/*__STUDIO_WORKER_END:adminMakeDeploy__*/
 
 export function studioIdeaBatchRecordIdFromPath(url) {
   const match = /^\/api\/ideas\/generate\/(rec[A-Za-z0-9]+)$/.exec(url.pathname);
@@ -9433,11 +7239,7 @@ export async function studioIdeaExecuteBatch(env, profile, batchRecord) {
     await phase6SetScenarioActive(env, STUDIO_IDEA_I1_SCENARIO_ID, true);
     started = true;
 
-    // Manual generation must explicitly request one execution. Some Make schedule
-    // types launch immediately on /start while others only become active. Calling
-    // /run makes the one-shot contract deterministic; if /start already launched
-    // the execution, Make returns a running/422 response and we simply keep the
-    // activation-triggered run.
+    // Manual generation requests exactly one execution; avoid duplicate Make starts.
     let executionId = null;
     try {
       const run = await phase6RunScenario(env, STUDIO_IDEA_I1_SCENARIO_ID);
@@ -10098,6 +7900,7 @@ export function deskOutputsForRequest(outputs, requestId) {
 /*__STUDIO_WORKER_END:deskOutputsForRequest__*/
 
 async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation = null } = {}) {
+  env=withSupabaseEgressLane(env,'failed_quality_census');
   // Force a fresh census only after an explicit user recovery or refresh.
   // Ordinary polling still uses a 60-second coalesced Airtable read.
   return studioReadCoalesce(observation ? "quality-agent-frozen:"+observation.id : fresh ? "quality-agent-census-fresh:" + Date.now()
@@ -10126,7 +7929,9 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
       { filterFormula: 'AND({Outcome}="reconciled_published",{Reconciled_At}!="")' })
         .then((records) => ({ status: "ok", records }))
         .catch((error) => ({ status: "unavailable", records: [], error: String(error?.message || error) })),
-      scanOutstandingFailedOutputs(pageOutputs,
+      // Only the Home-due candidate lane may skip already-public typed receipts.
+      // Frozen observations and Airtable still retain their original predicates.
+      scanOutstandingFailedOutputs(options => pageOutputs({ ...options, homePastDueCandidatesOnly: true }),
         { filterFormula: qaHomePastDueCandidateFormula(scanAtMs), requireUnique: true })
         .then((records) => ({ status: "ok", records }))
         .catch((error) => ({ status: "unavailable", records: [],
@@ -10140,6 +7945,16 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
     // QA diagnostic candidates are intentionally broad. Only mapped Home
     // predicates produce comparable Failed and Past Due category identities.
     const canonical = classifyQualityAgentHomeBuckets(rows, overdueScan.records, mapOutput, scanAtMs);
+    let homeInventoryParity = {status:"not_requested",findings:[]};
+    if (!observation && studioHomeReadSource(env)==="supabase") {
+      try {
+        const snapshot=await readStudioProfilesOverviewSnapshotFromR2(env);
+        homeInventoryParity=await auditHomeInventoryZeros(snapshot?.rows,path=>supabaseRest(env,path,{signal:AbortSignal.timeout(3000)}));
+        if(homeInventoryParity.findings.length) console.warn("QA-HOME-PROFILE-ZERO",homeInventoryParity.findings);
+      } catch(error) {
+        homeInventoryParity={status:"unavailable",findings:[],error:String(error?.message||error).slice(0,160)};
+      }
+    }
     const items = rows.map((record) => {
       const item = describeFailedOutput(record);
       return { ...item, profile_name: profileNames.get(item.profile_id) || item.profile_id };
@@ -10148,6 +7963,7 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
       status: "ok", scanned_at: observation ? observation.observed_at : new Date().toISOString(),
       ...(observation?{observation_id:observation.id}:{}),
       count: rows.length, rows, items,
+      home_inventory_parity: homeInventoryParity,
       canonical_failed: { status: "ok", count: canonical.failed.length,
         items: canonical.failed.map((record) => {
           const item = describeFailedOutput(record, scanAtMs);
@@ -11535,13 +9351,14 @@ export async function getStudioDeskActivity(request, env) {
       error: failedAll ? errors[0] : undefined,
     });
   } catch (error) {
+    console.warn("Studio desk activity unavailable", error);
     return respond(request, env, {
       ok: true,
       events: [],
       desk_events: [],
       test_events: [],
       source: "unavailable",
-      error: String(error?.message || error),
+      error: "Desk activity unavailable. Retry the request.",
     });
   }
 }
@@ -12171,7 +9988,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
     });
   }
 
-  const outputRows = mergedOutputs.map((record) => {
+  const outputRows = await Promise.all(mergedOutputs.map(async (record) => {
     const queueMeta = renderQueueById.get(record.id) || null;
     const mapped = mapOutput(record, null, queueMeta);
     const contentId = firstOpsLinkedId(f(record, "Content_Item"));
@@ -12212,12 +10029,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
     // #2618: creative correctness is independent of technical CDN readiness.
     // A held wrong-location/wrong-season image must be visibly repairable in
     // Factory, never offered as a ready-to-approve or scheduled item.
-    const creativeQaMarker = f(record, "SM_2618_Creative_QA_Hold");
-    const creativeQa = f(record, "Do_Not_Publish") === true
-      && creativeQaMarker?.publishing_permitted === false;
-    const creativeQaReason = creativeQa
-      ? String(creativeQaMarker.evidence || "Media or location correction pending").slice(0, 450)
-      : null;
+    const {creativeQa,creativeQaReason,correctiveQa}=factoryCreativeQaState(record,f);
     // #2294: an exact pending draft-slide inventory can be offered for
     // inspection while its formal media/package review remains incomplete.
     // Never convert this inspection-only marker into approval readiness.
@@ -12238,7 +10050,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       record, readiness, studioState, outputCreativeAvailable(record),
     );
     const schedulingTechnicalReady = reviewVisibility.visible &&
-      !mediaRework && !metaRepair && !creativeQa && verifiedSchedulingPreflight({
+      !mediaRework && !metaRepair && !creativeQa && await verifiedSchedulingPreflightCompact({
         id: record.id,
         airtable_record_id: record.id,
         content_item_id: contentId,
@@ -12337,8 +10149,9 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       safety_hold_active: Boolean(String(f(record, "Factory_Review_Handoff_Safety_Hold_At") || "").trim()),
       held_review_decision: f(record, "SM_Factory_Held_Review_Receipt")?.decision || null,
       do_not_publish: f(record, "Do_Not_Publish") === true,
-      // Keep preview-only decisions in sync with the server's publication
-      // disarming preflight. Missing card fields previously looked "safe".
+      publish_hold_reason: f(record, "Publish_Hold_Reason") || null,
+      publish_hold_source: f(record, "Publish_Hold_Source") || null,
+      // Keep preview-only decisions consistent with server disarming preflight.
       auto_publish_enabled: f(record, "Auto_Publish_Enabled") === true,
       scheduled_post_date: f(record, "Scheduled_Post_Date") || null,
       studio_scheduled_at: f(record, "Studio_Scheduled_At") || null,
@@ -12390,7 +10203,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
         ? [resolveCandidate ? "Human review required — use Review & Resolve" : "Studio must verify source artwork, branding and rights before final review"]
         : readiness.missing_requirements,
       review_package_reason: creativeQa
-        ? "creative_qa_hold_2618"
+        ? (correctiveQa ? "creative_qa_hold_2593" : "creative_qa_hold_2618")
         : candidateGalleryReview
         ? "unverified_native_candidate_visual_review_only" : readiness.reason,
       updated_at: outputUpdatedAt,
@@ -12401,7 +10214,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       has_outputs: true,
     });
     return outputRow;
-  });
+  }));
 
   // Prefer outputs; retain pre-fanout Draft/Ready requests.
   const contentIdsWithOutputs = new Set(outputRows.map((row) => row.content_item_id).filter(Boolean));
@@ -12455,12 +10268,10 @@ export async function getFactoryDesk(request, env, authorization) {
     readFactoryDeskControls(env),
     loadFactoryIdeaCandidates(env),
   ]);
-  let queue = {};
-  try {
-    queue = await queueResponse.clone().json();
-  } catch {
-    queue = {};
-  }
+  let queue;
+  try { queue = await queueResponse.clone().json(); } catch { queue = null; }
+  if (!queueResponse.ok || queue?.ok !== true || !Array.isArray(queue.rows))
+    throw new HttpError(503, "Factory queue verification unavailable; no empty queue inferred.");
   const part = partitionFactoryLanes(queue.rows || [], deskControls, { ideaCandidates });
   const handoffFindings = auditFactoryCardProjection(
     queue.rows || [], part.lanes.needs_eyes || []);
@@ -12484,16 +10295,29 @@ export async function getFactoryDesk(request, env, authorization) {
       || authorization?.permissions?.production_configure
     ),
     read_source: queue.read_source || studioFactoryOpsReadSource(env),
+    queue_verification: queue.warning ? "partial" : "verified",
     warning: warningBits.length ? warningBits.join(" · ") : null,
   });
 }
 /*__STUDIO_WORKER_END:getFactoryDesk__*/
 
 export async function factoryDeskRefreshPayload(request, env, authorization, controls, action, extra = {}) {
-  const queueResponse = await getStudioOperationsQueue(request, env, authorization);
-  let queue = {};
-  try { queue = await queueResponse.clone().json(); } catch { queue = {}; }
-  const ideaCandidates = await loadFactoryIdeaCandidates(env);
+  let queue, ideaCandidates;
+  try {
+    const queueResponse = await getStudioOperationsQueue(request, env, authorization);
+    queue = await queueResponse.clone().json();
+    if (!queueResponse.ok || queue?.ok !== true || !Array.isArray(queue.rows))
+      throw new Error("Queue verification unavailable");
+    ideaCandidates = await loadFactoryIdeaCandidates(env);
+  } catch {
+    // The preceding mutation already committed. Do not turn a failed refresh
+    // into a false Delete/approval failure or an empty successful queue.
+    return respond(request, env, {
+      ok: true, action, ...extra, refresh_required: true,
+      queue_verification: "unavailable",
+      warning: "Action saved; Factory queue verification unavailable. Refresh to verify the queue.",
+    });
+  }
   const part = partitionFactoryLanes(queue.rows || [], controls, { ideaCandidates });
   const handoffFindings = auditFactoryCardProjection(
     queue.rows || [], part.lanes.needs_eyes || []);
@@ -12510,6 +10334,8 @@ export async function factoryDeskRefreshPayload(request, env, authorization, con
       findings: handoffFindings.slice(0,25),
     },
     can_edit: true,
+    queue_verification: queue.warning ? "partial" : "verified",
+    warning: queue.warning || null,
     action,
     ...extra,
   });
@@ -12545,6 +10371,7 @@ export async function factoryApproveOutput(env, id, actor, note, ctx = null, sch
   if (/^(?:Waiting in Render Queue|Ready for Render|Rendering|Queued)$/i.test(renderStatus)) {
     throw new HttpError(409, `Cannot approve yet: rendering is incomplete (${renderStatus}). The output will return to Needs Eyes after rendering finishes.`);
   }
+  if (String(f(existing, "Publish_Hold_Reason") || "").trim()) throw new HttpError(409, "An active publishing hold must be resolved before live approval");
   if (!studioOutputReadyForPublishApproval(existing)) {
     const readiness = evaluateReviewPackage(existing);
     throw new HttpError(409, "Cannot approve: " + (readiness.missing_requirements.join(", ") || readiness.reason || "review package incomplete"));
@@ -12794,11 +10621,7 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
   }
 
   if (producer?.automatic) {
-    // No external asset references are inferred for text-only revisions. Resolve
-    // the existing profile from the actual output before validating the plan.
-    // The Production Request's linked Idea is the authoritative profile.
-    // Output records often do not carry Content_Profile, so resolving from an
-    // output can incorrectly reject safe revisions or lose tenant isolation.
+    // Text-only revisions use the existing output profile; never infer external assets.
     const profile = await item4ProductionProfileRecord(env, requestRecord);
     if (!profile?.id) throw new HttpError(409, "Producer could not verify the output's content profile");
     let grounded = null;
@@ -13159,8 +10982,8 @@ export async function factoryResumeProducerRevisions(env, ctx = null) {
  * Do_Not_Publish set; only verified authoritative results clear that hold.
  * The Producer's claimed result is never treated as QA evidence.
  */
-export async function factoryVerifyProducerRevisions(env) {
-  const rows = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
+export async function factoryVerifyProducerRevisions(env, {onlyRequestId=null}={}) {
+  const rows = onlyRequestId ? [await airtableFetch(env, PRODUCTION_REQUEST_TABLE, onlyRequestId)].filter(row=>row?.id===onlyRequestId&&f(row,"Request_Status")==="Promoted") : await listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit: 3,
     fields: ["Production_Notes", "Request_Status", "Studio_Production_Job_JSON", "Promoted_Content_Item", "Requested_Script", "Video_Duration_Seconds", "Studio_Master_Assets_JSON"],
     filterFormula: 'AND({Request_Status}="Promoted",FIND("[factory-producer-revision id=",{Production_Notes})>0,FIND("state=pending]",{Production_Notes})>0)',
@@ -13322,13 +11145,7 @@ export async function studioAtomicVacateSkippedOutput(env, row, fields, operatio
   if (!profileId || !platform) {
     throw new HttpError(409, "Schedule vacate cannot establish the atomic profile/platform lane");
   }
-  const previousRaw = String(
-    f(current, "Scheduled_Post_Date")
-    || f(current, "YouTube_Scheduled_Publish_At")
-    || f(current, "Studio_Scheduled_At")
-    || ""
-  ).trim();
-  const result = await runAtomicScheduleTransaction(env, {
+  const runVacate = () => runAtomicScheduleTransaction(env, {
     content_profile_id: profileId,
     platform,
     output_type: outputType,
@@ -13339,17 +11156,25 @@ export async function studioAtomicVacateSkippedOutput(env, row, fields, operatio
     legacy: async () => {
       throw new HttpError(503, "Atomic schedule transaction unexpectedly entered legacy mode");
     },
-    plan: async () => ({
-      action: "vacate",
-      selectedIso: "",
-      previousIso: previousRaw,
-      patchFields: {
-        ...(fields || {}),
-        Scheduled_Post_Date: null,
-        YouTube_Scheduled_Publish_At: null,
-        Studio_Scheduled_At: null,
-      },
-    }),
+    plan: async () => {
+      const authoritative = await maeVerifiedScheduleRecord(env,current.id);
+      if (authoritative?.id !== current.id ||
+          /^(published|publishing)$/i.test(String(f(authoritative,"Publish_Status") || "")) ||
+          /^(published|publishing)$/i.test(String(f(authoritative,"Output_Status") || "")) ||
+          f(authoritative,"Published_At"))
+        throw new HttpError(409,"Output is no longer eligible for Factory Delete");
+      return {
+        action: "vacate",
+        selectedIso: "",
+        previousIso: scheduleReservationAuthoritativeIso(authoritative),
+        patchFields: {
+          ...(fields || {}),
+          Scheduled_Post_Date: null,
+          YouTube_Scheduled_Publish_At: null,
+          Studio_Scheduled_At: null,
+        },
+      };
+    },
     write: async (plan, { signal }) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, current.id, {
       method: "PATCH",
       signal,
@@ -13364,8 +11189,9 @@ export async function studioAtomicVacateSkippedOutput(env, row, fields, operatio
         f(authoritative, "YouTube_Scheduled_Publish_At"),
         f(authoritative, "Studio_Scheduled_At"),
       ].some((value) => String(value || "").trim());
-      if (stillScheduled) {
-        throw new HttpError(409, "Schedule vacate could not be verified in Airtable");
+      if (stillScheduled || f(authoritative,"Output_Status") !== "Skipped" ||
+          f(authoritative,"Review_Status") !== "Skipped" || f(authoritative,"Do_Not_Publish") !== true) {
+        throw new HttpError(409, "Schedule vacate and exact skipped output could not be verified");
       }
       written.__atomic_verified_record = authoritative;
       return "";
@@ -13380,8 +11206,29 @@ export async function studioAtomicVacateSkippedOutput(env, row, fields, operatio
     },
   }, { maxWaitMs: 30_000 });
 
+  let result;
+  try {
+    result = await runVacate();
+  } catch (error) {
+    // Only a pre-write acquire refusal can be retried; all ambiguous writes
+    // are left to the existing fenced recovery owner.
+    if (error?.schedule_reservation_phase !== "acquire" ||
+        !["lane_quarantined","recovery_required"].includes(error?.code)) throw error;
+    const recovered = await recoverFactoryDeleteReservation({
+      lane: {content_profile_id:profileId,platform},
+      readLane: lane => readScheduleReservationLane(env,lane),
+      readOutput: outputId => maeVerifiedScheduleRecord(env,outputId),
+      reconcile: args => reconcileScheduleReservation(env,args),
+    });
+    if (!recovered) throw error;
+    result = await runVacate();
+  }
   if (result?.already_committed) {
-    return airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, current.id);
+    const verified = await maeVerifiedScheduleRecord(env,current.id);
+    if (f(verified,"Output_Status") !== "Skipped" || f(verified,"Review_Status") !== "Skipped" ||
+        f(verified,"Do_Not_Publish") !== true || scheduleReservationAuthoritativeIso(verified))
+      throw new HttpError(409,"Previous Delete receipt no longer matches exact canonical output");
+    return verified;
   }
   return result?.value?.__atomic_verified_record || result?.value;
 }
@@ -13399,36 +11246,18 @@ export async function factoryDeleteDeskItem(env, id, kind, actor, note) {
   if (kind === "request") {
     throw new HttpError(409, "Production requests cannot be deleted from Factory yet; open Production or Operations");
   }
+  return withOutputApprovalLock(env.STUDIO_MEDIA,id,async () => {
   const existing = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
   const outputStatus = String(f(existing, "Output_Status") || "").trim();
   const publishStatus = String(f(existing, "Publish_Status") || "").trim();
-  if (publishStatus === "Published" || outputStatus === "Published" || f(existing, "Published_At")) {
+  if (publishStatus === "Published" || outputStatus === "Published" || f(existing, "Published_At") || f(existing, "Platform_Post_URL")) {
     throw new HttpError(409, "Published outputs cannot be deleted");
   }
+  if (existing.id !== id) throw new HttpError(409, "Factory Delete identity changed");
   const line = `Factory Desk delete/skip by ${actor || "operator"} at ${stamp}.${note ? ` ${note}` : ""}`;
-  const contentId = studioFirstLinkedId(f(existing, "Content_Item"));
+  // Delete is exact-output scoped; never discover, skip or vacate siblings.
   const targets = new Map([[existing.id, existing]]);
-  if (contentId) {
-    const siblings = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
-      limit: 40,
-      fields: ["Output_Status", "Publish_Status", "Published_At", "Platform_Post_URL", "Review_Notes", "Content_Item"],
-      filterFormula: `AND({Test_Run_ID}=BLANK(),FIND("${contentId}", ARRAYJOIN({Content_Item})))`,
-    }).catch(() => []);
-    for (const row of siblings || []) {
-      if (!row?.id || targets.has(row.id)) continue;
-      const siblingOutput = String(f(row, "Output_Status") || "").trim();
-      const siblingPublish = String(f(row, "Publish_Status") || "").trim();
-      if (siblingOutput === "Published" || siblingPublish === "Published" || f(row, "Published_At") || f(row, "Platform_Post_URL")) {
-        continue;
-      }
-      targets.set(row.id, row);
-    }
-  }
-  // #2618: deletion is an unpublished multi-sibling skip that can erase
-  // historical scheduling and creative review state, not a simple card removal.
-  // Before touching ANY sibling, check the entire exact target set against the
-  // canonical Supabase creative-QA marker, including approved/scheduled holds.
-  // A browser-hidden Delete button is NOT authorization for this mutation.
+  // Preserve the canonical creative-QA guard before any exact mutation.
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     const ids = [...targets.keys()];
     try {
@@ -13462,6 +11291,7 @@ export async function factoryDeleteDeskItem(env, id, kind, actor, note) {
     const profile = scheduleReservationAuthorityEnabled(env)
       ? await item4ProductionProfileRecord(env, source).catch(() => null)
       : null;
+    if (scheduleReservationAuthorityEnabled(env) && (!profile?.id || !f(source, "Platform"))) throw new HttpError(409, "Exact scheduling lane identity unavailable");
     if (scheduleReservationLaneEnabled(env, profile?.id, f(source, "Platform"))) {
       // Vacating an enabled lane requires a fenced authoritative confirmation.
       await studioAtomicVacateSkippedOutput(
@@ -13474,15 +11304,13 @@ export async function factoryDeleteDeskItem(env, id, kind, actor, note) {
   if (legacyPatches.length) {
     await airtableBatchUpdate(env, env.AIRTABLE_OUTPUT_TABLE_ID, legacyPatches, { typecast: true });
   }
-  const count = patches.length;
   return {
     id,
     kind: "output",
     output_ids: patches.map((row) => row.id),
-    message: count === 1
-      ? "Output marked Skipped (removed from Factory queues)."
-      : `Removed ${count} unpublished outputs from this content package.`,
+    message: "Output marked Skipped (removed from Factory queues).",
   };
+  });
 }
 /*__STUDIO_WORKER_END:factoryDeleteDeskItem__*/
 
@@ -13800,12 +11628,28 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
   let payload = {};
   try { payload = await request.json(); } catch { payload = {}; }
 
-  const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
+  const idea = await loadAuthorizedIdea(env, ideaId, authorization);
   if (!idea?.id) throw new HttpError(404, "Idea was not found");
   if (isExplicitManualIdea(idea)) throw new HttpError(409, "Manual Production requires intermediate review and approval");
   if(hasAutomaticEzIntakeMarker(idea))throw new HttpError(409,"Use the dedicated automatic EZ acceptance route");
   if (String(f(idea, "Candidate_Status") || "").trim() === "On Hold") {
     throw new HttpError(409, "Restore this idea before preparing it for review");
+  }
+
+  if(payload.resume_existing===true){
+    const existing=await listSupabaseOpenProductionRequestRefsForIdea(env,ideaId);
+    if(existing?.length!==1)throw new HttpError(409,"Existing request ownership requires reconciliation");
+    const row=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,existing[0].id);
+    await enqueueOwnerPhotoPrepare(env,idea,row,{f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea:listSupabaseOpenProductionRequestRefsForIdea,HttpError});
+    return respond(request,env,{ok:true,waiting:true,production_request_id:row.id,idea_id:ideaId,message:"Existing Photo Set queued for review preparation."});
+  }
+  // Automatic discovery and an operator click share one admission lease.
+  // Do not edit the configuration of a request that already owns this Idea.
+  const verifyNoExisting = productionModeRoutingEnabled(env);
+  if (verifyNoExisting) {
+    const canonical = await listSupabaseOpenProductionRequestRefsForIdea(env, ideaId);
+    if (!Array.isArray(canonical)) throw new HttpError(503, "Production ownership unavailable; check progress before retrying");
+    if (canonical.length) throw new HttpError(409, "An existing Production request owns this Idea. Check its progress before retrying.");
   }
 
   const explicitlySelectedPlatforms = Array.isArray(payload.platforms) && payload.platforms.length > 0;
@@ -13823,7 +11667,15 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     || f(idea, "Production_Content_Type")
     || "Vertical Short Video"
   ).trim();
-  const libraryIds = [
+  const savedSelection = f(idea, "Studio_Matched_Media_Assets");
+  const exactNativeSelection = ["Photo Set", "Carousel", "Feed Post"].includes(contentType)
+    && f(idea, "Studio_Candidate_Manual_Selection") === true;
+  if (exactNativeSelection && (!Array.isArray(savedSelection) ||
+      JSON.stringify(parseIdeaNotedMediaIds(f(idea, "Production_Config_Notes"))) !== JSON.stringify(savedSelection) ||
+      (Array.isArray(payload.library_asset_ids) &&
+       JSON.stringify(payload.library_asset_ids) !== JSON.stringify(savedSelection))))
+    throw new HttpError(409, "Saved photo selection changed; reopen Manage before preparing.");
+  const libraryIds = exactNativeSelection ? [...savedSelection] : [
     ...new Set([
       ...(Array.isArray(payload.library_asset_ids) ? payload.library_asset_ids : []),
       ...linkedRecordIds(f(idea, "Studio_Matched_Media_Assets")),
@@ -13850,18 +11702,23 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
       },
       typecast: true,
     }),
-  }).catch(() => null);
+  }).catch(error => {
+    if (exactNativeSelection) throw error;
+    return null;
+  });
 
-  const input = {
+  const input = await cleanProductionRequestPayload({
+    ...productionRequestDefaultsFromIdea(idea),
     content_type: contentType,
     platforms,
-    include_voiceover: payload.include_voiceover || f(idea, "Production_Include_Voiceover") || "Yes",
-    include_background_music: payload.include_background_music || f(idea, "Production_Include_Background_Music") || "Yes",
-    include_thumbnail: payload.include_thumbnail || f(idea, "Production_Include_Thumbnail") || "Yes",
-    video_duration: payload.video_duration || f(idea, "Production_Video_Duration") || 30,
+    voiceover_mode: payload.include_voiceover || f(idea, "Production_Include_Voiceover") || "Yes",
+    background_music_mode: payload.include_background_music || f(idea, "Production_Include_Background_Music") || "Yes",
+    thumbnail_mode: payload.include_thumbnail || f(idea, "Production_Include_Thumbnail") || "Yes",
+    video_duration_seconds: ["Photo Set", "Carousel", "Feed Post"].includes(contentType)
+      ? null : (payload.video_duration || f(idea, "Production_Video_Duration") || 30),
     production_notes: stampPrepareToReviewNotes(payload.production_notes || f(idea, "Production_Notes") || ""),
-  };
-  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true});
+  }, env);
+  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true,requireNoExistingRequest:verifyNoExisting});
   await attachItem4LibraryAssetIds(env, requestRecord.id, libraryIds, authorization);
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
 
@@ -13876,12 +11733,19 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     });
   }
 
-  // Plan operator platforms before finishAutonomous defaults to Reels.
+  if(contentType==="Photo Set"){
+    const fresh=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+    await enqueueOwnerPhotoPrepare(env,fresh,requestRecord,{f,item4ParseJson,readyProductionEnqueue,firstLinkedRecordId,listSupabaseOpenProductionRequestsForIdea:listSupabaseOpenProductionRequestRefsForIdea,HttpError});
+    return respond(request,env,{ok:true,waiting:true,production_request_id:requestRecord.id,idea_id:ideaId,message:"Photo Set queued for review preparation."});
+  }
+  // Explicit Photo Set uses native slides; default autonomous video stays unchanged.
+  const ownerPhotoPlan = ownerPhotoSetPlan(contentType, platforms, libraryIds.length);
   if (!autonomousHasUsableItem4Plan(requestRecord)) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestRecord.id}/plan`, {
       platforms,
       overrides: autonomousPlanOverrides(contentType),
       extras: autonomousPlanExtras(),
+      ...(ownerPhotoPlan ? {package:ownerPhotoPlan.package, overrides:ownerPhotoPlan.overrides, extras:ownerPhotoPlan.extras} : {}),
       skip_fbs1_guard: true,
     });
     await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
@@ -14049,7 +11913,7 @@ function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
     productionSource: f(idea, "Studio_Production_Source"),
     sourcingMode: f(idea, "Asset_Sourcing_Mode"),
     candidateStatus: f(idea, "Candidate_Status"),
-  })) return false;
+  }) && !ownerPhotoPrepareEvidence(idea,requestRecord,f,item4ParseJson)) return false;
   const status = String(f(idea, "Candidate_Status") || "").trim().toLowerCase();
   if (["on hold", "rejected", "promoted", "deleted", "expired"].includes(status)) return false;
   if (String(f(idea, "Test_Run_ID") || "").trim()) return false;
@@ -14060,14 +11924,37 @@ function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
     return status==="approved"&&hasStoryHandoffApproval(requestRecord)&&readyProductionExistingDraftEligible(idea,requestRecord);
   }
   if (String(f(idea, "Studio_Photo_Wait_Status") || "").trim() === "Ready") return true;
+  if (productionModeRoutingEnabled(env) && (!requestRecord ? automaticSelectedIdeaAdmission(idea.fields) : automaticSelectedDraftAdmission(idea,requestRecord))) return true;
   return readyProductionExistingDraftEligible(idea, requestRecord);
 }
 
 async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
+  env=withSupabaseEgressLane(env,"ready_idea_discovery");
   const cap = Math.max(1, Math.min(200, Number(limit) || 100));
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     const rows = await listSupabaseIdeaLane(env, { lane: "ready_production", limit: cap }).catch(() => null);
-    if (Array.isArray(rows)) return rows.filter(idea=>readyProductionIdeaEligible(idea,null,env));
+    if (Array.isArray(rows)) {
+      const eligible=[];
+      let recoveryReads=0;
+      for(const idea of rows){
+        if(readyProductionIdeaEligible(idea,null,env)){eligible.push(idea);continue;}
+        // A machine-created empty selected-media draft is not an asset-ready
+        // Draft yet. Discover only exact bounded reciprocal candidates, and
+        // require canonical ownership/empty topology before enqueue.
+        if(!productionModeRoutingEnabled(env)||!automaticSelectedDraftCandidate(idea.fields)||recoveryReads>=8)continue;
+        recoveryReads++;
+        try{
+          const candidate=automaticSelectedDraftCandidate(idea.fields);
+          const prior=await readyProductionRead(env.STUDIO_MEDIA,idea.id).catch(()=>null);
+          if(readyProductionAssetWaitOnSameSelection(prior,nativeSelectionIdentity(candidate),
+            firstLinkedRecordId(f(idea,"Content_Profile"))))continue;
+          const existing=await readyProductionRequestForIdea(env,idea);
+          if(automaticSelectedDraftAdmission(idea,existing)&&await verifyEmptySelectedDraftRequest(env,idea,existing,{rest:supabaseRest}))
+            eligible.push(idea);
+        }catch(error){console.warn("Selected native draft recovery discovery deferred",idea.id,Number(error?.status||0));}
+      }
+      return eligible;
+    }
   }
   if (productionModeRoutingEnabled(env)) throw new HttpError(503, "Canonical automatic Idea discovery unavailable");
   const ideas = await listRecords(env, env.AIRTABLE_IDEA_TABLE_ID, {
@@ -14104,10 +11991,12 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
  * library ideas, even though their linked PR has Studio_Master_Asset_Status=Ready.
  */
 async function discoverAssetReadyProductionDrafts(env, options = {}) {
+  env=withSupabaseEgressLane(env,"ready_draft_discovery");
   return discoverAssetReadyProductionDraftsImpl(env,options,{studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE});
 }
 
 async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
+  env=withSupabaseEgressLane(env,"ready_vibe_discovery");
   // Prioritize verified uploads alongside oldest-first backfill; require reciprocal Idea and verified original before claims.
   return listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit: Math.max(1, Math.min(25, Number(limit) || 25)),
@@ -14120,27 +12009,11 @@ async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
 }
 
 async function readyProductionRequestForIdea(env, idea) {
-  return resolveReadyProductionRequest(env,idea,{f,linkedRecordIds,listSupabaseOpenProductionRequestsForIdea,HttpError,automaticEzIdeaKind,airtableFetch,PRODUCTION_REQUEST_TABLE});
+  return resolveReadyProductionRequest(env,idea,{f,linkedRecordIds,listSupabaseOpenProductionRequestsForIdea:listSupabaseOpenProductionRequestRefsForIdea,HttpError,automaticEzIdeaKind,airtableFetch,PRODUCTION_REQUEST_TABLE});
 }
 
 function readyProductionIdeaPlan(idea, requestRecord = null) {
-  // Filter retired platform values while preserving supported destinations.
-  const platforms = autonomousItem4Platforms(canonicalProductionPlatforms(
-    (Array.isArray(f(idea, "Production_Target_Platforms")) && f(idea, "Production_Target_Platforms").length)
-      ? f(idea, "Production_Target_Platforms")
-      : ((Array.isArray(f(requestRecord, "Target_Platforms")) && f(requestRecord, "Target_Platforms").length)
-        ? f(requestRecord, "Target_Platforms")
-        : ((Array.isArray(f(idea, "Suggested_Platforms")) && f(idea, "Suggested_Platforms").length)
-          ? f(idea, "Suggested_Platforms")
-          : AUTONOMOUS_STANDARD_PLATFORMS))
-  ).filter((platform) => PR_PLATFORMS.has(platform)));
-  const contentType = String(f(idea, "Production_Content_Type") || f(requestRecord, "Master_Content_Type") || "Vertical Short Video").trim()
-    || "Vertical Short Video";
-  const libraryIds = [...new Set([
-    ...linkedRecordIds(f(idea, "Studio_Matched_Media_Assets")),
-    ...parseIdeaNotedMediaIds(f(idea, "Production_Config_Notes")),
-  ].filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || ""))))];
-  return { platforms, contentType, libraryIds };
+  return selectedAdmissionPlan(idea,requestRecord,{f,canonicalProductionPlatforms,PR_PLATFORMS,linkedRecordIds,AUTONOMOUS_STANDARD_PLATFORMS});
 }
 
 /** A Ready status on an empty plan is legacy invalid data, not a valid plan. */
@@ -14150,37 +12023,15 @@ function autonomousHasUsableItem4Plan(requestRecord) {
     && Array.isArray(plan?.items) && plan.items.length > 0;
 }
 
-async function monitorReadyProductionRequest(env, requestRecord) {
-  const outputs = await listStudioContinuationCandidates(env, {
-    requestRecordId: requestRecord.id,
-    limit: 20,
-  });
-  if (readyProductionOutputsAwaitingFinalApproval(outputs)) {
-    return { complete: true, output_count: outputs.length };
-  }
-  if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
-    return { blocked: true, reason: "factory_revision_open", output_count: outputs.length };
-  }
-  const job = parseStudioProductionJob(requestRecord);
-  const step = String(job?.step || "").trim();
-  if (!job || step === "blocked") {
-    try { await enqueueStudioProductionJob(env, requestRecord.id, { resume: true }); } catch (error) {
-      console.warn("Ready-to-produce job enqueue/resume failed", requestRecord.id, error);
-    }
-  }
-  await advanceStudioProductionOutputs(env, { requestRecordId: requestRecord.id, waitMs: 0 });
-  return {
-    complete: false,
-    output_count: outputs.length,
-    produce_step: step || null,
-  };
+async function monitorReadyProductionRequest(env,requestRecord){
+  return monitorReadyProductionRequestImpl(env,requestRecord,{listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs});
 }
 
 async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
   return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
-async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false } = {}) {
+async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path) } = {}) {
   if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
   const delivery = await verifyReadyProductionDelivery(env,idea,lease,{f,firstLinkedRecordId,readyProductionRequestForIdea,timedScriptFromNotes,item4AssetManifest});
@@ -14195,6 +12046,9 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         completed_reason: "awaiting_final_approval",
         production_request_id: requestRecord.id,
         output_count: monitored.output_count,
+        expected_output_count: monitored.expected_output_count,
+        plan_check_reason: monitored.plan_check_reason,
+        missing_output_routes: [],pending_output_routes: [],
       });
     }
     if (monitored.blocked) {
@@ -14203,6 +12057,9 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         stage: "human_revision",
         completed_reason: monitored.reason,
         production_request_id: requestRecord.id,
+        output_count: monitored.output_count,expected_output_count: monitored.expected_output_count,
+        plan_check_reason: monitored.plan_check_reason,
+        missing_output_routes: monitored.missing_output_routes,pending_output_routes: monitored.pending_output_routes,
       });
     }
     return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
@@ -14210,6 +12067,9 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       stage: "production_render_qa",
       production_request_id: requestRecord.id,
       output_count: monitored.output_count,
+      expected_output_count: monitored.expected_output_count,
+      plan_check_reason: monitored.plan_check_reason,
+      missing_output_routes: monitored.missing_output_routes,pending_output_routes: monitored.pending_output_routes,
       produce_step: monitored.produce_step,
     });
   }
@@ -14227,14 +12087,35 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       status: "blocked", stage: "selected_vo_acceptance_unverified",
       completed_reason: "selected_vo_acceptance_unverified", production_request_id: requestRecord.id,
     });
+  // A committed photo-sequence stamp is not a Draft. Read back its parent
+  // identity; the existing guarded fanout owner routes the committed family.
+  // Do not rerun media attachment, plan preparation or I3 on a Submitted job.
+  const submittedJob=requestRecord?parseStudioProductionJob(requestRecord):null;
+  if(requestRecord && f(requestRecord,"Request_Status")==="Submitted" && f(requestRecord,"Active") &&
+     f(idea,"Studio_Production_Mode")==="automatic" && f(idea,"Studio_Production_Source")==="idea" &&
+     ["Approved","Promoted"].includes(f(idea,"Candidate_Status")) && !f(idea,"Studio_Hold_At") &&
+     !f(idea,"Test_Run_ID") && !f(requestRecord,"Test_Run_ID") &&
+     !productionNotesRevisionOpen(f(requestRecord,"Production_Notes")) &&
+     submittedJob?.step==="stamp" && submittedJob.route==="uploaded:photo_sequence" &&
+     submittedJob.detail==="Waiting for complete committed platform destination handoff" &&
+     !submittedJob.error && !submittedJob.heal?.selected_photo_escalation &&
+     submittedJob.heal?.recovery_class!=="review_required") {
+    return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+      status:"retry_wait",stage:"awaiting_i4",retry_delay_ms:5*60*1000,
+      production_request_id:requestRecord.id,
+      last_error:promotionCompleted(idea)
+        ?"I4 parent committed; awaiting guarded destination reconciliation"
+        :"I4 Content Item not yet committed; existing Submitted request preserved",
+    });
+  }
   if (!readyProductionIdeaEligible(idea, requestRecord,env)) {
     const promoted = String(f(idea, "Promoted_Content_Record_ID") || "").trim()
       || linkedRecordIds(f(idea, "Content Items"))[0]
       || null;
     return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
-      status: promoted ? "completed" : "blocked",
-      stage: promoted ? "promoted_elsewhere" : "no_longer_eligible",
-      completed_reason: promoted ? "promoted_elsewhere" : "no_longer_eligible",
+      status: "blocked",
+      stage: promoted ? "promoted_request_unverified" : "no_longer_eligible",
+      completed_reason: promoted ? "promoted_request_unverified" : "no_longer_eligible",
       production_request_id: requestRecord?.id || null,
     });
   }
@@ -14258,16 +12139,27 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     }
   }
 
-  const recovery=await recoverExistingAutomaticLibrary(env,idea,requestRecord,lease,{f,listSupabaseOpenProductionRequestsForIdea,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,PRODUCTION_REQUEST_TABLE,HttpError,item4ResumePendingVariants});
+  const recovery=await recoverExistingAutomaticLibrary(env,idea,requestRecord,lease,{f,listSupabaseOpenProductionRequestsForIdea:listSupabaseOpenProductionRequestRefsForIdea,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,PRODUCTION_REQUEST_TABLE,HttpError,item4ResumePendingVariants});
   if(recovery.blocked)return recovery.result;
   requestRecord=recovery.requestRecord;
   const libraryRecovery=recovery.libraryRecovery;
+  const listenerOwned=Boolean(requestRecord && ordinaryPhotoReadyDraft(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord)));
   const plan = readyProductionIdeaPlan(idea, requestRecord);
+  const selectedResume = requestRecord && productionModeRoutingEnabled(env) ? automaticSelectedDraftAdmission(idea,requestRecord) : null;
+  const selectedAdmission = productionModeRoutingEnabled(env)
+    ? (requestRecord ? selectedResume : automaticSelectedIdeaAdmission(idea.fields)) : null;
+  if(selectedResume&&((lease.job.production_request_id&&lease.job.production_request_id!==requestRecord.id)||
+      !await verifyEmptySelectedDraftRequest(env,idea,requestRecord,{rest:supabaseRest})))
+    throw new HttpError(409,"Selected native draft topology changed; preserve the existing request");
+  if(selectedAdmission){
+    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,rest:supabaseRest,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
+    if(blocked)return blocked;
+  }
   if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
   const acceptedEz=automaticEzIdeaKind(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
   if(automaticEzIdeaKind(idea)&&!acceptedEz)throw new HttpError(409,"Accepted automatic EZ media receipt changed");
   if(acceptedEz){plan.platforms=acceptedEz.destination.platforms;plan.contentType=acceptedEz.destination.contentType;}
-  const manualAssetSelection = verifiedVibeDraft || Boolean(acceptedEz) || Boolean(requestRecord
+  const manualAssetSelection = verifiedVibeDraft || Boolean(acceptedEz) || ownerPhotoPrepareEvidence(idea,requestRecord,f,item4ParseJson) || Boolean(requestRecord
     && String(f(idea, "Candidate_Status") || "").trim() === "Approved"
     && productionPhotoWaitAutoOff(f(requestRecord, "Production_Notes")));
   const selectedMasterIds = requestRecord
@@ -14290,19 +12182,53 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   if (!plan.platforms.length) throw new HttpError(409, "Ready idea has no target platforms");
 
   if (!requestRecord) {
-    const input = {
+    // Only new ordinary automatic intake is deferred. Existing requests,
+    // recovery and explicitly accepted owner workflows keep advancing.
+    if (productionModeRoutingEnabled(env) && f(idea,"Studio_Production_Mode")==="automatic"
+        && f(idea,"Studio_Production_Source")==="idea" && !manualAssetSelection && !acceptedEz) {
+      let familyObservation=null;
+      const pressure=await readProductionPressure(env,firstLinkedRecordId(f(idea,"Content_Profile")),
+        pressureRead,{observePending:receipt=>{familyObservation=receipt;}});
+      if(familyObservation&&ctx?.waitUntil)try{ctx.waitUntil(recordCommittedFamilyObservation(env.STUDIO_MEDIA,familyObservation).catch(()=>console.warn("RECOVERY_FAMILY_OBSERVATION_4874 unavailable")));}catch{/* observation cannot block ready claim */}
+      console.info("4632 automatic intake pressure",JSON.stringify(pressure));
+      if(pressure.defer)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+        status:"retry_wait",stage:"production_backpressure",retry_delay_ms:5*60*1000,
+        last_error:null,pressure_reason:pressure.reason,
+        pressure_global:pressure.global??null,pressure_profile:pressure.profile??null,
+      });
+    }
+    const input = await cleanProductionRequestPayload({
+      ...productionRequestDefaultsFromIdea(idea),
       content_type: plan.contentType,
       platforms: plan.platforms,
-      include_voiceover: f(idea, "Production_Include_Voiceover") || "Yes",
-      include_background_music: f(idea, "Production_Include_Background_Music") || "Yes",
-      include_thumbnail: f(idea, "Production_Include_Thumbnail") || "Yes",
-      video_duration: f(idea, "Production_Video_Duration") || 30,
+      video_duration_seconds: ["Photo Set", "Carousel", "Feed Post"].includes(plan.contentType)
+        ? null : (f(idea, "Production_Video_Duration") || 30),
       production_notes: stampPrepareToReviewNotes(f(idea, "Production_Notes")),
-    };
-    requestRecord = await createDraftForIdea(env, idea, authorization, input);
+    }, env);
+    requestRecord = await createDraftForIdea(env, idea, authorization, input, selectedAdmission ? {directModeLease:true,expectedAutomaticSelection:selectedAdmission,existingReadyClaim:lease} : {});
   }
   if (!manualAssetSelection) {
-    if(!libraryRecovery)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
+    if(selectedResume){
+      // Borrow the existing ready-production / Idea lease, never claim a
+      // competing producer. Revalidate exact current selection, canonical
+      // one-owner topology and catalog safety immediately before attaching.
+      await withIdeaDraftAdmissionLease(env,idea.id,{
+        existingClaim:lease,readClaim:id=>readyProductionRead(env.STUDIO_MEDIA,id),
+        fail:message=>new HttpError(409,message),
+        work:async assertOwned=>{
+          const fresh=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+          const current=await readyProductionRequestForIdea(env,fresh);
+          if(JSON.stringify(automaticSelectedDraftAdmission(fresh,current))!==JSON.stringify(selectedResume)||
+              !await verifyEmptySelectedDraftRequest(env,fresh,current,{rest:supabaseRest}))
+            throw new HttpError(409,"Selected native draft or selection changed before resume");
+          const qualification=await qualifyAutomaticSelection(env,fresh,selectedResume,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason});
+          if(qualification.status!=="ready"||JSON.stringify(qualification.libraryIds)!==JSON.stringify(selectedResume.ids))
+            throw new HttpError(409,"Selected native draft source no longer qualified");
+          await assertOwned();
+          await attachItem4LibraryAssetIds(env,current.id,selectedResume.ids,authorization,{allowLowQuality:qualification.allowLowQuality===true});
+        },
+      });
+    }else if(!libraryRecovery && !listenerOwned)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization,{allowLowQuality:plan.allowLowQuality===true});
   }
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
   const notes = String(f(requestRecord, "Production_Notes") || "");
@@ -14315,20 +12241,25 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       }),
     });
   }
+  const ownerPhotoPlan = acceptedEz || listenerOwned ? null : ownerPhotoSetPlan(plan.contentType, plan.platforms, plan.libraryIds.length);
   if (!autonomousHasUsableItem4Plan(requestRecord)) {
+    // Listener-owned plans are rebuilt by the validated shared finish path.
+    if (!listenerOwned) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestRecord.id}/plan`, {
       platforms: plan.platforms,
       overrides: acceptedEz?acceptedEz.destination.overrides:autonomousPlanOverrides(plan.contentType),
       extras: acceptedEz?acceptedEz.destination.extras:autonomousPlanExtras(),
+      ...(ownerPhotoPlan ? {package:ownerPhotoPlan.package, overrides:ownerPhotoPlan.overrides, extras:ownerPhotoPlan.extras} : {}),
       skip_fbs1_guard: true,
     });
     await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
     requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
+    }
   }
   if(acceptedEz&&!automaticEzDestinationPlanMatches(requestRecord,acceptedEz.destination))
     throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
   // Align untouched auto companions only; preserve operator and QA authority.
-  if(!acceptedEz)await reconcileAutonomousPlanOutputSpillover(env, requestRecord);
+  if(!acceptedEz && !listenerOwned)await reconcileAutonomousPlanOutputSpillover(env, requestRecord);
   const finished = await finishAutonomousProductionRequest(
     env,
     authorization,
@@ -14336,16 +12267,19 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     idea,
     requestRecord,
     { media_asset_ids: plan.libraryIds, content_type: plan.contentType },
-    { awaitFinish: true, scheduled: true, deferProduce }
+    { awaitFinish: true, scheduled: true, deferProduce, repairPhotoReadySelection: true }
   );
   return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
     status: finished.waiting ? "retry_wait" : "awaiting_review",
     stage: finished.waiting
-      ? (finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants")
+      ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : finished.waiting_reason === "waiting_assets" ? "waiting_assets" : "waiting_variants")
       : "production_render_qa",
-    retry_delay_ms: finished.waiting ? 60 * 1000 : 0,
+    retry_delay_ms: finished.waiting ? (["waiting_assets","production_backpressure"].includes(finished.waiting_reason) ? 5 * 60 * 1000 : 60 * 1000) : 0,
     production_request_id: finished.production_request_id || requestRecord.id,
-    last_error: finished.waiting ? (finished.waiting_reason || "variants_still_preparing") : null,
+    pressure_reason:finished.pressure_reason??null,
+    pressure_global:finished.pressure_global??null,
+    pressure_profile:finished.pressure_profile??null,
+    last_error: finished.waiting && finished.waiting_reason !== "production_backpressure" ? (finished.waiting_reason || "variants_still_preparing") : null,
   });
 }
 
@@ -14373,14 +12307,41 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const discovered = await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
   stage = "enqueue";
   const enqueued = [];
+  let correctedMatchReads=0;
   for (const idea of discovered) {
     try {
-      const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
+      let result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
+        canonicalIdeaDiscovery:studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
+        nativeSelectionIdentity:nativeSelectionIdentity(automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields)),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
       });
+      // A verified newer match should not sit on the obsolete error's
+      // remaining retry window. Bound extra canonical reads; never interfere
+      // with an active owner, unchanged failure, or ordinary retry.
+      if (correctedMatchReads<2 && result.job?.next_attempt_ms>Date.now() &&
+          photoReadyChangedMatchReceipt(idea.fields,result.job)) {
+        correctedMatchReads++;
+        try {
+          const owners=await listSupabaseOpenProductionRequestRefsForIdea(env,idea.id);
+          if (Array.isArray(owners)&&owners.length===1&&owners[0].id===result.job.production_request_id) {
+            const current=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,owners[0].id);
+            const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+            const rows=await outputRowsForProductionRequest(env,current.id,{includeInactive:true});
+            const proof=photoReadyRematchWakeProof(latestIdea.fields,current.fields,item4AssetManifest(current),{
+              ideaId:idea.id,requestId:current.id,job:result.job,rows,producerJob:parseStudioProductionJob(current),
+            });
+            if (proof) {
+              const wake=await readyProductionRecoverPhotoReadyRematch(env.STUDIO_MEDIA,result.job,proof);
+              if (wake.revived) result={...result,job:wake.job,revived:true};
+            }
+          }
+        } catch(error) {
+          console.warn("Photo-ready corrected match wake deferred",idea.id,String(error?.message||error).slice(0,150));
+        }
+      }
       enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
     } catch (error) {
       // A conflicting selected-photo delivery must not stall other profiles.
@@ -14454,7 +12415,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     scannedDrafts.add(draft.id);
     return true;
   });
-  for (const draft of existingDrafts) {
+  for (let draft of existingDrafts) {
     if (backfilled >= Math.min(8, Math.max(1, Number(options.maxBackfillPerTick) || 8))) break;
     const ideaId = firstLinkedRecordId(f(draft, "Idea_Candidate"));
     if (!ideaId || !/^rec[A-Za-z0-9]{14}$/.test(ideaId)) continue;
@@ -14488,6 +12449,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     if (prior && !(prior.status === "blocked" && prior.completed_reason === "no_longer_eligible")) continue;
     try {
       const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
+      if (/origin=prepare-to-review/.test(String(f(draft,"Production_Notes")||""))) draft=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,draft.id);
       if (!readyProductionIdeaEligible(idea, draft,env)) continue;
       // Existing reciprocal request is the only authority; never create a
       // second request to backfill this missing R2 job.
@@ -14523,11 +12485,10 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // work, not speculative new Ideas. Put their existing queued R2 jobs ahead
   // of historical monitor/retry work; same leases, profile cap and readiness
   // gates still apply on claim. Never skip a live retry backoff or owner.
+  const priorityNow=Date.now();
   const overdueReadyIds = enqueued
-    .filter((entry) => entry?.job && ["queued", "retry_wait"].includes(entry.job.status))
-    .filter((entry) => Date.parse(entry.job.created_at || "") <= Date.now() - 30 * 60 * 1000)
-    .filter((entry) => !entry.job.owner || Number(entry.job.lease_expires_ms || 0) <= Date.now())
-    .map((entry) => entry.idea_id);
+    .filter(entry=>overduePhotoReadyClaim(entry?.job,priorityNow))
+    .map(entry=>entry.idea_id);
   const selected = readyProductionSelectJobs(jobs, {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
@@ -14536,14 +12497,24 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   });
   stage = "claim";
   const claims = [];
+  const claimConflicts = [];
   const deferredByGovernor = [];
+  const deferAdmission = async (job, reason) => {
+    deferredByGovernor.push({ idea_id: job.idea_id, reason });
+    try {
+      await readyProductionRecordAdmissionDeferral(env.STUDIO_MEDIA, job, reason);
+    } catch {
+      // An unavailable journal is not permission to admit or drop this job.
+      console.warn("Ready-production denial journal unavailable", job.idea_id);
+    }
+  };
   for (const job of selected) {
     const owner = crypto.randomUUID();
     // The Windows runner is the existing local shared limiter. Its durable
     // claim is obtained before any R2 Ready-production claim.
     const admission = await runnerWorkerLease(env, "claim", job.idea_id, owner);
     if (!admission.admitted) {
-      deferredByGovernor.push({ idea_id: job.idea_id, reason: admission.reason });
+      await deferAdmission(job, admission.reason);
       continue;
     }
     let lease = null;
@@ -14559,16 +12530,17 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
             { ttlSeconds: 600 },
           );
         } catch {
-          deferredByGovernor.push({ idea_id: job.idea_id, reason: "global_rpc_unconfirmed" });
+          await deferAdmission(job, "global_rpc_unconfirmed");
           continue;
         }
         if (!globalClaim.accepted) {
-          deferredByGovernor.push({ idea_id: job.idea_id, reason: "global_capacity_denied" });
+          await deferAdmission(job, "global_capacity_denied");
           continue;
         }
       }
       lease = await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner);
       if (lease) claims.push({ lease, owner, globalClaim });
+      else claimConflicts.push(job.idea_id);
     } finally {
       if (!lease) {
         if (globalClaim?.accepted) {
@@ -14588,6 +12560,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
   }
   stage = "process";
+  const pressureRead = createProductionPressureReadCoalescer(path=>supabaseRest(env,path));
   const settled = await Promise.all(claims.map(async ({ lease, owner, globalClaim }, index) => {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
@@ -14603,6 +12576,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         // Only one new heavy produce enqueue per pass; existing render queue
         // and later ticks advance the other durable R2 jobs safely.
         deferProduce: index > 0,
+        pressureRead,
       });
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
@@ -14620,9 +12594,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       console.warn("Ready-to-produce dispatch failed", lease.job.idea_id, error);
       const job = await readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
         status: "retry_wait",
-        stage: "retry",
+        stage: failure.stage || "retry",
         last_error: failure.message,
-        ...(!failure.transient ? { retry_delay_ms: 30 * 60 * 1000 } : {}),
+        ...(failure.retryDelayMs ? {retry_delay_ms:failure.retryDelayMs} : !failure.transient ? { retry_delay_ms: 30 * 60 * 1000 } : {}),
       });
       return { idea_id: lease.job.idea_id, status: job?.status || "retry_wait", error: failure.message };
     } finally {
@@ -14647,7 +12621,10 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     enqueued: enqueued.filter((row) => row.created || row.revived).length + backfilled,
     draft_backfilled: backfilled,
     claimed: claims.length,
+    selected: selected.map(job => job.idea_id),
+    claim_conflicts: claimConflicts,
     deferred_global_admission: deferredByGovernor.length,
+    admission_deferrals: deferredByGovernor,
     max_concurrency: READY_PRODUCTION_MAX_CONCURRENCY,
     results: settled,
     final_approval: "human_only",
@@ -14656,7 +12633,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   await recordRun("completed", {
     discovered: outcome.discovered, enqueued: outcome.enqueued,
     claimed: outcome.claimed,
+    selected: outcome.selected, claim_conflicts: outcome.claim_conflicts,
     optional_draft_read_errors: draftReadErrors,
+    admission_deferrals: outcome.admission_deferrals,
     results: outcome.results.map(row => ({
       idea_id: row.idea_id, status: row.status,
       stage: row.stage || null, error: String(row.error || "").slice(0, 180) || null,
@@ -14689,10 +12668,15 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
     throw new HttpError(400, "Supply one to twelve valid Airtable idea IDs");
   }
   let heartbeat = null;
-  try {
+  const exactJobOnly=url.searchParams.get("job_only")==="1";
+  if(exactJobOnly&&(!rawIds||ids.length!==1))throw new HttpError(400,"Supply exactly one idea ID");
+  if(!exactJobOnly)try {
     const object = await env.STUDIO_MEDIA.get("studio/state/ready-production/v1/last-run.json");
     if (object) heartbeat = JSON.parse(await object.text());
-  } catch (error) { heartbeat = { read_error: String(error?.message || error).slice(0, 180) }; }
+  } catch (error) {
+    console.warn("Ready-production heartbeat read failed", error);
+    heartbeat = { read_error: "Ready-production heartbeat unavailable" };
+  }
   const jobs = await Promise.all(ids.map(async (id) => {
     try {
       const job = await readyProductionRead(env.STUDIO_MEDIA, id);
@@ -14700,13 +12684,27 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
       return {
         idea_id: id, found: true, status: job.status || null, stage: job.stage || null,
         attempts: Number(job.attempts || 0),
-        last_error: String(job.last_error || "").slice(0, 220) || null,
+        consecutive_admission_deferrals: Number(job.consecutive_admission_deferrals || 0),
+        consecutive_pressure_deferrals: Number(job.consecutive_pressure_deferrals || 0),
+        last_pressure_deferral_at: job.last_pressure_deferral_at || null,
+        last_admission_denial: job.last_admission_denial || null,
+        last_admission_denied_at: job.last_admission_denied_at || null,
+        last_error: String(job.last_error || "").slice(0, 500) || null,
+        completed_reason:job.completed_reason||null,
+        pressure_reason:job.pressure_reason||null,
+        repeated_asset_blocker_count:Number(job.asset_wait?.count||0),
+        expected_output_count:job.expected_output_count??null,
+        output_count:job.output_count??null,
+        plan_check_reason:job.plan_check_reason||null,
+        missing_output_routes:Array.isArray(job.missing_output_routes)?job.missing_output_routes.slice(0,20):[],
+        pending_output_routes:Array.isArray(job.pending_output_routes)?job.pending_output_routes.slice(0,20):[],
         production_request_id: job.production_request_id || null,
         updated_at: job.updated_at || null, next_attempt_ms: Number(job.next_attempt_ms || 0),
         lease_expires_ms: Number(job.lease_expires_ms || 0),
       };
     } catch (error) {
-      return { idea_id: id, found: false, read_error: String(error?.message || error).slice(0, 180) };
+      console.warn("Ready-production job read failed", id, error);
+      return { idea_id: id, found: false, read_error: "Ready-production job unavailable" };
     }
   }));
   return respond(request, env, {
@@ -14718,6 +12716,22 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
 /*__STUDIO_WORKER_END:getStudioReadyProductionDiagnostic__*/
 
 export async function getStudioOperations(request, env, authorization) {
+  // Lightweight profile-specific Ideas handoff health; avoid the full Ops
+  // dashboard fanout. Resolve permission before any scoped service-role reads.
+  const handoffProfileId=new URL(request.url).searchParams.get("handoff_profile_id");
+  if(handoffProfileId!==null){
+    const profile=await resolveWorkingContentProfile(env,authorization,handoffProfileId);
+    if(profile?.id!==handoffProfileId)throw new HttpError(403,"Profile access is required");
+    const org=String(authorization?.organization?.record_id||"global");
+    const handoff=await studioReadCoalesce("operations:handoff:"+org+":"+handoffProfileId,15000,async()=>{
+      if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env))return {state:"unknown",scope:"last_saved_run"};
+      try{
+        const row=await readSupabasePipelineSetting(env,STUDIO_AUTONOMOUS_LAST_SETTING,{activeOnly:true});
+        return scopedAutonomousHandoffHealth(parseAutonomousLastRun(f(row,"Setting_Value")),handoffProfileId,path=>supabaseRest(env,path));
+      }catch{return {state:"unknown",scope:"last_saved_run"};}
+    });
+    return respond(request,env,{ok:true,profile_id:handoffProfileId,handoff});
+  }
   // This dashboard fans out across settings, profile, output and media tables.
   // Coalesce repeat poll/refresh calls *per organization* before they reach
   // Airtable's shared per-base rate limit. Authorization-sensitive flags are
@@ -14987,2364 +13001,6 @@ export function studioInternalJsonRequest(pathname, body) {
 }
 /*__STUDIO_WORKER_END:studioInternalJsonRequest__*/
 
-export async function studioSaveAutonomousLastRun(env, payload) {
-  const previous = await studioLoadAutonomousLastRun(env).catch(() => ({}));
-  const merged = mergeAutonomousHourProgress(previous, payload || {});
-  const stored = {
-    ...merged,
-    at: payload?.at || new Date().toISOString(),
-  };
-  await studioUpsertSetting(
-    env,
-    STUDIO_AUTONOMOUS_LAST_SETTING,
-    JSON.stringify(stored),
-    String(stored.skip_reason || stored.status || "autonomous run").slice(0, 500)
-  );
-  return stored;
-}
-/*__STUDIO_WORKER_END:studioSaveAutonomousLastRun__*/
-
-export async function studioLoadAutonomousLastRun(env) {
-  const row = await studioSettingsByName(env, STUDIO_AUTONOMOUS_LAST_SETTING);
-  return parseAutonomousLastRun(f(row, "Setting_Value"));
-}
-/*__STUDIO_WORKER_END:studioLoadAutonomousLastRun__*/
-
-export async function studioLoadAutonomousRefillScores(env, profiles, { refresh = false, requireLive = false, target = AUTONOMOUS_SCHEDULED_TARGET } = {}) {
-  const enabled = (Array.isArray(profiles) ? profiles : []).filter((row) => row?.id);
-  if (!enabled.length) return { scores: {}, overview: [], source: "empty" };
-  const summaryEnabled = env?.STUDIO_REFILL_PROFILE_SUMMARY_READS === "true";
-  if (summaryEnabled && !requireLive) {
-    try {
-      const summary = await readStudioProfileSummary(env);
-      if (validVerifiedStudioSummary(summary, enabled.map((row) => row.id))) {
-        const overview = summary.records.filter((row) => enabled.some((profile) => profile.id === row.id));
-        return {
-          scores: autonomousRefillScoresFromOverview(overview, target),
-          overview, source: "durable_summary", target,
-        };
-      }
-    } catch (error) {
-      console.warn("Autonomous summary unavailable; requesting authoritative fallback", error);
-    }
-    // A stale summary is NEVER grounds for creating more Ideas.
-    // Use a fresh authoritative scan; if it fails, create nothing.
-    refresh = true;
-  }
-  const authKey = studioProfilesOverviewAuthKey(enabled);
-  let rows = [];
-  let source = "snapshot";
-  const snapshot = await readStudioProfilesOverviewSnapshot(env).catch(() => null);
-  if (studioProfilesOverviewRowsHealthy(snapshot?.rows)) rows = snapshot.rows;
-  const age = snapshot?.at ? Date.now() - snapshot.at : Infinity;
-  const missingProfiles = enabled.some((profile) => !rows.some((row) => row.id === profile.id));
-  const stale = !rows.length || missingProfiles || age > Math.max(STUDIO_PROFILES_OVERVIEW_CACHE_MS, 15 * 60 * 1000);
-  if (refresh || requireLive || stale) {
-    try {
-      // The hourly runner passes display-mapped profiles. Resolve their IDs
-      // back to full Airtable records before matching outputs and Ideas.
-      const raw = await listContentProfileRecords(env, { airtableEgressSource: "autonomous_refill_scan" });
-      const byId = new Map(raw.map((profile) => [profile.id, profile]));
-      const authoritative = enabled.map((profile) => byId.get(profile.id));
-      if (authoritative.some((profile) => !profile?.fields || !f(profile, "Profile_Name"))) {
-        throw new Error("Hourly refill cannot resolve complete Content Profile records");
-      }
-      rows = await buildStudioProfilesOverviewRows(env, authoritative, { commitIdeas: false, airtableEgressSource: "autonomous_refill_scan" });
-      validateStudioProfilesOverviewRows(rows, authoritative);
-      // Refill scoring is a consumer, not a Home snapshot writer. Only Home's
-      // own full authorized-profile build may update the shared durable snapshot.
-      source = "live";
-    } catch (error) {
-      console.warn("autonomous refill overview load failed", error);
-      if (requireLive || summaryEnabled || !rows.length) return { scores: {}, overview: [], source: "error", error: String(error?.message || error).slice(0, 180) };
-      source = "stale_snapshot";
-    }
-  }
-  const byEnabled = new Set(enabled.map((row) => String(row.id)));
-  const overview = (rows || []).filter((row) => byEnabled.has(String(row?.id || "")));
-  return {
-    scores: autonomousRefillScoresFromOverview(overview, target),
-    overview,
-    source,
-    target,
-  };
-}
-/*__STUDIO_WORKER_END:studioLoadAutonomousRefillScores__*/
-
-export async function studioGlobalAutomaticIdeaInventory(env) {
-  // This setting is one shared Pipeline Settings row, not a Content Profile field.
-  const setting = await studioSettingsByName(env, GLOBAL_IDEA_TARGET_SETTING);
-  const target = parseGlobalIdeaTarget(setting ? f(setting, "Setting_Value") : undefined);
-  if (target === null) throw new Error("Global automatic idea target is invalid; expected integer 1–10000");
-  // All active city profiles contribute, even if their idea-generator toggle
-  // is disabled. Otherwise disabling a profile would artificially free room.
-  const profiles = (await listContentProfileRecords(env))
-    .filter((record) => Boolean(f(record, "Active")))
-    .map(mapOperationsProfile);
-  if (!profiles.length) throw new Error("No active Content Profiles available for global idea inventory");
-  const refill = await studioLoadAutonomousRefillScores(env, profiles, {
-    refresh: true, requireLive: true,
-  });
-  if (refill.source !== "live") throw new Error("Global idea inventory live scan unavailable");
-  const load = globalIdeaPipelineLoad(refill.scores, profiles.map((row) => row.id));
-  if (load === null) throw new Error("Global idea inventory incomplete; generation refused");
-  return { target, load, remaining_ideas: globalAutomaticIdeaBudget(load, target) };
-}
-/*__STUDIO_WORKER_END:studioGlobalAutomaticIdeaInventory__*/
-
-export async function harvestAutonomousNewsHeadlines() {
-  const titles = [];
-  for (const feed of AUTONOMOUS_NEWS_FEEDS) {
-    try {
-      const response = await fetch(feed, { headers: { "User-Agent": "ChicagoShining-Studio/autonomous" } });
-      if (!response.ok) continue;
-      titles.push(...parseRssItemTitles(await response.text(), { limit: 8 }));
-    } catch (error) {
-      console.warn("autonomous news feed failed", feed, error);
-    }
-  }
-  return [...new Set(titles)].slice(0, 8).map((title) => ({ source: "news", title }));
-}
-/*__STUDIO_WORKER_END:harvestAutonomousNewsHeadlines__*/
-
-export async function harvestAutonomousYoutube(env, options = {}) {
-  const queries = autonomousYoutubeQueriesForTheme(options.theme);
-  const force = options.force === true;
-  if (!force) {
-    const cacheRow = await studioSettingsByName(env, STUDIO_YOUTUBE_AUTONOMOUS_HARVEST_SETTING).catch(() => null);
-    const raw = String(cacheRow?.fields?.Setting_Value || cacheRow?.fields?.Value || "").trim();
-    if (raw) {
-      try {
-        const cached = JSON.parse(raw);
-        const atMs = Date.parse(String(cached?.at || ""));
-        if (Number.isFinite(atMs) && Date.now() - atMs < STUDIO_YOUTUBE_AUTONOMOUS_HARVEST_TTL_MS && Array.isArray(cached?.items)) {
-          return cached.items;
-        }
-      } catch {
-        /* fall through to live search */
-      }
-    }
-  }
-  const settings = await studioActivePipelineSettings(env, ["YOUTUBE_API_KEY"]).catch(() => ({}));
-  const youtubeKey = settings.YOUTUBE_API_KEY || env.YOUTUBE_API_KEY;
-  if (!youtubeKey) return [];
-  const publishedAfter = youtubePublishedAfterIso();
-  const query = queries[Math.floor(Math.random() * queries.length)];
-  const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=date&maxResults=8&publishedAfter=${encodeURIComponent(publishedAfter)}&q=${encodeURIComponent(query)}&key=${encodeURIComponent(youtubeKey)}`;
-  try {
-    const response = await fetch(searchUrl);
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || body?.error) {
-      // Stamp empty attempts to avoid quota burn.
-      await studioUpsertSetting(
-        env,
-        STUDIO_YOUTUBE_AUTONOMOUS_HARVEST_SETTING,
-        JSON.stringify({ at: new Date().toISOString(), query, items: [], error: true }),
-        "Cached YouTube autonomous harvest (search.list ~100 units; 12h TTL)."
-      ).catch(() => {});
-      return [];
-    }
-    const items = mapYoutubeSearchItems(body);
-    await studioUpsertSetting(
-      env,
-      STUDIO_YOUTUBE_AUTONOMOUS_HARVEST_SETTING,
-      JSON.stringify({ at: new Date().toISOString(), query, items }),
-      "Cached YouTube autonomous harvest (search.list ~100 units; 12h TTL)."
-    ).catch((error) => console.warn("youtube autonomous harvest cache failed", error));
-    return items;
-  } catch (error) {
-    console.warn("autonomous youtube harvest failed", error);
-    return [];
-  }
-}
-/*__STUDIO_WORKER_END:harvestAutonomousYoutube__*/
-
-export async function harvestAutonomousLibraryCatalog(env, subject = "", profileId = "") {
-  const pin = autonomousPreferredSubject(subject);
-  const crossScope = await readLibraryCrossScopeSetting(env);
-  const scopeFormula = await mediaAssetProfileScopeForId(env, profileId, { crossScope, includeUnscoped: false });
-  let records = null;
-  if (studioSupabaseConfigured(env) && (
-    studioAssetsReadSource(env) === "supabase"
-    || (studioWriteSource(env) === "supabase" && studioPhase6WriteSource(env) === "supabase")
-  )) {
-    try {
-      // Asset-library SoR pages at 500; autonomous harvest still wants up to
-      // AUTONOMOUS_LIBRARY_SCAN_CAP rows, so walk offsets until exhausted.
-      const want = Math.max(1, Number(AUTONOMOUS_LIBRARY_SCAN_CAP) || 500);
-      const pageSize = 500;
-      const collected = [];
-      let pageOffset = null;
-      while (collected.length < want) {
-        const packed = await listSupabaseAssetLibraryRecords(env, {
-          limit: Math.min(pageSize, want - collected.length),
-          offset: pageOffset,
-          kind: "photo",
-          profileId: crossScope ? "" : (profileId || ""),
-          query: pin ? String(pin).toLowerCase() : "",
-          sortField: "Added_At",
-          sortDirection: "desc",
-        });
-        if (!Array.isArray(packed?.records)) break;
-        collected.push(...packed.records);
-        if (!packed.has_more || !packed.offset) break;
-        pageOffset = packed.offset;
-      }
-      if (collected.length) records = collected;
-    } catch (error) {
-      console.warn("supabase autonomous library catalog failed; falling back to Airtable", profileId, error);
-    }
-  }
-  if (!records) {
-    try {
-      records = await listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, {
-        limit: AUTONOMOUS_LIBRARY_SCAN_CAP,
-        sortField: LIBRARY_ADDED_AT_FIELD,
-        sortDirection: "desc",
-        fields: [
-          "Asset Name",
-          "Location",
-          "Topic",
-          "Subtopic",
-          "Media_Class",
-          "MIME_Type",
-          "Classification_Status",
-          "Raw_Source_Eligibility",
-          "Asset_Status",
-          "Do_Not_Use",
-          "Active",
-          "Google Drive File ID",
-          "Google Drive URL",
-          LIBRARY_ADDED_AT_FIELD,
-          "Intake_Date",
-        ],
-        filterFormula: combineAirtableFormulas(ideaLibraryFilterFormula(pin ? [pin.toLowerCase()] : []), scopeFormula),
-      });
-    } catch (error) {
-      console.warn("autonomous library catalog failed", profileId, error);
-      throw error;
-    }
-  }
-  const rows = [];
-  for (const record of records || []) {
-    if (!ideaLibraryIsEligibleImage(record)) continue;
-    const topic = f(record, "Topic");
-    rows.push({
-      id: record.id,
-      name: f(record, "Asset Name"),
-      location: f(record, "Location") || null,
-      topic: Array.isArray(topic) ? topic.join(", ") : (topic || null),
-      subtopic: f(record, "Subtopic") || null,
-      intake_date: ideaLibraryIntakeDate(record) || null,
-    });
-  }
-  return rows;
-}
-/*__STUDIO_WORKER_END:harvestAutonomousLibraryCatalog__*/
-
-export async function harvestAutonomousRecentTitles(env) {
-  const rows = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
-    limit: 12,
-    sortField: "Published_At",
-    sortDirection: "desc",
-    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Published_At}!="")',
-  }).catch(() => []);
-  return (rows || [])
-    .map((row) => String(f(row, "Output_Title") || f(row, "Output_Caption") || "").trim())
-    .filter(Boolean)
-    .slice(0, 8);
-}
-/*__STUDIO_WORKER_END:harvestAutonomousRecentTitles__*/
-
-export async function harvestAutonomousOccupiedTopics(env, profileId = "") {
-  const ideaQuery = {
-    limit: 200,
-    sortField: AUTONOMOUS_IDEA_CREATED_FIELD,
-    sortDirection: "desc",
-    filterFormula: "{Test_Run_ID}=BLANK()",
-  };
-  let ideas = await listRecords(env, env.AIRTABLE_IDEA_TABLE_ID, ideaQuery).catch(() => null);
-  if (!ideas) {
-    ideas = await listRecords(env, env.AIRTABLE_IDEA_TABLE_ID, {
-      ...ideaQuery,
-      sortField: undefined,
-    }).catch(() => []);
-  }
-  const requests = (await listRecords(env, PRODUCTION_REQUEST_TABLE, {
-    limit: 100,
-    sortField: "Created_At",
-    sortDirection: "desc",
-    filterFormula: "AND({Test_Run_ID}=BLANK(),{Request_Status}!='Cancelled')",
-  }).catch(() => [])) || [];
-  const published = await harvestAutonomousRecentTitles(env);
-  return filterAutonomousOccupiedForProfile(mergeAutonomousOccupied([
-    collectAutonomousOccupiedFromIdeas(ideas || []),
-    (requests || []).map(mapAutonomousOccupiedRequest),
-    published.map((title) => ({ source: "recent", title, location: "", media_asset_ids: [] })),
-  ]), profileId);
-}
-/*__STUDIO_WORKER_END:harvestAutonomousOccupiedTopics__*/
-
-export async function studioAutonomousOpenAiPick(env, prompt) {
-  const runnerUrl = String(env.PIPELINE_RUNNER_URL || "").trim().replace(/\/+$/, "");
-  if (!runnerUrl) throw new HttpError(503, "Pipeline runner is required for autonomous produce");
-  const secret = String(env.PIPELINE_RUNNER_SHARED_SECRET || "");
-  const response = await fetch(`${runnerUrl}/jobs/autonomous-pick`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(secret ? { "X-Pipeline-Secret": secret } : {}),
-    },
-    body: JSON.stringify({ prompt }),
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new HttpError(
-      response.status >= 400 ? response.status : 502,
-      payload?.error || payload?.message || "I1 OpenAI pick failed"
-    );
-  }
-  const parsed = payload?.parsed && typeof payload.parsed === "object" ? payload.parsed : payload;
-  return parseAutonomousPick(parsed);
-}
-/*__STUDIO_WORKER_END:studioAutonomousOpenAiPick__*/
-
-export async function createAutonomousIdea(env, profile, pick, ctx = null) {
-  const duplicateTitle = await studioFindRecentDuplicateTitle(pick.candidate_title, (kind, formula, field) => {
-    const table = kind === "idea" ? env.AIRTABLE_IDEA_TABLE_ID : env.AIRTABLE_CONTENT_TABLE_ID;
-    if (!table) throw new HttpError(503, "Title history unavailable: autonomous creation blocked");
-    return listRecords(env, table, { filterFormula: formula, fields: [field], limit: 1001 });
-  });
-  if (duplicateTitle) throw new HttpError(409,
-    `Title already used within 365 days (${duplicateTitle.source}); selecting a different subject.`);
-  const fields = {
-    Candidate_Title: pick.candidate_title,
-    Candidate_Status: "Generated",
-    ...newIdeaProductionCapture(env, "idea"),
-    Batch_Date: chicagoNowParts().date,
-    Content_Profile: [profile.id],
-    Idea_Summary: pick.idea_summary,
-    Hook: pick.hook || null,
-    Primary_Location: pick.primary_location || null,
-    Neighborhood_or_Area: pick.neighborhood_or_area || null,
-    Suggested_Visuals: pick.suggested_visuals || null,
-    Required_Assets: pick.required_assets || null,
-    Why_This_Should_Work: pick.why_this_should_work || null,
-    Suggested_Format: [pick.content_type],
-    Suggested_Platforms: [...AUTONOMOUS_STANDARD_PLATFORMS],
-    Production_Content_Type: pick.content_type,
-    Production_Target_Platforms: [...AUTONOMOUS_STANDARD_PLATFORMS],
-    Production_Include_Voiceover: "Yes",
-    Production_Include_Background_Music: "Yes",
-    Production_Include_Thumbnail: "Yes",
-    Production_Config_Notes: `origin=autonomous\nmedia_asset_ids=${(pick.media_asset_ids || []).join(",")}\ncited_trend=${pick.cited_trend || ""}\ncluster=${pick.cluster_label || ""}\n${pick.why_this_should_work || ""}`.slice(0, 3000),
-  };
-  const missingLibraryAssets = !(pick.media_asset_ids || []).length;
-  if (pick.needs_assets || missingLibraryAssets) {
-    fields.Studio_Photo_Wait_Status = "Waiting";
-    fields.Production_Carousel_Image_Mode = "Manual Upload";
-    fields.Production_Carousel_Slide_Count_Mode = "Target range";
-    fields.Production_Carousel_Slide_Count_Min = pick.content_type === "Feed Post" ? 1 : 5;
-    fields.Production_Carousel_Slide_Count_Max = pick.content_type === "Carousel" ? 8 : 10;
-    fields.Production_Carousel_Slide_Count = fields.Production_Carousel_Slide_Count_Max;
-  }
-  const created = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, "", {
-    method: "POST",
-    body: JSON.stringify({ fields, typecast: true }),
-  });
-  // Preserve any explicitly picked media. An idea with no library assets
-  // gets an immediate search; the Waiting queue retries in case of cooldown.
-  if (missingLibraryAssets && ctx?.waitUntil) {
-    ctx.waitUntil((async () => {
-      const authorization = await resolveStudioCronAuthorization(env);
-      return matchNewlyCreatedIdeaPhotos(env, created, authorization);
-    })().catch((error) => {
-      console.warn("Autonomous new Idea photo match failed", created.id, String(error?.message || error).slice(0, 180));
-    }));
-  }
-  return created;
-}
-/*__STUDIO_WORKER_END:createAutonomousIdea__*/
-
-export function autonomousPlanVariantsReady(record, reconciled = null) {
-  const current = reconciled?.record || record;
-  if (String(f(current, "Studio_Variant_Status") || "").trim() === "Ready") return true;
-  if (reconciled?.status === "Ready") return true;
-  const manifest = reconciled?.manifest || item4ParseJson(f(current, "Studio_Variant_Manifest_JSON"), null);
-  const plan = item4ParseJson(f(current, "Studio_Output_Plan_JSON"), null);
-  return item4VariantManifestPlanComplete(manifest, plan, item4AssetManifest(current));
-}
-/*__STUDIO_WORKER_END:autonomousPlanVariantsReady__*/
-
-export async function waitAutonomousVariantsReady(env, recordId, ctx, maxMs = 80000) {
-  const deadline = Date.now() + maxMs;
-  let record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, recordId);
-  while (Date.now() < deadline) {
-    const reconciled = await item4ReconcileVariants(env, recordId, record).catch(() => null);
-    if (reconciled?.record) record = await airtableFetch(env,PRODUCTION_REQUEST_TABLE,recordId);
-    if (String(f(record, "Studio_Variant_Status") || "").trim() === "Error" || reconciled?.status === "Error") {
-      throw new HttpError(409, String(f(record, "Studio_Variant_Error") || reconciled?.error || "Platform variants failed"));
-    }
-    if (autonomousPlanVariantsReady(record, reconciled)) return record;
-    try { await item4ResumePendingVariants(env, recordId, record); } catch {}
-    try { await item4DrainAllPendingWork(env, { maxMs: 15000 }); } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 4000));
-    record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, recordId);
-  }
-  if (ctx?.waitUntil) {
-    ctx.waitUntil(item4ResumePendingVariants(env, recordId, record).catch((error) => {
-      console.warn("autonomous variant resume deferred", error);
-    }));
-  }
-  return record;
-}
-/*__STUDIO_WORKER_END:waitAutonomousVariantsReady__*/
-
-export async function finishAutonomousProductionRequest(env, authorization, ctx, idea, requestRecord, pick, options = {}) {
-  const requestId = requestRecord.id;
-  const verifyAutomaticMode = async current => {
-    if (String(f(current, "Request_Status") || "").trim() === "Promoted") return;
-    if (productionModeRoutingEnabled(env)) {
-      assertManualListSchemaReady(env);
-      const owner = firstLinkedRecordId(f(current, "Idea_Candidate"));
-      if (!owner || owner !== idea?.id) throw new HttpError(409, "Automatic Production owner unverified");
-      const canonical = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, owner);
-      if (!canonical?.id || canonical.id !== owner || isExplicitManualIdea(canonical))
-        throw new HttpError(409, "Automatic Production not authorized for this Idea");
-      if (hasSelectedVoMarker(f(current, "Production_Notes")) &&
-          !selectedVoReady(canonical, current, timedScriptFromNotes(f(current, "Production_Notes")), item4AssetManifest(current)))
-        throw new HttpError(409, "Selected voiceover acceptance or exact source manifest changed");
-      if(hasAutomaticEzIntakeMarker(canonical)&&(!automaticEzIntakeEnabled(env)||f(canonical,"Candidate_Status")!=="Approved"||!automaticEzAcceptedContext(current,canonical)))
-        throw new HttpError(409,"Verified automatic EZ intake acceptance is required");
-      if(storyFirstAutomaticHandoffEnabled(env)&&f(canonical,"Studio_Production_Source")==="script_a_short"&&
-          (f(canonical,"Candidate_Status")!=="Approved"||!hasStoryHandoffApproval(current)))
-        throw new HttpError(409,"Saved storyboard authoring approval is required");
-    } else if (isExplicitManualIdea(idea)) {
-      throw new HttpError(409, "Manual Production requires intermediate approval");
-    }
-  };
-  await verifyAutomaticMode(requestRecord);
-  const acceptedEz=hasAutomaticEzIntakeMarker(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
-  if(hasAutomaticEzIntakeMarker(idea)&&!acceptedEz)throw new HttpError(409,"Verified automatic EZ destination receipt required");
-  let current = await ensureAutonomousSelectedMusic(env, requestRecord);
-  const incoming = autonomousIncomingMediaIds(
-    item4ParseJson(f(current, "Studio_Master_Assets_JSON"), []),
-    pick.media_asset_ids
-  );
-  if(hasAutomaticEzIntakeMarker(idea)&&incoming.length)throw new HttpError(409,"Automatic EZ cannot substitute accepted media");
-  // Vibe Cut must never acquire additional library stills or a second source.
-  if (incoming.length && !vibeAutoReviewVerifiedSource({
-    notes: f(current, "Production_Notes"),
-    assets: item4AssetManifest(current),
-    masterStatus: f(current, "Studio_Master_Asset_Status"),
-    masterCount: f(current, "Studio_Master_Asset_Count"),
-  })) {
-    await attachItem4LibraryAssetIds(env, requestId, incoming, authorization);
-    current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-  }
-  if (!autonomousHasUsableItem4Plan(current)) {
-    const planCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/plan`, {
-      platforms: acceptedEz?acceptedEz.destination.platforms:[...AUTONOMOUS_STANDARD_PLATFORMS],
-      overrides: acceptedEz?acceptedEz.destination.overrides:autonomousPlanOverrides(pick.content_type),
-      extras: acceptedEz?acceptedEz.destination.extras:autonomousPlanExtras(),
-      skip_fbs1_guard: true,
-    });
-    await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
-    current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-  }
-  if(acceptedEz&&!automaticEzDestinationPlanMatches(current,acceptedEz.destination))
-    throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
-  if (pick.content_type) {
-    current = await alignAutonomousDraftContentType(env, current, pick.content_type);
-  }
-
-  // #2574: repair phantom Ready plans only on untouched drafts; preserve ownership, outputs and MAE.
-  const savedPlan = item4ParseJson(f(current, "Studio_Output_Plan_JSON"), null);
-  if (String(f(current, "Studio_Output_Plan_Status") || "").trim() === "Ready"
-      && Array.isArray(savedPlan?.items) && savedPlan.items.length) {
-    const rows = await outputRowsForProductionRequest(env, requestId, { includeInactive: true });
-    let parity = item4DestinationParity(savedPlan.items, rows.map((row) => ({
-      platform: f(row, "Platform"), output_type: f(row, "Output_Type"),
-      enabled: Boolean(f(row, "Enabled")),
-    })));
-    if (!parity.ok) {
-      const latest = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-      const originalUntouchedDraft = !rows.length
-        && String(f(latest, "Request_Status") || "").trim() === "Draft"
-        && Boolean(f(latest, "Active"))
-        && /(?:^|\n)origin=autonomous(?:\n|$)/i.test(String(f(latest, "Production_Notes") || ""))
-        && !productionNotesRevisionOpen(f(latest, "Production_Notes"))
-        && !linkedRecordIds(f(latest, "Promoted_Content_Item")).length
-        && String(f(latest, "Studio_Output_Plan_Status") || "").trim() === "Ready"
-        && String(f(latest, "Studio_Output_Plan_JSON") || "")
-          === String(f(current, "Studio_Output_Plan_JSON") || "");
-      if (!originalUntouchedDraft) {
-        throw new HttpError(409,
-          "Saved platform plan and enabled destinations differ; preserved existing changes for review.");
-      }
-      await item4SyncPlanOutputs(env, latest, savedPlan.items);
-      const verifiedRows = await outputRowsForProductionRequest(env, requestId);
-      parity = item4DestinationParity(savedPlan.items, verifiedRows.map((row) => ({
-        platform: f(row, "Platform"), output_type: f(row, "Output_Type"),
-        enabled: Boolean(f(row, "Enabled")),
-      })));
-      if (!parity.ok) throw new HttpError(503,
-        `Autonomous destination repair uncommitted (${parity.enabled_count}/${parity.expected_count}); retry with Supabase available.`);
-      current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-    }
-  }
-
-  const continueAfterPlan = async () => {
-    let current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-    let reconciled = await item4ReconcileVariants(env, requestId, current).catch(() => null);
-    if (reconciled?.record) current = await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
-    if (!autonomousPlanVariantsReady(current, reconciled)) {
-      const queued = Array.isArray(reconciled?.queue_rows) && reconciled.queue_rows.length;
-      if (!queued) {
-        const variantsCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/variants`, {});
-        await prepareItem4Variants(variantsCall.request, env, variantsCall.url, authorization, ctx);
-      }
-      current = await waitAutonomousVariantsReady(
-        env,
-        requestId,
-        ctx,
-        options.scheduled ? 8000 : 80000
-      );
-      if (!autonomousPlanVariantsReady(current)) {
-        return { waiting: true, production_request_id: requestId, idea_id: idea.id };
-      }
-    }
-    // Phase 6 variant reconciliation may echo only patched status fields.
-    // Load the complete persisted master/plan/variant state before strict
-    // source-to-production preflight. Recheck Ready rather than bypass a gate.
-    current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-    if (!autonomousPlanVariantsReady(current)) {
-      return { waiting: true, waiting_reason: "variants_still_preparing",
-        production_request_id: requestId, idea_id: idea.id };
-    }
-    await verifyAutomaticMode(current);
-    if(acceptedEz&&!automaticEzDestinationPlanMatches(current,acceptedEz.destination))
-      throw new HttpError(409,"Automatic EZ destination plan changed before promotion");
-    const preflight = await item4SourceToProductionBridgePreflight(env, current, idea);
-    if (!preflight.ready) {
-      const blockers = (preflight.issues || []).filter((issue) => !/preview image is still catching up/i.test(String(issue || "")));
-      if (blockers.length) {
-        throw new HttpError(409, `Autonomous bridge not ready: ${blockers.join(" ")}`);
-      }
-    }
-    const promoteCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/promote`, {});
-    await promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx);
-    let after = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-    if (String(f(after, "Request_Status") || "").trim() === "Submitted") {
-      let ideaNow = await waitForPromotionResult(env, idea.id, 24, 1250);
-      if (promotionCompleted(ideaNow)) {
-        await finalizeProductionRequestPromotion(env, requestId, ideaNow);
-        after = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-      }
-    }
-    if (String(f(after, "Request_Status") || "").trim() === "Submitted") {
-      return {
-        waiting: true,
-        waiting_reason: "awaiting_i4",
-        production_request_id: requestId,
-        idea_id: idea.id,
-      };
-    }
-    // Prior Remotion/produce still running — promote now, enqueue on a later tick
-    // (orphan kick / FIFO advance) so two heavy renders do not collide.
-    if (options.deferProduce) {
-      return {
-        waiting: false,
-        deferred_produce: true,
-        production_request_id: requestId,
-        idea_id: idea.id,
-      };
-    }
-    try { await enqueueStudioProductionJob(env, requestId); } catch (error) {
-      console.warn("autonomous studio-produce enqueue failed", requestId, error);
-    }
-    try {
-      await advanceStudioProductionOutputs(env, { requestRecordId: requestId, waitMs: 0 });
-    } catch (error) {
-      console.warn("autonomous continuation after produce enqueue failed", requestId, error);
-    }
-    return { waiting: false, production_request_id: requestId, idea_id: idea.id };
-  };
-
-  current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-  const variantsReady = autonomousPlanVariantsReady(current);
-  if (variantsReady || options.awaitFinish || !ctx?.waitUntil) {
-    return continueAfterPlan();
-  }
-
-  if (ctx?.waitUntil) {
-    ctx.waitUntil(continueAfterPlan().then(async (finished) => {
-      await studioSaveAutonomousLastRun(env, {
-        status: finished.waiting
-          ? (finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants")
-          : "producing",
-        skip_reason: finished.waiting
-          ? (finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "variants_still_preparing")
-          : null,
-        idea_id: idea.id,
-        production_request_id: requestId,
-      });
-    }).catch(async (error) => {
-      console.warn("autonomous continue after plan failed", requestId, error);
-      try {
-        await studioSaveAutonomousLastRun(env, {
-          status: "skipped",
-          skip_reason: String(error?.message || error).slice(0, 180),
-          idea_id: idea.id,
-          production_request_id: requestId,
-        });
-      } catch {}
-    }));
-    return { waiting: true, production_request_id: requestId, idea_id: idea.id };
-  }
-
-  return continueAfterPlan();
-}
-/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/
-
-export function ideaMatchedMediaIds(idea) {
-  const raw = f(idea, "Studio_Matched_Media_Assets");
-  const rows = Array.isArray(raw) ? raw : [];
-  return rows
-    .map((row) => String(row || "").trim())
-    .filter((id) => /^rec[A-Za-z0-9]+$/.test(id));
-}
-/*__STUDIO_WORKER_END:ideaMatchedMediaIds__*/
-
-export async function selectValidAutonomousMusicAssetId(env, configuredIds, fallbackId) {
-  const ids = [...new Set([
-    ...(Array.isArray(configuredIds) ? configuredIds : []),
-    fallbackId,
-  ].map((id) => String(id || "").trim()).filter((id) => /^rec[A-Za-z0-9]+$/.test(id)))];
-  // Preserve variety without trusting a stale profile link. Every candidate
-  // is re-read from the authoritative media catalog before it can be stamped.
-  if (ids.length > 1) {
-    const offset = Math.floor(Math.random() * ids.length);
-    ids.push(...ids.splice(0, offset));
-  }
-  for (const id of ids) {
-    const asset = await airtableFetch(env, env.AIRTABLE_MEDIA_TABLE_ID, id).catch(() => null);
-    if (!asset?.id) continue;
-    const mediaClass = String(f(asset, "Media_Class") || f(asset, "Asset Type") || "").toLowerCase();
-    const role = String(f(asset, "Asset_Role") || "").toLowerCase();
-    const status = String(f(asset, "Asset_Status") || "").trim();
-    const rights = String(f(asset, "Rights_Status") || "").trim();
-    if ((mediaClass.includes("audio") || role === "music")
-      && role === "music"
-      && status === "Available"
-      && ["Owned", "Licensed"].includes(rights)
-      && !Boolean(f(asset, "Do_Not_Use"))
-      && String(f(asset, "Google Drive File ID") || "").trim()) return id;
-  }
-  throw new HttpError(409, "No verified available music asset is configured for autonomous production");
-}
-/*__STUDIO_WORKER_END:selectValidAutonomousMusicAssetId__*/
-
-export async function ensureAutonomousSelectedMusic(env, requestRecord, profileRecord = null) {
-  if (!requestRecord?.id) return requestRecord;
-  if (linkedRecordIds(f(requestRecord, "Selected_Music_Asset")).length) return requestRecord;
-  let profile = profileRecord;
-  if (!profile) {
-    const profileId = firstLinkedRecordId(f(requestRecord, "Content_Profile"));
-    if (!profileId) return requestRecord;
-    profile = await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, profileId).catch(() => null);
-  }
-  if (!profile?.id) return requestRecord;
-  const musicAssetId = await selectValidAutonomousMusicAssetId(env,
-    mapOperationsProfile(profile).autonomous_music_asset_ids,
-    AUTONOMOUS_DEFAULT_MUSIC_ASSET_ID,
-  );
-  const fields = {
-    Selected_Music_Asset: [musicAssetId],
-    Background_Music_Mode: "Yes",
-  };
-  return airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
-    method: "PATCH",
-    body: JSON.stringify({ fields, typecast: true }),
-  });
-}
-/*__STUDIO_WORKER_END:ensureAutonomousSelectedMusic__*/
-
-export async function stampPhotoReadyIdeaForAutonomousProduce(env, idea, requestRecord) {
-  if (!idea?.id || !requestRecord?.id || isExplicitManualIdea(idea)) return requestRecord;
-  const alreadyAutonomous = isAutonomousOrigin(f(requestRecord, "Production_Notes"));
-  const profileId = firstLinkedRecordId(f(idea, "Content_Profile"))
-    || firstLinkedRecordId(f(requestRecord, "Content_Profile"));
-  if (!profileId) return requestRecord;
-  const profile = await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, profileId).catch(() => null);
-  if (!f(profile, "Active") || !f(profile, "Autonomous_Produce_Enabled")) return requestRecord;
-  const fields = {};
-  if (!alreadyAutonomous) {
-    fields.Production_Notes = stampAutonomousOrigin(f(requestRecord, "Production_Notes"));
-  }
-  if (!linkedRecordIds(f(requestRecord, "Selected_Music_Asset")).length) {
-    fields.Selected_Music_Asset = [await selectValidAutonomousMusicAssetId(env,
-      mapOperationsProfile(profile).autonomous_music_asset_ids,
-      AUTONOMOUS_DEFAULT_MUSIC_ASSET_ID,
-    )];
-    fields.Background_Music_Mode = "Yes";
-  }
-  if (!Object.keys(fields).length) return requestRecord;
-  return airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
-    method: "PATCH",
-    body: JSON.stringify({ fields, typecast: true }),
-  });
-}
-/*__STUDIO_WORKER_END:stampPhotoReadyIdeaForAutonomousProduce__*/
-
-export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } = {}) {
-  const profiles = (await listContentProfileRecords(env))
-    .filter((record) => Boolean(f(record, "Active")) && Boolean(f(record, "Autonomous_Produce_Enabled")))
-    .map(mapOperationsProfile);
-  const enabledIds = profiles.map((row) => row.id).filter(Boolean);
-  if (!enabledIds.length) return [];
-
-  let ideas = null;
-  if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
-    ideas = await listSupabaseIdeaLane(env, { lane: "photo_ready", limit: 40 }).catch(() => null);
-  }
-  if (!Array.isArray(ideas)) {
-    if (productionModeRoutingEnabled(env)) throw new HttpError(503, "Canonical automatic Idea adoption unavailable");
-    ideas = await listRecords(env, env.AIRTABLE_IDEA_TABLE_ID, {
-      limit: 40,
-      sortField: "Create_Date",
-      sortDirection: "asc",
-      filterFormula: "AND({Studio_Photo_Wait_Status}='Ready',{Promoted_Content_Record_ID}=BLANK(),{Candidate_Status}!='On Hold',{Candidate_Status}!='Rejected')",
-      fields: [
-        "Candidate_Title",
-        "Content_Profile",
-        "Studio_Photo_Wait_Status",
-        "Promoted_Content_Record_ID",
-        "Candidate_Status",
-        "Studio_Matched_Media_Assets",
-      ],
-    });
-  }
-  if (!ideas.length) return [];
-
-  const open = await listOpenProductionRequests(env, { limit: 100 });
-  const draftByIdea = new Map();
-  for (const record of open) {
-    const ideaId = firstLinkedRecordId(f(record, "Idea_Candidate"));
-    const status = String(f(record, "Request_Status") || "").trim();
-    if (!ideaId || draftByIdea.has(ideaId)) continue;
-    if (!["Draft", "Ready", "Submitted"].includes(status)) continue;
-    if (!f(record, "Active")) continue;
-    draftByIdea.set(ideaId, record);
-  }
-
-  const plain = ideas.filter(idea => !isExplicitManualIdea(idea)).map((idea) => {
-    const draft = draftByIdea.get(idea.id) || null;
-    return {
-      id: idea.id,
-      profile_id: firstLinkedRecordId(f(idea, "Content_Profile")),
-      photo_wait_status: String(f(idea, "Studio_Photo_Wait_Status") || "").trim(),
-      promoted: Boolean(String(f(idea, "Promoted_Content_Record_ID") || "").trim()),
-      candidate_status: String(f(idea, "Candidate_Status") || "").trim(),
-      sourcing_mode: String(f(idea, "Asset_Sourcing_Mode") || "").trim(),
-      production_mode: f(idea, "Studio_Production_Mode"),
-      production_source: f(idea, "Studio_Production_Source"),
-      already_autonomous: isAutonomousOrigin(draft ? f(draft, "Production_Notes") : ""),
-      draft,
-      matched_ids: ideaMatchedMediaIds(idea),
-    };
-  });
-
-  const adopted = [];
-  const max = Math.max(1, Number(limit) || 8);
-  for (const idea of dailyIdeasReadyToProduce(plain.filter((row) =>
-    !exploreIdeaNeedsApproval({
-      productionMode: row.production_mode,
-      productionSource: row.production_source,
-      sourcingMode: row.sourcing_mode,
-      candidateStatus: row.candidate_status,
-    })
-  ), enabledIds)) {
-    if (adopted.length >= max) break;
-    // Refresh incomplete legacy projections instead of adding unsupported fields (HTTP 422).
-    if (!idea.sourcing_mode || productionModeRoutingEnabled(env)) {
-      const liveIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id).catch(() => null);
-      if (!liveIdea || isExplicitManualIdea(liveIdea) || exploreIdeaNeedsApproval({
-        productionMode: f(liveIdea, "Studio_Production_Mode"),
-        productionSource: f(liveIdea, "Studio_Production_Source"),
-        sourcingMode: f(liveIdea, "Asset_Sourcing_Mode"),
-        candidateStatus: f(liveIdea, "Candidate_Status"),
-      })) continue;
-    }
-    const draft = idea.draft;
-    if (!draft?.id) continue;
-    const assetCount = Number(f(draft, "Studio_Master_Asset_Count") || 0);
-    if (assetCount < 1) {
-      if (!idea.matched_ids.length || !authorization) continue;
-      try {
-        await attachItem4LibraryAssetIds(env, draft.id, idea.matched_ids, authorization);
-      } catch (error) {
-        console.warn("daily idea asset attach failed", idea.id, error);
-        continue;
-      }
-    }
-    const profile = profiles.find((row) => row.id === idea.profile_id) || null;
-    const profileRecord = profile?.id
-      ? await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, profile.id).catch(() => null)
-      : null;
-    const fields = {
-      Production_Notes: stampAutonomousOrigin(f(draft, "Production_Notes")),
-    };
-    if (!linkedRecordIds(f(draft, "Selected_Music_Asset")).length) {
-      fields.Selected_Music_Asset = [pickAutonomousMusicAssetId(
-        (profile?.autonomous_music_asset_ids?.length
-          ? profile.autonomous_music_asset_ids
-          : mapOperationsProfile(profileRecord || {}).autonomous_music_asset_ids),
-        AUTONOMOUS_DEFAULT_MUSIC_ASSET_ID,
-      )];
-      fields.Background_Music_Mode = "Yes";
-    }
-    await airtableFetch(env, PRODUCTION_REQUEST_TABLE, draft.id, {
-      method: "PATCH",
-      body: JSON.stringify({ fields, typecast: true }),
-    });
-    adopted.push({ idea_id: idea.id, production_request_id: draft.id });
-  }
-  return adopted;
-}
-/*__STUDIO_WORKER_END:adoptNextReadyDailyIdea__*/
-
-export async function listAutonomousDraftRequests(env) {
-  const limit = Math.max(40, AUTONOMOUS_HOUR_ASSET_DRAIN + 10);
-  if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
-    const rows = await listSupabaseAutonomousDraftRequests(env, { limit }).catch(() => null);
-    if (Array.isArray(rows)) return rows;
-  }
-  return listRecords(env, PRODUCTION_REQUEST_TABLE, {
-    limit,
-    // Autonomous harvest + operator Prepare-to-Review both need Draft/Ready/Submitted resume.
-    // More than one row so a Chicago/LA draft cannot block the next Miami or NYC draft.
-    filterFormula: "AND(OR({Request_Status}='Draft',{Request_Status}='Ready',{Request_Status}='Submitted'),OR(FIND('origin=autonomous',{Production_Notes}&'')>0,FIND('origin=prepare-to-review',{Production_Notes}&'')>0))",
-    sortField: "Created_At",
-    sortDirection: "asc",
-  });
-}
-/*__STUDIO_WORKER_END:listAutonomousDraftRequests__*/
-
-export async function annotateAutonomousResumeDrafts(env, drafts) {
-  const profiles = (await listContentProfileRecords(env))
-    .filter((record) => Boolean(f(record, "Active")) && Boolean(f(record, "Autonomous_Produce_Enabled")))
-    .map(mapOperationsProfile);
-  const enabled = new Set(profiles.map((row) => row.id));
-  const annotated = [];
-  const nowMs = Date.now();
-  for (let requestRecord of drafts || []) {
-    let notes = String(f(requestRecord, "Production_Notes") || "");
-    // Factory revision is an operator hold. Skip it before undefer: Ready
-    // variants would clear a deferred stamp and this draft would lock FIFO again.
-    if (productionNotesRevisionOpen(notes)) continue;
-    let profileId = "";
-    if (isAutonomousOrigin(notes) || productionModeRoutingEnabled(env)) {
-      const ideaId = firstLinkedRecordId(f(requestRecord, "Idea_Candidate"));
-      const idea = ideaId
-        ? await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId).catch(() => null)
-        : null;
-      if (isExplicitManualIdea(idea) || (productionModeRoutingEnabled(env) && !idea?.id)) continue;
-      if (isAutonomousOrigin(notes)) profileId = firstLinkedRecordId(idea ? f(idea, "Content_Profile") : "");
-    }
-    let variantStatus = String(f(requestRecord, "Studio_Variant_Status") || "").trim();
-    let variantUpdatedAt = f(requestRecord, "Studio_Variant_Updated_At") || requestRecord.createdTime || "";
-    const draftCreatedAt = f(requestRecord, "Created_At") || requestRecord.createdTime || "";
-    // Crops can finish while the parent stays Preparing (reconcile gap). Reconcile
-    // before parking so Ready drafts are not deferred forever.
-    if (isAutonomousOrigin(notes) && (variantStatus === "Preparing" || variantStatus === "Error")) {
-      try {
-        const resumed = await item4ResumePendingVariants(env, requestRecord.id, requestRecord);
-        if (resumed?.record) {
-          // Variant writes may return a sparse PATCH projection. Never
-          // feed that response into the manifest, note or ownership logic.
-          requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
-          variantStatus = String(f(requestRecord, "Studio_Variant_Status") || "").trim();
-          variantUpdatedAt = f(requestRecord, "Studio_Variant_Updated_At") || requestRecord.createdTime || "";
-          notes = String(f(requestRecord, "Production_Notes") || notes);
-        }
-      } catch (error) {
-        console.warn("autonomous prepare reconcile before resume failed", requestRecord.id, error);
-      }
-    }
-    // 30m SLA: re-enter FIFO when Ready (or non-Preparing overdue), not only after reconcile.
-    if (isAutonomousOrigin(notes)
-      && shouldClearAutonomousResumeDeferred(notes, variantStatus, draftCreatedAt, nowMs)) {
-      try {
-        const cleared = clearAutonomousResumeDeferred(notes);
-        await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
-          method: "PATCH",
-          body: JSON.stringify({ fields: { Production_Notes: cleared }, typecast: true }),
-        });
-        requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
-        notes = String(f(requestRecord,"Production_Notes")||"");
-      } catch (error) {
-        console.warn("autonomous undefer for SLA drain failed", requestRecord.id, error);
-      }
-    }
-    // Auto-park long-Preparing drafts so FIFO can reach the next city.
-    if (isAutonomousOrigin(notes) && !isAutonomousResumeDeferred(notes)
-      && autonomousPreparingIsStale(variantStatus, variantUpdatedAt, nowMs, 12 * 60 * 1000, draftCreatedAt)) {
-      try {
-        await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
-          method: "PATCH",
-          body: JSON.stringify({
-            fields: { Production_Notes: stampAutonomousResumeDeferred(notes, "preparing_stale") },
-            typecast: true,
-          }),
-        });
-      } catch (error) {
-        console.warn("autonomous defer preparing draft failed", requestRecord.id, error);
-      }
-      continue;
-    }
-    annotated.push({
-      requestRecord,
-      notes,
-      profile_id: profileId,
-      variant_status: variantStatus,
-      variant_updated_at: variantUpdatedAt,
-      created_at: draftCreatedAt,
-    });
-  }
-  return { annotated, enabledIds: [...enabled], nowMs };
-}
-/*__STUDIO_WORKER_END:annotateAutonomousResumeDrafts__*/
-
-export async function selectAutonomousResumeDraft(env, drafts) {
-  const { annotated, enabledIds, nowMs } = await annotateAutonomousResumeDrafts(env, drafts);
-  const chosen = firstAutonomousResumeDraft(annotated, enabledIds, nowMs);
-  return chosen?.requestRecord || null;
-}
-/*__STUDIO_WORKER_END:selectAutonomousResumeDraft__*/
-
-export async function selectAutonomousResumeDraftBatch(env, drafts, { limit = AUTONOMOUS_HOUR_ASSET_DRAIN } = {}) {
-  const { annotated, enabledIds, nowMs } = await annotateAutonomousResumeDrafts(env, drafts);
-  return listAutonomousResumeDrafts(annotated, enabledIds, { limit, nowMs })
-    .map((row) => row?.requestRecord)
-    .filter(Boolean);
-}
-/*__STUDIO_WORKER_END:selectAutonomousResumeDraftBatch__*/
-
-export async function alignAutonomousDraftContentType(env, requestRecord, contentType) {
-  const current = String(f(requestRecord, "Master_Content_Type") || "").trim();
-  if (!contentType || current === contentType) return requestRecord;
-  return airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
-    method: "PATCH",
-    body: JSON.stringify({ fields: { Master_Content_Type: contentType }, typecast: true }),
-  });
-}
-/*__STUDIO_WORKER_END:alignAutonomousDraftContentType__*/
-
-export async function resumeAutonomousDrafts(env, authorization, ctx, drafts, chicago, slot, options = {}) {
-  const drainLimit = Math.max(
-    1,
-    Number(options.drainLimit) || (options.hourAssetDrain ? AUTONOMOUS_HOUR_ASSET_DRAIN : 1),
-  );
-  const batch = await selectAutonomousResumeDraftBatch(env, drafts, { limit: Math.max(drainLimit * 2, drainLimit) });
-  if (!batch.length) {
-    return { status: "no_enabled_profile", chicago_date: chicago.date, slot, resumed: [] };
-  }
-  // Prefer drafts with masters; park empty ones.
-  const withAssets = [];
-  for (const candidate of batch) {
-    if (withAssets.length >= drainLimit) break;
-    // Exact full canonical read before interpreting missing master assets.
-    const requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,candidate.id);
-    if(requestRecord?.id!==candidate.id||!f(requestRecord,"Active")||
-      productionNotesRevisionOpen(f(requestRecord,"Production_Notes"))||
-      !["Draft","Ready","Submitted"].includes(String(f(requestRecord,"Request_Status")||"")))continue;
-    const mediaAssetIds = autonomousMasterMediaIds(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), []));
-    if (!mediaAssetIds.length) {
-      await parkAutonomousResumeDraft(env, requestRecord, "resume_missing_assets");
-      continue;
-    }
-    withAssets.push({ requestRecord, mediaAssetIds });
-  }
-  if (!withAssets.length) {
-    return { status: "no_enabled_profile", chicago_date: chicago.date, slot, resumed: [], skip_reason: "resume_missing_assets" };
-  }
-  drafts = withAssets.map((row) => row.requestRecord);
-  const ids = drafts.map((row) => row.id);
-  const ideaIds = drafts.map((row) => firstLinkedRecordId(f(row, "Idea_Candidate"))).filter(Boolean);
-  const baseDeferProduce = Boolean(options.deferProduce);
-
-  const runAll = async () => {
-    const results = [];
-    let enqueuedProduce = false;
-    for (let index = 0; index < withAssets.length; index += 1) {
-      const { requestRecord, mediaAssetIds } = withAssets[index];
-      const ideaId = firstLinkedRecordId(f(requestRecord, "Idea_Candidate"));
-      if (!ideaId) {
-        results.push({ production_request_id: requestRecord.id, status: "skipped", skip_reason: "missing_idea" });
-        continue;
-      }
-      const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
-      if (isExplicitManualIdea(idea)) {
-        results.push({production_request_id:requestRecord.id,status:"skipped",skip_reason:"manual_production"});
-        continue;
-      }
-      const contentType = autonomousCanonicalContentType(
-        String(f(idea, "Production_Content_Type") || "Vertical Short Video").trim()
-      );
-      // Serialize Remotion: only the first asset-ready draft enqueues produce in this pass.
-      const deferProduce = baseDeferProduce || enqueuedProduce || index > 0;
-      try {
-        await alignAutonomousDraftContentType(env, requestRecord, contentType);
-        const finished = await finishAutonomousProductionRequest(env, authorization, ctx, idea, requestRecord, {
-          content_type: contentType,
-          media_asset_ids: mediaAssetIds,
-        }, {
-          awaitFinish: true,
-          scheduled: Boolean(options.scheduled),
-          deferProduce,
-        });
-        if (!finished.waiting && !finished.deferred_produce) enqueuedProduce = true;
-        results.push({
-          production_request_id: finished.production_request_id,
-          idea_id: finished.idea_id,
-          status: finished.waiting
-            ? (finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants")
-            : (finished.deferred_produce ? "promoted_deferred_produce" : "producing"),
-        });
-      } catch (error) {
-        console.warn("autonomous draft resume failed", requestRecord.id, error);
-        if (autonomousErrorIsFactoryRevision(error)) {
-          results.push({
-            production_request_id: requestRecord.id,
-            idea_id: ideaId,
-            status: "reset",
-            skip_reason: "skip_factory_revision_open",
-          });
-        } else {
-          results.push({
-            production_request_id: requestRecord.id,
-            idea_id: ideaId,
-            status: "skipped",
-            skip_reason: String(error?.message || error).slice(0, 180),
-          });
-        }
-      }
-    }
-    if (results.length && results.every((row) => row.skip_reason === "skip_factory_revision_open")) {
-      await releaseAutonomousRevisionLock(env, chicago, {
-        productionRequestId: results[0].production_request_id,
-        ideaId: results[0].idea_id,
-      });
-      return results;
-    }
-    const waitingI4 = results.some((row) => row.status === "awaiting_i4");
-    const waiting = results.some((row) => row.status === "waiting_variants");
-    const producing = results.some((row) => row.status === "producing" || row.status === "promoted_deferred_produce");
-    await studioSaveAutonomousLastRun(env, {
-      status: waitingI4 ? "awaiting_i4" : (waiting ? "waiting_variants" : (producing ? "producing" : "skipped")),
-      skip_reason: waitingI4
-        ? "awaiting_i4"
-        : (waiting ? "variants_still_preparing" : (baseDeferProduce ? "deferred_produce_prior_in_flight" : null)),
-      chicago_date: chicago.date,
-      slot,
-      idea_id: ideaIds[ideaIds.length - 1] || null,
-      production_request_id: ids[ids.length - 1] || null,
-      production_request_ids: ids,
-      resumed: results,
-      hour_asset_drain: drainLimit,
-      deferred_produce: baseDeferProduce || undefined,
-      prior_produce_request_id: options.priorProduceRequestId || null,
-    });
-    return results;
-  };
-
-  await studioSaveAutonomousLastRun(env, {
-    status: "resuming",
-    skip_reason: null,
-    chicago_date: chicago.date,
-    slot,
-    idea_id: ideaIds[0] || null,
-    production_request_id: ids[0] || null,
-    production_request_ids: ids,
-    hour_asset_drain: drainLimit,
-    prior_produce_request_id: options.priorProduceRequestId || null,
-  });
-
-  if (ctx?.waitUntil) {
-    ctx.waitUntil(runAll().catch((error) => {
-      console.warn("autonomous draft resume failed", error);
-    }));
-    return {
-      status: "resuming",
-      chicago_date: chicago.date,
-      slot,
-      resumed: drafts.map((row, index) => ({
-        production_request_id: row.id,
-        idea_id: ideaIds[index] || null,
-      })),
-    };
-  }
-
-  const results = await runAll();
-  return {
-    status: results.some((row) => row.status === "awaiting_i4")
-      ? "awaiting_i4"
-      : (results.some((row) => row.status === "waiting_variants") ? "waiting_variants" : "producing"),
-    chicago_date: chicago.date,
-    slot,
-    resumed: results,
-  };
-}
-/*__STUDIO_WORKER_END:resumeAutonomousDrafts__*/
-
-export async function studioHealAutonomousRevisionLock(env) {
-  const last = await studioLoadAutonomousLastRun(env);
-  const requestId = String(last?.production_request_id || "").trim();
-  if (!requestId) return { healed: 0 };
-  const requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId).catch(() => null);
-  const finding = classifyAutonomousRevisionLock(last, f(requestRecord, "Production_Notes"));
-  if (!finding) return { healed: 0 };
-  await releaseAutonomousRevisionLock(env, chicagoNowParts(), {
-    productionRequestId: requestId,
-    ideaId: last?.idea_id || null,
-  });
-  return { healed: 1, fingerprint: finding.fingerprint, record_id: requestId };
-}
-/*__STUDIO_WORKER_END:studioHealAutonomousRevisionLock__*/
-
-/**
- * Delete Promoted Idea Candidates that never got a Content Item id.
- * Daily heavy :00 — orphans do not need a 5-minute tick.
- */
-export async function listPromotedOrphanIdeas(env, {
-  limit = PROMOTED_ORPHAN_HEAL_LIMIT,
-  minAgeMs = PROMOTED_ORPHAN_MIN_AGE_MS,
-  nowMs = Date.now(),
-} = {}) {
-  if (!studioSupabaseConfigured(env)) return [];
-  const cap = Math.max(1, Math.min(200, Number(limit) || PROMOTED_ORPHAN_HEAL_LIMIT));
-  const rows = await supabaseRest(
-    env,
-    "idea_candidates?status=eq.Promoted"
-      + "&or=(payload->>Promoted_Content_Record_ID.is.null,payload->>Promoted_Content_Record_ID.eq.)"
-      + "&select=airtable_record_id,candidate_title,status,payload,created_at"
-      + `&order=created_at.asc.nullslast&limit=${cap}`,
-  ).catch(() => []);
-  if (!Array.isArray(rows)) return [];
-  return rows.filter((row) => isPromotedOrphanIdea(row, { nowMs, minAgeMs }));
-}
-/*__STUDIO_WORKER_END:listPromotedOrphanIdeas__*/
-
-export async function studioHealPromotedOrphanIdeas(env, {
-  limit = PROMOTED_ORPHAN_HEAL_LIMIT,
-  minAgeMs = PROMOTED_ORPHAN_MIN_AGE_MS,
-  nowMs = Date.now(),
-} = {}) {
-  if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
-    return { healed: 0, skipped: "supabase_write_required" };
-  }
-  const orphans = await listPromotedOrphanIdeas(env, { limit, minAgeMs, nowMs });
-  const deleted = [];
-  for (const row of orphans) {
-    const id = String(row.airtable_record_id || "").trim();
-    if (!/^rec[A-Za-z0-9]+$/.test(id)) continue;
-    try {
-      await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        headers: { Prefer: "return=minimal" },
-      });
-      deleted.push(id);
-    } catch (error) {
-      console.warn("promoted orphan idea delete failed", id, error);
-    }
-  }
-  if (deleted.length) {
-    console.info("promoted orphan ideas deleted", JSON.stringify({ count: deleted.length, ids: deleted.slice(0, 20) }));
-  }
-  return { healed: deleted.length, deleted };
-}
-/*__STUDIO_WORKER_END:studioHealPromotedOrphanIdeas__*/
-
-export async function releaseAutonomousRevisionLock(env, chicago, { productionRequestId = null, ideaId = null } = {}) {
-  return studioSaveAutonomousLastRun(env, autonomousRevisionLockReset({
-    chicagoDate: chicago?.date || null,
-    productionRequestId,
-    ideaId,
-  }));
-}
-/*__STUDIO_WORKER_END:releaseAutonomousRevisionLock__*/
-
-export async function parkAutonomousResumeDraft(env, requestRecord, reason) {
-  if (!requestRecord?.id) return;
-  try {
-    const fresh=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecord.id);
-    if(fresh?.id!==requestRecord.id||!f(fresh,"Active")||productionNotesRevisionOpen(f(fresh,"Production_Notes")))return;
-    const notes=String(f(fresh,"Production_Notes")||"");
-    if(isAutonomousResumeDeferred(notes))return;
-    if(reason==="resume_missing_assets"&&autonomousMasterMediaIds(item4ParseJson(f(fresh,"Studio_Master_Assets_JSON"),[])).length)return;
-    if(reason==="resume_missing_assets"&&String(f(fresh,"Studio_Master_Asset_Status")||"")==="Ready")
-      throw new HttpError(503,"Ready master manifest unavailable; preserve request for retry");
-    await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
-      method: "PATCH",
-      body: JSON.stringify({
-        fields: { Production_Notes: stampAutonomousResumeDeferred(notes, reason) },
-        typecast: true,
-      }),
-    });
-  } catch (error) {
-    console.warn("autonomous park draft failed", requestRecord.id, error);
-  }
-}
-/*__STUDIO_WORKER_END:parkAutonomousResumeDraft__*/
-
-export async function countAutonomousOpenIdeas(env, { cap = AUTONOMOUS_OPEN_IDEAS_CAP } = {}) {
-  if (!env?.AIRTABLE_IDEA_TABLE_ID) return 0;
-  const limit = Math.max(1, Number(cap) || AUTONOMOUS_OPEN_IDEAS_CAP) + 1;
-  const rows = await listRecords(env, env.AIRTABLE_IDEA_TABLE_ID, {
-    limit,
-    fields: ["Candidate_Status", "Promoted_Content_Record_ID"],
-    filterFormula: AUTONOMOUS_OPEN_IDEAS_FORMULA,
-  }).catch(() => []);
-  return Array.isArray(rows) ? rows.length : 0;
-}
-/*__STUDIO_WORKER_END:countAutonomousOpenIdeas__*/
-
-export async function fillAutonomousCityIdeas(env, authorization, {
-  ctx = null,
-  chicago,
-  slot,
-  profileId,
-  counts,
-  skips,
-  preferredSubject,
-  refillScores,
-  createBudget = AUTONOMOUS_IDEAS_PER_HOUR,
-}) {
-  const deficit = refillScores?.[profileId]?.deficit;
-  // Never produce more estimated ideas than the remaining output gap.
-  // The five-output multiplier is for planning, not an inventory counter.
-  const estimatedNeeded = deficit == null
-    ? AUTONOMOUS_IDEAS_PER_HOUR
-    : autonomousIdeasForOutputDeficit(deficit);
-  const hourGoal = Math.min(AUTONOMOUS_IDEAS_PER_HOUR, estimatedNeeded);
-  let count = Math.max(0, Number(counts?.[profileId]) || 0);
-  const budget = Math.max(0, Number(createBudget) || 0);
-  const goal = Math.min(hourGoal, count + budget);
-  const profile = await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, profileId);
-  const profileSettings = mapOperationsProfile(profile);
-  let saved = await studioSaveAutonomousLastRun(env, {
-    status: "picking",
-    skip_reason: null,
-    chicago_date: chicago.date,
-    chicago_hour: chicago.hour,
-    slot,
-    preferred_subject: preferredSubject || null,
-    scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-    open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
-    ideas_per_hour: hourGoal,
-    refill_profile_id: profileId,
-    ideas_by_profile: { ...counts, [profileId]: count },
-    hour_profile_skip: { ...skips },
-    refill: refillScores ? Object.values(refillScores) : null,
-  });
-  let created = 0;
-  const receipts = [];
-  let failures = 0, unresolved = 0, errorClass = null;
-  const recordFailure = error => {
-    failures++;
-    errorClass = ["TypeError","ReferenceError","SyntaxError","RangeError","HttpError"].includes(error?.name) ? error.name : "Error";
-  };
-  const persist = async (status, skipReason) => {
-    saved = await studioSaveAutonomousLastRun(env, {
-      status,
-      skip_reason: skipReason || null,
-      chicago_date: chicago.date,
-      chicago_hour: chicago.hour,
-      slot,
-      ideas_by_profile: { ...counts, [profileId]: count },
-      hour_profile_skip: { ...skips },
-      ideas_per_hour: hourGoal,
-      open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
-      ideas_created_this_pass: created,
-      hour_creation_receipts: {[profileId]:receipts},
-      hour_profile_failures: {[profileId]:{attempts:failures,unresolved,error_class:errorClass}},
-      refill_profile_id: profileId,
-      scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-      scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
-    });
-    return saved;
-  };
-  if (budget <= 0) {
-    await persist("skipped", "open_ideas_cap");
-    return { created_count: 0, last: saved, counts, skips, stop: true };
-  }
-  if (count >= goal) {
-    await persist("skipped", "hour_quota_met");
-    return { created_count: 0, last: saved, counts, skips, stop: false };
-  }
-  let catalog = [];
-  try {
-    catalog = await harvestAutonomousLibraryCatalog(env, "", profileId);
-  } catch (error) {
-    console.warn("autonomous library catalog failed", profileId, error);
-    try {
-      catalog = await harvestAutonomousLibraryCatalog(env, "", profileId);
-    } catch (retryError) {
-      console.warn("autonomous library catalog retry failed", profileId, retryError);
-      recordFailure(retryError); unresolved++;
-      catalog = [];
-    }
-  }
-  const planned = planAutonomousHourIdeas(catalog, {
-    // Try more distinct library clusters when historical titles are exhausted.
-    goal: Math.min(40, Math.max(0, goal - count) * 4),
-    profileName: String(f(profile, "Profile_Name") || "").trim(),
-    startIndex: count,
-  });
-  for (const plannedPick of planned) {
-    if (count >= goal) break;
-    const pick = {
-      ...plannedPick,
-      content_type: autonomousCanonicalContentType(plannedPick.content_type),
-    };
-    let idea = null;
-    let requestRecord = null;
-    let savedThis = false, duplicate = false;
-    for (let attempt = 0; attempt < 3 && !savedThis; attempt += 1) {
-      try {
-        if (!idea) {
-          idea = await createAutonomousIdea(env, profile, pick, ctx);
-          if (!idea?.id) { idea = null; throw new Error("Idea creation receipt missing"); }
-          count++; created++; counts[profileId] = count;
-          receipts.push(idea.id);
-          await persist("producing", null);
-        }
-        if ((pick.media_asset_ids || []).length) {
-          if (!requestRecord) {
-            const defaults = productionRequestDefaultsFromIdea(idea);
-            const narration = resolveAutonomousNarrationVoice(profileSettings, {
-              voice_id: PHASE6_DEFAULT_VOICE_ID,
-              voice_name: "Kate",
-            });
-            const musicAssetId = pickAutonomousMusicAssetId(
-              profileSettings.autonomous_music_asset_ids,
-              AUTONOMOUS_DEFAULT_MUSIC_ASSET_ID,
-            );
-            const input = await cleanProductionRequestPayload({
-              ...defaults,
-              content_type: pick.content_type,
-              platforms: [...AUTONOMOUS_STANDARD_PLATFORMS],
-              voiceover_mode: "Yes",
-              background_music_mode: "Yes",
-              thumbnail_mode: "Yes",
-              video_duration_seconds: null,
-              voiceover_duration_seconds: null,
-              voiceover_tail_seconds: 0,
-              music_start_seconds: 0,
-              selected_music_asset_id: musicAssetId,
-              voice_id: narration.voice_id || PHASE6_DEFAULT_VOICE_ID,
-              voice_name: narration.voice_name || "Kate",
-              carousel_image_mode: "Manual Upload",
-              caption_mode: pick.post_caption ? "AI improve" : "AI decides",
-              requested_caption: pick.post_caption || "",
-              production_notes: `origin=autonomous cited_trend=${pick.cited_trend || ""}`.slice(0, 3000),
-              primary_location: pick.primary_location || defaults.primary_location,
-            }, env);
-            requestRecord = await existingDraftForIdea(env, idea.id, authorization)
-              || await createDraftForIdea(env, idea, authorization, input);
-          }
-          await attachItem4LibraryAssetIds(env, requestRecord.id, pick.media_asset_ids, authorization);
-        }
-        saved = await studioSaveAutonomousLastRun(env, {
-          status: "producing",
-          skip_reason: null,
-          chicago_date: chicago.date,
-          chicago_hour: chicago.hour,
-          slot,
-          idea_id: idea.id,
-          production_request_id: requestRecord?.id || null,
-          ideas_by_profile: { ...counts },
-          hour_profile_skip: { ...skips },
-          ideas_per_hour: hourGoal,
-          open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
-          ideas_created_this_pass: created,
-          hour_creation_receipts: {[profileId]:receipts},
-          refill_profile_id: profileId,
-          scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-          scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
-        });
-        savedThis = true;
-      } catch (error) {
-        if (!idea && error?.status === 409 && /already used within 365 days/.test(String(error?.message || ""))) {
-          duplicate = true;
-          console.warn("autonomous hour skipped repeat subject", profileId, pick.candidate_title);
-          break;
-        }
-        recordFailure(error);
-        console.warn("autonomous hour idea failed", profileId, attempt, errorClass);
-      }
-    }
-    if (!savedThis && !duplicate) unresolved++;
-  }
-  await persist(unresolved ? "failed" : created ? "producing" : "skipped",
-    unresolved ? "hour_creation_failed" : created ? null : "hour_create_short");
-  return { created_count: created, last: saved, counts, skips, stop: false };
-}
-/*__STUDIO_WORKER_END:fillAutonomousCityIdeas__*/
-
-export async function fillAutonomousScheduledHour(env, authorization, {
-  ctx = null,
-  chicago,
-  slot,
-  last,
-  profiles,
-  preferredSubject = "",
-}) {
-  const openIdeasCount = await countAutonomousOpenIdeas(env);
-  const openIdeasRoom = autonomousOpenIdeasRoom(openIdeasCount);
-  const sameSlot = String(last?.slot || "") === String(slot || "");
-  if (autonomousOpenIdeasAtCap(openIdeasCount)) {
-    if (sameSlot && last?.status === "skipped" && last?.skip_reason === "open_ideas_cap") {
-      return { terminal: true, created_count: 0, last, result: last };
-    }
-    const saved = await studioSaveAutonomousLastRun(env, {
-      skipped: "open_ideas_cap",
-      chicago_date: chicago.date,
-      chicago_hour: chicago.hour,
-      slot,
-      status: "skipped",
-      skip_reason: "open_ideas_cap",
-      open_ideas_count: openIdeasCount,
-      open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
-      scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-      ideas_per_hour: AUTONOMOUS_IDEAS_PER_HOUR,
-    });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
-  }
-  const {scores: verifiedScores, unavailable} = await loadVerifiedAutonomousCityScores(
-    (rows, opts) => studioLoadAutonomousRefillScores(env, rows, opts), profiles, AUTONOMOUS_SCHEDULED_TARGET);
-  profiles = profiles.filter(p => verifiedScores[p.id]);
-  if (unavailable.length) console.warn("Hourly inventory unavailable", unavailable);
-  if (!profiles.length) {
-    const saved = await studioSaveAutonomousLastRun(env, {
-      status: "failed", skip_reason: "global_inventory_unavailable", slot,
-      chicago_date: chicago.date, chicago_hour: chicago.hour, unavailable,
-    });
-    return {terminal:false, created_count:0, last:saved, result:saved};
-  }
-  const globalInventory = {
-    target: AUTONOMOUS_SCHEDULED_TARGET,
-    load: profiles.reduce((sum, profile) => sum + verifiedScores[profile.id].pipeline_load, 0),
-    remaining_ideas: profiles.reduce(
-      (sum, profile) => sum + verifiedScores[profile.id].estimated_ideas_needed, 0),
-  };
-  if (globalInventory.remaining_ideas <= 0) {
-    const saved = await studioSaveAutonomousLastRun(env, {
-      status: unavailable.length ? "failed" : "skipped",
-      skip_reason: unavailable.length ? "profile_inventory_unavailable" : "global_idea_target_met",
-      unavailable, slot, chicago_date: chicago.date, chicago_hour: chicago.hour,
-      global_pipeline_load: globalInventory.load,
-      per_profile_target: globalInventory.target,
-    });
-    return { terminal: unavailable.length === 0, created_count: 0, last: saved, result: saved };
-  }
-  const refillScores = verifiedScores;
-  const needing = autonomousProfilesNeedingRefill(profiles, refillScores);
-  const open = autonomousRefillProfilesStillOpen(profiles, refillScores, last, slot);
-  if (!open.length) {
-    const exhausted = needing.length > 0 && needing.every((row) => sameSlot && last?.hour_profile_skip?.[row.id]);
-    const skipReason = exhausted ? "no_distinct_subject" : "hour_quota_met";
-    if (!unavailable.length && sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
-      return { terminal: true, created_count: 0, last, result: last };
-    }
-    const saved = await studioSaveAutonomousLastRun(env, {
-      unavailable,
-      skipped: unavailable.length ? null : skipReason,
-      chicago_date: chicago.date,
-      chicago_hour: chicago.hour,
-      slot,
-      status: unavailable.length ? "failed" : "skipped",
-      skip_reason: unavailable.length ? "profile_inventory_unavailable" : skipReason,
-      scheduled_target: globalInventory.target,
-      ideas_per_hour: AUTONOMOUS_IDEAS_PER_HOUR,
-      hour_complete: !unavailable.length && skipReason === "hour_quota_met",
-      ideas_by_profile: sameSlot ? (last?.ideas_by_profile || {}) : {},
-      hour_profile_skip: sameSlot ? (last?.hour_profile_skip || {}) : {},
-      refill: refillScores ? Object.values(refillScores) : null,
-    });
-    return { terminal: unavailable.length === 0, created_count: 0, last: saved, result: saved };
-  }
-  const picked = pickAutonomousRefillProfile(open, refillScores) || open[0];
-  const order = autonomousProfileHarvestOrder(open, picked?.id, refillScores);
-  const counts = sameSlot && last?.ideas_by_profile ? { ...last.ideas_by_profile } : {};
-  const skips = sameSlot && last?.hour_profile_skip ? { ...last.hour_profile_skip } : {};
-  let createdCount = 0;
-  let workingLast = last;
-  const failedProfiles = [];
-  for (const candidate of order) {
-    const createBudget = Math.min(
-      autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount),
-      Math.max(0, globalInventory.remaining_ideas - createdCount),
-    );
-    if (createBudget <= 0) break;
-    if (!candidate?.id || !autonomousProfileHourOpen({ slot, ideas_by_profile: counts, hour_profile_skip: skips }, slot, candidate.id)) {
-      continue;
-    }
-    let outcome;
-    try { outcome = await fillAutonomousCityIdeas(env, authorization, {
-      ctx,
-      chicago,
-      slot,
-      profileId: candidate.id,
-      counts,
-      skips,
-      preferredSubject,
-      refillScores,
-      createBudget,
-    }); } catch (error) {
-      failedProfiles.push(candidate.id);
-      workingLast = await studioSaveAutonomousLastRun(env, {slot, status:"failed",
-        skip_reason:"hour_city_failed", refill_profile_id:candidate.id,
-        hour_profile_failures:{[candidate.id]:{attempts:1,unresolved:1,error_class:"Error"}},
-        ideas_by_profile:counts, hour_profile_skip:skips});
-      continue;
-    }
-    if (outcome.last?.status === "failed") failedProfiles.push(candidate.id);
-    workingLast = outcome.last || workingLast;
-    createdCount += outcome.created_count || 0;
-    if (outcome.stop || autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0) break;
-  }
-  if (unavailable.length || failedProfiles.length) workingLast = await studioSaveAutonomousLastRun(env, {
-    ...workingLast, status: "failed",
-    skip_reason: unavailable.length ? "profile_inventory_unavailable" : "hour_creation_failed", unavailable, failed_profiles:failedProfiles, hour_complete: false,
-  });
-  const stillOpen = autonomousRefillProfilesStillOpen(profiles, refillScores, workingLast, slot);
-  // Preserve the global open-Idea cap.
-  const cappedOut = (openIdeasRoom > 0 && autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0)
-    || createdCount >= globalInventory.remaining_ideas;
-  return {
-    terminal: unavailable.length === 0 && failedProfiles.length === 0 && (stillOpen.length === 0 || cappedOut),
-    created_count: createdCount,
-    last: workingLast,
-    result: workingLast,
-  };
-}
-/*__STUDIO_WORKER_END:fillAutonomousScheduledHour__*/
-
-export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
-  const chicago = autonomousClockForCron(chicagoNowParts(), options.cronMinute);
-  // Hourly refill slot (date:hHH). Legacy am/pm slots still match claimed hours at 8/16.
-  const slot = autonomousRefillSlot(chicago) || autonomousSlot(chicago);
-  const topOfHour = autonomousAtTopOfHour(chicago);
-  const harvestThisHour = Boolean(
-    options.scheduled && !options.force && !options.dry_run && !options.resume_only && topOfHour
-  );
-  let last = await studioLoadAutonomousLastRun(env);
-  let authorization = options.authorization;
-  if (!authorization?.user?.record_id) {
-    authorization = await resolveStudioCronAuthorization(env);
-  }
-
-  // A stuck Preparing / I4 wait / hung resuming must not monopolize FIFO
-  // (Color Rush status=resuming for hours left Needs eyes empty).
-  const lastStatus = String(last?.status || "").trim();
-  // Prior job already finished → clear the lock and take the next draft.
-  // Do not park Promoted+done rows as deferred (that was parking Color Rush).
-  if (last.production_request_id) {
-    const prior = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, last.production_request_id).catch(() => null);
-    const priorStatus = String(f(prior, "Request_Status") || "").trim();
-    const priorJob = prior ? parseStudioProductionJob(prior) : null;
-    const priorStep = String(priorJob?.step || "").trim();
-    if (priorStatus === "Promoted" && (priorStep === "done" || priorStep === "blocked")) {
-      last = await studioSaveAutonomousLastRun(env, {
-        status: "reset",
-        skip_reason: priorStep === "done" ? "prior_job_done_advance_fifo" : "prior_job_blocked_advance_fifo",
-        chicago_date: chicago.date,
-        slot: null,
-        idea_id: null,
-        production_request_id: null,
-        completed_production_request_id: last.production_request_id,
-        completed_idea_id: last.idea_id || null,
-      });
-    }
-  }
-  const waitingStale = autonomousWaitingIsStale(last) || (
-    Boolean(options.force)
-    && ["waiting_variants", "awaiting_i4", "resuming", "picking"].includes(lastStatus)
-  );
-  if (waitingStale && last.production_request_id) {
-    const stuck = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, last.production_request_id).catch(() => null);
-    const stuckStatus = String(f(stuck, "Request_Status") || "").trim();
-    // Only park drafts still waiting on variants / I4 — never park finished produce.
-    if (stuckStatus !== "Promoted") {
-      await parkAutonomousResumeDraft(env, stuck, String(last.skip_reason || last.status || "waiting_stale"));
-    }
-    last = await studioSaveAutonomousLastRun(env, {
-      status: "reset",
-      skip_reason: "skip_stuck_waiting_for_next_draft",
-      chicago_date: chicago.date,
-      slot: null,
-      idea_id: null,
-      production_request_id: null,
-      parked_production_request_id: last.production_request_id,
-      parked_idea_id: last.idea_id || null,
-    });
-  }
-
-  // An open draft must not swallow the top-of-hour create. :05 ticks still
-  // finish that draft. The hour itself always creates its 10 ideas first.
-  if (!harvestThisHour && last.production_request_id && last.idea_id) {
-    const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, last.idea_id).catch(() => null);
-    const requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, last.production_request_id).catch(() => null);
-    const requestStatus = String(f(requestRecord, "Request_Status") || "").trim();
-    const notes = f(requestRecord, "Production_Notes");
-    const job = requestRecord ? parseStudioProductionJob(requestRecord) : null;
-    const jobStep = String(job?.step || "").trim();
-    const variantStatus = String(f(requestRecord, "Studio_Variant_Status") || "").trim();
-    const variantUpdatedAt = f(requestRecord, "Studio_Variant_Updated_At") || requestRecord?.createdTime || "";
-    const draftCreatedAt = f(requestRecord, "Created_At") || requestRecord?.createdTime || "";
-    if (
-      isAutonomousResumeDeferred(notes)
-      || autonomousPreparingIsStale(variantStatus, variantUpdatedAt, Date.now(), 12 * 60 * 1000, draftCreatedAt)
-    ) {
-      if (!isAutonomousResumeDeferred(notes) && requestRecord) {
-        await parkAutonomousResumeDraft(env, requestRecord, "preparing_stale");
-      }
-      last = await studioSaveAutonomousLastRun(env, {
-        status: "reset",
-        skip_reason: isAutonomousResumeDeferred(notes) ? "skip_deferred_draft" : "skip_preparing_stale_draft",
-        chicago_date: chicago.date,
-        idea_id: null,
-        production_request_id: null,
-        parked_production_request_id: requestRecord?.id || last.production_request_id,
-      });
-    } else if (productionNotesRevisionOpen(notes)) {
-      // Operator hold. Fall through to the next draft. Do not keep this request id.
-      last = await releaseAutonomousRevisionLock(env, chicago, {
-        productionRequestId: requestRecord?.id || last.production_request_id,
-        ideaId: last.idea_id || null,
-      });
-    } else {
-    const lastNeedsResume = ["waiting_variants", "awaiting_i4", "skipped", "reset", "picking", "resuming"].includes(String(last.status || "").trim())
-      || autonomousRequestNeedsContinue(requestStatus, notes)
-      || (isAutonomousOrigin(notes) && requestStatus === "Promoted" && !jobStep);
-    if (["waiting_variants", "awaiting_i4"].includes(String(last.status || "").trim()) && (!idea || !requestRecord)) {
-      return studioSaveAutonomousLastRun(env, { ...last, status: "reset", skip_reason: "waiting_record_gone" });
-    }
-    if (idea && requestRecord && lastNeedsResume && (
-      autonomousRequestNeedsContinue(requestStatus, notes)
-      || (isAutonomousOrigin(notes) && requestStatus === "Promoted" && !jobStep)
-    )) {
-    const pick = {
-      content_type: String(f(idea, "Production_Content_Type") || "Vertical Short Video").trim() || "Vertical Short Video",
-      media_asset_ids: autonomousMasterMediaIds(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), [])),
-    };
-    if (!pick.media_asset_ids.length) {
-      await parkAutonomousResumeDraft(env, requestRecord, "resume_missing_assets");
-      last = await studioSaveAutonomousLastRun(env, {
-        status: "reset",
-        skip_reason: "resume_missing_assets",
-        chicago_date: chicago.date,
-        slot,
-        idea_id: null,
-        production_request_id: null,
-        parked_production_request_id: requestRecord.id,
-        parked_idea_id: idea?.id || last.idea_id || null,
-      });
-    } else {
-    let finished = null;
-    try {
-      finished = await finishAutonomousProductionRequest(env, authorization, ctx, idea, requestRecord, pick, {
-        awaitFinish: true,
-        scheduled: Boolean(options.scheduled),
-      });
-    } catch (error) {
-      if (autonomousErrorIsFactoryRevision(error)) {
-        last = await releaseAutonomousRevisionLock(env, chicago, {
-          productionRequestId: requestRecord?.id || last.production_request_id,
-          ideaId: last.idea_id || null,
-        });
-      } else {
-        return studioSaveAutonomousLastRun(env, {
-          ...last,
-          status: "skipped",
-          skip_reason: String(error?.message || error).slice(0, 180),
-          chicago_date: chicago.date,
-        });
-      }
-    }
-    if (finished?.waiting) {
-      // Force or 30m SLA breach on the same waiting PR → park and advance FIFO.
-      const slaOverdue = photoReadySlaOverdue(draftCreatedAt) || photoReadySlaOverdue(last.at);
-      if ((options.force || slaOverdue) && ["waiting_variants", "awaiting_i4"].includes(String(last.status || "").trim())) {
-        await parkAutonomousResumeDraft(env, requestRecord, finished.waiting_reason || "variants_still_preparing");
-        last = await studioSaveAutonomousLastRun(env, {
-          status: "reset",
-          skip_reason: options.force ? "force_skip_stuck_waiting" : "sla_skip_stuck_waiting",
-          chicago_date: chicago.date,
-          idea_id: null,
-          production_request_id: null,
-          parked_production_request_id: requestRecord.id,
-        });
-      } else {
-        return studioSaveAutonomousLastRun(env, {
-          ...last,
-          status: finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "waiting_variants",
-          skip_reason: finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : "variants_still_preparing",
-          chicago_date: chicago.date,
-        });
-      }
-    } else if (finished) {
-      return studioSaveAutonomousLastRun(env, {
-        ...last,
-        status: "promoted",
-        skip_reason: null,
-        chicago_date: chicago.date,
-        idea_id: finished.idea_id,
-        production_request_id: finished.production_request_id,
-      });
-    }
-    }
-    }
-    }
-  }
-
-  // Remotion/produce in flight must NOT block adopt + prepare of the next matched
-  // draft (that was the day-long Needs eyes stall). Only defer the next enqueue.
-  let priorProduceInFlight = false;
-  let priorProduceRequestId = String(last.prior_produce_request_id || "").trim() || null;
-  const produceProbeIds = [...new Set([
-    last.production_request_id,
-    priorProduceRequestId,
-  ].filter(Boolean))];
-  for (const probeId of produceProbeIds) {
-    const requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, probeId).catch(() => null);
-    const requestStatus = String(f(requestRecord, "Request_Status") || "").trim();
-    const job = requestRecord ? parseStudioProductionJob(requestRecord) : null;
-    const step = String(job?.step || "").trim();
-    if (autonomousProduceJobInFlight(requestStatus, step)) {
-      priorProduceInFlight = true;
-      priorProduceRequestId = probeId;
-      break;
-    }
-    if (probeId === last.production_request_id
-      && ["producing", "promoted", "resuming"].includes(String(last.status || "").trim())
-      && requestStatus === "Promoted"
-      && (!job || step === "done" || step === "blocked")) {
-      // Promoted produce finished — free the lock so the next Draft can resume.
-      last = await studioSaveAutonomousLastRun(env, {
-        status: "reset",
-        skip_reason: step === "done" ? "prior_job_done_advance_fifo" : "prior_promoted_advance_fifo",
-        chicago_date: chicago.date,
-        slot: null,
-        idea_id: null,
-        production_request_id: null,
-        prior_produce_request_id: null,
-        completed_production_request_id: last.production_request_id,
-      });
-      priorProduceRequestId = null;
-    }
-  }
-  if (!priorProduceInFlight) priorProduceRequestId = null;
-
-  if (autonomousRunIsBusy(last) && !priorProduceInFlight && !harvestThisHour) {
-    return { skipped: "in_flight", chicago_date: chicago.date, slot, last };
-  }
-
-  // Light + heavy: stamp photo-ready daily ideas after 8am CT so matched drafts
-  // never sit past the 30m SLA waiting for the next heavy harvest tick.
-  if (dailyIdeaProduceHasStarted(chicago, { force: Boolean(options.force) })) {
-    await adoptNextReadyDailyIdea(env, authorization).catch((error) => {
-      console.warn("daily idea produce adopt failed", error);
-    });
-  }
-
-  const pendingDrafts = await listAutonomousDraftRequests(env);
-  const profiles = (await listContentProfileRecords(env))
-    .filter((record) => Boolean(f(record, "Active")) && Boolean(f(record, "Autonomous_Produce_Enabled")))
-    .map(mapOperationsProfile);
-  if (!profiles.length) {
-    const result = { skipped: "no_enabled_profiles", chicago_date: chicago.date, slot, status: "skipped", skip_reason: "no_enabled_profiles" };
-    if (options.scheduled) await studioSaveAutonomousLastRun(env, result);
-    return result;
-  }
-
-  // Hourly: up to 10 ideas per city below 1,000 approved unpublished outputs.
-  // At cap, drain asset-ready drafts; :05/:30 resume one draft. Cities qualify independently.
-  if (harvestThisHour) {
-    // Work already committed to Production is more valuable than speculative
-    // refill. The bounded existing governor and per-profile gates still apply.
-    if(pendingDrafts.length){
-      const priority=await resumeAutonomousDrafts(env,authorization,ctx,pendingDrafts,chicago,slot,{
-        scheduled:true,force:false,deferProduce:priorProduceInFlight,priorProduceRequestId,
-        hourAssetDrain:true,drainLimit:AUTONOMOUS_HOUR_ASSET_DRAIN
-      });
-      if(priority?.status!=="no_enabled_profile")return priority;
-    }
-    const openIdeasCount = await countAutonomousOpenIdeas(env);
-    const skipCreate = autonomousOpenIdeasAtCap(openIdeasCount);
-    let hourPass = null;
-    if (!skipCreate) {
-      hourPass = await fillAutonomousScheduledHour(env, authorization, {
-        ctx,
-        chicago,
-        slot,
-        last,
-        profiles,
-        preferredSubject: autonomousPreferredSubject(options.preferred_subject || last.preferred_subject),
-      });
-      if (hourPass?.last) last = hourPass.last;
-    } else {
-      last = await studioSaveAutonomousLastRun(env, {
-        skipped: "open_ideas_cap",
-        chicago_date: chicago.date,
-        chicago_hour: chicago.hour,
-        slot,
-        status: "skipped",
-        skip_reason: "open_ideas_cap",
-        open_ideas_count: openIdeasCount,
-        open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
-        hour_asset_drain: AUTONOMOUS_HOUR_ASSET_DRAIN,
-        scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-        ideas_per_hour: AUTONOMOUS_IDEAS_PER_HOUR,
-      });
-      hourPass = { terminal: true, created_count: 0, last, result: last };
-    }
-    const draftsNow = hourPass?.created_count
-      ? await listAutonomousDraftRequests(env)
-      : (skipCreate ? await listAutonomousDraftRequests(env) : pendingDrafts);
-    if (draftsNow.length) {
-      const resumed = await resumeAutonomousDrafts(env, authorization, ctx, draftsNow, chicago, slot, {
-        scheduled: true,
-        force: false,
-        deferProduce: priorProduceInFlight,
-        priorProduceRequestId,
-        hourAssetDrain: true,
-        drainLimit: AUTONOMOUS_HOUR_ASSET_DRAIN,
-      });
-      if (resumed?.status !== "no_enabled_profile") return resumed;
-    }
-    return hourPass?.result || {
-      skipped: "resume_only_idle",
-      chicago_date: chicago.date,
-      slot,
-      last,
-    };
-  }
-
-  if (pendingDrafts.length) {
-    const resumed = await resumeAutonomousDrafts(env, authorization, ctx, pendingDrafts, chicago, slot, {
-      scheduled: Boolean(options.scheduled),
-      force: Boolean(options.force),
-      deferProduce: priorProduceInFlight,
-      priorProduceRequestId,
-      // Photo-ready SLA: four bounded handoffs per five-minute resume tick.
-      // The existing runAll guard still enqueues only one active Remotion job;
-      // later handoffs are staged/deferred, never an uncontrolled publish burst.
-      drainLimit: options.resume_only ? 4 : undefined,
-    });
-    if (resumed?.status !== "no_enabled_profile") return resumed;
-  }
-
-  if (options.resume_only || (options.scheduled && !options.force && !options.dry_run)) {
-    return {
-      skipped: options.resume_only ? "resume_only_idle" : "not_top_of_hour",
-      chicago_date: chicago.date,
-      slot,
-      last,
-    };
-  }
-
-  // Manual / dry-run: one idea. Scheduled hours already returned above.
-  // The global cap is a background-automation backlog brake only. A deliberate
-  // operator run (`force`) bypasses it and also avoids the Airtable count request.
-  if (!options.force) {
-    const openIdeasCount = await countAutonomousOpenIdeas(env);
-    if (autonomousOpenIdeasAtCap(openIdeasCount)) {
-      const result = {
-        skipped: "open_ideas_cap",
-        chicago_date: chicago.date,
-        chicago_hour: chicago.hour,
-        slot,
-        status: "skipped",
-        skip_reason: "open_ideas_cap",
-        open_ideas_count: openIdeasCount,
-        open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
-        scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-      };
-      if (options.scheduled) await studioSaveAutonomousLastRun(env, result);
-      return result;
-    }
-  }
-  let refillScores = null;
-  let refillMeta = null;
-  if (options.scheduled && !options.force) {
-    refillMeta = await studioLoadAutonomousRefillScores(env, profiles);
-    const loadedScores = refillMeta?.scores || {};
-    const scoreCount = Object.keys(loadedScores).length;
-    if (!scoreCount || refillMeta?.source === "error" || refillMeta?.source === "empty") {
-      // Fail open — do not freeze harvest when overview counts are unavailable.
-      console.warn("autonomous refill scores unavailable; harvesting without target gate", refillMeta?.source || "missing");
-      refillScores = null;
-    } else {
-      refillScores = loadedScores;
-      const needing = autonomousProfilesNeedingRefill(profiles, refillScores);
-      if (!needing.length) {
-        const bands = Object.values(refillScores).map((row) => row?.band);
-        const skipReason = bands.length && bands.every((band) => band === "skip")
-          ? "scheduled_over_1009"
-          : "scheduled_target_met";
-        const result = {
-          skipped: skipReason,
-          chicago_date: chicago.date,
-          chicago_hour: chicago.hour,
-          slot,
-          status: "skipped",
-          skip_reason: skipReason,
-          scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-          scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
-          refill: Object.values(refillScores || {}),
-          refill_source: refillMeta.source,
-        };
-        await studioSaveAutonomousLastRun(env, result);
-        return result;
-      }
-    }
-  } else if (options.scheduled || options.force) {
-    refillMeta = await studioLoadAutonomousRefillScores(env, profiles).catch(() => null);
-    refillScores = Object.keys(refillMeta?.scores || {}).length ? refillMeta.scores : null;
-  }
-
-  if (autonomousSlotAlreadyClaimed(last, slot)) {
-    return { skipped: "already_ran_slot", chicago_date: chicago.date, slot, last };
-  }
-
-  const preferredSubject = autonomousPreferredSubject(options.preferred_subject || last.preferred_subject);
-  const refillPick = pickAutonomousRefillProfile(profiles, refillScores);
-  const selected = pickAutonomousEnabledProfile(
-    profiles,
-    options.content_profile_id || refillPick?.id,
-  );
-  if (!selected) {
-    const result = { skipped: "no_enabled_profiles", chicago_date: chicago.date, slot, status: "skipped", skip_reason: "no_enabled_profiles" };
-    if (options.scheduled) await studioSaveAutonomousLastRun(env, result);
-    return result;
-  }
-
-  const harvestProfiles = options.scheduled && !options.force && refillScores
-    ? autonomousProfilesNeedingRefill(profiles, refillScores)
-    : profiles;
-  if (options.scheduled && !options.force && refillScores && !harvestProfiles.length) {
-    const result = {
-      skipped: "scheduled_target_met",
-      chicago_date: chicago.date,
-      slot,
-      status: "skipped",
-      skip_reason: "scheduled_target_met",
-      scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-    };
-    await studioSaveAutonomousLastRun(env, result);
-    return result;
-  }
-
-  if (!options.dry_run) {
-    await studioSaveAutonomousLastRun(env, {
-      status: "picking",
-      skip_reason: null,
-      chicago_date: chicago.date,
-      slot,
-      preferred_subject: preferredSubject || null,
-      scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-      refill_profile_id: selected.id,
-      refill: refillScores ? Object.values(refillScores) : null,
-    });
-  }
-
-  const profileTheme = studioThemeForProfile(await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, selected.id).catch(() => selected));
-  const observations = await studioInsightsLoadObservations(env, { profile: profileTheme, limit: 80 }).catch(() => []);
-  const similar = summarizeObservations(observations);
-  const [news, youtube, occupiedIdeas] = await Promise.all([
-    profileTheme === "chicago" ? harvestAutonomousNewsHeadlines() : Promise.resolve([]),
-    harvestAutonomousYoutube(env, { theme: profileTheme }),
-    harvestAutonomousOccupiedTopics(env, selected.id),
-  ]);
-  const recentTitles = occupiedIdeas.map((row) => row.title);
-  let profile = null;
-  let catalog = [];
-  let unusedAssets = [];
-  let overview = { unused_count: 0, cluster_count: 0, clusters: [] };
-  let cluster = null;
-  for (const candidate of autonomousProfileHarvestOrder(harvestProfiles, selected.id, refillScores)) {
-    const nextCatalog = await harvestAutonomousLibraryCatalog(env, preferredSubject, candidate.id);
-    const nextUnused = nextCatalog;
-    const nextOverview = summarizeUnusedLibraryOverview(nextCatalog);
-    const nextCluster = pickRelatedUnusedStillCluster(nextCatalog, { occupied: occupiedIdeas });
-    if (!catalog.length || nextUnused.length > unusedAssets.length) {
-      catalog = nextCatalog;
-      unusedAssets = nextUnused;
-      overview = nextOverview;
-    }
-    if (!nextCluster) continue;
-    profile = await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, candidate.id);
-    catalog = nextCatalog;
-    unusedAssets = nextUnused;
-    overview = nextOverview;
-    cluster = nextCluster;
-    break;
-  }
-  if (!profile) {
-    profile = await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, selected.id);
-  }
-  const trends = { similar, news, youtube };
-  if (!unusedAssets.length) {
-    const result = {
-      skipped: preferredSubject ? "no_matching_subject_stills" : "no_library_stills",
-      chicago_date: chicago.date,
-      slot,
-      status: "skipped",
-      skip_reason: preferredSubject ? "no_matching_subject_stills" : "no_library_stills",
-      harvest: {
-        similar: similar.length,
-        news: news.length,
-        youtube: youtube.length,
-        assets: catalog.length,
-        unused: unusedAssets.length,
-        profile_id: profile?.id || selected.id,
-      },
-    };
-    await studioSaveAutonomousLastRun(env, result);
-    return result;
-  }
-  if (!cluster) {
-    const result = {
-      skipped: "no_distinct_subject",
-      chicago_date: chicago.date,
-      slot,
-      status: "skipped",
-      skip_reason: "no_distinct_subject",
-      harvest: {
-        similar: similar.length,
-        news: news.length,
-        youtube: youtube.length,
-        assets: unusedAssets.length,
-        unused_clusters: overview.cluster_count,
-      },
-    };
-    await studioSaveAutonomousLastRun(env, result);
-    return result;
-  }
-
-  const prompt = buildAutonomousPickerPrompt({
-    profile: {
-      name: f(profile, "Profile_Name"),
-      brand_voice: f(profile, "Brand_Voice"),
-      avoid_topics: f(profile, "Avoid_Topics"),
-    },
-    trends,
-    assets: cluster.assets.map((row) => ({
-      media_asset_id: row.id,
-      name: row.name,
-      location: row.location,
-      topic: row.topic,
-      subtopic: row.subtopic,
-    })),
-    recentTitles,
-    occupiedIdeas,
-    preferredSubject,
-    overview,
-    clusterLabel: cluster.label,
-  });
-
-  if (options.dry_run) {
-    return {
-      dry_run: true,
-      chicago_date: chicago.date,
-      slot,
-      harvest: {
-        similar: similar.length,
-        news: news.length,
-        youtube: youtube.length,
-        assets: unusedAssets.length,
-        unused_clusters: overview.cluster_count,
-        cluster: cluster.label,
-        cluster_count: cluster.assets.length,
-      },
-      overview,
-      prompt,
-    };
-  }
-
-  const pick = await studioAutonomousOpenAiPick(env, prompt);
-  if (pick.skip) {
-    const result = {
-      skipped: pick.reason,
-      chicago_date: chicago.date,
-      slot,
-      status: "skipped",
-      skip_reason: pick.reason,
-    };
-    await studioSaveAutonomousLastRun(env, result);
-    return result;
-  }
-
-  pick.media_asset_ids = completeRelatedStillPick(pick.media_asset_ids, cluster.assets);
-  pick.cluster_label = cluster.label;
-  pick.content_type = autonomousCanonicalContentType(pick.content_type);
-  if (pick.media_asset_ids.length < AUTONOMOUS_RELATED_STILL_MIN) {
-    const result = {
-      skipped: "picker_assets_not_in_harvest",
-      chicago_date: chicago.date,
-      slot,
-      status: "skipped",
-      skip_reason: "picker_assets_not_in_harvest",
-    };
-    await studioSaveAutonomousLastRun(env, result);
-    return result;
-  }
-
-  const conflict = autonomousIdeaConflictsOccupied(pick, occupiedIdeas);
-  if (conflict.conflict) {
-    const result = {
-      skipped: conflict.reason,
-      chicago_date: chicago.date,
-      slot,
-      status: "skipped",
-      skip_reason: `${conflict.reason}:${conflict.match}`.slice(0, 180),
-    };
-    await studioSaveAutonomousLastRun(env, result);
-    return result;
-  }
-
-  const idea = await createAutonomousIdea(env, profile, pick, ctx);
-  const defaults = productionRequestDefaultsFromIdea(idea);
-  const profileSettings = mapOperationsProfile(profile);
-  const narration = resolveAutonomousNarrationVoice(profileSettings, {
-    voice_id: PHASE6_DEFAULT_VOICE_ID,
-    voice_name: "Kate",
-  });
-  const musicAssetId = pickAutonomousMusicAssetId(
-    profileSettings.autonomous_music_asset_ids,
-    AUTONOMOUS_DEFAULT_MUSIC_ASSET_ID,
-  );
-  const input = await cleanProductionRequestPayload({
-    ...defaults,
-    content_type: pick.content_type,
-    platforms: [...AUTONOMOUS_STANDARD_PLATFORMS],
-    voiceover_mode: "Yes",
-    background_music_mode: "Yes",
-    thumbnail_mode: "Yes",
-    video_duration_seconds: null,
-    voiceover_duration_seconds: null,
-    voiceover_tail_seconds: 0,
-    music_start_seconds: 0,
-    selected_music_asset_id: musicAssetId,
-    voice_id: narration.voice_id || PHASE6_DEFAULT_VOICE_ID,
-    voice_name: narration.voice_name || "Kate",
-    carousel_image_mode: "Manual Upload",
-    caption_mode: pick.post_caption ? "AI improve" : "AI decides",
-    requested_caption: pick.post_caption || "",
-    production_notes: `origin=autonomous cited_trend=${pick.cited_trend || ""}`.slice(0, 3000),
-    primary_location: pick.primary_location || defaults.primary_location,
-  }, env);
-  const requestRecord = await createDraftForIdea(env, idea, authorization, input);
-  const finished = await finishAutonomousProductionRequest(env, authorization, ctx, idea, requestRecord, pick);
-  if (finished.waiting) {
-    return studioSaveAutonomousLastRun(env, {
-      status: "waiting_variants",
-      skip_reason: "variants_still_preparing",
-      chicago_date: chicago.date,
-      slot,
-      idea_id: idea.id,
-      production_request_id: finished.production_request_id,
-    });
-  }
-  return studioSaveAutonomousLastRun(env, {
-    status: "producing",
-    skip_reason: null,
-    chicago_date: chicago.date,
-    slot,
-    idea_id: idea.id,
-    production_request_id: finished.production_request_id,
-  });
-}
-/*__STUDIO_WORKER_END:executeStudioAutonomousProduce__*/
-
-export async function runStudioAutonomousProduce(request, env, authorization, ctx, options = {}) {
-  let dryRun = Boolean(options.dry_run);
-  let preferredSubject = options.preferred_subject;
-  let contentProfileId = options.content_profile_id;
-  if (request) {
-    let payload = {};
-    try {
-      payload = await request.json();
-    } catch {
-      payload = {};
-    }
-    dryRun = Boolean(payload?.dry_run);
-    if (payload?.preferred_subject) preferredSubject = payload.preferred_subject;
-    try {
-      contentProfileId = requestedProfileId(new URL(request.url), payload) || contentProfileId;
-    } catch {
-      if (payload?.content_profile_id) contentProfileId = payload.content_profile_id;
-    }
-  }
-  const result = await executeStudioAutonomousProduce(env, ctx, {
-    ...options,
-    dry_run: dryRun,
-    preferred_subject: preferredSubject,
-    content_profile_id: contentProfileId,
-    authorization: authorization?.user?.record_id ? authorization : null,
-  });
-  if (!request) return result;
-  return respond(request, env, { ok: true, ...result }, result.skipped || result.dry_run ? 200 : 202);
-}
-/*__STUDIO_WORKER_END:runStudioAutonomousProduce__*/
-
-export async function studioDailyCadenceRecentBatchForProfile(env, profileId) {
-  const sinceMs = Date.now() - 3 * 60 * 60 * 1000;
-  const rows = await listRecords(env, STUDIO_IDEA_BATCH_TABLE_ID, {
-    limit: 25,
-    sortField: "Requested_At",
-    sortDirection: "desc",
-    filterFormula: "AND({Requested_By}='studio-daily-cadence',OR({Status}='Complete',{Status}='Running',{Status}='Pending'))",
-  });
-  for (const row of rows) {
-    if (!linkedRecordIds(f(row, "Content_Profile")).includes(profileId)) continue;
-    const stamp = Date.parse(String(f(row, "Requested_At") || row.createdTime || ""));
-    if (Number.isFinite(stamp) && stamp >= sinceMs) return row;
-  }
-  return null;
-}
-/*__STUDIO_WORKER_END:studioDailyCadenceRecentBatchForProfile__*/
-
-export async function executeStudioDailyIdeas(env, ctx, options = {}) {
-  const chicago = chicagoNowParts();
-  const lastDaily = await studioSettingsByName(env, STUDIO_I1_LAST_DAILY_SETTING);
-  const lastDate = String(f(lastDaily, "Setting_Value") || "").trim();
-  if (!options.force && options.scheduled) {
-    const inWindow = chicago.hour === 1;
-    if (!inWindow) return { skipped: "outside_chicago_1am_window", chicago_date: chicago.date, chicago_hour: chicago.hour };
-    if (lastDate === chicago.date) return { skipped: "already_ran_today", chicago_date: chicago.date };
-  }
-  const profiles = (await listContentProfileRecords(env))
-    .filter((record) => Boolean(f(record, "Active")) && Boolean(f(record, "Idea_Generation_Enabled")))
-    .map(mapOperationsProfile);
-  if (!profiles.length) {
-    if (options.scheduled) await studioUpsertSetting(env, STUDIO_I1_LAST_DAILY_SETTING, chicago.date, "No enabled idea-generation profiles");
-    return { skipped: "no_enabled_profiles", chicago_date: chicago.date, profiles: [] };
-  }
-
-  let refillScores = null;
-  let unavailable = [];
-  if (options.scheduled) {
-    ({scores:refillScores, unavailable} = await loadVerifiedAutonomousCityScores(
-      (rows, opts) => studioLoadAutonomousRefillScores(env, rows, opts), profiles, AUTONOMOUS_SCHEDULED_TARGET));
-  }
-
-  let authorization = options.authorization;
-  if (!authorization?.user?.record_id) {
-    authorization = await resolveStudioCronAuthorization(env).catch(() => authorization || null);
-  }
-
-  const started = [];
-  const skipped = [];
-  const errors = [];
-  for (const profile of profiles) {
-    if (unavailable.includes(profile.id)) {
-      errors.push({profile_id:profile.id,error:"Authoritative ready inventory unavailable"});
-      continue;
-    }
-    const requested = Math.max(1, Math.min(10, Number(profile.daily_idea_limit) || 5));
-    const count = options.scheduled
-      ? autonomousDailyIdeaBudget(refillScores?.[profile.id], requested, AUTONOMOUS_SCHEDULED_TARGET)
-      : requested;
-    if (options.scheduled && count === 0) {
-      skipped.push({
-        profile_id: profile.id,
-        name: profile.name,
-        reason: "global_idea_target_met",
-        profile_ready_load: refillScores?.[profile.id]?.pipeline_load,
-        per_profile_target: AUTONOMOUS_SCHEDULED_TARGET,
-      });
-      continue;
-    }
-    let batch = null;
-    try {
-      if (!options.force) {
-        const recent = await studioDailyCadenceRecentBatchForProfile(env, profile.id);
-        if (recent) {
-          skipped.push({
-            profile_id: profile.id,
-            name: profile.name,
-            batch_record_id: recent.id,
-            reason: "recent_daily_batch",
-          });
-          continue;
-        }
-      }
-      // The verified per-city deficit reserves this batch independently of other cities.
-      const full = await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, profile.id);
-      batch = await studioIdeaCreateBatch(env, full, count, "Balanced", { email: "studio-daily-cadence" });
-      await studioIdeaSetProfileOverrides(env, profile.id, batch.id, count, "Balanced");
-      // Use the same Python completion path as Studio Generate Ideas (marks
-      // Complete, stamps Generated_Count, starts photo listening). The older
-      // studioIdeaExecuteBatch Python branch returned without finishing the batch.
-      await studioIdeaRunPythonBatch(env, authorization, full, batch, count, "Balanced");
-      started.push({ profile_id: profile.id, name: profile.name, batch_record_id: batch.id, requested_count: count });
-    } catch (error) {
-      const message = String(error?.message || error || "Daily I1 failed").slice(0, 500);
-      errors.push({ profile_id: profile.id, name: profile.name, batch_record_id: batch?.id || null, error: message });
-      console.warn("daily idea cadence profile failed", profile.id, message);
-      if (batch?.id) {
-        try {
-          await studioIdeaUpdateBatch(env, batch.id, {
-            Status: "Failed",
-            Completed_At: new Date().toISOString(),
-            Error: message.slice(0, 10000),
-          });
-        } catch {}
-      }
-    } finally {
-      try { await studioIdeaClearProfileOverrides(env, profile.id); } catch {}
-    }
-  }
-
-  const pending = profiles.length - started.length - skipped.length;
-  // Stamp the day only when every enabled profile either finished or already
-  // had a recent daily batch. Partial failure leaves the stamp unset so later
-  // hour-1 ticks can retry the remaining profiles without re-running successes.
-  if (options.scheduled && pending <= 0 && errors.length === 0) {
-    await studioUpsertSetting(
-      env,
-      STUDIO_I1_LAST_DAILY_SETTING,
-      chicago.date,
-      `Daily I1 started for ${started.length} profile(s); skipped ${skipped.length}`
-    );
-  } else if (!options.scheduled && started.length) {
-    await studioUpsertSetting(env, STUDIO_I1_LAST_DAILY_SETTING, chicago.date, `Daily I1 started for ${started.length} profile(s)`);
-  }
-
-  if (!started.length && !skipped.length && errors.length) {
-    return { started: false, chicago_date: chicago.date, runs: [], skipped, errors };
-  }
-  return {
-    started: started.length > 0,
-    chicago_date: chicago.date,
-    runs: started,
-    skipped,
-    errors,
-  };
-}
-/*__STUDIO_WORKER_END:executeStudioDailyIdeas__*/
-
-export async function runStudioDailyIdeas(request, env, authorization, ctx, options = {}) {
-  const result = await executeStudioDailyIdeas(env, ctx, options);
-  if (!request) return result;
-  return respond(request, env, { ok: true, ...result }, result.started ? 202 : 200);
-}
-/*__STUDIO_WORKER_END:runStudioDailyIdeas__*/
-
 export async function kickStudioOutputPublish(request, env, url, authorization, ctx = null) {
   const match = /^\/api\/operations\/outputs\/(rec[A-Za-z0-9]+)\/publish-kick$/.exec(url.pathname);
   if (!match) throw new HttpError(400, "Invalid output path");
@@ -17384,13 +13040,7 @@ function qualityFacebookRecoverySlot(row, occupiedMs, timeZone, horizonDays, {he
   // from this operator reschedule attempt, or later if retry metadata says so.
   const notBefore = Math.max(Date.now() + 48 * 60 * 60 * 1000,
     Number.isFinite(retryAt) ? retryAt + 60 * 1000 : 0);
-  // Previously applying the 12-hour *posting* gap to the entire existing
-  // Facebook calendar left zero space in 90 days. For scheduling-only,
-  // retained-hard-hold retries, use the ordinary spacing PLUS conservative
-  // 90-minute clearance from each other future Facebook reservation.
-  // This change NEVER permits Graph create: Do_Not_Publish remains true,
-  // retry is disabled and publication stays Failed pending provider proof.
-  // Any future hold release needs a separate verified, operator-approved gate.
+  // Use scheduling-only spacing, not the 12-hour provider posting gap across the entire calendar.
   const picked = maeScheduleNextSlot({
     now: new Date(notBefore), timeZone, horizonDays,
     occupiedMs, platformOccupiedMs: occupiedMs,
@@ -17401,7 +13051,29 @@ function qualityFacebookRecoverySlot(row, occupiedMs, timeZone, horizonDays, {he
   return picked.iso;
 }
 
-export async function scheduleStudioPublishOutput(request, env, url, authorization, ctx = null) {
+export async function scheduleStudioPublishOutput(request, env, url, authorization, ctx = null, dependencies = {
+  HttpError, f, airtableFetch,
+  scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled, item4ProductionProfileRecord,
+  studioScheduleTimeZoneForRecord, studioFirstLinkedId, studioInvalidateOccupiedScheduleCache,
+  studioOccupiedSchedulesOrEmpty, studioOccupiedForPlatform, studioPublishScheduleFields,
+  runAtomicScheduleTransaction, maeVerifiedScheduleRecord, studioSupabaseWriteThroughOutput,
+  studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
+  studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
+  cadenceScheduleSync, resolveWorkingContentProfile, readScheduleReservationLane, runStagedFreshVideoPublish,
+  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary, studioInvalidateHotReads,
+}) {
+  // Internal dependency seam for hermetic tests; HTTP payload cannot supply it.
+  const {
+  HttpError, f, airtableFetch,
+  scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled, item4ProductionProfileRecord,
+  studioScheduleTimeZoneForRecord, studioFirstLinkedId, studioInvalidateOccupiedScheduleCache,
+  studioOccupiedSchedulesOrEmpty, studioOccupiedForPlatform, studioPublishScheduleFields,
+  runAtomicScheduleTransaction, maeVerifiedScheduleRecord, studioSupabaseWriteThroughOutput,
+  studioWriteSource, readSupabaseShapedOutput, studioPublishIsDue,
+  studioDispatchApprovedPublishNow, mapOperationsOutput, respond,
+  cadenceScheduleSync, resolveWorkingContentProfile, readScheduleReservationLane, runStagedFreshVideoPublish,
+  supabaseRest, commitCanonicalPublishNowPatch, notifyStudioProfileSummary, studioInvalidateHotReads,
+  } = dependencies;
   const match = /^\/api\/operations\/outputs\/(rec[A-Za-z0-9]+)\/schedule$/.exec(url.pathname);
   if (!match) throw new HttpError(400, "Invalid output path");
   let payload;
@@ -17413,7 +13085,14 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
     throw new HttpError(400,"Choose either publication rearm or held scheduling, not both");
   if ((qualityRecovery || holdReschedule) && (value || payload?.publish_now || payload?.manual_schedule_override))
     throw new HttpError(400, "Quality recovery must use a cooldown-paced automatic MAE slot");
-  const existing = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1]);
+  const publishNowImmediate = Boolean(
+    payload?.publish_now === true
+    && (!value || value.toLowerCase() === "immediate")
+  );
+  const canonicalImmediate = publishNowImmediate && studioWriteSource(env) === "supabase";
+  const readImmediate = () => readSupabaseShapedOutput(env, match[1]);
+  const existing = canonicalImmediate ? await readImmediate()
+    : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1]);
   if (qualityRecovery) {
     const blocked = facebookRateLimitResetReason(existing);
     if (blocked) throw new HttpError(409, "Return to Approved blocked: " + blocked);
@@ -17432,20 +13111,88 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       || f(existing, "FB_Post_ID") || f(existing, "FB_Video_ID"));
   if (published) throw new HttpError(409, "Published outputs cannot be rescheduled");
   const platform = String(f(existing, "Platform") || "").trim();
-  const outputType = String(f(existing, "Studio_Output_Type") || f(existing, "Format") || "").trim();
+  const outputType = String((canonicalImmediate && f(existing, "Platform_Output_Type")) || f(existing, "Studio_Output_Type") || f(existing, "Format") || "").trim();
   const manualScheduleOverride = Boolean(
     payload?.manual_schedule_override === true
     && value
     && value.toLowerCase() !== "immediate"
   );
-  const publishNowImmediate = Boolean(
-    payload?.publish_now === true
-    && (!value || value.toLowerCase() === "immediate")
-  );
+
+  // #4612: the explicit command is not an ordinary MAE/Story companion move.
+  // Never arm an unapproved output or overwrite an active provider operation.
+  const assertImmediateEligible = record => {
+    if (!record?.id || record.id !== match[1]) throw new HttpError(503, "Publish Now requires an authoritative output read");
+    if (f(record, "Do_Not_Publish") || f(record, "Test_Run_ID")
+        || String(f(record, "Review_Status") || "") !== "Approved"
+        || String(f(record, "Output_Status") || "") !== "Approved for Publishing")
+      throw new HttpError(409, "Publish Now requires an approved, unheld production output");
+    if (/publishing|published/i.test(String(f(record, "Publish_Status") || ""))
+        || f(record, "Published_At") || f(record, "Platform_Post_ID") || f(record, "Platform_Post_URL")
+        || f(record, "Publish_Locked_By"))
+      throw new HttpError(409, "Publication already in progress or recorded; check its existing delivery before retrying");
+    const retryAt = Date.parse(String(f(record, "Publish_Next_Retry_At") || ""));
+    if (Number.isFinite(retryAt) && retryAt > Date.now())
+      throw new HttpError(409, "Provider retry is blocked until " + new Date(retryAt).toISOString());
+  };
+  if (publishNowImmediate) assertImmediateEligible(existing);
+  const actor = String(authorization?.user?.record_id || "");
+  const profileId = canonicalImmediate ? studioFirstLinkedId(f(existing, "Content_Profile")) : "";
+  let immediateProfile = null;
+  if (canonicalImmediate) {
+    if (!/^rec[A-Za-z0-9]{14}$/.test(actor) || !/^rec[A-Za-z0-9]{14}$/.test(profileId))
+      throw new HttpError(403, "Publish Now requires an authenticated Studio actor and exact output profile");
+    immediateProfile = await resolveWorkingContentProfile(env, authorization, profileId);
+    if (immediateProfile?.id !== profileId) throw new HttpError(403, "Publish Now profile ownership could not be verified");
+  }
+  // A new explicit click must never replay the old deterministic
+  // schedule:<old-date>->immediate reservation from a previous failed action.
+  const commandId = canonicalImmediate ? "publish-now-v2:" + match[1] + ":" + crypto.randomUUID() : "";
+  const requestedAt = canonicalImmediate ? new Date().toISOString() : "";
+  const attachImmediateReceipt = (fields, record) => {
+    if (!canonicalImmediate) return;
+    fields[PUBLISH_NOW_RECEIPT] = publishNowReceipt(record,{
+      actor, operationId:commandId, profileId, selectedIso:fields.Scheduled_Post_Date, requestedAt
+    });
+  };
   let updated;
   const reservationProfile = scheduleReservationAuthorityEnabled(env)
-    ? await item4ProductionProfileRecord(env, existing).catch(() => null)
+    ? (immediateProfile || await item4ProductionProfileRecord(env, existing).catch(() => null))
     : null;
+  const atomicLane = scheduleReservationLaneEnabled(env, reservationProfile?.id, platform);
+  // Read-only preflight exercises the same canonical output and scope checks.
+  if (payload?.publish_now_preview === true) {
+    if (!canonicalImmediate) throw new HttpError(400,"Preview requires canonical Publish Now");
+    const lane = atomicLane ? await readScheduleReservationLane(env,{content_profile_id:profileId,platform}) : null;
+    const matches = Array.isArray(lane?.recent_reservations)
+      ? lane.recent_reservations.filter(x=>x.platform_output_record_id===match[1]) : [];
+    const verified=lane?.ok===true&&lane.lane?.content_profile_id===profileId&&
+      String(lane.lane?.platform||"").toLowerCase()===platform.toLowerCase();
+    const quarantined=verified?!!lane.quarantine:null,busy=verified?!!lane.lock?.owner_operation_id:null;
+    const ready=atomicLane&&verified&&!quarantined&&!busy;
+    const active=verified?lane.active_reservation:null;
+    const owner=active?.platform_output_record_id?await readSupabaseShapedOutput(env,active.platform_output_record_id).catch(()=>null):null;
+    const ownerVerified=owner?.id===active?.platform_output_record_id&&!!owner?.id&&
+      studioFirstLinkedId(f(owner,"Content_Profile"))===profileId&&String(f(owner,"Platform")||"").toLowerCase()===platform.toLowerCase();
+    return respond(request,env,{ok:true,publish_now_preview:true,
+      stage:ready?"canonical_eligibility_verified":verified?"reservation_lane_blocked":"reservation_lane_unavailable",
+      output_type:outputType,scheduled_at:f(existing,"Scheduled_Post_Date"),studio_scheduled_at:f(existing,"Studio_Scheduled_At"),
+      atomic_lane:atomicLane,lane_status_verified:verified,lane_ready:ready,lane_quarantined:quarantined,lane_busy:busy,
+      lane_details:verified?{reason:lane.quarantine?.reason||null,quarantined_since:lane.quarantine?.since||null,
+        lock_state:lane.lock?.state||null,lease_expired:lane.lock?.lease_expired??null,lease_expiration:lane.lock?.lease_expiration_timestamp||null,
+        operation_id:lane.lock?.owner_operation_id||null,generation:lane.lock?.fencing_generation||null,
+        reservation_id:active?.reservation_id||null,owner_output_id:active?.platform_output_record_id||null,
+        action:active?.action||null,previous_iso:active?.previous_iso||null,selected_iso:active?.selected_iso||null,
+        commit_started_at:active?.commit_started_timestamp||null,recovery_probe:active?.recovery_probe||null,
+        owner_verified:!!ownerVerified,owner_scheduled_at:ownerVerified?f(owner,"Scheduled_Post_Date"):null,
+        owner_studio_scheduled_at:ownerVerified?f(owner,"Studio_Scheduled_At"):null,
+        owner_publish_status:ownerVerified?f(owner,"Publish_Status"):null}:null,
+      reservations:matches.map(x=>({scheduled_iso:x.scheduled_iso,output_type:x.output_type,committed_at:x.committed_timestamp})),
+      command_aligned:explicitPublishNowReceiptAligned(existing),provider_writes:0,schedule_writes:0});
+  }
+  if (canonicalImmediate && explicitPublishNowReceiptAligned(existing) && studioPublishIsDue(existing)) {
+    return respond(request,env,{ok:true,record:mapOperationsOutput(existing),
+      dispatch:{ok:true,target:"guarded-publisher",status:"already_queued",message:"Publish Now already accepted; awaiting provider confirmation."}});
+  }
   // Read-only diagnosis of the same recovery eligibility, occupancy, cooldown,
   // and MAE calculation. Never reserves a slot, patches a row, or publishes.
   // Keep it in the existing authenticated schedule route: no new service.
@@ -17483,12 +13230,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       }, error?.status || 503);
     }
   }
-  // Never apply a held recovery through the legacy non-atomic scheduler.
-  // An active authority rollout limited to other lanes must never be
-  // bypassed. However, the entire production scheduler currently has its
-  // atomic authority disabled, so an isolated hold-preserving date move uses
-  // the same occupied-calendar-checked legacy scheduler as ordinary outputs.
-  // The hold, Failed status and forbidden Graph create remain authoritative.
+  // Held recovery requires active atomic authority for the exact lane; never use legacy scheduling.
   if (holdReschedule && scheduleReservationAuthorityEnabled(env)
       && !scheduleReservationLaneEnabled(env, reservationProfile?.id, platform))
     throw new HttpError(503,"Held spam reschedule needs an enabled atomic reservation lane");
@@ -17504,7 +13246,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       output_type: outputType,
       platform_output_record_id: match[1],
       content_item_id: studioFirstLinkedId(f(existing, "Content_Item")) || null,
-      operation_id: String(
+      operation_id: commandId || String(
         qualityRecovery
           ? `quality-facebook-reset:${match[1]}:${String(f(existing, "Publish_Attempt_Count") || "0")}:${previousRaw || "blank"}`
           : (holdReschedule
@@ -17517,9 +13259,14 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
         throw new HttpError(503, "Atomic schedule transaction unexpectedly entered legacy mode");
       },
       plan: async ({ occupied_reservations: durableReservations }) => {
-        const authoritative = (qualityRecovery || holdReschedule)
-          ? await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1])
-          : existing;
+        const authoritative = canonicalImmediate ? await readImmediate()
+          : (qualityRecovery || holdReschedule || publishNowImmediate)
+            ? await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1])
+            : existing;
+        if (canonicalImmediate && (String(f(authoritative,"Scheduled_Post_Date")||"")!==String(f(existing,"Scheduled_Post_Date")||"")
+          || studioFirstLinkedId(f(authoritative,"Content_Profile"))!==profileId))
+          throw new HttpError(409,"Publish Now schedule changed concurrently; reload before retrying");
+        if (publishNowImmediate) assertImmediateEligible(authoritative);
         if (qualityRecovery) {
           const blocked = facebookRateLimitResetReason(authoritative);
           if (blocked) throw new HttpError(409, "Return to Approved blocked: " + blocked);
@@ -17529,7 +13276,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           if (blocked) throw new HttpError(409,"Held spam reschedule blocked: "+blocked);
         }
         studioInvalidateOccupiedScheduleCache();
-        const fresh = await studioOccupiedSchedulesOrEmpty(env, {
+        const fresh = publishNowImmediate ? {} : await studioOccupiedSchedulesOrEmpty(env, {
           excludeIds: [match[1]],
           profile, platform: (qualityRecovery || holdReschedule) ? platform : "", requireComplete: true });
         let platformOccupiedMs = studioOccupiedForPlatform(fresh, platform).slice();
@@ -17565,11 +13312,12 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
             timeZone,
           },
         );
-        if (!manualScheduleOverride) fields.Studio_Scheduled_At = null;
+        if (publishNowImmediate) fields.Studio_Scheduled_At = fields.Scheduled_Post_Date;
+        else if (!manualScheduleOverride) fields.Studio_Scheduled_At = null;
         if (String(f(existing, "Review_Status") || "").trim() === "Approved") {
           fields.Output_Status = "Approved for Publishing";
         }
-        if (!holdReschedule) fields.Publish_Error_Message = "";
+        if (!holdReschedule && !publishNowImmediate) fields.Publish_Error_Message = "";
         if (holdReschedule) Object.assign(fields,{
           Do_Not_Publish: true, Publish_Retry_Eligible: false,
           Publish_Status: "Failed", Output_Status: "Approved for Publishing",
@@ -17587,6 +13335,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           Publish_Retry_Eligible: true, Studio_Scheduled_At: null,
         });
 
+        attachImmediateReceipt(fields, authoritative);
         const selectedRaw = String(fields.Scheduled_Post_Date || "").trim();
         const selectedMs = Date.parse(selectedRaw);
         if (!Number.isFinite(selectedMs)) {
@@ -17600,7 +13349,9 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           fields,
         };
       },
-      write: async (plan, { signal }) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
+      write: async (plan, { signal }) => canonicalImmediate
+        ? commitCanonicalPublishNowPatch((q,opts)=>supabaseRest(env,q,opts),match[1],plan.fields,{signal})
+        : airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
         method: "PATCH",
         signal,
         skipSupabaseWriteThrough: true,
@@ -17608,7 +13359,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
         body: JSON.stringify({ fields: plan.fields, typecast: true }),
       }),
       verify: async (written, plan) => {
-        const authoritative = await maeVerifiedScheduleRecord(env, match[1]);
+        const authoritative = canonicalImmediate ? await readImmediate() : await maeVerifiedScheduleRecord(env, match[1]);
         const storedRaw = String(f(authoritative, "Scheduled_Post_Date") || "").trim();
         const storedMs = Date.parse(storedRaw);
         const selectedMs = Date.parse(plan.selectedIso);
@@ -17618,6 +13369,10 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           error.authoritative_record = authoritative;
           throw error;
         }
+        if (publishNowImmediate && Date.parse(String(f(authoritative, "Studio_Scheduled_At") || "")) !== selectedMs)
+          throw new HttpError(409, "Publish Now schedule marker was not committed");
+        if (canonicalImmediate && (!explicitPublishNowReceiptAligned(authoritative) || f(authoritative,PUBLISH_NOW_RECEIPT)?.operation_id!==commandId))
+          throw new HttpError(409,"Publish Now authoritative command receipt was not committed");
         if (platform === "YouTube") {
           const youtubeMs = Date.parse(String(f(authoritative, "YouTube_Scheduled_Publish_At") || "").trim());
           if (!Number.isFinite(youtubeMs)
@@ -17637,6 +13392,8 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       },
       afterCommit: async (written) => {
         studioInvalidateOccupiedScheduleCache();
+        // Canonical PATCH already committed inside the lane; do not re-write stale state after release.
+        if (canonicalImmediate) return;
         await studioSupabaseWriteThroughOutput(
           env,
           written.__atomic_verified_record || written,
@@ -17674,11 +13431,12 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
         timeZone,
       },
     );
-    if (!manualScheduleOverride) fields.Studio_Scheduled_At = null;
+    if (publishNowImmediate) fields.Studio_Scheduled_At = fields.Scheduled_Post_Date;
+        else if (!manualScheduleOverride) fields.Studio_Scheduled_At = null;
     if (String(f(existing, "Review_Status") || "").trim() === "Approved") {
       fields.Output_Status = "Approved for Publishing";
     }
-    if (!holdReschedule) fields.Publish_Error_Message = "";
+    if (!holdReschedule && !publishNowImmediate) fields.Publish_Error_Message = "";
     if (holdReschedule) Object.assign(fields,{
       Do_Not_Publish:true,Publish_Retry_Eligible:false,Publish_Status:"Failed",
       Publish_Error_Stage:"FBS3_RATE_LIMIT",
@@ -17694,7 +13452,10 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       Publish_Locked_At: null, Publish_Locked_By: "",
       Publish_Retry_Eligible: true, Studio_Scheduled_At: null,
     });
-    updated = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
+    attachImmediateReceipt(fields, existing);
+    updated = canonicalImmediate
+      ? await commitCanonicalPublishNowPatch((q,opts)=>supabaseRest(env,q,opts),match[1],fields)
+      : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1], {
       method: "PATCH",
       skipSupabaseWriteThrough: true,
       maeSupabaseVerify: true,
@@ -17740,14 +13501,53 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       });
     }
     studioInvalidateOccupiedScheduleCache();
-    await studioSupabaseWriteThroughOutput(env, updated, "schedule");
+    if (!canonicalImmediate) await studioSupabaseWriteThroughOutput(env, updated, "schedule");
+  }
+  if (publishNowImmediate) {
+    // Atomic verify returns a schedule-only projection; archived PATCH can
+    // also return a sparse bag. Neither is a valid publisher input.
+    // Re-read the complete canonical output and verify both clocks.
+    updated = studioWriteSource(env) === "supabase"
+      ? await readSupabaseShapedOutput(env, match[1])
+      : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1]);
+    assertImmediateEligible(updated);
+    const scheduled = Date.parse(String(f(updated, "Scheduled_Post_Date") || ""));
+    const marker = Date.parse(String(f(updated, "Studio_Scheduled_At") || ""));
+    if (!Number.isFinite(scheduled) || scheduled > Date.now() || marker !== scheduled
+        || (canonicalImmediate && (!explicitPublishNowReceiptAligned(updated) || f(updated,PUBLISH_NOW_RECEIPT)?.operation_id!==commandId)))
+      throw new HttpError(409, "Publish Now was not verified: the immediate schedule is missing or was replaced. Refresh the output before retrying.");
+  }
+  if (canonicalImmediate) {
+    // The canonical CAS bypasses the retired compatibility mutation transport.
+    // Mark the exact output dirty without rewriting it after the lane release.
+    studioInvalidateHotReads(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH");
+    await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{records:[{id:match[1]}]}).catch(()=>null);
   }
   const due = studioPublishIsDue(updated);
   const approved = String(f(updated, "Output_Status") || "").trim() === "Approved for Publishing"
     || String(f(updated, "Review_Status") || "").trim() === "Approved";
   let dispatch = null;
   if (!holdReschedule && due && approved && (payload?.publish_now === true || !value || value.toLowerCase() === "immediate")) {
-    dispatch = await studioDispatchApprovedPublishNow(env, updated);
+    const guardedFresh = canonicalImmediate && atomicLane && (FRESH_VIDEO_OUTPUT_TYPES.includes(outputType) || outputType==="TikTok Video");
+    if (guardedFresh) {
+      // The minute publisher and this button share the same provider fence,
+      // budget, owner check and exact reservation. Never call a second publisher.
+      const result = await runStagedFreshVideoPublish(env,{onlyOutputId:match[1],ordinaryOnly:ordinaryTikTokSchedule(updated)});
+      const confirmed = result?.status==="dispatch_returned" && !result?.skipped;
+      const uncertain = result?.status==="dispatch_unconfirmed_no_replay";
+      if (uncertain) throw new HttpError(409,"Publish Now command committed; provider result uncertain. Do not resend until reconciled.");
+      const blocker = result?.deferrals?.find(x=>x.output===Number(f(updated,"Output_ID")))?.reason || result?.status || "queued";
+      dispatch = {ok:true,target:result?.target||"guarded-publisher",
+        status:confirmed?"dispatch_returned":"queued",message:confirmed?"Publisher accepted the immediate command; verify the provider receipt.":"Immediate command committed; publisher deferred: "+blocker};
+    } else {
+      dispatch = await studioDispatchApprovedPublishNow(env, updated);
+    }
+    if (publishNowImmediate && (!dispatch || dispatch.ok !== true || dispatch.skipped)) {
+      // Both existing buttons treat an HTTP success with null dispatch or
+      // an unrecognized skip as a send. Surface the actual blocker instead.
+      const reason = dispatch?.message || dispatch?.skipped || "publisher admission not confirmed";
+      throw new HttpError(409, "Immediate schedule saved, but publishing has not been confirmed: " + reason + ". Check output status before retrying.");
+    }
     if (ctx && typeof ctx.waitUntil === "function") {
       ctx.waitUntil(studioDispatchApprovedPublishTail(env, updated, dispatch).catch((error) => {
         console.warn("schedule publish-now tail failed", match[1], error);
@@ -17756,11 +13556,13 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
   } else if (due && !holdReschedule) {
     cadenceScheduleSync(ctx, env, { startPublish: true });
   }
+  if (publishNowImmediate && !dispatch)
+    throw new HttpError(409, "Immediate publishing was not dispatched. Check the output before retrying.");
   return respond(request, env, {
     ok: true,
     held_spam_rescheduled_pending_verification: holdReschedule,
     record: mapOperationsOutput(
-      await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1]).catch(() => updated)
+      await (canonicalImmediate ? readImmediate() : airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, match[1])).catch(() => updated) || updated
     ),
     dispatch: dispatch
       ? {
@@ -17768,6 +13570,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
           skipped: dispatch?.skipped || null,
           target: dispatch?.target || dispatch?.plan?.target || null,
           message: dispatch?.message || null,
+          status: dispatch?.status || null,
         }
       : null,
   });
@@ -17808,7 +13611,14 @@ export function isTikTokPostUrl(url) {
   // Keep aligned with tiktok-complete.mjs.
   const value = String(url || "").trim();
   if (!value) return false;
-  return value.toLowerCase().includes("tiktok.com");
+  try {
+    const parsed = new URL(value);
+    const hostname = parsed.hostname.toLowerCase();
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password
+      && (hostname === "tiktok.com" || hostname.endsWith(".tiktok.com"));
+  } catch {
+    return false;
+  }
 }
 /*__STUDIO_WORKER_END:isTikTokPostUrl__*/
 
@@ -18877,7 +14687,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
       // Read-only canonical receipts may be ahead of R2's asynchronously
       // reconciled child ledger. Keep both sets separate for GUI presentation.
       const observed = group && studioSupabaseConfigured(env)
-        ? await studioReadCoalesce("factory-progress:" + exactRequest, 10000,
+        ? await studioReadCoalesce("factory-progress:" + exactRequest, Number(group.pending_count || 0) > 0 ? 10000 : 60000,
           () => factoryObservedApprovalProgress(env, group))
         : null;
       return respond(request, env, {
@@ -18885,19 +14695,27 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
         batches: group ? [{ ...group, progress_verification: observed }] : [],
       });
     }
-    // The Quality Agent is a read-only monitor, not a second Factory activity
-    // browser. The ordinary global route enumerates parent group history and
-    // dereferences each child, which multiplied R2 reads on every 15s poll.
-    // This bounded child-ledger view still exposes live failure/stall signals,
-    // but never walks completed parent group history.
+    // Keep Quality Agent read-only; use bounded summaries, not full Factory history.
     if (url.searchParams.get("quality_only") === "1") {
       const factoryProfile = String(url.searchParams.get("factory_profile") || "").trim();
       if (factoryProfile && !/^rec[A-Za-z0-9]+$/.test(factoryProfile)) {
         throw new HttpError(400, "Invalid Factory profile filter");
       }
+      // The protected deploy checks the failure census, not Factory batch history.
+      // An exact read-only opt-in must not perform any R2 history walk or handoff scan.
+      const censusOnly = url.searchParams.get("failed_output_census_only") === "1";
+      if (censusOnly && factoryProfile) throw new HttpError(400, "Failed-output census requires all profiles");
       let report;
       try {
-        report = await studioReadCoalesce(
+        if (censusOnly) {
+          report = {
+            ok: true, scope: "all", quality_only: true, failed_output_census_only: true,
+            quality_status: "not_requested", batch_monitor_status: "not_requested",
+            history_checked: false, monitored_at: new Date().toISOString(),
+            job_id: null, batches: [], quality_signals: [],
+            totals: { batches: null, pending: null, failed: null, findings: null },
+          };
+        } else report = await studioReadCoalesce(
           `factory-batch-quality-active:${factoryProfile || "all"}`, 12000,
           async () => {
             const history = await factoryBatchListGlobal(env.STUDIO_MEDIA, {
@@ -18952,6 +14770,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
         error: "Failed-output monitoring unavailable; count unknown." };
       let approvedPastDue = { status: "unavailable",
         error: "Past-due monitoring unavailable; count unknown." };
+      let homeInventoryParity={status:"unavailable",findings:[]};
       try {
         const snapshot = await loadStudioFailedOutputSnapshot(env, {
           fresh: url.searchParams.get("fresh_output_failures") === "1",
@@ -18960,15 +14779,18 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
           scanned_at: snapshot.scanned_at, items: snapshot.items,
           verification_recovery: snapshot.verification_recovery };
         approvedPastDue = snapshot.approved_past_due;
+        homeInventoryParity = snapshot.home_inventory_parity;
       } catch (error) {
         console.warn("Factory failed-output Quality Agent scan degraded",
           String(error?.code || error?.status || error?.name || "unknown"));
       }
       // Independent, bounded production-to-Factory handoff scan; no third
       // Factory/R2 history walker, producer resume or provider operation.
-      let productionToFactory = {status:"unavailable",signature:FACTORY_HANDOFF_SIGNATURE,
-        error:"Canonical production-to-Factory scan unavailable; findings unknown"};
-      if (studioWriteSource(env)==="supabase" && studioSupabaseConfigured(env)) {
+      let productionToFactory = censusOnly
+        ? {status:"not_requested",signature:FACTORY_HANDOFF_SIGNATURE}
+        : {status:"unavailable",signature:FACTORY_HANDOFF_SIGNATURE,
+          error:"Canonical production-to-Factory scan unavailable; findings unknown"};
+      if (!censusOnly && studioWriteSource(env)==="supabase" && studioSupabaseConfigured(env)) {
         try {
           productionToFactory=await studioReadCoalesce(
             "quality-factory-handoff-2846",60_000,
@@ -18984,7 +14806,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
       // Each source retains independent verification; unknown never means 0.
       return respond(request, env, {
         ...report, output_failures: outputFailures, approved_past_due: approvedPastDue,
-        production_to_factory: productionToFactory,
+        production_to_factory: productionToFactory, home_inventory_parity: homeInventoryParity,
       });
     }
     // Only the explicit view=completed request may load terminal batch history.
@@ -19066,7 +14888,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
     const observedEntries = studioSupabaseConfigured(env)
       ? await Promise.all(observedGroups.map(async group => [
         group.request_id,
-        await studioReadCoalesce("factory-progress:" + group.request_id, 10000,
+        await studioReadCoalesce("factory-progress:" + group.request_id, Number(group.pending_count || 0) > 0 ? 10000 : 60000,
           () => factoryObservedApprovalProgress(env, group)),
       ]))
       : [];
@@ -19149,12 +14971,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
         child.records.some((row,i)=>row.id!==job.items[i]?.id)) return null;
   } else if (!rollout.enabled) return null;
   const run = async () => {
-    // A strict all-platform 90-day calendar read reaches the hard 1200-row cap
-    // for active profiles and rejects every Factory approval, even when the
-    // target platform has far fewer occupied slots. MAE lanes are independent
-    // per profile/platform; fetch authoritative occupancy for the exact
-    // platform after the R2 profile claim and reuse it for that drain.
-    // Never weaken requireComplete or omit any output type on that platform.
+    // Scope the calendar read to avoid the 1200-row cap rejecting valid approvals.
     const occupancyByPlatform = new Map();
     let profile = null;
     let timeZone = null;
@@ -19163,6 +14980,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
     // its profile lease. A future retry is not eligible continuation work.
     const continueAfterDrain = async (result) => {
       const processed = Number(result?.processed || 0);
+      if (result?.job?.items?.some(row => row.supabase_outage_wait && row.next_attempt_ms > Date.now())) return result;
       if (result?.claimed && processed > 0 && continueSlice < 8 &&
           (supabaseDrain ? Date.now() < startDeadlineMs && (scheduled || ctx?.waitUntil || options.inline) : ctx?.waitUntil)) {
         const continuation = (async () => {
@@ -19207,7 +15025,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
       if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
         const result = await factoryBatchDrain(env.STUDIO_MEDIA, {
           profileId, requestId, maxItems: 25, maxElapsedMs: scheduled ? 20000 : 8000,
-          startDeadlineMs,
+          startDeadlineMs, supabaseOutageRecovery: true,
           approve: async (id, currentJob, checkpoint = () => {}) => {
             await checkpoint("approval_lease_wait_started");
             return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
@@ -19222,6 +15040,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
               await checkpoint("output_claim_check_finished");
               const intent = originalFactoryIntent(currentJob, originalParent);
               const recoveryItem = currentJob.items.find(row => row.id === id);
+              if (recoveryItem?.supabase_outage_wait) await factoryRequireSupabaseProfiles(env);
               if (recoveryItem?.original_intent_recovery) {
                 const fresh = (await factorySupabaseApprovalRows(env,[id])).get(id);
                 if (!fresh || fresh.profileId !== profileId ||
@@ -19240,6 +15059,8 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
                 approvedByUserRecordId: intent?.approvedByUserRecordId || null,
                 submittedAt: intent?.submittedAt || null,
                 originalIntentRecovery: recoveryItem?.original_intent_recovery === true,
+                supabaseOutageRecovery: recoveryItem?.supabase_outage_recovered === true,
+                 supabaseOutageWait: recoveryItem?.supabase_outage_wait === true,
                 creativeReview: originalParent?.records?.find(row=>row.id===id)?.creative_review || null,
                 policy: parentId ? globalPolicy : null,
                 pilotRollout: parentId ? null : rollout,
@@ -19953,6 +15774,17 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
     // Legacy failure handling would query/write Airtable Exception Messages.
     // In Supabase SoR mode it must not touch the archived source. Preserve a
     // retriable explicit failure unless exact Supabase state proves success.
+    if (!missingNumber) {
+      const outcome = await factoryBatchRecoverExactRetirement(env.STUDIO_MEDIA, {
+        profileId, requestId, recordId:item.id, outputId:item.output_id,
+        loadCanonical: async (recordId, outputId) => {
+          const fields = "id,airtable_record_id,output_number,content_profile_id,content_item_id,output_status,review_status,publish_status,do_not_publish,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,retirement:error_messages->Studio_Factory_Exact_Retirement_2959,profile:content_profiles!platform_outputs_content_profile_id_fkey(airtable_record_id),content:content_items!platform_outputs_content_item_id_fkey(content_profile_id)";
+          return supabaseRest(env, "platform_outputs?airtable_record_id=eq." + encodeURIComponent(recordId)
+            + "&output_number=eq." + encodeURIComponent(outputId) + "&select=" + fields + "&limit=2");
+        },
+      });
+      if (outcome !== "ordinary") return outcome;
+    }
     let entry;
     try { entry = (await factorySupabaseApprovalRows(env, [item.id])).get(item.id); }
     catch { return "supabase_failure_evidence_unavailable"; }
@@ -19971,6 +15803,26 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
     if (missingNumber && !verifiedLegacySuccess(entry)) return "supabase_legacy_failure_identity_unverified";
     const status = factorySupabaseApprovalDisposition(entry);
     if (!status.already_satisfied) {
+      if (status.eligible && factoryBatchFailure(new Error(item.error || "")).supabaseOutage) {
+        const retried = await factoryBatchRetrySupabaseOutageOnce(env.STUDIO_MEDIA, {
+          profileId, requestId, recordId:item.id, outputId:item.output_id,
+          verifyOriginalIntent: async (job, exact) => {
+            const parent = job.group_request_id ? await factoryApprovalGroupRead(env.STUDIO_MEDIA, job.group_request_id) : null;
+            const intent = originalFactoryIntent(job, parent);
+            // Limit the new legacy recovery to recent accepted intents; old or
+            // changed packages remain visible for a fresh human decision.
+            if (!intent || Date.now() - Date.parse(intent.submittedAt) > 48*3600000) return false;
+            await factoryRequireSupabaseProfiles(env);
+            const fresh = (await factorySupabaseApprovalRows(env,[exact.id])).get(exact.id);
+            return fresh?.profileId === profileId && fresh.row?.airtable_record_id === exact.id &&
+              Number(fresh.row.output_number) === Number(exact.output_id) &&
+              factorySupabaseApprovalDisposition(fresh).eligible &&
+              originalIntentCoversSupabaseOutage(intent, fresh.row) && !factoryOutageCopyRequiresReview(fresh);
+          },
+        });
+        return retried?.items?.find(row=>row.id===item.id)?.status === "pending"
+          ? "verified_supabase_outage_retry_queued" : "supabase_failure_requires_fresh_review";
+      }
       if (!status.eligible || !isOriginalIntentFailure(item.error))
         return "supabase_failure_requires_manual_review";
       const retried = await factoryBatchRetryOriginalIntentOnce(env.STUDIO_MEDIA,{
@@ -20149,6 +16001,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
   // Preserve the existing cap of at most five profiles per cron event.
   const indexedCandidates = [];
   const dispatchedProfiles = new Set();
+  const receiptCheckedThisTick = new Set();
   try {
     const { profileIds, complete } = await factoryBatchActiveIndexProfiles(env.STUDIO_MEDIA);
     if (!complete) console.warn("Factory active profile index truncated; historical recovery remains enabled");
@@ -20173,9 +16026,10 @@ export async function factoryBatchCronResume(env, ctx = null) {
         try {
           const repaired = await factoryBatchReconcileSupabaseApprovalReceipts(env.STUDIO_MEDIA, {
             profileId: candidate.profileId, requestId: candidate.requestId,
-            loadRecords: ids => factorySupabaseApprovalRows(env, ids),
+            loadRecords: ids => factorySupabaseApprovalReceiptRows(env, ids),
           });
           if (repaired) candidate.job = repaired;
+          receiptCheckedThisTick.add(candidate.profileId + "/" + candidate.requestId);
         } catch (error) {
           console.warn("Factory active Supabase receipt reconciliation deferred", candidate.requestId, String(error?.message || error).slice(0,140));
         }
@@ -20217,7 +16071,9 @@ export async function factoryBatchCronResume(env, ctx = null) {
             const requestId = String(child.request_id || "");
             if (!/^rec[A-Za-z0-9]+$/.test(profileId) || !/^[A-Za-z0-9_-]{12,128}$/.test(requestId)) continue;
             const job = await factoryBatchRead(env.STUDIO_MEDIA, profileId, requestId);
-            if (job && ["queued", "running"].includes(job.status)
+            if (job && (["queued", "running"].includes(job.status) ||
+                job.items.some(row=>row.status==="failed" && !factoryBatchFailureRouted(row) &&
+                  factoryBatchFailure(new Error(row.error || "")).supabaseOutage))
                 && !factoryBatchQualitySignals(job).some(s => s.code === "QA-FACTORY-BATCH-DUPLICATE-ITEM")) {
               candidates.push({ profileId, requestId, job });
             }
@@ -20263,22 +16119,17 @@ export async function factoryBatchCronResume(env, ctx = null) {
   // The same child may appear in both indexes; dispatch it only once.
   const distinct = [...new Map(candidates.map(row =>
     [row.profileId + "/" + row.requestId, row])).values()];
-  // Supabase can commit the exact approval before an interrupted waitUntil
-  // acknowledges the child R2 ledger. Repair those aged bookkeeping rows
-  // from their SAME original request receipts, with no second approval call.
-  // Limit reads to eight recent group children per cron tick; a missing or
-  // ambiguous Supabase read fails closed for that child without starving cron.
-  // Global Factory approvals always use the Supabase-native exact approval
-  // writer. Their receipt repair must not depend on the unrelated ambient
-  // studioWriteSource setting (which can still be Airtable during migration).
-  // No R2 item changes without the original-request Supabase receipt checks.
+  // Repair aged bookkeeping after verified Supabase approval commits; never repeat approval.
   if (studioSupabaseConfigured(env)) {
     const receiptCandidates = factoryBatchCronReceiptCandidates(distinct.filter(row => !dispatchedProfiles.has(row.profileId)));
     for (const candidate of receiptCandidates) {
+      // Both R2 indexes can surface the same child within one cron tick.
+      // Never repeat a successful negative/positive receipt observation in that tick.
+      if (receiptCheckedThisTick.has(candidate.profileId + "/" + candidate.requestId)) continue;
       try {
         const repaired = await factoryBatchReconcileSupabaseApprovalReceipts(env.STUDIO_MEDIA, {
           profileId: candidate.profileId, requestId: candidate.requestId,
-          loadRecords: ids => factorySupabaseApprovalRows(env, ids),
+          loadRecords: ids => factorySupabaseApprovalReceiptRows(env, ids),
         });
         if (repaired) candidate.job = repaired;
       } catch (error) {
@@ -20298,7 +16149,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
   // Airtable identity and either independent absence or persisted audit proof.
   let recoveredFailures = 0;
   let attemptedFailures = 0;
-  for (const candidate of distinct) {
+  for (const candidate of factoryBatchTerminalRecoveryCandidates(distinct)) {
     if (attemptedFailures >= 4) break;
     const job = candidate.job;
     if (!["completed","failed"].includes(job?.status) ||
@@ -20307,7 +16158,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
     try {
       const result = await factoryBatchRecoverTerminalFailure(
         env,candidate.profileId,candidate.requestId,job);
-      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","already_authoritative_success"].includes(result)) {
+      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","verified_supabase_outage_retry_queued","already_authoritative_success"].includes(result)) {
         recoveredFailures++;
         console.log("Factory failed approval recovery", candidate.requestId, result);
       }

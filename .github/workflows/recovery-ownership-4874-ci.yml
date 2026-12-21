@@ -1,0 +1,42 @@
+name: Recovery Worker 4874 Isolated Ownership Contract
+on:
+  pull_request:
+    paths:
+      - 'repair/sql/issue4874_recovery_ownership_contract*'
+      - 'repair/sql/issue4874_recovery_operation_contract*'
+      - 'repair/scripts/test-recovery-ownership-4874.sh'
+      - '.github/workflows/recovery-ownership-4874-ci.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-postgresql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: recovery_contract
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d recovery_contract"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGDATABASE: recovery_contract
+      PGUSER: postgres
+      PGPASSWORD: fixture-only
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify PostgreSQL client
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+      - name: Test transactional fencing and real concurrent connections
+        run: bash repair/scripts/test-recovery-ownership-4874.sh

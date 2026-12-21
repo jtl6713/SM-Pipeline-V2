@@ -13,6 +13,35 @@ import {
 const validRecord = (id) => /^rec[A-Za-z0-9]{14}$/.test(String(id || ""));
 const sig = (platform, type) => `${String(platform || "").trim()}::${String(type || "").trim()}`;
 
+
+/** #4522 exact owner-authorized format correction. Never ignore a generic
+ * Skipped row: only the retired, never-attempted City Island video receipt
+ * may be excluded, and only for the same canonical request and parent. */
+export function isRetiredCityIslandOutput(request, content, row) {
+  const receipt = request?.publish_status?.City_Island_4522_Recovery;
+  const proof = row?.error_messages?.Studio_4522_Retirement;
+  return request?.id === "773aae0c-89eb-443d-b738-19f63a05b3e3"
+    && content?.id === "8becb054-6751-40be-ac01-79015a134706"
+    && content.production_request_id === request.id
+    && receipt?.schema === "studio.city-island-format-recovery.1"
+    && receipt?.retired_output_id === "d9a296c4-38c9-424b-adeb-430d094005c1"
+    && receipt?.request_id === request.id && receipt?.content_id === content.id
+    && row?.id === receipt.retired_output_id
+    && row.airtable_record_id === "recuY71cqPtUJKH4W"
+    && row.output_number === 11908
+    && row.content_item_id === content.id
+    && row.content_profile_id === content.content_profile_id
+    && row.platform === "Instagram" && row.studio_output_type === "Reel"
+    && proof?.schema === receipt.schema && proof?.request_id === request.id
+    && proof?.content_id === content.id && proof?.retired_output_id === row.id
+    && row.output_status === "Skipped" && row.do_not_publish === true
+    && row.publish_status === "Not Ready" && row.review_status === "Pending Review"
+    && row.auto_publish_enabled === false && row.publish_retry_eligible === false
+    && !row.scheduled_post_date && !row.studio_scheduled_at && !row.youtube_scheduled_publish_at
+    && !row.published_at && !row.platform_post_url && !row.platform_publish_response
+    && !row.remotion_job_id && !row.render_status && !row.final_file_url && !row.publish_asset_url;
+}
+
 export function verifyPromotionReadback({ request, content, plans, outputs, expected }) {
   if (!request?.id || !content?.id) return { ok: false, reason: "parent_or_request_missing" };
   if (content.production_request_id && content.production_request_id !== request.id)
@@ -23,7 +52,9 @@ export function verifyPromotionReadback({ request, content, plans, outputs, expe
     return { ok: false, reason: "invalid_expected_count" };
   if (!Array.isArray(plans) || plans.length !== expected)
     return { ok: false, reason: "enabled_plan_count_mismatch" };
-  if (!Array.isArray(outputs) || outputs.length !== expected)
+  if (!Array.isArray(outputs)) return { ok: false, reason: "committed_output_count_mismatch" };
+  outputs = outputs.filter(row => !isRetiredCityIslandOutput(request, content, row));
+  if (outputs.length !== expected)
     return { ok: false, reason: "committed_output_count_mismatch" };
 
   const byId = new Map(outputs.map(row => [row?.id, row]));
@@ -56,7 +87,7 @@ export async function readCommittedPromotionFanout(env, requestRecordId, content
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase")
     return { ok: false, reason: "canonical_source_unavailable" };
   const [requests, contents] = await Promise.all([
-    supabaseRest(env, `production_requests?airtable_record_id=eq.${encodeURIComponent(requestRecordId)}&select=id,airtable_record_id,promoted_content_item_id&limit=2`),
+    supabaseRest(env, `production_requests?airtable_record_id=eq.${encodeURIComponent(requestRecordId)}&select=id,airtable_record_id,promoted_content_item_id,publish_status&limit=2`),
     supabaseRest(env, `content_items?airtable_record_id=eq.${encodeURIComponent(contentRecordId)}&select=id,airtable_record_id,production_request_id,content_profile_id&limit=2`),
   ]);
   if (!Array.isArray(requests) || requests.length !== 1 ||
@@ -66,9 +97,10 @@ export async function readCommittedPromotionFanout(env, requestRecordId, content
   if (content.production_request_id && content.production_request_id !== request.id)
     return { ok: false, reason: "parent_owner_mismatch" };
   const cap = Math.max(1, Math.min(100, Number(expected) || 1)) + 1;
+  const retiredCap = request.id === "773aae0c-89eb-443d-b738-19f63a05b3e3" && request.publish_status?.City_Island_4522_Recovery ? cap + 1 : cap;
   const [plans, outputs] = await Promise.all([
     supabaseRest(env, `production_request_outputs?production_request_id=eq.${encodeURIComponent(request.id)}&enabled=eq.true&select=id,enabled,production_request_id,content_item_id,platform_output_id,platform,output_type&limit=${cap}`),
-    supabaseRest(env, `platform_outputs?content_item_id=eq.${encodeURIComponent(content.id)}&select=id,content_item_id,content_profile_id,platform,studio_output_type&limit=${cap}`),
+    supabaseRest(env, `platform_outputs?content_item_id=eq.${encodeURIComponent(content.id)}&select=id,airtable_record_id,output_number,content_item_id,content_profile_id,platform,studio_output_type,output_status,do_not_publish,publish_status,review_status,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,platform_publish_response,remotion_job_id,render_status,final_file_url,publish_asset_url,error_messages&limit=${retiredCap}`),
   ]);
   return verifyPromotionReadback({ request, content, plans, outputs, expected });
 }

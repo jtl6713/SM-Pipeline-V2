@@ -1,0 +1,50 @@
+name: City Island exact format recovery transaction CI
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/city-island-4522-format-recovery*.sql'
+      - '.github/workflows/city-island-4522-transaction-ci.yml'
+permissions:
+  contents: read
+jobs:
+  rollback-and-commit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: city_island_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d city_island_fixture"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      PGPASSWORD: synthetic-ci-only
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prove exact transaction rejects attempts, rolls back late failure, commits once
+        shell: bash
+        run: |
+          set -euo pipefail
+          db=(psql -h 127.0.0.1 -U postgres -d city_island_fixture -v ON_ERROR_STOP=1)
+          script=repair/scripts/city-island-4522-format-recovery.sql
+          "${db[@]}" -f repair/scripts/city-island-4522-format-recovery-fixture.sql
+          # Unknown external attempt or concurrent render claim must reject.
+          "${db[@]}" -c "UPDATE platform_outputs SET error_messages=error_messages||'{\"Publish_Attempt_Count\":1}'::jsonb"
+          if "${db[@]}" -f "$script"; then echo 'Attempted output incorrectly accepted'; exit 1; fi
+          "${db[@]}" -c "UPDATE platform_outputs SET error_messages=error_messages-'Publish_Attempt_Count'; SELECT assert_original()"
+          "${db[@]}" -c "INSERT INTO studio_render_claims_4403 SELECT id FROM platform_outputs"
+          if "${db[@]}" -f "$script"; then echo 'Claimed output incorrectly accepted'; exit 1; fi
+          "${db[@]}" -c "DELETE FROM studio_render_claims_4403; SELECT assert_original()"
+          # Fail the final write after retirement, plan, idea, and parent updates.
+          "${db[@]}" -c "CREATE TRIGGER fail_last BEFORE UPDATE ON production_requests FOR EACH ROW EXECUTE FUNCTION inject_failure()"
+          if "${db[@]}" -f "$script"; then echo 'Injected failure incorrectly committed'; exit 1; fi
+          "${db[@]}" -c "DROP TRIGGER fail_last ON production_requests; SELECT assert_original()"
+          "${db[@]}" -f "$script"
+          "${db[@]}" -c "SELECT assert_recovered()"
+          if "${db[@]}" -f "$script"; then echo 'Repeated correction incorrectly accepted'; exit 1; fi
+          "${db[@]}" -c "SELECT assert_recovered()"

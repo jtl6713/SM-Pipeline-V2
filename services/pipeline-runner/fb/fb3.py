@@ -83,6 +83,13 @@ def process_request(
         typecast=True,
     )
 
+    def commit_receipt(fields: dict) -> None:
+        client.commit_fb_followup_receipt(record_id, fields, stage=STAGE_FB3,
+            expected_lock_at=now, expected_post_id=field_str(output, "Platform_Post_ID"),
+            expected_fingerprint=field_str(output, "FB_Post_Fingerprint"),
+            expected_fb_state=field_str(output, "FB_Publish_Status"),
+            expected_publish_status=field_str(output, "Publish_Status"))
+
     post_id = field_str(output, "Platform_Post_ID")
     try:
         creds = load_facebook_page_settings(PipelineSettings(client), output, client=client)
@@ -95,10 +102,7 @@ def process_request(
     result["http_status"] = status_code
     if 200 <= status_code <= 299 and graph_id and permalink:
         published_at = str(data.get("created_time") or "").strip() or now
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
+        commit_receipt({
                 **unlock_fields(),
                 "Output_Notes": append_note(
                     output,
@@ -117,18 +121,13 @@ def process_request(
                 "Manual_Completion_Status": MANUAL_NOT_REQUIRED,
                 "Manual_Fallback_Required": False,
                 "Platform_Publish_Response_JSON": response_json(data),
-            },
-            typecast=True,
-        )
+            })
         result["published"] = True
         result["platform_post_url"] = permalink
         result["fb_publish_status"] = STATUS_PUBLISHED
         return {"processed": True, **result}
 
-    client.update_record(
-        PLATFORM_OUTPUTS_TABLE,
-        record_id,
-        {
+    commit_receipt({
             **unlock_fields(),
             "Publish_Status": PUBLISH_STATUS_PUBLISHING,
             "FB_Publish_Status": STATUS_PENDING_FINALIZE,
@@ -139,8 +138,6 @@ def process_request(
             ),
             "Publish_Next_Retry_At": retry_at(RETRY_MINUTES),
             "Publish_Retry_Eligible": True,
-        },
-        typecast=True,
-    )
+        })
     result["retry"] = True
     return {"processed": True, "retry": True, "reason": "finalize_read_failed", **result}

@@ -1,0 +1,22 @@
+name: Recovery Worker 4874 Priority Agent Shared Evidence
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/automatic-narrated-idea-readiness*.mjs'
+      - 'apps/studio-api/idea-auto-selected-admission*.mjs'
+      - 'apps/studio-api/idea-photo-source-readiness*.mjs'
+      - 'apps/studio-api/autonomous-handoff-health-4632*.mjs'
+      - '.github/workflows/recovery-priority-evidence-4874-ci.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Shared qualification and exact typed family evidence; hermetic only
+        run: |
+          node --test apps/studio-api/automatic-narrated-idea-readiness.test.mjs apps/studio-api/idea-auto-selected-admission.test.mjs apps/studio-api/autonomous-handoff-health-4632.test.mjs

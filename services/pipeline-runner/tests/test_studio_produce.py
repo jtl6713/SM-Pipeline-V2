@@ -1542,7 +1542,11 @@ def test_parked_paid_story_recovery_requires_durable_original_owner(monkeypatch)
     rows=[story("recOwner",True),story("recSibling")]
     monkeypatch.setattr(processor,"job_is_stale",lambda *_:True)
     monkeypatch.setattr(story_voiceover,"story_sentence_recovery_candidate",lambda *a,**kw:kw.get("cached_only") is True)
-    monkeypatch.setattr(shared_render,"reservation_only_render_candidate",lambda *_:True)
+    def reservation_gate(candidate, *, allow_unscheduled_story_recovery=False):
+        assert allow_unscheduled_story_recovery is True
+        assert candidate["fields"]["Render_Status"] == "Ready for Render"
+        return True
+    monkeypatch.setattr(shared_render,"reservation_only_render_candidate",reservation_gate)
     monkeypatch.setattr(story_voiceover,"story_text_for_output",lambda *_:"A complete sentence.")
     monkeypatch.setattr(story_voiceover,"story_seconds",lambda *_:10)
     monkeypatch.setattr(story_voiceover,"matching_story_claims",lambda *_:[receipt])
@@ -1555,3 +1559,126 @@ def test_parked_paid_story_recovery_requires_durable_original_owner(monkeypatch)
     monkeypatch.setattr(story_generation_claim,"load_receipted_story_recovery",
         lambda *a,**kw: (_ for _ in ()).throw(RuntimeError("receipt changed")))
     assert not processor.corrected_story_job_candidate(request,job,parent,rows,object())
+
+
+def test_uncommitted_fanout_yields_before_stamp_or_render(monkeypatch):
+    import pytest
+    from studio_produce import steps
+
+    request = {"id": "recOriginalReq1"}
+    parent = {"id": "recOriginalParent"}
+    outputs = [{"id": "recExistingOutput"}]
+    ctx = {"request": request, "parent": parent, "outputs": outputs}
+    calls = []
+    monkeypatch.setattr(steps, "requires_committed_fanout", lambda r: r is request)
+    def incomplete(client, r, p, o):
+        calls.append((r, p, o))
+        return False
+    monkeypatch.setattr(steps, "read_committed_fanout", incomplete)
+    # Before any media preparation, writes, or renderer admission, stamp
+    # must signal the existing bounded durable downstream wait path.
+    with pytest.raises(steps.DurableFanoutWait, match="complete committed platform destination handoff"):
+        steps.step_stamp(object(), ctx)
+    assert calls == [(request, parent, outputs)]
+    assert ctx["outputs"] == outputs
+
+
+def test_committed_fanout_check_keeps_transport_failure_distinct(monkeypatch):
+    import pytest
+    from studio_produce import steps
+
+    ctx = {"request": {}, "parent": {}, "outputs": []}
+    monkeypatch.setattr(steps, "requires_committed_fanout", lambda _: True)
+    monkeypatch.setattr(steps, "read_committed_fanout", lambda *args: True)
+    steps._require_committed_destinations(object(), ctx)
+    def unavailable(*args):
+        raise TimeoutError("canonical read unavailable")
+    monkeypatch.setattr(steps, "read_committed_fanout", unavailable)
+    with pytest.raises(TimeoutError, match="canonical read unavailable"):
+        steps._require_committed_destinations(object(), ctx)
+
+
+def test_terminal_runner_stage_never_reads_downstream_family(monkeypatch):
+    from studio_produce import processor
+    request_id = "recRequest0000001"
+    request = {"id": request_id, "fields": {}}
+    job = {"job_id": "terminal-job", "step": "done"}
+    def forbidden(*args, **kwargs):
+        raise AssertionError("terminal receipt must not hydrate downstream family")
+    monkeypatch.setattr(processor, "AirtableClient", lambda: object())
+    monkeypatch.setattr(processor, "load_request", lambda client, rid: request)
+    monkeypatch.setattr(processor, "verify_selected_photo_acceptance", lambda request: None)
+    monkeypatch.setattr(processor, "read_job", lambda request: job)
+    monkeypatch.setattr(processor, "verify_selected_photo_job", lambda request, job: None)
+    monkeypatch.setattr(processor, "TERMINAL_STEPS", {"done"})
+    for name in ("load_parent", "load_outputs", "load_slides"):
+        monkeypatch.setattr(processor, name, forbidden)
+    assert processor._run(request_id) is None
+
+
+def test_supabase_gateway_and_quota_errors_trigger_governor():
+    from studio_produce import workload_governor as governor
+    assert governor.is_database_overload(RuntimeError("Supabase GET production_requests failed 521: upstream"))
+    assert governor.is_database_overload(RuntimeError("Supabase GET production_requests failed 402: quota"))
+    assert not governor.is_database_overload(RuntimeError("Other provider failed 402: billing"))
+
+
+def test_producer_stage_family_eliminates_unused_reads_and_keeps_action_reads(monkeypatch):
+    from studio_produce import processor
+    calls = []
+    parent = {"id": "recParent"}
+    outputs = [{"id": "recOutput"}]
+    slides = [{"id": "recSlide"}]
+    monkeypatch.setattr(processor, "load_parent", lambda *_: calls.append("parent") or parent)
+    monkeypatch.setattr(processor, "load_outputs", lambda *_: calls.append("outputs") or outputs)
+    monkeypatch.setattr(processor, "load_slides", lambda *_: calls.append("slides") or slides)
+    client = object()
+    request = {"id": "recRequest"}
+    for step, expected_calls, expected_family in [
+        ("queue_crops", [], (None, [], [])),
+        ("crops", [], (None, [], [])),
+        ("images", ["parent"], (parent, [], [])),
+        ("ingest", ["parent", "slides"], (parent, [], slides)),
+        ("audio", ["parent", "outputs"], (parent, outputs, [])),
+        ("themes", ["parent", "outputs", "slides"], (parent, outputs, slides)),
+        ("stamp", ["parent", "outputs", "slides"], (parent, outputs, slides)),
+        ("render", ["parent", "outputs", "slides"], (parent, outputs, slides)),
+    ]:
+        calls.clear()
+        assert processor.load_stage_family(client, request["id"], request, step) == expected_family
+        assert calls == expected_calls
+    # No cache: the next admitted action must hydrate its current receipts.
+    calls.clear()
+    processor.load_stage_family(client, request["id"], request, "render")
+    processor.load_stage_family(client, request["id"], request, "render")
+    assert calls == ["parent", "outputs", "slides"] * 2
+
+
+def test_exact_parked_family_hydrates_one_full_record_per_member():
+    from studio_produce.context import load_outputs
+    from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+        def get_record(self, table, oid):
+            assert table == PLATFORM_OUTPUTS_TABLE
+            self.calls.append(("exact", oid))
+            return {"id": oid, "fields": {"Output_ID": int(oid[-1])},
+                    "_render_claim_output_snapshot": {"receipt": oid}}
+        def list_records(self, table, **kwargs):
+            assert table == PLATFORM_OUTPUTS_TABLE
+            assert kwargs["fields"] == ["Output_ID"]
+            assert kwargs["max_records"] == 50
+            self.calls.append(("identities", None))
+            return [{"id": "recOutput2", "fields": {"Output_ID": 2}},
+                    {"id": "recOutput1", "fields": {"Output_ID": 1}}]
+    client = FakeClient()
+    parent = {"id": "recParent", "fields": {"Platform Outputs": ["recOutput1", "recOutput2"]}}
+    rows = load_outputs(client, "recRequest", parent, True)
+    assert [row["id"] for row in rows] == ["recOutput2", "recOutput1"]
+    assert client.calls == [("exact", "recOutput1"), ("exact", "recOutput2")]
+    assert rows[0]["_render_claim_output_snapshot"]["receipt"] == "recOutput2"
+    client.calls.clear()
+    rows = load_outputs(client, "recRequest", {"id": "recParent", "fields": {}}, True)
+    assert client.calls == [("identities", None), ("exact", "recOutput2"), ("exact", "recOutput1")]
+    assert rows[1]["_render_claim_output_snapshot"]["receipt"] == "recOutput1"

@@ -64,6 +64,7 @@ def select_outputs(
     max_records: int = MAX_RECORDS,
     after_output_number: int | None = None,
 ) -> list[dict[str, Any]]:
+    from supabase_reads import R5_DISCOVERY_FIELDS
     if output_record_id:
         formula = r5_exact_output_formula(output_record_id, test_run_id or "")
         max_records = 1
@@ -71,11 +72,13 @@ def select_outputs(
             PLATFORM_OUTPUTS_TABLE,
             formula=formula,
             max_records=max_records,
+            fields=list(R5_DISCOVERY_FIELDS),
         )
     if after_output_number is None:
         return client.list_records(
             PLATFORM_OUTPUTS_TABLE, view=R5_VIEW,
             formula=r5_production_formula(), max_records=max_records,
+            fields=list(R5_DISCOVERY_FIELDS),
         )
     # Bounded keyset rotation on the canonical numeric output identifier.
     # Do not fetch the whole queue or increase the maximum per tick.
@@ -86,6 +89,7 @@ def select_outputs(
             PLATFORM_OUTPUTS_TABLE, view=R5_VIEW,
             formula=f"AND({r5_production_formula()},{{Output_ID}}>{after})",
             sort_field="Output_ID", sort_direction="asc", max_records=limit,
+            fields=list(R5_DISCOVERY_FIELDS),
         )
     rows = page(after_output_number, max_records)
     if after_output_number and len(rows) < max_records:
@@ -215,6 +219,23 @@ def _current_or_stale(
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output_record_id)
     from studio_produce.selected_photo_render import current_render_identity, render_receipt, source_receipt
     from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+    # A selected-photo Story remix has an independently accepted scoped
+    # claim, but its source lineage must still match the original package.
+    from render.scoped_mix_4324 import marker as scoped_marker, attached_binding
+    scoped = scoped_marker(current) or {}
+    if expected_selected_identity is None and scoped.get("source_identity") is not None:
+        try:
+            if (scoped.get("state") not in ("attached", "completed")
+                    or scoped.get("job_id") != expected_job_id
+                    or current_render_identity(client, current) != scoped["source_identity"]
+                    or render_receipt(current) != scoped["source_identity"]):
+                return current, "Scoped Story source or job changed"
+            if scoped["state"] == "attached":
+                attached_binding(client, current, expected_job_id, expected_status_url)
+        except Exception:
+            return current, "Scoped Story source or job authority unverified"
+        return current, _stale_completion_error(current, expected_job_id=expected_job_id,
+                                                 expected_status_url=expected_status_url)
     # Even absent output receipts cannot downgrade a canonical selected-photo job.
     lineage = current.get("_selected_photo_lineage") or {}
     if (expected_selected_identity is not None or source_receipt(current) is not None
@@ -354,6 +375,14 @@ def _process_one_output(
     from studio_produce.selected_photo_render import source_receipt, render_receipt
     from render.fields import field
     expected_selected_identity = source_receipt(output) or render_receipt(output)
+    from render.scoped_mix_4324 import marker as initial_scoped_marker
+    scoped_source = initial_scoped_marker(output) or {}
+    if scoped_source.get("source_identity") is not None and scoped_source.get("state") == "attached":
+        if expected_selected_identity != scoped_source["source_identity"]:
+            return {"processed": False, "reason": "scoped_story_source_fenced", "output_record_id": output["id"]}
+        # The old selected-photo claim is historical; use only scoped keyed
+        # harvest, with source identity checked on every canonical read.
+        expected_selected_identity = None
     current, stale_error = _current_or_stale(
         client,
         output["id"],
@@ -373,6 +402,20 @@ def _process_one_output(
             and (source_receipt(current) != source_receipt(output) or render_receipt(current) != render_receipt(output))):
         return {"processed": False, "reason": "stale_render_completion", "output_record_id": output["id"]}
     output = current
+    # Ordinary durable R4 claims must never enter the legacy unkeyed R5
+    # path, including after feature-flag rollback or a renderer restart.
+    from render.concurrent_claim import claim_marker
+    ordinary_marker = claim_marker(output)
+    # A settled historical receipt cannot own a later, independently
+    # authorized creative revision. All unresolved/malformed markers fence.
+    if ordinary_marker is not None and (ordinary_marker.get("state") != "settled"
+            or ordinary_marker.get("job_id") == expected_job_id):
+        from render.scoped_mix_4324 import marker as concurrent_scoped_marker
+        if expected_selected_identity is not None or concurrent_scoped_marker(output) is not None:
+            return {"processed": False, "reason": "canonical_render_claim_conflict", "output_record_id": output["id"]}
+        from render.concurrent_harvest import harvest
+        return harvest(client, output, RemotionClient(get_render_server_url(client)),
+                       dry_run=dry_run, expected_existing_job_id=expected_existing_job_id)
     if expected_existing_job_id is not None and (
             not _exact_existing_completion_allowed(output, expected_existing_job_id, expected_selected_identity)):
         return {"processed":False,"reason":"r5_exact_completion_precondition_changed",
@@ -613,6 +656,11 @@ def _process_one_output(
             },
         )
 
+    # Ordinary legacy R5 (including older scoped mixes without their own
+    # reservation) uses one durable Drive identity. Canonically keyed R5,
+    # selected-photo R5 and newer scoped/corrective reservations stay separate.
+    ordinary_reservation = None
+    ordinary_attempt = False
     try:
         if keyed_binding is not None:
             try:
@@ -634,10 +682,13 @@ def _process_one_output(
                         "error": str(exc), **preview}
         else:
             mp4_bytes = remotion.download_render(render_url)
-        from render.media_quality import MediaContractError, verify_rendered_media, RECEIPT_FIELD
+        from render.media_quality import MediaContractError, MediaProbeDeferred, verify_rendered_media, RECEIPT_FIELD
 
         try:
             media_receipt = verify_rendered_media(output, mp4_bytes, job_id=job_id)
+        except MediaProbeDeferred:
+            return {"processed": False, "reason": "r5_harvest_capacity_deferred",
+                    "detail": "render_media_probe_capacity", **preview}
         except MediaContractError as exc:
             current, stale_error = _current_or_stale(
                 client, output["id"], expected_job_id=expected_job_id,
@@ -705,8 +756,55 @@ def _process_one_output(
                                                      reserved_id=reservation["drive_id"])
             if drive_file.get("id") != reservation["drive_id"]:
                 return {"processed": False, "reason": "selected_photo_drive_receipt_unverified", **preview}
+        elif scoped and (scoped_marker.get("source_identity") is not None or scoped_marker.get("corrective") is True):
+            from render.scoped_mix_4324 import reserve_story_artifact
+            try:
+                reservation = reserve_story_artifact(
+                    client, output, job_id=job_id, status_url=expected_status_url,
+                    folder_id=folder_id, filename=filename, content=mp4_bytes,
+                    allocate_id=drive.generate_file_id)
+                drive_file = drive.ensure_reserved_video(folder_id, filename, mp4_bytes,
+                                                         reserved_id=reservation["drive_id"])
+                if drive_file.get("id") != reservation["drive_id"]:
+                    raise RuntimeError("Scoped Story Drive ID changed")
+            except Exception:
+                return {"processed": False, "reason": "scoped_story_artifact_unverified", **preview}
         else:
-            drive_file = drive.upload_file(folder_id, filename, mp4_bytes, "video/mp4")
+            ordinary_attempt = True
+            from r5.final_artifact_reservation import reserve_artifact, verify_reservation
+            ordinary_args = dict(output_record_id=output["id"], job_id=job_id,
+                                 status_url=expected_status_url, folder_id=folder_id,
+                                 filename=filename, content=mp4_bytes)
+            try:
+                current, stale_error = _current_or_stale(
+                    client, output["id"], expected_job_id=expected_job_id,
+                    expected_status_url=expected_status_url, expected_selected_identity=None)
+                if stale_error:
+                    return {"processed": False, "reason": "stale_render_completion",
+                            "error": stale_error, **preview}
+                # A pre-existing unbound artifact is ambiguous, not permission
+                # to create a second file. Leave it for exact reconciliation.
+                if any(field_str(current, k) for k in (
+                        "Final_File_ID", "Final_File_URL", "Studio_Preview_URL")):
+                    return {"processed": False, "reason": "r5_existing_artifact_requires_reconciliation", **preview}
+                ordinary_reservation = reserve_artifact(
+                    client, allocate_id=drive.generate_file_id, **ordinary_args)
+                current, stale_error = _current_or_stale(
+                    client, output["id"], expected_job_id=expected_job_id,
+                    expected_status_url=expected_status_url, expected_selected_identity=None)
+                if stale_error:
+                    return {"processed": False, "reason": "stale_render_completion",
+                            "error": stale_error, **preview}
+                verify_reservation(client, ordinary_reservation, **ordinary_args)
+                drive_file = drive.ensure_reserved_video(
+                    folder_id, filename, mp4_bytes, reserved_id=ordinary_reservation["drive_id"])
+                if drive_file.get("id") != ordinary_reservation["drive_id"]:
+                    return {"processed": False, "reason": "r5_drive_receipt_unverified", **preview}
+            except Exception as exc:
+                # Lost reservation/provider acknowledgments must not demote or
+                # clear the saved job. A later exact poll reuses the same ID.
+                return {"processed": False, "reason": "r5_artifact_reservation_unverified",
+                        "error": str(exc), **preview}
         file_id = str(drive_file.get("id") or "")
         drive_link = f"https://drive.google.com/file/d/{file_id}/view" if file_id else ""
 
@@ -808,6 +906,20 @@ def _process_one_output(
                         "error": str(exc), "drive_file_id": file_id,
                         "orphan_preview_key": preview_key, **preview}
         else:
+            if ordinary_reservation is not None:
+                try:
+                    verify_reservation(client, ordinary_reservation, **ordinary_args)
+                    if file_id != ordinary_reservation["drive_id"]:
+                        raise RuntimeError("ordinary R5 reserved Drive identity changed")
+                    if preview_proof is not None and (
+                            preview_proof.get("sha256") != ordinary_reservation["sha256"]
+                            or preview_proof.get("size_bytes") != ordinary_reservation["size_bytes"]
+                            or preview_proof.get("key") != preview_key):
+                        raise RuntimeError("ordinary R5 preview identity changed")
+                except Exception as exc:
+                    return {"processed": False, "reason": "r5_finalization_reservation_unverified",
+                            "error": str(exc), "drive_file_id": file_id,
+                            "orphan_preview_key": preview_key, **preview}
             if expected_existing_job_id is not None and not _exact_existing_completion_allowed(current, expected_existing_job_id):
                 return {"processed":False,"reason":"r5_exact_completion_precondition_changed",
                         "drive_file_id":file_id,"orphan_preview_key":preview_key,**preview}
@@ -864,10 +976,13 @@ def _process_one_output(
                     cleanup,
                     typecast=True,
                 )
-            try:
-                remotion.cleanup_job(job_id, filename=field_str(current, "Output_Filename") or None)
-            except Exception:
-                pass
+            # Retain exact reserved media for reconciliation. Existing
+            # selective stale-pointer compensation remains in force.
+            if ordinary_reservation is None:
+                try:
+                    remotion.cleanup_job(job_id, filename=field_str(current, "Output_Filename") or None)
+                except Exception:
+                    pass
             return {
                 "processed": False,
                 "reason": "stale_render_completion_post_write",
@@ -877,6 +992,18 @@ def _process_one_output(
                 "stale_artifacts_compensated": bool(cleanup),
                 **preview,
             }
+
+        if ordinary_reservation is not None:
+            from render.media_quality import committed_render_receipt_matches
+            if (field_str(committed, "Final_File_ID") != file_id
+                    or field_str(committed, "Final_File_URL") != drive_link
+                    or field_str(committed, "Studio_Preview_URL") != preview_url
+                    or field_str(committed, "Studio_Preview_R2_Key") != preview_key
+                    or field_str(committed, "Final_File_Storage_Status") != "Uploaded"
+                    or field_str(committed, "Render_Status") != "Rendered"
+                    or not committed_render_receipt_matches(committed, job_id=job_id)):
+                return {"processed": False, "reason": "r5_finalization_readback_unverified",
+                        "drive_file_id": file_id, **preview}
 
         # A release is optional housekeeping and must never reverse a durable
         # finalization. Exact canonical and provider readback is required.
@@ -905,6 +1032,11 @@ def _process_one_output(
         except Exception:
             __import__("logging").getLogger("pipeline-runner.quality-artifact-release").warning("QA_ARTIFACT_RELEASE_3498 state=enqueue_or_readback_unverified deletion_authority=false")
     except Exception as exc:
+        if ordinary_attempt:
+            # The provider or canonical write may have succeeded despite a lost
+            # acknowledgement. Do not fall through to legacy Failed/cleanup.
+            return {"processed": False, "reason": "r5_reserved_artifact_reconciliation_required",
+                    "error": str(exc), **preview}
         message = str(exc) or "Render completed, but final Google Drive upload did not complete."
         current, stale_error = _current_or_stale(
             client,
@@ -1037,7 +1169,7 @@ def process_one(
 ) -> dict[str, Any]:
     client = AirtableClient()
     if output_record_id:
-        output = client.get_record(PLATFORM_OUTPUTS_TABLE, output_record_id)
+        output = client.get_r5_discovery_record(output_record_id)
         output_test = field_str(output, "Test_Run_ID")
         if test_run_id and output_test != test_run_id:
             return {

@@ -1,20 +1,29 @@
+import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
+import { withOutputApprovalLock } from "./output-approval-lease.mjs";
+import { recoverMiamiPartialFanout20261213, MIAMI_FANOUT_TARGET_20261213 } from "./miami-partial-fanout-recovery-20261213.mjs";
+import { ownerPhotoPreparePromotionConflict } from "./owner-photo-set-plan-4522.mjs";
+import { isMetaGallery4522, stagedMetaGallery4522, metaGalleryStageFields4522, completedMetaGallery4522, producerOwnsMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
+import { nativeTikTokPreparationFields } from "./native-tiktok-preparation-4522.mjs";
+import { automaticSelectedIdeaAdmission } from "./idea-auto-selected-admission.mjs";
 import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
-import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
+import { windowsOutageProductionPaused, windowsOutageState } from "./windows-outage-control.mjs";
+import { supabaseCircuitOpen as renderRefillCircuitOpen } from "./supabase-pipeline-reads.mjs";
+import { concurrentRenderTrial, readConcurrentCapacity, withRenderRefill, fillRenderSlots, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
-import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
-import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
+import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoOwnerReviewedSource, selectedVoPreparationError } from "./selected-voiceover-pending.mjs";
+import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
-import { candidateAssetIsNew, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
+import { enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
 import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
 import { verifiedAutomaticEzDraftInput, verifiedAutomaticEzDraftReceipt, automaticEzExistingDraftId, automaticEzMediaContext, automaticEzAiTarget, queueAcceptedAutomaticEz } from "./automatic-ez-intake.mjs";
-import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst } from "./story-first-automatic-handoff.mjs";
-import { readyProductionEnqueue, readyProductionRead } from "./ready-production-queue.mjs";
+import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst, hasStoryHandoffApproval, storyFirstReviewFanout, storyboardReviewSeedFields, storyboardFanoutInventory } from "./story-first-automatic-handoff.mjs";
+import { readyProductionEnqueue, readyProductionRead, retireUnownedReadyDiscovery } from "./ready-production-queue.mjs";
 import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { claimItem4PollResume } from "./item4-poll-resume.mjs";
 import { readCommittedPromotionFanout } from "./production-promotion-readback.mjs";
@@ -22,7 +31,7 @@ import { NYC_20261121_EXACT_HANDOFF, selectExactNycHandoffSlot, exactNycHandoffP
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { parseStoryFirstNotes, storyFirstReadiness, validateStoryFirstSelectedMedia } from "./idea-first-storyboard.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed, r4QueueAdmissionHoldEligible, r4ExactOwnerMixEligible, r4StoryPreparationSkipped } from "./r4-queue-admission.mjs";
 import { storySeedRenderStatus } from "./story-render-admission.mjs";
 import { ideaProducerDirection, mergeIdeaProducerDirection } from "./idea-producer-direction.mjs";
 import { scriptedShortPublishableTitle, scriptedShortExplicitTitle } from "./scripted-short-title.mjs";
@@ -43,7 +52,8 @@ import { parseScriptedShortFeedback, chooseScriptedShortLibraryClip, applyScript
 import { scriptedShortSceneDirections, scriptedShortDirectedScenes, scriptedShortApplySceneDirections } from "./scripted-short-scene-directions.mjs";
 import { studioReadCarouselSlides } from "./carousel-slide-read.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
-import { scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled } from "./schedule-reservation-authority.mjs";
+import { scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled, readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
+import { verifyExistingAutonomousHeldSeed } from "./autonomous-held-seed-reuse-4632.mjs";
 import { creativeSettingName, parseCreativeGuidance } from "./profile-creative-guidance.mjs";
 import { loadOwnerGenerationForProfile } from "./owner-generation-supabase.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
@@ -58,11 +68,14 @@ import {
   listSupabaseContentItems,
   listSupabaseContentPlatformOutputs,
   listSupabaseOverviewPack,
-  listSupabaseFactoryDeskPack,
+  listSupabaseFactoryIdeaCandidatesPack,
   listSupabasePlanScheduleRows,
   listSupabaseDeskHealOutputs,
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
+  listSupabaseOpenProductionRequestRefsForIdea,
+  listSupabaseEscalatedRecoveryCandidateHints,
+  listSupabaseOpenProductionRequestIdsForIdea,
   listSupabaseRevisionOpenProductionRequests,
   listSupabaseManualProductionRequests,
   syncAllProfilesPipelineToSupabase,
@@ -201,6 +214,7 @@ import {
   finishedCompanionStoryFields,
   finishedStoryTeaserClipFlags,
   isHorizontalFinishedAspect,
+  isAzFinishedVideoOrigin,
   mergeAzOutputLock,
   pickDuplicateOutputKeepers,
   pickPlatformOutputSeedKeeper,
@@ -331,6 +345,7 @@ import {
   isRenderQueueWaitingStatus,
   isRenderQueueWaitingStampEligible,
   remotionHealthLooksBusy,
+  remotionExecutionSlots,
   sortRenderQueueCandidates,
 } from "./render-queue.mjs";
 import {
@@ -438,7 +453,7 @@ import {
 } from "./idea-timed-script.mjs";
 import {
   assertStoryboardSceneContent,
-  storyboardSceneContentErrors,
+  storyboardSceneContentErrors, exactSelectedPhotoScenes,
 } from "./storyboard-scene-content.mjs";
 import {
   anotherCutFromUnused,
@@ -1126,6 +1141,13 @@ export async function studioGateR4ForPrivateDriveWatermark(env, options = {}) {
 /*__STUDIO_WORKER_END:studioGateR4ForPrivateDriveWatermark__*/
 
 export async function studioRemotionRenderBusy(env) {
+  if (concurrentRenderTrial(env)) {
+    // Canonical claim integration must be released before enabling this trial.
+    // Old Rendering labels are not physical slot owners. Shared-group holds
+    // remain independently supplied to assignRenderQueuePositions.
+    // Verify the same configured Runner used for canonical R4 dispatch.
+    return readConcurrentCapacity({runnerUrl:pipelineStageBackend(env,"R4").runnerUrl});
+  }
   const active = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
     ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 8 }).catch(() => [])
     : await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
@@ -1143,7 +1165,8 @@ export async function studioRemotionRenderBusy(env) {
     });
     if (response.ok) {
       const payload = await response.json().catch(() => ({}));
-      if (remotionHealthLooksBusy(payload)) {
+      // Unverified health is never an idle capacity observation.
+      if (payload?.ok !== true || remotionHealthLooksBusy(payload)) {
         return {
           busy: true,
           activeCount: Number(payload.remotionActiveRenders || 0),
@@ -1151,9 +1174,12 @@ export async function studioRemotionRenderBusy(env) {
           queued: Number(payload.remotionQueuedRenders || 0),
         };
       }
+      if (Number.isSafeInteger(payload.remotionActiveRenders) && payload.remotionActiveRenders >= 0) {
+        return { busy: false, activeCount: payload.remotionActiveRenders, source: "health" };
+      }
     }
   } catch {}
-  return { busy: false, activeCount: 0, source: "none" };
+    return { busy: true, activeCount: null, source: "health_unverified" };
 }
 /*__STUDIO_WORKER_END:studioRemotionRenderBusy__*/
 
@@ -1163,7 +1189,9 @@ export async function studioStampRenderQueueWaiting(env, rowOrId) {
   // R5 may have completed since the queue candidate scan. Fail closed on a
   // fresh authoritative read rather than overwriting Rendered/Ready for Review.
   const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
+  // The frozen revision must stay Ready for Render until its keyed R4 attaches.
   if (!isRenderQueueWaitingStampEligible(current, f)) return null;
+  if (r4ExactOwnerMixEligible(current,f)) return null;
   return airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id, {
     method: "PATCH",
     body: JSON.stringify({
@@ -1222,7 +1250,7 @@ export async function loadFactoryIdeaCandidates(env) {
   }
   if (studioFactoryOpsReadSource(env) === "supabase") {
     try {
-      const pack = await listSupabaseFactoryDeskPack(env, { outputLimit: 50, requestLimit: 20 });
+      const pack = await listSupabaseFactoryIdeaCandidatesPack(env);
       const profileMap = new Map((pack.profiles || []).map((row) => [row.id, row]));
       return (pack.photoWaitIdeas || []).map((record) => {
         const profile = mapOpsQueueProfileName(profileMap, f(record, "Content_Profile"));
@@ -1310,10 +1338,10 @@ export async function writeOpsQueueControls(env, controls, actor = null) {
 }
 /*__STUDIO_WORKER_END:writeOpsQueueControls__*/
 
-export async function studioLoadRenderQueueCandidates(env, { limit = 80, fields = null, controls = null } = {}) {
+export async function studioLoadRenderQueueCandidates(env, { limit = 80, fields = null, controls = null, admissionOnly = false } = {}) {
   const fieldList = Array.isArray(fields) ? fields.filter(Boolean) : [];
   const rows = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
-    ? await listSupabaseDeskHealOutputs(env, { kind: "render_queue", limit, sortDirection: "asc" }).catch(() => [])
+    ? await listSupabaseDeskHealOutputs(env, { kind: "render_queue", limit, sortDirection: "asc", admissionOnly, queueDiscoveryOnly: true }).catch(() => [])
     : await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
       limit,
       sortField: "Output_ID",
@@ -1352,17 +1380,33 @@ export function studioRenderAudioPreflight(row) {
 /*__STUDIO_WORKER_END:studioRenderAudioPreflight__*/
 
 export async function studioAdmitRenderQueue(env, options = {}) {
+  const trial=concurrentRenderTrial(env) && !options.testRunId;
+  if(trial){
+    if(windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen()||
+       studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env))
+      return {admitted:false,reason:"render_refill_governed_pause"};
+    // One cross-isolate wake owner; no DB reads while the renderer is full.
+    return withRenderRefill(env.STUDIO_MEDIA, assertOwned=>fillRenderSlots({
+      assertOwned, capacity:async()=>{
+        if(windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen())return 0;
+        return studioRemotionRenderBusy(env);
+      }, admitOne, maxStarts:CONCURRENT_RENDER_MAX,
+    }));
+  }
+  return admitOne(async()=>{});
+  async function admitOne(assertOwned) {
   if (windowsOutageProductionPaused()) return { admitted: false, reason: "windows_outage_paused", waiting: null, started: null };
   const controls = options.controls || await readOpsQueueControls(env);
   const candidates = await studioLoadRenderQueueCandidates(env, {
     limit: Number(options.limit || 80),
     controls,
+    admissionOnly: trial,
   });
   if (!candidates.length) {
     return { admitted: false, reason: "no_candidates", waiting: 0, started: null, controls };
   }
   const activeHolds = (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env))
-    ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 16 }).catch(() => [])
+    ? await listSupabaseDeskHealOutputs(env, { kind: "render_active", limit: 16 }).catch(error => { if(trial)throw error; return []; })
     : await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
       limit: 16,
       filterFormula: STUDIO_RENDER_QUEUE_ACTIVE_FORMULA,
@@ -1393,7 +1437,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     controls,
   });
   let stampedWaiting = 0;
-  for (const row of candidates) {
+  for (const row of (trial ? candidates.slice(0,4) : candidates)) {
     if (!isRenderQueueWaitingStatus(f(row, "Render_Status"))) {
       const stamped = await studioStampRenderQueueWaiting(env, row).catch(() => null);
       if (stamped) stampedWaiting += 1;
@@ -1485,6 +1529,13 @@ export async function studioAdmitRenderQueue(env, options = {}) {
       await env.STUDIO_MEDIA.put(cursorKey, head.id).catch(() => null);
       continue;
     }
+    // Recheck the same canonical hold policy against the fresh record before
+    // any status stamp or R4 pulse; preserve the explicit publish-only recovery hold.
+    if (trial && !r4QueueAdmissionHoldEligible(latest, f)) {
+      skipped.push({ id: head.id, reason: "render_hold" });
+      await env.STUDIO_MEDIA.put(cursorKey, head.id).catch(() => null);
+      continue;
+    }
     const missingAudio = studioRenderAudioPreflight(latest);
     if (missingAudio) {
       skipped.push({ id: head.id, reason: missingAudio });
@@ -1492,7 +1543,8 @@ export async function studioAdmitRenderQueue(env, options = {}) {
       continue;
     }
     try {
-      await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, head.id, {
+      // No ordinary status stamp on the exact already-claimed revision.
+      if (!r4ExactOwnerMixEligible(latest,f)) await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, head.id, {
         method: "PATCH",
         body: JSON.stringify({
           fields: { Render_Status: RENDER_STATUS_READY },
@@ -1509,6 +1561,8 @@ export async function studioAdmitRenderQueue(env, options = {}) {
 
     let started;
     try {
+      await assertOwned();
+      if(trial && (windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen()))return {admitted:false,reason:"render_refill_governed_pause"};
       started = await item4PulseR4Python(env, {
         outputRecordId: head.id,
         forceSlot: true,
@@ -1537,15 +1591,26 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     }
 
     const skipReason = String(started?.details?.run?.reason || started?.details?.reason || "").trim();
-    if (started?.status === "skipped" && safeSkippedReasons.has(skipReason)) {
+    if ((started?.status === "skipped" && safeSkippedReasons.has(skipReason)) ||
+        r4StoryPreparationSkipped(started, head.id)) {
       skipped.push({ id: head.id, reason: skipReason });
       await env.STUDIO_MEDIA.put(cursorKey, head.id).catch(() => null);
       continue;
     }
 
+    // Never try another launch in this same wake after ambiguity. On the
+    // next wake, rotate past this exact fenced owner; its claim/group
+    // remains intact and the host capacity check must pass again.
+    let deferredCursor=false;
+    if(trial && r4DeferredClaimCursorAllowed(started,head.id,manualPriority)){
+      try{
+        await assertOwned();
+        deferredCursor=Boolean(await env.STUDIO_MEDIA.put(cursorKey,head.id));
+      }catch{}
+    }
     return {
       admitted: false, reason: "r4_launch_not_confirmed", head: head.id,
-      waiting: total, started, skipped,
+      waiting: total, started, skipped, deferred_cursor:deferredCursor,
     };
   }
   return {
@@ -1553,6 +1618,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
     attempted: skipped.length, skipped,
     stamped_waiting: stampedWaiting,
   };
+  }
 }
 /*__STUDIO_WORKER_END:studioAdmitRenderQueue__*/
 
@@ -2065,7 +2131,7 @@ export function item4BuildDriveManifest(recordId, assets, ratios, queueRows, pla
         media_asset_record_id: mediaAssetId,
         preview_url: previewUrl,
         preview_status: previewStatus || null,
-        file_name: String(f(q, "Target_File_Name") || item4VariantTargetFileName(asset, ratio)),
+        file_name: String(f(q, "Target_File_Name") || item4VariantTargetFileName(asset, ratio, recordId)),
         presentation: item4CropStyleToken(asset, ratio) === "center"
           ? (ratio === "9:16" ? "edge-to-edge center crop" : "center crop")
           : `focal crop ${item4CropStyleToken(asset, ratio)}`,
@@ -2208,7 +2274,7 @@ export async function item4ReconcileVariants(env, recordId, record = null, optio
     assets.flatMap((asset) => planRatios.map((ratio) => item4QueueTransferId(recordId, asset.id, ratio, asset)))
   );
   const authorityHeals = scoped
-    .filter((row) => item4QueueStatus(row) !== "Ready" && item4QueueRowHasAuthority(row))
+    .filter((row) => item4QueueStatus(row) !== "Ready" && item4QueueRowCountsReady(row))
     .map((row) => ({
       id: row.id,
       fields: { Transfer_Status: "Ready", Error_Message: null },
@@ -2239,7 +2305,7 @@ export async function item4ReconcileVariants(env, recordId, record = null, optio
   const planFailed = scoped.filter((row) =>
     planExpectedIds.has(String(f(row, "Transfer_ID") || "").trim())
     && ["Failed", "Error"].includes(item4QueueStatus(row))
-    && !item4QueueRowHasAuthority(row)
+    && !item4QueueRowCountsReady(row)
   );
   const pending = scoped.filter((row) =>
     ["Pending", "Drive Uploaded", "Processing"].includes(item4QueueStatus(row))
@@ -3823,9 +3889,9 @@ export async function existingDraftForIdea(env, ideaRecordId, authorization, loa
   // Phase 6 SoR: Airtable no longer maintains the reciprocal link. Fall back to
   // production_requests.idea_candidate_id before treating this as "no draft".
   if (!linkedIds.length) {
-    const fromFk = await listSupabaseOpenProductionRequestsForIdea(env, ideaRecordId).catch(() => null);
+    const fromFk = await listSupabaseOpenProductionRequestIdsForIdea(env, ideaRecordId).catch(() => null);
     if (Array.isArray(fromFk) && fromFk.length) {
-      linkedIds = fromFk.map((row) => row.id).filter(Boolean);
+      linkedIds = fromFk.filter(Boolean);
     }
   }
   if (!linkedIds.length) return null;
@@ -3915,7 +3981,7 @@ export async function maybeHealDraftNarrationVoice(env, record, idea, authorizat
 }
 /*__STUDIO_WORKER_END:maybeHealDraftNarrationVoice__*/
 
-export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false } = {}) {
+export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false, expectedAutomaticSelection = null, requireNoExistingRequest = false, existingReadyClaim = null } = {}) {
   const now = new Date().toISOString();
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
@@ -3989,20 +4055,34 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
     method: "POST",
     body: JSON.stringify({ fields, typecast: true }),
   });
+  if (existingReadyClaim !== null && !expectedAutomaticSelection)
+    throw new HttpError(409,"Existing Ready-production claim requires exact automatic selection");
+  if ((expectedAutomaticSelection || requireNoExistingRequest) && (!directModeLease || !scopedIdeaModeTransitionEnabled(env)))
+    throw new HttpError(503,"Automatic selected-media admission lease unavailable");
   if (!directModeLease || !scopedIdeaModeTransitionEnabled(env)) return save();
-  const token = crypto.randomUUID();
-  if (!(await runnerWorkerLease(env,"claim",idea.id,token)).admitted)
-    throw new HttpError(409,"Idea production admission is busy; refresh and retry");
-  try {
+  return withIdeaDraftAdmissionLease(env, idea.id, {
+    existingClaim: existingReadyClaim,
+    readClaim: id => readyProductionRead(env.STUDIO_MEDIA,id),
+    fail: message => new HttpError(409,message),
+    work: async assertOwned => {
     const current = await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
     if (current?.id !== idea.id || isExplicitManualIdea(current) || f(current,"Candidate_Status") === "On Hold")
       throw new HttpError(409,"Idea mode or hold changed; refresh before production");
-    if (!(await runnerWorkerLease(env,"renew",idea.id,token)).admitted)
-      throw new HttpError(409,"Idea production admission lease lost");
+    if (expectedAutomaticSelection) {
+      const selected = automaticSelectedIdeaAdmission(current.fields);
+      if (!selected || JSON.stringify(selected)!==JSON.stringify(expectedAutomaticSelection) ||
+          firstLinkedRecordId(f(current,"Content_Profile"))!==ideaProfileId)
+        throw new HttpError(409,"Automatic selected media or route changed before admission");
+    }
+    if (expectedAutomaticSelection || requireNoExistingRequest) {
+      const canonical = await listSupabaseOpenProductionRequestIdsForIdea(env, idea.id);
+      if (!Array.isArray(canonical)) throw new HttpError(503,"Production ownership unavailable; check progress before retrying");
+      if (canonical.length) throw new HttpError(409,"An existing Production request owns this Idea. Check its progress before retrying.");
+    }
+    await assertOwned();
     return await save();
-  } finally {
-    await runnerWorkerLease(env,"release",idea.id,token);
-  }
+    },
+  });
 }
 /*__STUDIO_WORKER_END:createDraftForIdea__*/
 
@@ -4130,6 +4210,30 @@ export async function approveStoryFirstAutomaticHandoff(request,env,url,authoriz
   if(!storyFirstAutomaticHandoffEnabled(env)||!env.STUDIO_MEDIA)
     throw new HttpError(503,"Automatic storyboard handoff is not enabled");
   const ideaId=ideaRecordIdFromPath(url);
+  if(request.method==="GET") {
+    // Status is observation only, even if the original handoff was interrupted.
+    const idea=await loadAuthorizedIdea(env,ideaId,authorization);
+    if(f(idea,"Studio_Production_Source")!=="script_a_short")throw new HttpError(409,"Storyboard Idea required");
+    const requests=await listSupabaseOpenProductionRequestIdsForIdea(env,idea.id);
+    if(!Array.isArray(requests)||requests.length>1)throw new HttpError(409,"Existing Production Request identity needs reconciliation");
+    const draft=requests.length?await loadAuthorizedProductionRequest(env,requests[0],authorization):null;
+    const owners=draft?f(draft,"Idea_Candidate"):null;
+    if(draft&&(!Array.isArray(owners)||owners.length!==1||owners[0]!==idea.id))
+      throw new HttpError(409,"Existing Production Request owner mismatch");
+    const job=await readyProductionRead(env.STUDIO_MEDIA,idea.id);
+    const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+    if(job&&(job.idea_id!==idea.id||(job.profile_id&&job.profile_id!==profileId)||(job.production_request_id&&job.production_request_id!==draft?.id)))
+      throw new HttpError(409,"Existing Production queue identity needs reconciliation");
+    return respond(request,env,{ok:true,idea_id:idea.id,candidate_status:f(idea,"Candidate_Status"),
+      production_request_id:draft?.id||null,request_number:draft?f(draft,"Production_Request_ID"):null,
+      request_status:draft?f(draft,"Request_Status"):null,
+      master_status:draft?f(draft,"Studio_Master_Asset_Status"):null,
+      plan_status:draft?f(draft,"Studio_Output_Plan_Status"):null,
+      variant_status:draft?f(draft,"Studio_Variant_Status"):null,
+      approval_recorded:Boolean(draft&&hasStoryHandoffApproval(draft)),
+      queue_status:job?.status||null,queue_stage:job?.stage||null,attempts:job?.attempts||0,
+      admission_deferred:Boolean(job?.last_admission_denial),publishing:false});
+  }
   let payload;try{payload=await request.json();}catch{throw new HttpError(400,"JSON required");}
   if(!payload||Object.keys(payload).length!==1||payload.approve_storyboard!==true)
     throw new HttpError(400,"Explicit saved storyboard approval required");
@@ -6216,16 +6320,18 @@ export async function buildOutputWorkItemEffective(env, outputRow, requestRecord
   }
   if (studioIsFinishedPassthrough(requestRecord)) effective.thumbnail_mode = "Yes";
   effective.issues = outputWorkItemIssues(outputRow, route, effective);
-  // Requesting music must never silently fall back to a silent render.
+  // A missing catalog track still stops the output. A track that is present
+  // but shorter than the video does not: drop the bed and continue.
   if (effective.background_music_mode === "Yes" && !String(effective.music?.url || "").trim()) {
     if (options.recoveryHold === true) effective.recovery_media_issue =
       "Music required; select a verified licensed track before rendering.";
     else effective.issues.push("Background music requested but no approved catalog URL is available.");
   } else if (effective.background_music_mode === "Yes"
+      && Number(effective.video_duration_seconds || 0) > 0
       && Number(effective.music?.duration_seconds || 0) < Number(effective.video_duration_seconds || 0)) {
-    if (options.recoveryHold === true) effective.recovery_media_issue =
-      "Music duration not verified; repair before rendering.";
-    else effective.issues.push("Music source is shorter than the video or its duration cannot be verified.");
+    effective.music_omitted_reason = "Soundtrack does not cover this video, so this output continues without background music.";
+    effective.background_music_mode = "No";
+    effective.music = emptyStudioMusic();
   }
   if (effective.voiceover_mode === "Yes"
       && String(f(parentContentItem, "Voiceover_Status") || "").trim() === "Generated"
@@ -6336,8 +6442,18 @@ export async function item4RequestAiSlideThemes(env, requestRecord, parent, need
     .sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
     .map((asset) => item4AssetCaptionForAiContext(asset, title))
     .filter(Boolean);
-  const marketRaw = parent ? f(parent, "Market_Name") : "";
-  const market = (Array.isArray(marketRaw) ? String(marketRaw[0] || "") : String(marketRaw || "")).trim() || "Chicago";
+  // Resolve the selected profile itself. A missing lookup must never silently
+  // turn an LA, NYC or Miami request into a Chicago creative package.
+  const parentProfile = studioFirstLinkedId(f(parent, "Content_Profile"));
+  const requestProfile = studioFirstLinkedId(f(requestRecord, "Content_Profile"));
+  if (parentProfile && requestProfile && parentProfile !== requestProfile) {
+    throw new Error("Creative market unavailable: parent and request profiles differ");
+  }
+  const profileId = parentProfile || requestProfile;
+  const profile = profileId ? await airtableFetch(env, "tblNYg2QB0BmmVACy", profileId) : null;
+  const marketRaw = profile ? f(profile, "Market_Name") : (!parent?.id ? f(parent, "Market_Name") : "");
+  const market = (Array.isArray(marketRaw) ? String(marketRaw[0] || "") : String(marketRaw || "")).trim();
+  if (!market) throw new Error("Creative market unavailable: selected profile market is required");
   const sai1Body = {
     source: "studio-ai-slide-themer",
     production_request_record_id: requestRecord.id,
@@ -6469,7 +6585,7 @@ export function item4PreProductionAiRatio(record) {
 }
 /*__STUDIO_WORKER_END:item4PreProductionAiRatio__*/
 
-export async function item4PreProductionAiContext(env, record) {
+export async function item4PreProductionAiContext(env, record, profile) {
   const requested = String(f(record, "Requested_Title") || "").trim();
   let title = requested;
   let market = "";
@@ -6486,7 +6602,9 @@ export async function item4PreProductionAiContext(env, record) {
     }
   }
   if (!title) title = String(f(record, "Production_Request_ID") || "Social media image set").trim();
-  return { title, market: market || "Chicago" };
+  const profileMarket = String(f(profile, "Market_Name") || "").trim();
+  if (!profileMarket) throw new Error("Creative market unavailable: selected profile market is required");
+  return { title, market: profileMarket };
 }
 /*__STUDIO_WORKER_END:item4PreProductionAiContext__*/
 
@@ -6621,7 +6739,7 @@ export async function generateItem4PreProductionAiMaster(request, env, url, auth
     });
   }
 
-  const context = await item4PreProductionAiContext(env, record);
+  const context = await item4PreProductionAiContext(env, record, productionProfile);
   const requestedAssetBase = String(body?.asset_name_base || "").trim();
   const normalizedAssetBase = normalizeLibraryBatchBase(requestedAssetBase || context.title || "Studio AI");
   if (!normalizedAssetBase.ok) throw new HttpError(400, normalizedAssetBase.error);
@@ -6853,8 +6971,9 @@ export async function item4SeedAiCarouselSlides(env, parentId, requestRecord, ne
   try {
     themes = await item4RequestAiSlideThemes(env, requestRecord, parentRecord, missing);
   } catch (error) {
-    console.warn("Studio AI slide themer failed", parentId, error);
+    throw new Error(`Studio AI slide themer failed: ${error.message || error}`);
   }
+  if (!themes || themes.slides.length < missing) throw new Error("Studio AI slide themes incomplete; no substitute images created");
   const title = item4StudioThemeTitle(requestRecord, parentRecord)
     || String(f(requestRecord, "Production_Request_ID") || "Chicago").trim();
   const caption = String(f(requestRecord, "Requested_Caption") || "").trim();
@@ -6865,11 +6984,7 @@ export async function item4SeedAiCarouselSlides(env, parentId, requestRecord, ne
   for (let i = 0; i < missing; i += 1) {
     const n = afterLive.length + created.length + 1;
     const theme = themes?.slides?.[i] || null;
-    const prompt = theme?.imagePrompt || [
-      `Photorealistic Chicago travel photograph for ChicagoShining, complementary to "${title}".`,
-      caption ? `Context: ${caption.slice(0, 400)}` : "",
-      "No logos, no watermarks, no burned-in text.",
-    ].filter(Boolean).join(" ");
+    const prompt = theme.imagePrompt;
     const fields = {
       "Slide Name": theme?.caption || `Studio AI ${n}`,
       "Slide Number": n,
@@ -7396,6 +7511,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
   const omittedSourceIds = [];
   const eligibleSources = [];
   const nativePhotoRouteEarly = studioOutputIsNativePhotoRoute(platform, outputType, null);
+  const exactNativeCrop = nativePhotoRouteEarly && (platform==="TikTok" || isMetaGallery4522(platform,outputType,planItem?.mapping_type));
   for (const source of sourceRows) {
     const picked = item4PickSourceVariantForRatio(source, ratio, {
       allowFallback: !nativePhotoRouteEarly,
@@ -7404,7 +7520,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
     const master = item4MasterForSource(masters, source);
     const looksVideo = item4LooksLikeVideoAsset(source) || item4LooksLikeVideoAsset(variant) || item4LooksLikeVideoAsset(master);
     const driveId = String(
-      (!looksVideo && !storyTeaser && item4PublicCdnUrl(master?.preview_url)
+      (!looksVideo && !storyTeaser && !exactNativeCrop && item4PublicCdnUrl(master?.preview_url)
         ? master?.google_drive_file_id
         : (variant?.google_drive_file_id || extractGoogleDriveFileId(variant?.google_drive_url) || master?.google_drive_file_id)
       )
@@ -7417,14 +7533,14 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
       looksVideo
         ? (variant?.preview_url || studioClipPublicCdnUrl(variant?.google_drive_url || variant?.google_drive_file_id) || "")
         : (
-          (!storyTeaser && item4PublicCdnUrl(master?.preview_url))
+          (!storyTeaser && !exactNativeCrop && item4PublicCdnUrl(master?.preview_url))
           || variant?.preview_url
           || studioClipPublicCdnUrl(variant?.google_drive_url || variant?.google_drive_file_id)
           || ""
         )
     ).trim();
-    const mediaAssetId = String(variant?.media_asset_record_id || master?.media_asset_record_id || "").trim();
-    if (!url || !/^rec[A-Za-z0-9]+$/.test(mediaAssetId)) {
+    const mediaAssetId = String(variant?.media_asset_record_id || (exactNativeCrop ? "" : master?.media_asset_record_id) || "").trim();
+    if (!url || !/^rec[A-Za-z0-9]+$/.test(mediaAssetId) || (exactNativeCrop && (!variant?.google_drive_file_id || !variant?.preview_url || looksVideo))) {
       omittedSourceIds.push(String(source?.id || source?.name || "").trim() || "unknown");
       continue;
     }
@@ -7483,6 +7599,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
       motionStyle: storyTeaser ? "slowZoom" : "none",
       fitMode: looksVideo ? undefined : (storyTeaser ? "fill_crop" : "full_with_solid_background"),
       source: "studio_platform_variant",
+      media_kind: looksVideo ? "video" : "photo",
       aspect_ratio: ratio,
       google_drive_file_id: driveId || String(variant?.google_drive_file_id || "").trim() || null,
       overlay: overlay || undefined,
@@ -7493,7 +7610,9 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
 
   const nativePhotoRoute = studioOutputIsNativePhotoRoute(platform, outputType, null);
   const aiCover = studioAiThumbnailUrl(f(parentContentItem, "Thumbnail_URL"));
-  if (aiCover && nativePhotoRoute && clips.length) {
+  // TikTok keeps its designed cover separate; a synthetic order-zero cover
+  // is not a selected Drive source and fails the exact ordered-photo guard.
+  if (aiCover && nativePhotoRoute && platform !== "TikTok" && !isMetaGallery4522(platform,outputType,planItem?.mapping_type) && clips.length) {
     const already = clips.some((clip) => String(clip.url || clip.src || "").trim() === aiCover);
     if (!already && (outputType === "Single Image" || outputType === "Single Photo")) {
       clips[0] = { ...clips[0], url: aiCover, src: aiCover, asset_name: clips[0].asset_name || "ai-grid-cover.jpg" };
@@ -7757,6 +7876,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     throw new HttpError(409, "Review-only recovery requires a new non-test output");
   }
   const selectedPhotoReview = selectedPhotoReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord);
+  const storyboardReview = storyFirstReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord) && !f(requestRecord,"Test_Run_ID");
   const planItem = item4PlanItemForOutput(requestRecord, outputRow) || {};
   const producerPending = /\[factory-producer-revision id=fpr-[a-f0-9]+ state=pending\]/.test(
     String(f(requestRecord, "Production_Notes") || "")
@@ -7798,9 +7918,28 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     effective.output_type,
     planItem.mapping_type || route.proven_mapping
   );
-  const nativeReady = nativePhoto && clips.length > 0;
-  const nativeMissing = nativePhoto && clips.length === 0;
+  // Ordinary TikTok photo sets must have the package that Factory will require.
+  const ordinaryTikTokNative = effective.platform === "TikTok" && nativePhoto && !sourcePackage?.finished;
+  const tiktokPreparation = ordinaryTikTokNative ? nativeTikTokPreparationFields(sourcePackage) : null;
+  const nativeReady = nativePhoto && clips.length > 0 && (!ordinaryTikTokNative || Boolean(tiktokPreparation));
+  const nativeMissing = nativePhoto && !nativeReady;
+  const stagedMetaGallery = stagedMetaGallery4522(effective.platform,effective.output_type,planItem.mapping_type || route.proven_mapping,sourcePackage);
   const remotionReady = !nativePhoto && sourcePackage?.status === "Ready" && Boolean(sourcePackage?.selected_assets_json);
+  // A normal autonomous library promotion can commit before its acknowledgement.
+  // The existing source authority and formal approval gate are sufficient; a
+  // successful readback is not itself a creative/publishing safety incident.
+  // Explicit zero-output repair, revisions, tests, unresolved media, and
+  // provider/publisher recovery retain their existing hold contract.
+  const ordinaryPromotionReadback = options.promotionReadbackRecovery === true
+    && options.recoveryHold === true && !productionRequestRevisionOpen(requestRecord)
+    && !String(f(requestRecord,"Test_Run_ID") || "").trim() && !producerPending
+    && /^origin=autonomous cited_trend=library$/m.test(String(f(requestRecord,"Production_Notes") || ""))
+    && ["Ready","Submitted"].includes(String(f(requestRecord,"Request_Status") || ""))
+    && ["Studio_Master_Asset_Status","Studio_Output_Plan_Status","Studio_Variant_Status"].every(k=>f(requestRecord,k)==="Ready")
+    && ![true,"true","Yes"].includes(f(parentContentItem,"Do_Not_Produce"))
+    && !studioIsFinishedPassthrough(requestRecord) && !studioIsAzFinishedVideo(requestRecord)
+    && !effective.recovery_media_issue && sourcePackage?.status === "Ready"
+    && clips.length>0 && (remotionReady || nativeReady);
   const snapshot = {
     production_request_record_id: requestRecord.id,
     production_request_output_record_id: outputRow.id,
@@ -7860,6 +7999,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       effective.output_type === "Story"
         ? `Companion 10-second Story teaser from the first photo, slight zoom, independently timed audio per requested defaults. After the matching ${effective.platform} main post is live, attach that post URL as the Story link.`
         : "",
+      effective.music_omitted_reason || "",
     ].filter(Boolean).join(" "),
     Asset_Need_Status: "Not Needed",
     Production_Request_Output: [outputRow.id],
@@ -7930,14 +8070,20 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       ? (String(f(parentContentItem, "Voiceover_URL") || "").trim() || null)
       : null,
     ...(sourcePackage?.story_teaser ? {} : studioFinishedSeedOverlay(requestRecord, clips, nativeReady)),
+    ...(ordinaryTikTokNative ? (tiktokPreparation || {
+      Output_Status: "In Production", Review_Status: "Pending Review", Publish_Status: "Not Ready",
+      Auto_Publish_Enabled: false, Asset_Selection_Notes: "TikTok native photo package requires complete ordered 9:16 source identity",
+    }) : {}),
     ...(selectedPhotoReview ? reviewSeedFields() : {}),
+    ...(storyboardReview ? storyboardReviewSeedFields() : {}),
     ...(function scheduledStamp() {
-      if (selectedPhotoReview) return {};
+      if (selectedPhotoReview || storyboardReview || stagedMetaGallery || ordinaryTikTokNative) return {};
       if (studioIsAzFinishedVideo(requestRecord) && ["immediate", "mae"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
       return { Scheduled_Post_Date: new Date(raw).toISOString() };
     }()),
+    ...(stagedMetaGallery ? metaGalleryStageFields4522(sourcePackage) : {}),
     // An escalated zero-output reconstruction may restore output identity,
     // but source relevance and publish readiness are still unverified.
     // Last-write precedence deliberately overrides any original plan schedule.
@@ -7949,7 +8095,10 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       // Ordinary zero-output recovery is a production/readiness state, not
       // a discretionary publishing hold. Omit the field on newly created
       // review-only rows; legacy fenced recovery remains unchanged.
-      ...(options.recoveryReviewOnly === true ? {} : { Do_Not_Publish: true }),
+      ...(ordinaryPromotionReadback ? {} : (options.recoveryReviewOnly === true ? {} : { Do_Not_Publish: true })),
+      ...(!ordinaryPromotionReadback && options.recoveryReviewOnly !== true ? {
+        Publish_Hold_Reason: effective.recovery_media_issue || "Recovery fanout requires separate safety verification before publishing.",
+      } : {}),
       Auto_Publish_Enabled: false,
       Output_Status: "In Production",
       Review_Status: "Pending Review",
@@ -8125,7 +8274,13 @@ export function studioFinishedSeedOverlay(requestRecord, clips, nativeReady) {
     : `origin=ez-wizard; ez-input=${kind}. Finished passthrough. Skip P1/voiceover/R2-R5. Generate the grid thumbnail (photorealistic scene; restrained gold / black-and-gold lettering ~80%; colorful 3D only occasionally). AI may write the post caption only; do not burn text onto the finished file.`;
   if (kind === "finished-video") {
     return {
-      Output_Status: firstUrl ? "Ready for Review" : "In Production",
+      // #4604: a Submitted finished upload must first commit its entire
+      // destination family. The database Factory gate rejects review-ready
+      // inserts until promotion and reciprocal fanout have been verified.
+      Output_Status: firstUrl && String(f(requestRecord,"Request_Status") || "").trim() === "Promoted" ? "Ready for Review" : "In Production",
+      ...(String(f(requestRecord,"Request_Status") || "").trim() !== "Promoted" ? {
+        Review_Status: "Pending Review", Publish_Status: "Not Ready", Auto_Publish_Enabled: false,
+      } : {}),
       Render_Status: firstUrl ? "Rendered" : null,
       Final_File_URL: firstUrl,
       Studio_Preview_URL: firstUrl,
@@ -10928,7 +11083,7 @@ export async function studioDiscoverYoutubeChicagoCreators(env, options = {}) {
     return { ok: false, status: "needs_key", added: [], discovered: [], message: `Add YOUTUBE_API_KEY to discover ${studioSimilarProfileLabel(theme)} creators on YouTube.` };
   }
   const queries = STUDIO_INSIGHTS_DISCOVERY_QUERIES[theme] || STUDIO_INSIGHTS_DISCOVERY_QUERIES.chicago;
-  const query = queries[Math.floor(Math.random() * queries.length)];
+  const query = queries[Math.floor((crypto.getRandomValues(new Uint32Array(1))[0] / 0x100000000) * queries.length)];
   const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=channel&maxResults=${encodeURIComponent(String(limit))}&q=${encodeURIComponent(query)}&key=${encodeURIComponent(youtubeKey)}`;
   const response = await fetch(searchUrl);
   const body = await response.json().catch(() => ({}));
@@ -11374,6 +11529,61 @@ export function keepFinishedOutputRows(rows, record = null) {
 }
 /*__STUDIO_WORKER_END:keepFinishedOutputRows__*/
 
+// Script a Short is explicitly accepted for production, not publication.
+async function reconcileStoryboardSeedLinks(env,requestRecord,parentContentItemId) {
+  const one=rows=>Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  const read=path=>selectedVoRest(env,path);
+  const request=one(await read("production_requests?airtable_record_id=eq."+encodeURIComponent(requestRecord.id)
+    +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,production_job,output_plan,variant_manifest,master_asset_status,output_plan_status,variant_status,promoted_content_item_id&limit=2"));
+  if(!request?.id||!request.idea_candidate_id)throw new HttpError(409,"Storyboard request identity unavailable");
+  const [ideas,parents,plans]=await Promise.all([
+    read("idea_candidates?id=eq."+encodeURIComponent(request.idea_candidate_id)+"&select=id,airtable_record_id,status,content_profile_id,production_mode,production_source,payload&limit=2"),
+    read("content_items?airtable_record_id=eq."+encodeURIComponent(parentContentItemId)+"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras&limit=2"),
+    read("production_request_outputs?production_request_id=eq."+encodeURIComponent(request.id)+"&select=id,airtable_record_id,production_request_id,content_item_id,platform_output_id,platform,output_type,enabled,updated_at&limit=101"),
+  ]);
+  const idea=one(ideas),parent=one(parents);
+  if(!parent?.id)throw new HttpError(409,"Storyboard parent identity unavailable");
+  const outputs=await read("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&select=*&limit=25");
+  const scope=storyboardFanoutInventory({request,idea,parent,plans,outputs});
+  if(!scope.ok)throw new HttpError(409,scope.reason);
+  for(const {plan,output} of scope.orphans){
+    const submitted=Date.parse(String(request.publish_status?.Submitted_At||""));
+    const stamp=output.production_approved_at?Date.parse(output.production_approved_at):null;
+    if((stamp!==null&&(!Number.isFinite(submitted)||stamp!==submitted))||
+       !safeUnapprovedSeed({...output,production_approved_at:null})||
+       output.platform_publish_response||output.scheduled_post_date||output.studio_scheduled_at||
+       output.youtube_scheduled_publish_at||!output.updated_at||!plan.updated_at)
+      throw new HttpError(409,"Storyboard orphan has active or independent approval evidence; preserve it");
+    // A prior write may have committed before its response was lost. Never
+    // restamp its media, schedule it, create another output or clear its hold.
+    const patched=await selectedVoRest(env,"platform_outputs?id=eq."+encodeURIComponent(output.id)
+      +"&updated_at=eq."+encodeURIComponent(output.updated_at)
+      +"&published_at=is.null&select=id,review_status,publish_status,auto_publish_enabled,publish_retry_eligible",{
+      method:"PATCH",headers:{Prefer:"return=representation"},body:{
+        review_status:"Pending Review",publish_status:"Not Ready",auto_publish_enabled:false,
+        publish_retry_eligible:false,updated_at:new Date().toISOString(),
+      },
+    });
+    if(patched?.length!==1||patched[0].id!==output.id||patched[0].review_status!=="Pending Review"||
+       patched[0].publish_status!=="Not Ready"||patched[0].auto_publish_enabled!==false||patched[0].publish_retry_eligible!==false)
+      throw new HttpError(409,"Storyboard orphan preapproval receipt unverified");
+    const linked=await selectedVoRest(env,"production_request_outputs?id=eq."+encodeURIComponent(plan.id)
+      +"&production_request_id=eq."+encodeURIComponent(request.id)
+      +"&updated_at=eq."+encodeURIComponent(plan.updated_at)
+      +"&enabled=eq.true"
+      +(plan.content_item_id?"&content_item_id=eq."+encodeURIComponent(plan.content_item_id):"&content_item_id=is.null")
+      +(plan.platform_output_id?"&platform_output_id=eq."+encodeURIComponent(plan.platform_output_id):"&platform_output_id=is.null")
+      +"&select=id,content_item_id,platform_output_id",{
+      method:"PATCH",headers:{Prefer:"return=representation"},body:{
+        content_item_id:parent.id,platform_output_id:output.id,updated_at:new Date().toISOString(),
+      },
+    });
+    if(linked?.length!==1||linked[0].id!==plan.id||linked[0].content_item_id!==parent.id||linked[0].platform_output_id!==output.id)
+      throw new HttpError(409,"Storyboard orphan committed link unverified");
+  }
+  return scope;
+}
+
 export async function fanoutProductionRequestOutputsToContentItems(env, requestRecord, parentContentItemId, options = {}) {
   // Retry GET-only canonical reads on the exact held recovery path; a
   // transient lookup 503 must not be confused with an absent linked output.
@@ -11399,6 +11609,13 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId));
   if (requestRecord?.id !== requestId) throw new Error("Studio fanout request identity mismatch");
   const onlyMissing = Boolean(options.onlyMissing);
+  const storyboardReview = onlyMissing && storyFirstReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status"))
+    && !productionRequestRevisionOpen(requestRecord) && !f(requestRecord,"Test_Run_ID");
+  if(storyboardReview&&!options.storyboardLockHeld)
+    return withOutputApprovalLock(env.STUDIO_MEDIA,requestId,()=>fanoutProductionRequestOutputsToContentItems(env,requestRecord,parentContentItemId,{...options,storyboardLockHeld:true}));
+  if(storyboardReview)await reconcileStoryboardSeedLinks(env,requestRecord,parentContentItemId);
+  const cityIslandMissingOnly=options.cityIslandMissingOnly===true;
+  if(cityIslandMissingOnly&&(requestId!=="recJ0BBYDZLaHt6G0"||parentContentItemId!=="recAXUfUCbt9VWvhp"||!onlyMissing||options.recoveryHold!==true))throw new HttpError(409,"Exact City Island missing-only authority required");
   const selectedPhotoReview = selectedPhotoReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord);
   if (String(f(requestRecord, "Request_Status") || "").trim() === "Cancelled") return {enabled_output_count:0,routed_count:0,blocked_count:0,remaining:0,work_items:[],single_parent_mode:true,discarded_request:true};
   const limit = Number(options.limit);
@@ -11425,6 +11642,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
   // Resume counts describe this attempt, not the entire destination set.
   // Skipped links are provisional until the finalizer verifies all typed FKs.
   const previously_linked_count = outputRows.length - candidates.length;
+  if(cityIslandMissingOnly&&(outputRows.length!==3||previously_linked_count!==1||candidates.length!==2||!["recG0TMItfE3pjNON","recunFk2ueUpwVv7j"].every(id=>candidates.some(row=>row.id===id))))throw new HttpError(409,"City Island partial destination set changed");
   const batch = batchLimit == null ? candidates : candidates.slice(0, batchLimit);
   const remaining = Math.max(0, candidates.length - batch.length);
   if (!batch.length && !selectedPhotoReview) {
@@ -11524,6 +11742,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     let seed=platformOutputSeedFields(parent,requestRecord,outputRow,effective,sourcePackage,{
       recoveryHold:options.recoveryHold===true,
       recoveryReviewOnly:options.recoveryReviewOnly===true,
+      promotionReadbackRecovery:options.promotionReadbackRecovery===true,
     });
     let atomicSeedSchedule = null;
     let atomicSeedVacate = false;
@@ -11534,9 +11753,11 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     const seedProfileId = studioFirstLinkedId(f(parent, "Content_Profile"));
     // A newly created review-only row has no reservation to vacate. Keep its
     // explicit null clocks in the canonical create and never call the scheduler.
+    if(cityIslandMissingOnly&&(seed.Do_Not_Publish!==true||seed.Auto_Publish_Enabled!==false||seed.Scheduled_Post_Date!==null||seed.Studio_Scheduled_At!==null||seed.YouTube_Scheduled_Publish_At!==null))throw new HttpError(409,"City Island missing seed must be held and unscheduled");
     if (options.recoveryReviewOnly !== true
         && scheduleReservationLaneEnabled(env, seedProfileId, effective.platform)
         && Object.prototype.hasOwnProperty.call(seed, "Scheduled_Post_Date")) {
+      if(!cityIslandMissingOnly){
       atomicSeedHasScheduleMutation = true;
       atomicSeedVacate = seed.Scheduled_Post_Date == null || String(seed.Scheduled_Post_Date || "").trim() === "";
       atomicSeedSchedule = atomicSeedVacate ? null : String(seed.Scheduled_Post_Date).trim();
@@ -11544,6 +11765,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       delete seed.Scheduled_Post_Date;
       delete seed.YouTube_Scheduled_Publish_At;
       delete seed.Studio_Scheduled_At;
+      }
     }
     const existingLinks=arrayOrEmpty(f(outputRow,"Platform_Output"));
     let poId=existingLinks.find(id=>/^rec[A-Za-z0-9]+$/.test(String(id||"")))||null;
@@ -11605,15 +11827,71 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     }
     // A concurrent or partial fanout must never be restamped by this new
     // zero-output-only policy, including an existing owner's hold or approval.
+    if(poId && cityIslandMissingOnly)throw new HttpError(409,"Existing City Island missing-destination output discovered; reconcile instead");
+    if(poId && storyboardReview)throw new HttpError(409,"Storyboard destination appeared after canonical reconciliation; observe and retry without restamping");
     if (poId && options.recoveryReviewOnly === true) {
       throw new HttpError(409, "Existing output discovered during review-only recovery; reconcile instead");
     }
     let po;
     let createdNewPlatformOutput=false;
-    if(poId) po=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,poId,{method:"PATCH",body:JSON.stringify({fields:seed,typecast:true})});
+    let newlyCreatedOutputId=null;
+    if(poId) {
+      const current=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,poId);
+      // #4632: An interrupted seed create can leave its exact reverse owner
+      // present without the destination FK. A null-to-null schedule write is
+      // not production work. Reconcile the existing link under the shared
+      // approval lock, without restamping the output or touching the lane.
+      const heldSeedRetry=atomicSeedHasScheduleMutation&&atomicSeedVacate
+        && onlyMissing&&options.recoveryHold===true&&!finishedVideo
+        && !studioIsAzFinishedVideo(requestRecord)&&!productionRequestRevisionOpen(requestRecord)
+        && !f(requestRecord,"Test_Run_ID")&&![true,"true","Yes"].includes(f(parent,"Do_Not_Produce"))
+        && studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)
+        && /^origin=autonomous(?: cited_trend=library)?$/m.test(String(f(requestRecord,"Production_Notes")||""))
+        && sourcePackage?.status==="Ready"&&f(current,"Do_Not_Publish")===true
+        && f(current,"Publish_Hold_Reason")==="Recovery fanout requires separate safety verification before publishing."
+        && ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"].every(k=>!f(current,k));
+      if(heldSeedRetry){
+        await withOutputApprovalLock(env.STUDIO_MEDIA,poId,async()=>{
+          const proof=await verifyExistingAutonomousHeldSeed({
+            request:requestRecord.id,destination:outputRow.id,parent:parent.id,
+            output:poId,profile:seedProfileId,platform:effective.platform,type:effective.output_type,
+          },seed,{
+            read:path=>selectedVoRest(env,path),
+            readLane:t=>readScheduleReservationLane(env,{content_profile_id:t.profile,platform:t.platform}),
+            readFence:id=>env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+id+".json"),
+          });
+          if(!proof.ok)throw new HttpError(409,"Existing held production seed needs exact reconciliation: "+proof.reason);
+          const now=new Date().toISOString();
+          await airtableFetch(env,PRODUCTION_REQUEST_OUTPUT_TABLE,outputRow.id,{method:"PATCH",body:JSON.stringify({fields:{Content_Item:[parent.id],Platform_Output:[poId],Pipeline_Family:route.pipeline_family,Pipeline_Route_Status:"Routed",Pipeline_Route_Notes:"Single-parent route: "+route.pipeline_family+"; exact existing held preapproval seed reused without schedule mutation; Platform Output "+poId+"; Content Item "+parent.id+".",Routed_At:now,Updated_At:now},typecast:false})});
+          const linked=await selectedVoRest(env,"production_request_outputs?id=eq."+encodeURIComponent(proof.destinationUuid)+"&select=id,platform_output_id,content_item_id&limit=2");
+          if(linked?.length!==1||linked[0].id!==proof.destinationUuid||linked[0].platform_output_id!==proof.outputUuid||linked[0].content_item_id!==proof.parentUuid)
+            throw new HttpError(409,"Existing held seed destination link readback unverified");
+        });
+        routed++;
+        workItems.push({production_request_output_record_id:outputRow.id,platform:effective.platform,output_type:effective.output_type,content_item_record_id:parent.id,platform_output_record_id:poId,routed:true});
+        continue;
+      }
+      // A fanout retry is not a new creative revision. Do not replace a verified
+      // gallery, a held producer-owned package, or a human-approved output.
+      const cf=current?.fields || {};
+      const preserveGallery=producerOwnsMetaGallery4522(cf) && (completedMetaGallery4522(cf) || cf.Do_Not_Publish===true || cf.Output_Status==="Approved for Publishing" || cf.Output_Status==="Published" || cf.Review_Status==="Approved");
+      if (finishedVideo && onlyMissing) {
+        // An interrupted response may leave an already-created destination.
+        // Reuse only the exact reverse owner and do not reset its media or review.
+        if (!arrayOrEmpty(f(current,"Production_Request_Output")).includes(outputRow.id)
+            || !arrayOrEmpty(f(current,"Content_Item")).includes(parent.id)
+            || String(f(current,"Platform") || "").trim()!==effective.platform
+            || String(f(current,"Studio_Output_Type") || "").trim()!==effective.output_type)
+          throw new HttpError(409,"Finished-video existing destination owner mismatch");
+        po=current;atomicSeedHasScheduleMutation=false;
+      }
+      else if(preserveGallery){po=current;atomicSeedHasScheduleMutation=false;}
+      else po=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,poId,{method:"PATCH",body:JSON.stringify({fields:seed,typecast:true})});
+    }
     else {
       po=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,"",{method:"POST",body:JSON.stringify({fields:seed,typecast:true})});
       createdNewPlatformOutput=true;
+      newlyCreatedOutputId=po?.id || null;
     }
     if(createdNewPlatformOutput){
       try {
@@ -11624,6 +11902,48 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       }
     }
     let deferredScheduleMessage="";
+    // #4632: A fresh, held preapproval recovery seed with no clocks has
+    // nothing to vacate. Do not acquire a publishing reservation merely to
+    // write nulls; a quarantined publishing lane must not block new media
+    // production. The existing-held retry above has its own exact proof.
+    // Ordinary library readback can deliberately omit a hold; a brand-new
+    // still-unapproved output in that narrow path likewise needs no vacate.
+    const freshOrdinaryPreapproval=seed.Do_Not_Publish!==true
+      && options.promotionReadbackRecovery===true
+      && /^origin=autonomous cited_trend=library$/m.test(String(f(requestRecord,"Production_Notes")||""))
+      && ["Ready","Submitted"].includes(f(requestRecord,"Request_Status"))
+      && ["Studio_Master_Asset_Status","Studio_Output_Plan_Status","Studio_Variant_Status"].every(k=>f(requestRecord,k)==="Ready")
+      && sourcePackage?.status==="Ready"&&!effective.recovery_media_issue
+      && seed.Output_Status==="In Production"&&seed.Review_Status==="Pending Review"
+      && seed.Publish_Status==="Not Ready"&&!seed.Publish_Hold_Reason;
+    if (atomicSeedHasScheduleMutation && atomicSeedVacate
+        && options.recoveryHold === true && onlyMissing && !finishedVideo
+        && !studioIsAzFinishedVideo(requestRecord) && !productionRequestRevisionOpen(requestRecord)
+        && !f(requestRecord,"Test_Run_ID")
+        && /(?:^|\n)origin=autonomous(?:\s|$)/.test(String(f(requestRecord,"Production_Notes")||""))
+        && createdNewPlatformOutput && newlyCreatedOutputId === po?.id
+        && (seed.Do_Not_Publish === true || freshOrdinaryPreapproval) && seed.Auto_Publish_Enabled === false) {
+      const fresh=await airtableFetch(env,STUDIO_PLATFORM_OUTPUT_TABLE,po.id);
+      const owners=arrayOrEmpty(f(fresh,"Production_Request_Output"));
+      const parents=arrayOrEmpty(f(fresh,"Content_Item"));
+      if (fresh?.id===newlyCreatedOutputId
+          && owners.length===1 && owners[0]===outputRow.id
+          && parents.length===1 && parents[0]===parent.id
+          && f(fresh,"Platform")===effective.platform
+          && f(fresh,"Studio_Output_Type")===effective.output_type
+          && (seed.Do_Not_Publish===true ? f(fresh,"Do_Not_Publish")===true : f(fresh,"Do_Not_Publish")===false&&!f(fresh,"Publish_Hold_Reason")&&f(fresh,"Output_Status")==="In Production")
+          && f(fresh,"Auto_Publish_Enabled")===false
+          && f(fresh,"Review_Status")==="Pending Review" && f(fresh,"Publish_Status")==="Not Ready"
+          && ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At",
+            "Review_Decision_At","Published_At","Platform_Post_URL","Platform_Post_ID",
+            "Platform_Media_ID","YouTube_Video_ID","TikTok_Draft_Publish_ID",
+            "Publish_Started_At","Last_Publish_Attempt_At"].every(k=>!f(fresh,k))
+          && Number(f(fresh,"Publish_Attempt_Count")||0)===0) {
+        po=fresh;
+        atomicSeedHasScheduleMutation=false;
+        deferredScheduleMessage=" Fresh preapproval seed has no schedule to vacate; scheduling remains fenced until approval.";
+      }
+    }
     if (atomicSeedHasScheduleMutation && po?.id) {
       try {
         po = await studioAtomicApplyPlatformOutputSeedSchedule(env, {
@@ -11714,8 +12034,9 @@ export async function completeProductionRequestPromotionSideEffects(env, request
         contentItemId,
         studioFinishedOriginKind(current) === "finished-video"
           ? { onlyMissing: true, limit: Math.min(2, azExpectedOutputCount(studioRequestNotesText(current))) }
-          : { onlyMissing: !productionRequestRevisionOpen(current), recoveryHold: options.recoveryHold === true,
-              recoveryReviewOnly: options.recoveryReviewOnly === true }
+          : { onlyMissing: !productionRequestRevisionOpen(current) || options.cityIslandMissingOnly===true, cityIslandMissingOnly:options.cityIslandMissingOnly===true, recoveryHold: options.recoveryHold === true,
+              recoveryReviewOnly: options.recoveryReviewOnly === true,
+              promotionReadbackRecovery: options.promotionReadbackRecovery === true }
       );
     } catch (error) {
       if (options.recoveryHold === true) {
@@ -11819,7 +12140,7 @@ export async function cancelSiblingProductionRequestsForIdea(env, ideaRecord, wi
   )];
   // Phase 6 SoR: Idea link bag is often empty. Cancel open siblings via FK.
   if (!siblingIds.length && ideaRecord?.id) {
-    const fromFk = await listSupabaseOpenProductionRequestsForIdea(env, ideaRecord.id).catch(() => null);
+    const fromFk = await listSupabaseOpenProductionRequestRefsForIdea(env, ideaRecord.id).catch(() => null);
     if (Array.isArray(fromFk) && fromFk.length) {
       siblingIds = [...new Set(
         fromFk.map((row) => String(row?.id || "").trim())
@@ -12260,15 +12581,161 @@ export async function studioResumeFreeSkylineHeldProduceCron(env) {
  * states, no scheduling, and pending human review. Only the exact opt-in
  * #3017 pilot omits the discretionary hold; the legacy default is unchanged.
  */
+// Exact bounded #3094 continuation. Never seed new outputs directly:
+// the existing original I3/I4 production finalizer verifies PRO/PO identity.
+async function studioRecoverMiamiPartialFanout20261213(env,ctx) {
+  const target=MIAMI_FANOUT_TARGET_20261213;
+  if(await env.STUDIO_MEDIA.get(target.key))
+    return {skipped:"original_recovery_receipt_already_exists"};
+  const one=rows=>Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  const canonical=async()=>{
+    const r=one(await selectedVoRest(env,
+      "production_requests?airtable_record_id=eq."+target.request
+      +"&select=id,airtable_record_id,request_status,production_job,production_notes,"
+      +"master_asset_status,output_plan_status,variant_status,variant_manifest,"
+      +"output_plan,promoted_content_item_id,idea_candidate_id&limit=2"));
+    if(!r || !r.id || !r.idea_candidate_id || !r.promoted_content_item_id)
+      return null;
+    const [ideas,parents,pros,outputs]=await Promise.all([
+      selectedVoRest(env,"idea_candidates?id=eq."+encodeURIComponent(r.idea_candidate_id)
+        +"&select=id,airtable_record_id,status,content_profile_id,production_mode,production_source,payload&limit=2"),
+      selectedVoRest(env,"content_items?id=eq."+encodeURIComponent(r.promoted_content_item_id)
+        +"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras&limit=2"),
+      selectedVoRest(env,"production_request_outputs?production_request_id=eq."+encodeURIComponent(r.id)
+        +"&select=id,airtable_record_id,production_request_id,platform,output_type,enabled,content_item_id,platform_output_id,scheduled_at&limit=8"),
+      selectedVoRest(env,"platform_outputs?content_item_id=eq."+encodeURIComponent(r.promoted_content_item_id)
+        +"&select=id,airtable_record_id,output_number,content_item_id,content_profile_id,"
+        +"platform,studio_output_type,output_status,render_status,review_status,publish_status,"
+        +"do_not_publish,auto_publish_enabled,remotion_job_id,final_file_url,studio_preview_url,"
+        +"scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,"
+        +"platform_post_url,platform_publish_response,error_messages&limit=8"),
+    ]);
+    if(!Array.isArray(pros)||pros.length>6||!Array.isArray(outputs)||outputs.length>6)
+      return null;
+    return {request:r,idea:one(ideas),parent:one(parents),plans:pros,outputs};
+  };
+  const report=await recoverMiamiPartialFanout20261213({
+    read:canonical,
+    claim:async receipt=>Boolean(await env.STUDIO_MEDIA.put(target.key,
+      JSON.stringify({...receipt,state:"claimed_original_i3_i4",publish_actions:0,schedule_actions:0}),
+      {onlyIf:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json"}})),
+    finalize:async()=>{
+      const idea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,target.idea);
+      if(idea?.id!==target.idea)throw Error("original idea unavailable or changed");
+      // Exact original promotion path: missing-only fanout, no new parent,
+      // immutable source/holds, full canonical readback before Promoted.
+      return finalizeProductionRequestPromotion(env,target.request,idea,ctx,{
+        recoveryHold:true,recoveryReviewOnly:false,
+        skipDirectiveSync:true,promotionReadbackRecovery:true,
+        resumeExistingProducerOnly:true,
+      });
+    },
+    writeReceipt:receipt=>env.STUDIO_MEDIA.put(target.key,JSON.stringify(receipt),
+      {httpMetadata:{contentType:"application/json"}}),
+  });
+  return report;
+}
+// Private closure called by the existing exported recovery Cron; not a worker.js extract.
+
+// Recover only stalled, explicitly accepted Script a Short requests. The
+// ordinary finalizer is the only creator; the existing producer retains its
+// job identity. A bounded durable receipt prevents unbounded replay.
+async function studioRecoverStalledStoryboardFanout(env,ctx) {
+  const candidates=await selectedVoRest(env,
+    "production_requests?request_status=eq.Submitted"
+    +"&production_job->>step=eq.stamp"
+    +"&production_notes=like."+encodeURIComponent("*story-first-auto-approved=1*")
+    +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,production_job&limit=20");
+  if(!Array.isArray(candidates))throw new Error("storyboard_stalled_scan_unavailable");
+  for(const candidate of candidates){
+    const job=candidate.production_job;
+    if(!storyFirstReviewFanout(candidate.production_notes,candidate.request_status)||
+      /\[factory-revision/i.test(candidate.production_notes)||
+      job?.schema_version!=="studio.production-job.1"||job?.step!=="stamp"||
+      job?.detail!=="Waiting for complete committed platform destination handoff"||
+      job?.error||!job?.job_id||!candidate.idea_candidate_id||
+      !Number.isFinite(Date.parse(job.updated_at||""))||Date.now()-Date.parse(job.updated_at)<5*60*1000)
+      continue;
+    const ideas=await selectedVoRest(env,"idea_candidates?id=eq."+encodeURIComponent(candidate.idea_candidate_id)
+      +"&select=id,airtable_record_id,status,production_mode,production_source,payload&limit=2");
+    const idea=ideas?.length===1?ideas[0]:null;
+    if(!idea||idea.status!=="Promoted"||idea.production_mode!=="automatic"||
+      idea.production_source!=="script_a_short"||idea.payload?.Studio_Hold_At||
+      !/^rec[A-Za-z0-9]{14}$/.test(String(idea.payload?.Promoted_Content_Record_ID||""))||
+      JSON.stringify(idea.payload?.["Production Requests"])!==JSON.stringify([candidate.airtable_record_id]))continue;
+    const ideaId=idea.airtable_record_id,requestId=candidate.airtable_record_id;
+    return withOutputApprovalLock(env.STUDIO_MEDIA,ideaId,async()=>{
+      const queue=await readyProductionRead(env.STUDIO_MEDIA,ideaId);
+      if(queue&&(queue.idea_id!==ideaId||(queue.production_request_id&&queue.production_request_id!==requestId)||
+        (queue.owner&&Number(queue.lease_expires_ms||0)>Date.now())||queue.status==="blocked"))
+        return {skipped:"storyboard_queue_owner_or_hold_active"};
+      const request=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+      const freshIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+      const freshJob=parseStudioProductionJob(request);
+      if(String(f(request,"Request_Status"))!=="Submitted"||f(request,"Test_Run_ID")||productionRequestRevisionOpen(request)||
+        !storyFirstReviewFanout(f(request,"Production_Notes"),"Submitted")||
+        freshJob?.job_id!==job.job_id||freshJob?.step!=="stamp"||freshJob?.error||
+        freshJob?.detail!==job.detail||f(freshIdea,"Candidate_Status")!=="Promoted"||
+        f(freshIdea,"Studio_Hold_At")||linkedContentItemRecordId(freshIdea)!==idea.payload.Promoted_Content_Record_ID)
+        return {skipped:"storyboard_original_checkpoint_changed"};
+      const key="studio/recovery/storyboard-fanout-v1/"+requestId+".json";
+      const previous=await env.STUDIO_MEDIA.get(key);
+      const receipt=previous?JSON.parse(await previous.text()):null;
+      if(receipt&&(receipt.job!==job.job_id||receipt.status==="verified"||Number(receipt.attempt||0)>=3||
+        Date.now()-Date.parse(receipt.at)<5*60*1000))return {skipped:"storyboard_recovery_receipt_or_backoff"};
+      const start={request:requestId,job:job.job_id,attempt:Number(receipt?.attempt||0)+1,status:"attempted",at:new Date().toISOString(),publish_actions:0};
+      const claimed=await env.STUDIO_MEDIA.put(key,JSON.stringify(start),{
+        onlyIf:previous?{etagMatches:previous.etag}:new Headers({"If-None-Match":"*"}),
+        httpMetadata:{contentType:"application/json"},
+      });
+      if(!claimed)return {skipped:"storyboard_recovery_claim_changed"};
+      try{
+        const result=await finalizeProductionRequestPromotion(env,requestId,freshIdea,ctx,{
+          recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true,
+          promotionReadbackRecovery:true,resumeExistingProducerOnly:true,
+        });
+        const expected=Number(result?.outputFanout?.enabled_output_count||0);
+        const linked=await readCommittedPromotionFanout(env,requestId,idea.payload.Promoted_Content_Record_ID,expected);
+        if(result?.supersededByRequestId||String(f(result?.requestRecord,"Request_Status"))!=="Promoted"||!linked?.ok)
+          throw Error("storyboard_complete_fanout_unverified");
+        const done={...start,status:"verified",expected,linked:linked.linked,at:new Date().toISOString()};
+        await env.STUDIO_MEDIA.put(key,JSON.stringify(done),{httpMetadata:{contentType:"application/json"}});
+        return done;
+      }catch(error){
+        const failed={...start,status:start.attempt>=3?"escalated":"retry_after_readback",error:String(error?.message||error).slice(0,160),at:new Date().toISOString()};
+        await env.STUDIO_MEDIA.put(key,JSON.stringify(failed),{httpMetadata:{contentType:"application/json"}});
+        console.warn("storyboard_fanout_recovery",JSON.stringify(failed));
+        return failed;
+      }
+    });
+  }
+  return {skipped:"no_stalled_storyboard"};
+}
+
 export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
+  env=withSupabaseEgressLane(env,'quality_empty_output');
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA)
     return { skipped:"authority_unavailable" };
-  const formula = "AND({Test_Run_ID}=BLANK(),{Request_Status}!=\"Cancelled\",{Studio_Production_Job_JSON}!=\"\",OR(FIND('\"step\":\"escalated\"',{Studio_Production_Job_JSON}),FIND('\"step\": \"escalated\"',{Studio_Production_Job_JSON})))";
+  // Once per 5-minute guarded window. A durable R2 first-claim protects
+  // uncertain downstream effects, so the original fanout never auto-replays.
+  if(new Date().getUTCMinutes()%5===3){
+    try {
+      const receipt=await studioRecoverMiamiPartialFanout20261213(env,ctx);
+      if(receipt?.status!=="skipped")
+        console.info("QUALITY_MIAMI_PARTIAL_FANOUT_3094",JSON.stringify(receipt));
+    } catch (error) {
+      console.warn("QUALITY_MIAMI_PARTIAL_FANOUT_3094 deferred",String(error?.message||error).slice(0,160));
+    }
+  }
+  if(new Date().getUTCMinutes()%5===2){
+    try {
+      const storyboard=await studioRecoverStalledStoryboardFanout(env,ctx);
+      if(!storyboard?.skipped)console.info("STORYBOARD_FANOUT_3094",JSON.stringify(storyboard));
+    }catch(error){console.warn("STORYBOARD_FANOUT_3094 deferred",String(error?.message||error).slice(0,160));}
+  }
   let candidates;
   try {
-    candidates = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
-      limit:100,sortField:"Updated_At",sortDirection:"desc",filterFormula:formula,
-    });
+    candidates = await listSupabaseEscalatedRecoveryCandidateHints(env);
   } catch(error) {
     return {skipped:"candidate_query_unavailable",error:String(error?.message||error).slice(0,120)};
   }
@@ -12536,6 +13003,95 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
 }
 /*__STUDIO_WORKER_END:studioRecoverEmptyPlatformOutputCron__*/
 
+// #4604: the finished producer needs the canonical parent before cover/fanout.
+// Binding the already-created owner is NOT promotion or publishing authority.
+export async function bindFinishedVideoPromotionOwner(env, requestId, ideaRecordId, parentRecordId) {
+  const one = rows => Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+  const eq = value => encodeURIComponent(String(value));
+  const requestQuery = "production_requests?airtable_record_id=eq."+eq(requestId)
+    +"&select=id,airtable_record_id,idea_candidate_id,request_status,production_notes,publish_status,promoted_content_item_id,updated_at&limit=2";
+  const request = one(await selectedVoRest(env,requestQuery));
+  if (!request?.id || request.request_status !== "Submitted" || !request.idea_candidate_id ||
+      request.publish_status?.Active === false || request.publish_status?.Test_Run_ID ||
+      !isAzFinishedVideoOrigin(request.production_notes) ||
+      !["immediate","mae","approval"].includes(finishedPublishMode(request.production_notes)))
+    throw new HttpError(409,"Finished-video owner binding requires an active exact Submitted upload");
+  const [ideas,parents] = await Promise.all([
+    selectedVoRest(env,"idea_candidates?id=eq."+eq(request.idea_candidate_id)
+      +"&select=id,airtable_record_id,status,content_profile_id,payload&limit=2"),
+    selectedVoRest(env,"content_items?airtable_record_id=eq."+eq(parentRecordId)
+      +"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras,updated_at&limit=2"),
+  ]);
+  const idea=one(ideas), parent=one(parents);
+  const parentLinks=parent?.extras?.Production_Request;
+  const hasParentLinks=parentLinks != null && (!Array.isArray(parentLinks) || parentLinks.length>0);
+  if (!idea || !parent || idea.airtable_record_id!==ideaRecordId ||
+      idea.status!=="Promoted" || idea.payload?.Studio_Hold_At ||
+      idea.payload?.Promoted_Content_Record_ID!==parentRecordId ||
+      JSON.stringify(idea.payload?.["Production Requests"])!==JSON.stringify([requestId]) ||
+      parent.airtable_record_id!==parentRecordId || (parent.production_request_id && parent.production_request_id!==request.id) ||
+      !parent.content_profile_id || parent.content_profile_id!==idea.content_profile_id ||
+      parent.content_status==="Archived" || parent.extras?.Do_Not_Produce===true ||
+      (hasParentLinks && JSON.stringify(parentLinks)!==JSON.stringify([requestId])))
+    throw new HttpError(409,"Finished-video reciprocal parent identity could not be verified");
+  // Promotion may create the content before its backlink is stamped. Establish
+  // that missing backlink only for this Idea's unique request and source parent.
+  // Compare the complete old content projection so concurrent changes fail closed.
+  if (!parent.production_request_id || !hasParentLinks) {
+    if (!parent.updated_at || !parent.extras || Array.isArray(parent.extras) ||
+        JSON.stringify(parent.extras.Source_Candidate)!==JSON.stringify([ideaRecordId]))
+      throw new HttpError(409,"Finished-video source parent identity could not be verified");
+    const owners=await selectedVoRest(env,"production_requests?idea_candidate_id=eq."+eq(idea.id)+"&select=id&limit=2");
+    if (!Array.isArray(owners) || owners.length!==1 || owners[0].id!==request.id)
+      throw new HttpError(409,"Finished-video idea has competing request owners");
+    const updated=one(await selectedVoRest(env,"content_items?id=eq."+eq(parent.id)
+      +"&updated_at=eq."+eq(parent.updated_at)
+      +(parent.production_request_id?"&production_request_id=eq."+eq(request.id):"&production_request_id=is.null")
+      +"&extras=eq."+eq(JSON.stringify(parent.extras))
+      +"&select=id,airtable_record_id,production_request_id,content_profile_id,content_status,extras,updated_at",{
+      method:"PATCH",headers:{Prefer:"return=representation"},body:{production_request_id:request.id,
+        extras:{...parent.extras,Production_Request:[requestId]},updated_at:new Date().toISOString()},
+    }));
+    if (updated?.id!==parent.id || updated.production_request_id!==request.id ||
+        JSON.stringify(updated.extras?.Production_Request)!==JSON.stringify([requestId]))
+      throw new HttpError(409,"Finished-video content owner changed; retry canonical readback");
+    const fresh=one(await selectedVoRest(env,requestQuery));
+    if (fresh?.id!==request.id || fresh.request_status!=="Submitted" || fresh.updated_at!==request.updated_at ||
+        JSON.stringify(fresh.publish_status)!==JSON.stringify(request.publish_status))
+      throw new HttpError(409,"Finished-video request changed during content binding");
+  }
+  const bag=request.publish_status;
+  if (!bag || typeof bag!=="object" || Array.isArray(bag) || !request.updated_at ||
+      (request.promoted_content_item_id && request.promoted_content_item_id!==parent.id) ||
+      (bag.promoted_content_airtable_id && bag.promoted_content_airtable_id!==parentRecordId) ||
+      (bag.Promoted_Content_Item?.length &&
+        JSON.stringify(bag.Promoted_Content_Item)!==JSON.stringify([parentRecordId])))
+    throw new HttpError(409,"Finished-video parent binding conflicts with existing authority");
+  if(request.promoted_content_item_id===parent.id && bag.promoted_content_airtable_id===parentRecordId &&
+      JSON.stringify(bag.Promoted_Content_Item)===JSON.stringify([parentRecordId])) return;
+  const patch=await selectedVoRest(env,"production_requests?id=eq."+eq(request.id)
+    +"&request_status=eq.Submitted&updated_at=eq."+eq(request.updated_at)
+    +(request.promoted_content_item_id?"&promoted_content_item_id=eq."+eq(request.promoted_content_item_id):"&promoted_content_item_id=is.null")
+    +"&publish_status=eq."+eq(JSON.stringify(bag))
+    +"&select=id,request_status,promoted_content_item_id,publish_status",{
+    method:"PATCH",headers:{Prefer:"return=representation"},body:{
+      promoted_content_item_id:parent.id,publish_status:{...bag,promoted_content_airtable_id:parentRecordId,Promoted_Content_Item:[parentRecordId]},
+      updated_at:new Date().toISOString(),
+    },
+  });
+  const receipt=one(patch);
+  if(receipt?.id!==request.id || receipt.request_status!=="Submitted" ||
+      receipt.promoted_content_item_id!==parent.id || receipt.publish_status?.promoted_content_airtable_id!==parentRecordId ||
+      JSON.stringify(receipt.publish_status?.Promoted_Content_Item)!==JSON.stringify([parentRecordId]))
+    throw new HttpError(409,"Finished-video owner binding changed; retry canonical readback");
+  const readback=one(await selectedVoRest(env,requestQuery));
+  if(readback?.id!==request.id || readback.request_status!=="Submitted" ||
+      readback.promoted_content_item_id!==parent.id || readback.publish_status?.promoted_content_airtable_id!==parentRecordId ||
+      JSON.stringify(readback.publish_status?.Promoted_Content_Item)!==JSON.stringify([parentRecordId]))
+    throw new HttpError(409,"Finished-video canonical owner readback unavailable");
+}
+/*__STUDIO_WORKER_END:bindFinishedVideoPromotionOwner__*/
+
 export async function finalizeProductionRequestPromotion(env, requestRecordId, ideaRecord, ctx = null, options = {}) {
   const contentItemId = linkedContentItemRecordId(ideaRecord);
   // Only exact held recovery retries canonical reads. Normal promotion
@@ -12625,6 +13181,18 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
   }
 
   let requestRecord = await canonicalRead("request", () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecordId));
+  if (String(f(requestRecord,"Request_Status") || "").trim() === "Cancelled")
+    throw new HttpError(409,"Cancelled production request cannot resume promotion");
+  if (contentItemId && String(f(requestRecord,"Request_Status") || "").trim() === "Submitted"
+      && studioFinishedOriginKind(requestRecord) === "finished-video"
+      && !String(f(requestRecord,"Test_Run_ID") || "").trim()
+      && ["immediate","mae","approval"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) {
+    await bindFinishedVideoPromotionOwner(env,requestRecordId,ideaRecord.id,contentItemId);
+    requestRecord = await canonicalRead("finished_owner_request", () => airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecordId));
+    if (String(f(requestRecord,"Request_Status") || "").trim() !== "Submitted" ||
+        studioFirstLinkedId(f(requestRecord,"Promoted_Content_Item")) !== contentItemId)
+      throw new HttpError(409,"Finished-video promotion owner changed before routing");
+  }
   let directiveBridge = null;
   let outputFanout = null;
 
@@ -12640,6 +13208,8 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       contentItemId,
       { routingOnly: true, recoveryHold: options.recoveryHold === true,
         recoveryReviewOnly: options.recoveryReviewOnly === true,
+        promotionReadbackRecovery: options.promotionReadbackRecovery === true,
+        cityIslandMissingOnly:options.cityIslandMissingOnly===true,
         skipDirectiveSync: options.recoveryHold === true && options.skipDirectiveSync === true }
     );
     requestRecord = routing.requestRecord || requestRecord;
@@ -12693,17 +13263,27 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
   promotionTrace("promoted_write_complete");
 
   if (contentItemId) {
-    const continuation = completeProductionRequestPromotionSideEffects(
-      env,
-      requestRecordId,
-      requestRecord,
-      contentItemId,
-      {
-        skipRouting: true,
-        directiveBridge,
-        outputFanout,
-      }
-    ).catch((error) => {
+    // Photo-wait recovery already has a durable producer at stamp and may
+    // include approved/published siblings. Do not repeat parent arming,
+    // narration, P3 or directive stamping after filling missing destinations.
+    // The existing guarded producer owns the normal continuation.
+    const continuation = (options.resumeExistingProducerOnly === true
+      ? (async()=>{
+          const currentJob=parseStudioProductionJob(requestRecord);
+          if (currentJob?.step!=="stamp" || !currentJob.job_id) return null;
+          return enqueueStudioProductionJob(env, requestRecordId, {resume:true});
+        })()
+      : completeProductionRequestPromotionSideEffects(
+        env,
+        requestRecordId,
+        requestRecord,
+        contentItemId,
+        {
+          skipRouting: true,
+          directiveBridge,
+          outputFanout,
+        }
+      )).catch((error) => {
       console.warn("Studio promote post-routing side-effects deferred", requestRecordId, error);
       return null;
     });
@@ -12973,7 +13553,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
 
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
-      env, requestRecordId, ideaRecord, ctx, { recoveryHold: requestStatus !== "Promoted" }
+      env, requestRecordId, ideaRecord, ctx, { recoveryHold: requestStatus !== "Promoted", promotionReadbackRecovery: true }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -13015,7 +13595,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     ideaRecord = await waitForPromotionResult(env, ideaRecordId, autonomous ? 24 : 3, autonomous ? 1250 : 750);
     if (promotionCompleted(ideaRecord)) {
       const finalized = await finalizeProductionRequestPromotion(
-        env, requestRecordId, ideaRecord, ctx, { recoveryHold: true }
+        env, requestRecordId, ideaRecord, ctx, { recoveryHold: true, promotionReadbackRecovery: true }
       );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -13088,6 +13668,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
       throw new HttpError(409, "Selected soundtrack is unavailable or its duration is not verified. Studio must verify the existing audio asset before creating the Content Item. Your saved photos, crops and settings are preserved.");
     }
   }
+  const photoPrepareConflict = ownerPhotoPreparePromotionConflict(ideaRecord, requestRecord, plannedDestinations, f, item4ParseJson);
+  if (photoPrepareConflict) throw new HttpError(409, photoPrepareConflict);
   const input = promotionInputFromProductionRequest(requestRecord);
 
   // Mark Submitted before firing I3. This creates an idempotency fence in Studio.
@@ -13107,7 +13689,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     const persistedIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaRecordId).catch(() => null);
     if (persistedIdea && promotionCompleted(persistedIdea)) {
       ideaRecord = persistedIdea;
-      promotionHandoff = { recoveryHold: true };
+      promotionHandoff = { recoveryHold: true, promotionReadbackRecovery: true };
     } else {
       const candidateStatus = String(f(persistedIdea || {}, "Candidate_Status") || "");
       // Exact explicit runner fence rejection cannot have started I3 writes.
@@ -13136,7 +13718,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   );
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
-      env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true }
+      env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true,
+        promotionReadbackRecovery: promotionHandoff?.promotionReadbackRecovery === true }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -13653,7 +14236,21 @@ export function queueIdeaProductionAfterOpen(ctx, env, idea, requestRecord, auth
 export async function getAuthorizedIdeaRoute(request, env, url, authorization) {
   const recordId = ideaRecordIdFromPath(url);
   const record = await loadAuthorizedIdea(env, recordId, authorization);
-  return respond(request, env, { ok: true, record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(record)]))[0] });
+  const mapped = (await enrichIdeaAssignedMediaKinds(env, [mapIdea(record)]))[0];
+  // Read-only, exact authorized Idea progress. Never expose lease tokens or
+  // treat a historical or different request's job as current Factory proof.
+  if (mapped.production_mode === "automatic" && mapped.production_source === "idea" && env.STUDIO_MEDIA) {
+    const job = await readyProductionRead(env.STUDIO_MEDIA, recordId).catch(() => null);
+    if (job?.idea_id === recordId && mapped.content_profile_links?.length === 1 &&
+        job.profile_id === mapped.content_profile_links[0] &&
+        (!job.production_request_id || job.production_request_id === mapped.production_request_id) &&
+        (job.status !== "completed" || (job.production_request_id && job.production_request_id === mapped.production_request_id))) {
+      mapped.automatic_progress = {status:job.status,stage:job.stage,produce_step:job.produce_step || null,
+        updated_at:job.updated_at || null,output_count:Number(job.output_count)||0,
+        admission_detail:job.last_admission_denial || null};
+    }
+  }
+  return respond(request, env, { ok: true, record: mapped });
 }
 /*__STUDIO_WORKER_END:getAuthorizedIdeaRoute__*/
 
@@ -14008,9 +14605,13 @@ export async function pulseIdeaTimedScriptWriter(env, idea, catalog, { creativeF
   const title = String(f(idea, "Candidate_Title") || "").trim();
   const summary = String(f(idea, "Idea_Summary") || "").trim();
   const location = String(f(idea, "Primary_Location") || f(idea, "Neighborhood_or_Area") || "").trim();
-  const marketRaw = f(idea, "Market_Name");
-  const market = (Array.isArray(marketRaw) ? String(marketRaw[0] || "") : String(marketRaw || "")).trim() || "Chicago";
   const profileId = firstLinkedRecordId(f(idea, "Content_Profile"));
+  if (!profileId || !/^rec[A-Za-z0-9]{14}$/.test(profileId))
+    throw new HttpError(409, "Creative market unavailable: select a content profile before generating a script.");
+  const selectedProfile = await airtableFetch(env, "tblNYg2QB0BmmVACy", profileId);
+  const marketRaw = f(selectedProfile, "Market_Name");
+  const market = (Array.isArray(marketRaw) ? String(marketRaw[0] || "") : String(marketRaw || "")).trim();
+  if (!market) throw new HttpError(409, "Creative market unavailable: selected profile has no market.");
   let creativeGuidance = {};
   if (profileId && /^rec[A-Za-z0-9]{14}$/.test(profileId)) {
     // Global and profile directions are read from Supabase only. A profile
@@ -14056,6 +14657,12 @@ export async function pulseIdeaTimedScriptWriter(env, idea, catalog, { creativeF
       const scenes = payload?.details?.run?.scenes || payload?.details?.themes?.scenes;
       const parsed = scenesFromModelPayload({ scenes }, creativeFirst ? [] : catalog);
       if (parsed.length >= 2 && (!requiredSceneCount || parsed.length === requiredSceneCount)) {
+        if(orderedSelection&&requiredSceneCount&&!creativeFirst){
+          const verified=exactSelectedPhotoScenes(parsed,catalog,{brief:summary||title});
+          if(verified.length===requiredSceneCount)return {source:"its1",scenes:verified};
+          console.warn("ITS1 exact selected-photo scene identity rejected",idea?.id);
+          return {source:"failed",scenes:[]};
+        }
         const contentErrors = storyboardSceneContentErrors(parsed, { brief: summary || title });
         if (!contentErrors.length) return { source: "its1", scenes: parsed };
         console.warn("ITS1 storyboard scene content rejected", idea?.id, contentErrors.slice(0, 3));
@@ -14847,6 +15454,20 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
   // A distinct, explicit authoring action: selected photos -> narrated short ->
   // durable automatic Production. Do not grant ordinary editor access.
   if (body.automatic_selected_media === true) {
+    // Persist only fixed reason codes and the verified catalog asset identity.
+    // Never send provider response bodies or internal exception strings to Ideas.
+    const catalogReview = (asset,id,ideaFields,profileId,stillsOnly=false) => {
+      const name=String(f(asset,"Asset Name")||"");
+      const links=f(asset,"Content_Profile");
+      const rights=String(f(asset,"Rights_Status")||"").trim().toLowerCase();
+      const code=!asset||asset.id!==id?"asset_missing":
+        !Array.isArray(links)||links.length!==1||links[0]!==profileId?"asset_profile_mismatch":
+        !["owned","licensed","public domain","cleared"].includes(rights)?"asset_rights_unverified":
+        // Exact saved selections can include existing originals. Autonomous discovery checks freshness upstream.
+        ((stillsOnly&&f(asset,"Media_Class")!=="Image")||ideaLibraryRejectReason(asset,{allowLowQuality:true}))?"asset_policy_rejected":null;
+      if(code)throw selectedVoPreparationError(code,id,409,name);
+    };
+
     if (body.create_voiceover_timeline !== true || !productionModeRoutingEnabled(env) ||
         !studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase" ||
         studioPhase6WriteSource(env) !== "supabase" || !env.STUDIO_MEDIA)
@@ -14878,9 +15499,9 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
     const accepted = selectedVoAccepted(intake.current.fields);
     const pending = intake.row.payload[SELECTED_VO_PENDING];
     const intakeIds = exactSelectedVoIds(intake.current.fields, body.library_asset_ids);
-    const pendingResponse = (record, reason = "awaiting_capacity") => respond(request, env, {
+    const pendingResponse = async (record, reason = "awaiting_capacity") => respond(request, env, {
       ok:true, automatic_selected_media:true, queued:true, pending_admission:true,
-      admission_reason:reason, record:mapIdea(record), selected_count:intakeIds.length,
+      admission_reason:reason, record:pendingIntentId ? mapIdea(record) : (await enrichIdeaAssignedMediaKinds(env,[mapIdea(record)]))[0], selected_count:intakeIds.length,
       message:"Your selected photos are saved and queued for Automatic Production. Studio will start when capacity is available. Nothing publishes.",
     },202);
     if (!pendingIntentId && !accepted) {
@@ -14898,7 +15519,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       }
       // Never give an existing draft a second revision/owner. Legacy drafts
       // retain their old contract until reconciled; new work is revision-bound.
-      const existing = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
+      const existing = await listSupabaseOpenProductionRequestRefsForIdea(env, recordId);
       if (!Array.isArray(existing) || existing.length > 1)
         throw new HttpError(409, "Existing Production ownership requires reconciliation.");
       const hasDraft = existing.length === 1 || arrayOrEmpty(f(intake.current, "Production Requests")).length > 0;
@@ -14909,13 +15530,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         // acquisition wait. Videos/dedicated flows cannot enter this path.
         for (const id of intakeIds) {
           const asset=await selectedVoCanonicalRead(env,env.AIRTABLE_MEDIA_TABLE_ID||ITEM4_MEDIA_ASSET_TABLE,id);
-          const rights=String(f(asset,"Rights_Status")||"").trim().toLowerCase();
-          const links=f(asset,"Content_Profile");
-          if (!asset || asset.id!==id || f(asset,"Media_Class")!=="Image" ||
-              !Array.isArray(links) || links.length!==1 || links[0]!==profileId ||
-              !["owned","licensed","public domain","cleared"].includes(rights) ||
-              !candidateAssetIsNew(candidate.fields,asset) || ideaLibraryRejectReason(asset,{allowLowQuality:true}))
-            throw new HttpError(409,"Assigned photo "+id+" is not currently eligible. Review it in Asset Manager.");
+          catalogReview(asset,id,candidate.fields,profileId,true);
         }
       }
       const priorRevision = pending?.selection_revision;
@@ -15001,22 +15616,39 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       let ids;
       try { ids = exactSelectedVoIds(idea.fields, body.library_asset_ids); }
       catch (error) { throw new HttpError(409, error.message); }
-      const open = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
+      const open = await listSupabaseOpenProductionRequestRefsForIdea(env, recordId);
       const reciprocal = arrayOrEmpty(f(idea, "Production Requests"));
       if (!Array.isArray(open) || open.length > 1 || reciprocal.some(id => !open.some(row => row.id === id)))
-        throw new HttpError(409, "Existing Production ownership requires reconciliation. No new draft was created.");
+        throw selectedVoPreparationError("request_ownership_conflict",null,409);
       let draft = open.length ? await loadAuthorizedProductionRequest(env, open[0].id, authorization) : null;
       if (draft && (firstLinkedRecordId(f(draft, "Idea_Candidate")) !== recordId ||
           !selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
           !selectedVoRevisionMatches(f(draft, "Production_Notes"), selectionRevision) ||
           !["Draft", "Ready"].includes(String(f(draft, "Request_Status") || ""))))
-        throw new HttpError(409, "This Idea already has another Production request. Check its progress; no duplicate was created.");
+        throw selectedVoPreparationError("request_ownership_conflict",null,409);
       if (alreadyAccepted && !draft)
         throw new HttpError(409, "This Idea has already been accepted. Check its existing Production progress.");
       const job = await readyProductionRead(env.STUDIO_MEDIA, recordId);
       if (job && (job.profile_id && job.profile_id !== profileId ||
-          (!alreadyAccepted && ["queued", "running", "retry_wait", "awaiting_review"].includes(job.status))))
-        throw new HttpError(409, "Existing Production work must finish or reconcile before creating a timeline.");
+          (!alreadyAccepted && ["queued", "running", "retry_wait", "awaiting_review"].includes(job.status)))) {
+        // We hold the same Runner lease used by Ready-production. Recheck
+        // canonical ownership and the exact pending revision before retiring
+        // only a stale, unbound discovery reservation.
+        const fresh=await readCurrent();
+        const pending=fresh.row.payload[SELECTED_VO_PENDING];
+        const currentOpen=await listSupabaseOpenProductionRequestRefsForIdea(env,recordId);
+        if(alreadyAccepted||draft||!pendingIntentId||!selectedVoCandidate(fresh.current.fields)||
+            !selectedVoIntentMatches(pending,authorization,exactSelectedVoIds(fresh.current.fields,ids),recordId,profileId)||
+            pending.id!==pendingIntentId||pending.selection_revision!==selectionRevision||
+            !Array.isArray(currentOpen)||currentOpen.length||
+            arrayOrEmpty(f(fresh.current,"Production Requests")).length||
+            f(fresh.current,"Studio_Selected_VO_Receipt"))
+          throw selectedVoPreparationError("request_ownership_conflict",null,409);
+        await assertLease();
+        const retired=await retireUnownedReadyDiscovery(env.STUDIO_MEDIA,{ideaId:recordId,profileId,snapshot:job});
+        if(!retired.retired)throw selectedVoPreparationError("request_ownership_conflict",null,409);
+        await assertLease();
+      }
       let timeline = draft && timedScriptFromNotes(f(draft, "Production_Notes"));
       if (alreadyAccepted && (!draft || !selectedVoAcceptedMarker(idea.fields, f(draft, "Production_Notes"), draft.id) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection) ||
           !selectedVoManifestMatches(item4AssetManifest(draft), timeline.segments.map(segment => segment.asset_id))))
@@ -15028,12 +15660,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         const catalog = [];
         for (const id of ids) {
           const asset = await selectedVoCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, id);
-          const rights = String(f(asset, "Rights_Status") || "").trim().toLowerCase();
-          const links = f(asset, "Content_Profile");
-          if (!asset || asset.id !== id || !Array.isArray(links) || links.length !== 1 || links[0] !== profileId ||
-              !["owned", "licensed", "public domain", "cleared"].includes(rights) ||
-              !candidateAssetIsNew(idea.fields, asset) || ideaLibraryRejectReason(asset, {allowLowQuality: true}))
-            throw new HttpError(409, "Assigned photo " + id + " is not currently eligible. Review that photo in Asset Manager; no substitute was selected.");
+          catalogReview(asset,id,idea.fields,profileId);
           catalog.push(ideaTimedScriptCatalogRow({id, record: asset, score: 100, confidence: "high"}));
         }
         if (!ideaTimedScriptReady(timeline) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection)) {
@@ -15097,12 +15724,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
             return {fresh,current,assets:selectedVoPreparationReceipts(current,requestId)};
           };
           const identity = (media,id,order,ideaFields) => {
-            const links=f(media,"Content_Profile");
-            const rights=String(f(media,"Rights_Status")||"").trim().toLowerCase();
-            if (!media || media.id!==id || !Array.isArray(links) || links.length!==1 || links[0]!==profileId ||
-                !["owned","licensed","public domain","cleared"].includes(rights) ||
-                !candidateAssetIsNew(ideaFields,media) || ideaLibraryRejectReason(media,{allowLowQuality:true}))
-              throw new HttpError(409, "Assigned photo " + id + " is no longer eligible.");
+            catalogReview(media,id,ideaFields,profileId);
             return {media_asset_record_id:id,order,google_drive_file_id:googleDriveFileId(media),
               source_google_drive_file_id:studioAssetSourceDriveId(media)||null,
               mime_type:String(f(media,"MIME_Type")||"image/jpeg").trim()||"image/jpeg",
@@ -15110,6 +15732,18 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
               description:String(f(media,"Asset_Description")||"").trim().slice(0,500)||null};
           };
           return {guard,
+            ownerReviewedSource: async (media,id,order) => {
+              const {fresh,current}=await guard();
+              // A release is not trusted unless the current original catalog
+              // photo and exact original selection still pass the hard policy.
+              identity(media,id,order,fresh.current.fields);
+              const note=String(f(media,"Potential_Match_Notes")||"");
+              return selectedVoOwnerReviewedSource(current,{
+                assetId:id,order,driveId:googleDriveFileId(media),
+                catalogEligible: !ideaLibraryRejectReason(media,{allowLowQuality:true}),
+                catalogOverlayHold:/QA-ASSET-THIRD-PARTY-OVERLAY:\s*(?:BLOCKED|REVIEW)/i.test(note),
+              });
+            },
             reuse: async (media,id,order) => {
               const {fresh,assets}=await guard();
               const currentIdentity=identity(media,id,order,fresh.current.fields);
@@ -15286,7 +15920,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
           !["queued", "running", "retry_wait", "awaiting_review", "completed"].includes(queued.job.status))
         throw new HttpError(409, "Voiceover saved; automatic queue requires reconciliation. Check progress before retrying.");
       return respond(request, env, {ok: true, automatic_selected_media: true, queued: true,
-        record: mapIdea(accepted), production_request_id: draft.id, scene_count: ids.length,
+        record: pendingIntentId ? mapIdea(accepted) : (await enrichIdeaAssignedMediaKinds(env,[mapIdea(accepted)]))[0], production_request_id: draft.id, scene_count: ids.length,
         message: "Voiceover timeline saved using all " + ids.length + " assigned photos. Automatic Production will prepare the outputs for Approval Factory. Nothing publishes."}, 202);
     } finally {
       await heartbeat.stop();

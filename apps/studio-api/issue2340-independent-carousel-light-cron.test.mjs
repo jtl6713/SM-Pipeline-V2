@@ -32,6 +32,13 @@ test("#2340 / #4038 carousel reconcile runs on guarded minute path (legacy light
   assert.match(worker, /studioReconcileFacebookReelFinalizes\(env, \{ limit: 3 \}\)/);
   assert.doesNotMatch(worker.slice(Math.max(0, index - 210), index + 420), /fetch\(|graph\.facebook\.com|publishNow|media_publish/,
     "carousel owner only invokes existing Python stage preflights; never direct Graph create");
+  // Past Due proactive arm must not starve behind the guarded return.
+  const guardedArm = worker.indexOf("3159 guarded Past Due proactive arm");
+  assert.ok(guardedArm > guardedReturn && guardedArm < worker.indexOf("\n      return;\n    }\n    // #2853"),
+    "guarded Past Due proactive arm must run before the guarded scheduler return");
+  assert.match(worker, /studioHealPastDueProactiveArm\(env, \{ limit: 16 \}\)/);
+  assert.match(worker, /3159 guarded TikTok handoff Home Past Due heal/);
+  assert.match(worker, /3159 guarded FB Reel Ready-to-Render public heal/);
 });
 
 test("#2340 historical AP0C and later provider stages remain behind original audit", () => {

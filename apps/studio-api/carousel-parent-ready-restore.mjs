@@ -7,7 +7,7 @@
  *
  * Status-only / schedule-free. Never creates Meta objects. Never Approves.
  */
-import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 
 export const PARENT_READY_RESTORE_RECEIPT = "Studio_Carousel_Parent_Ready_Restore_v1";
 
@@ -45,6 +45,10 @@ export function carouselParentReadyRestoreCandidate(row, nowMs = Date.now()) {
   if (!Number.isFinite(due) || due > nowMs) return false;
   if (!carouselParentId(row)) return false;
   if (String(bagOf(row).IG_Carousel_Published_Media_ID || "").trim()) return false;
+  // A Meta parent that already finished in ERROR cannot be published. Restoring
+  // Parent Ready makes AP4C retry media_publish against that dead container.
+  const parentStatus = String(bagOf(row).IG_Carousel_Parent_Status || "").trim().toUpperCase();
+  if (parentStatus === "ERROR" || parentStatus === "EXPIRED") return false;
   const status = String(row.ig_carousel_status || "").trim();
   if (!RESTORABLE.has(status)) return false;
   // Already healthy for AP4C — only heal when status drifted or DNP is stuck.
@@ -80,8 +84,6 @@ export function carouselParentReadyRestorePatch(row, nowMs = Date.now()) {
       ig_carousel_status: "Parent Ready",
       do_not_publish: false,
       publish_retry_eligible: true,
-      publish_error_stage: null,
-      publish_error_message: null,
       error_messages: nextBag,
       updated_at: new Date(nowMs).toISOString(),
     },
@@ -99,7 +101,8 @@ export async function studioHealIgCarouselParentReadyRestore(env, options = {}) 
     "airtable_record_id", "output_number", "platform", "platform_output_type",
     "review_status", "output_status", "do_not_publish", "auto_publish_enabled",
     "test_run_id", "published_at", "platform_post_url", "scheduled_post_date",
-    "ig_carousel_status", "error_messages",
+    "ig_carousel_status", "publish_status", "publish_hold_reason", "publish_retry_eligible",
+    "error_messages:studio_home_overview_error_messages",
   ].join(",");
   // Values with spaces inside or=/and= must be double-quoted (PGRST100).
   const q = (value) => encodeURIComponent(`"${value}"`);
@@ -143,10 +146,11 @@ export async function studioHealIgCarouselParentReadyRestore(env, options = {}) 
   for (const row of rows) {
     const patch = carouselParentReadyRestorePatch(row, nowMs);
     if (!patch) continue;
-    await supabaseRest(env,
+    const updated = await patchOutputReceipts(env,
       "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
       + "&published_at=is.null",
-      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" } });
+      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages, scannedRow: row });
+    if (updated == null) continue;
     healed.push({
       id: row.airtable_record_id,
       output_number: row.output_number ?? null,

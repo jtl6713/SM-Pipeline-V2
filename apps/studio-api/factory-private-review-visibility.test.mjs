@@ -196,6 +196,7 @@ test("NYC #2371: eight held review outputs remain visible even after older Facto
     return ui.slice(start, end + 4);
   };
   const code = [
+    extract("isProductionRecoveryHold"),
     extract("canReviewHeldOutput"),
     extract("canRejectHeldOutput"),
     extract("factoryHasHumanReviewAction"),

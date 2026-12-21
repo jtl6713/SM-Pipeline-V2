@@ -20,6 +20,7 @@ import {
     type ChicagoShiningPhotoSequenceProps,
 } from './ChicagoShiningPhotoSequence';
 import {withYouTubeFirstFrame} from './YouTubeFirstFrame';
+import {photoSequenceClipFrames} from './photo-sequence-frame-contract';
 
 const YouTubeV2 = withYouTubeFirstFrame(TestRemotionV2);
 const YouTubeV3 = withYouTubeFirstFrame(TestRemotionV3);
@@ -267,14 +268,10 @@ export const RemotionRoot: React.FC = () => {
                     const fps = 30;
                     const clips = Array.isArray(props.clips) ? props.clips : [];
 
-                    const clipFrames = clips.reduce((total, clip) => {
-                        const raw = Number(clip.durationFrames);
-                        return total + (
-                            Number.isFinite(raw)
-                                ? Math.max(fps, Math.round(raw))
-                                : fps * 3
-                        );
-                    }, 0);
+                    const clipFrames = clips.reduce(
+                        (total, clip) => total + photoSequenceClipFrames(clip.durationFrames, fps),
+                        0,
+                    );
 
                     const endHold = Math.max(
                         0,
@@ -304,7 +301,7 @@ export const RemotionRoot: React.FC = () => {
                         : mappedDimensions.height;
 
                     return {
-                        durationInFrames: Math.max(fps, clipFrames + endHold),
+                        durationInFrames: clips.length ? Math.max(1, clipFrames + endHold) : Math.max(fps, endHold),
                         width: resolvedWidth,
                         height: resolvedHeight,
                         fps,

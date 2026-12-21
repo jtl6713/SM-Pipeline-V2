@@ -1,0 +1,101 @@
+import {withSupabaseEgressLane} from './supabase-egress-sample.mjs';
+// #4874: two fixed existing recovery adapters. Legacy and dedicated callers
+// must cross the same durable admission boundary; no new producer or provider.
+import {exactProductionAgentProfiles,PRODUCTION_AGENT_PROFILE_IDS,productionTransferProtocolAllowed,unarmedProductionDenial} from './recovery-priority-production-contract.mjs';
+import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
+import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
+import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
+import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
+import {resolveStudioCronAuthorization,resolveAuthorizedContentProfiles,ideaLibraryRejectReason} from './worker-functions-01.mjs';
+import {studioHealPromotedMissingFanout} from './worker-functions-03.mjs';
+import {studioWriteSource,studioPhase6WriteSource,studioSupabaseConfigured,supabaseCircuitOpen,listSupabaseRecoveryScopeIds} from './supabase-pipeline-reads.mjs';
+import {windowsOutageState,windowsOutageProductionPaused,windowsOutageGuardedScheduler} from './windows-outage-control.mjs';
+import {productionModeReleaseEnv} from './production-mode-capture.mjs';
+import {concurrentRenderReleaseEnv} from './render-refill.mjs';
+const PROFILES=['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort().join(',');
+const canonicalHealthy=env=>!windowsOutageState().active&&!windowsOutageProductionPaused()
+ &&studioWriteSource(env)==='supabase'&&studioPhase6WriteSource(env)==='supabase'
+ &&studioSupabaseConfigured(env)&&!supabaseCircuitOpen();
+const agentTick=t=>Number.isSafeInteger(t)&&Math.floor(t/60000)%5===0;
+const exactAgentScope=async env=>{
+ const profiles=await listSupabaseRecoveryScopeIds(env,{});
+ return Array.isArray(profiles)&&profiles.length===4&&profiles.map(p=>p.id).sort().join(',')===PROFILES;
+};
+const effective=env=>concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
+export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legacy',candidateWatchHealthy=()=>true}={}){
+ env=withSupabaseEgressLane(effective(env),actor==='agent'?'ideas_agent':'ideas_legacy');
+ const healthy=()=>canonicalHealthy(env)&&env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED!=='true'
+  &&env.STUDIO_PRODUCTION_MODE_ROUTING==='true'&&candidateWatchHealthy()
+  &&(actor!=='agent'||(windowsOutageGuardedScheduler()&&agentTick(scheduledAt)));
+ // A dedicated caller must prove the live scope and authorization before it
+ // can even initiate an epoch transfer. Native checks are repeated at action.
+ if(actor==='agent'){
+  try{
+   if(!healthy())return {status:'unavailable'};
+   const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt);
+   if(denial)return denial;
+   if(!await exactAgentScope(env))return {status:'unavailable'};
+   const auth=await resolveStudioCronAuthorization(env);
+   if(!auth?.authorized||!auth.permissions?.ideas_promote||!auth.permissions?.production_configure)return {status:'unavailable'};
+  }catch{return {status:'unavailable'};}
+ }
+ const invoke=async()=>{
+  const authorization=await resolveStudioCronAuthorization(env);
+  const authorizedProfiles=await resolveAuthorizedContentProfiles(env,authorization);
+  const observations=[];
+  const result=await reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason:ideaLibraryRejectReason,
+   healthy,observeQualification:r=>{if(observations.length<64)observations.push(r);}});
+  if(observations.length)try{await recordIdeaQualificationObservations(env.STUDIO_MEDIA,'narrated',observations);}catch{/* observation is not a mutation receipt */}
+  return result;
+ };
+ return runPriorityAdmission(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt,async()=>{
+  if(actor==='legacy')return invoke(); // existing outer candidate-media-watch lease owns this caller
+  // Preserve the exact existing native watch lease instead of racing
+  // original-photo assignment. Only proven busy arbitration may be rechecked
+  // inside the same priority slot, without replaying any native callback.
+  return runIdeasNativeBusyRetry(scheduledAt,async()=>{
+   if(!await exactAgentScope(env)||!healthy())return {status:'scope_or_health_unverified'};
+   // Scope validation is asynchronous; recheck the original slot before the native lease attempt.
+   const now=Date.now();
+   if(now<scheduledAt||now-scheduledAt>=60000)return {status:'unavailable'};
+   return runNormalCapacityMaintenance(env.STUDIO_MEDIA,'candidate-media-watch',invoke,{healthy});
+  },{healthy});
+ },{healthy});
+}
+export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='legacy',guarded=true,limit=4,transferProtocol=null}={}){
+ env=withSupabaseEgressLane(effective(env),actor==='agent'?'production_agent':'production_legacy');
+ // Prior target canary requested Production only to prove denial. It must
+ // not transfer while the source deployment is still under verification.
+ if(actor==='agent'&&!productionTransferProtocolAllowed(transferProtocol))
+  return unarmedProductionDenial(await readPriorityOwnership(env.STUDIO_MEDIA,'stuck_production'));
+ const healthy=()=>canonicalHealthy(env)&&(actor!=='agent'||(guarded&&windowsOutageGuardedScheduler()&&agentTick(scheduledAt)));
+ const verifyAgentAuthorization=async()=>{
+  if(!healthy()||!await exactAgentScope(env))return false;
+  const auth=await resolveStudioCronAuthorization(env);
+  if(!auth?.authorized||!auth.permissions?.ideas_promote||!auth.permissions?.production_configure)return false;
+  const authorized=await resolveAuthorizedContentProfiles(env,auth);
+  return Array.isArray(authorized)&&exactProductionAgentProfiles(authorized.map(p=>p.id))&&healthy();
+ };
+ // Scope/authorization must be proven before the dedicated caller may even
+ // initiate durable ownership transfer. Recheck before native evaluation.
+ if(actor==='agent')try{
+  if(!healthy())return {status:'unavailable'};
+  const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt);
+  if(denial)return denial;
+  if(!await verifyAgentAuthorization())return {status:'unavailable'};
+ }
+ catch{return {status:'unavailable'};}
+ return runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt,async()=>{
+  if(actor==='agent'){
+   if(!await verifyAgentAuthorization())return {status:'scope_or_health_unverified'};
+   return studioHealPromotedMissingFanout(env,{limit:4,ctx,guardedSelectedPhotoOnly:true,
+    agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy});
+  }
+  // Existing legacy call behavior and the ordinary producer remain unchanged.
+  await studioHealPromotedMissingFanout(env,{limit,ctx,guardedSelectedPhotoOnly:guarded});
+  return {status:'adapter_returned'};
+ },{healthy});
+}
+export async function readRecoveryPriorityOwnership(env){
+ return Object.fromEntries(await Promise.all(['asset_ready_ideas','stuck_production'].map(async lane=>[lane,await readPriorityOwnership(env.STUDIO_MEDIA,lane)])));
+}

@@ -5,6 +5,7 @@ on:
       - 'services/pipeline-runner/studio_produce/verified_story_terminal_retry.py'
       - 'services/pipeline-runner/studio_produce/story_voiceover.py'
       - 'services/pipeline-runner/studio_produce/steps.py'
+      - 'services/pipeline-runner/tests/test_3094_story_narration_revision.py'
       - 'services/pipeline-runner/tests/test_verified_story_terminal_retry.py'
       - 'apps/studio-api/migrations/20261204_qa_story_terminal_retry_2853.sql'
       - 'apps/studio-api/tests/qa-story-terminal-retry-2853.sql'
@@ -47,4 +48,4 @@ jobs:
         run: |
           python -m pip install -r services/pipeline-runner/requirements.txt pytest
           cd services/pipeline-runner
-          python -m pytest -q tests/test_verified_story_terminal_retry.py tests/test_2970_story_voiceover.py tests/test_story_voiceover_initialisms.py tests/test_studio_produce.py
+          python -m pytest -q tests/test_verified_story_terminal_retry.py tests/test_2970_story_voiceover.py tests/test_story_voiceover_initialisms.py tests/test_studio_produce.py tests/test_3094_story_narration_revision.py

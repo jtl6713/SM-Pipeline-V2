@@ -69,3 +69,49 @@ test("Mixed-media Ideas release requires the exact Worker before Pages", () => {
   assert.match(section,/production\/studio-api-worker/);
   assert.match(section,/Exact Worker deployment not verified; refusing Pages upload/);
 });
+
+test("Ideas scoped handoff Pages waits for verified four-profile Worker contract", () => {
+  const guard=workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const upload=workflow.indexOf("Deploy staged files to existing Pages production branch");
+  assert.ok(guard>=0&&upload>guard);
+  const section=workflow.slice(guard,upload);
+  assert.ok(section.includes("0\\.6\\.1200-profile-handoff-4632"));
+  assert.match(section,/production\/studio-api-worker/);
+  assert.match(workflow,/ideas_handoff_custom_domain_asset_verify=PASS/);
+  const worker=fs.readFileSync(new URL("../../.github/workflows/deploy-cloudflare-worker-production.yml",import.meta.url),"utf8");
+  const probe=worker.indexOf('"/$TOKEN/ideas-handoff-4632"');
+  assert.ok(probe>=0);
+  const bounded=worker.slice(probe,worker.indexOf("// #4612",probe));
+  assert.match(bounded,/method:"GET"/);
+  assert.match(bounded,/handoff_profile_id=/);
+  assert.match(bounded,/data\.profile_id===profile/);
+  assert.match(worker,/ideas_handoff_four_profile_contract=PASS/);
+});
+
+test("Ideas recovery release uses a fresh physical script URL and verifies exact deployed bytes", () => {
+  const html=fs.readFileSync(new URL("./index.html",import.meta.url),"utf8");
+  const cacheKey=html.match(/assets\/app-item4-1008\.js\?v=([^"&\s]+)/)?.[1];
+  assert.ok(cacheKey,"current app release cache key required");
+  assert.ok(html.includes("/assets/autonomous-handoff-health-1201.js?v="+cacheKey),"scoped handoff must use the current release cache key");
+  assert.doesNotMatch(html,/assets\/autonomous-handoff-health\.js\?/);
+  assert.match(workflow,/cmp apps\/studio-web\/assets\/autonomous-handoff-health-1201\.js \/tmp\/custom-ideas-handoff\.js/);
+  const guard=workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const upload=workflow.indexOf("Deploy staged files to existing Pages production branch");
+  assert.ok(workflow.slice(guard,upload).includes(String.raw`0\.6\.1201-profile-handoff-4632`));
+  assert.ok(workflow.slice(guard,upload).includes(String.raw`0\.6\.1202-hialeah-photo-picker-3334`));
+  assert.match(workflow,/if grep -Fq '\/assets\/autonomous-handoff-health-1201\.js\?'/);
+});
+
+test("Mode-media Pages #4615 requires the already deployed exact Worker and unchanged API source", () => {
+  const guard=workflow.indexOf("Require exact verified #4615 Worker before mode-media Pages");
+  const upload=workflow.indexOf("Deploy staged files to existing Pages production branch");
+  assert.ok(guard>=0&&upload>guard);
+  const section=workflow.slice(guard,upload);
+  assert.match(section,/0\.6\.1204-idea-mode-media-separation/);
+  assert.match(section,/worker_sha=9ba2a41a1a2bf423aa89a1d62e6316cf46cf5cc9/);
+  assert.match(section,/git diff --quiet "\$worker_sha" "\$GITHUB_SHA" -- apps\/studio-api/);
+  assert.match(section,/commits\/\$worker_sha\/status/);
+  assert.match(section,/production\/studio-api-worker/);
+  assert.match(section,/if \[\[ "\$state" != "success" \]\]/);
+  assert.match(section,/refusing Pages upload/);
+});

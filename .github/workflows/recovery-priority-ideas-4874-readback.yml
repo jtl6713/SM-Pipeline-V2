@@ -1,0 +1,71 @@
+name: Recovery Worker 4874 Protected Active Ideas Readback
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-priority-ideas-4874-readback.yml'
+      - 'deploy/recovery-priority-ideas-active-4874.json'
+      - 'repair/scripts/recovery-shadow-canary-4874*'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-priority-ideas-active-4874.json']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          node --test apps/studio-api/recovery-priority-admission.test.mjs apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          if test -f deploy/recovery-priority-ideas-active-4874.json; then
+            jq -e '.schema==1 and .operation=="verify_ideas_active_only" and .target=="studio-recovery-worker" and .ideas_owner_epoch==2 and .production_owner_epoch==1 and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and (.expected_source_version|test("^[0-9a-f-]{36}$")) and (.source_release_run|test("^[0-9]+$")) and ((.source_min_observed_at|fromdateiso8601)>0) and (.previous_idea_slot|type=="number" and .>=-1 and floor==.)' deploy/recovery-priority-ideas-active-4874.json
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then exit 1; fi
+  readback:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify natural Ideas RPC and exact source native evaluation; no forced action or deployment
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          marker=deploy/recovery-priority-ideas-active-4874.json
+          export RECOVERY_SHADOW_EXPECTED_VERSION="$(jq -er '.expected_worker_version' "$marker")"
+          export RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION="$(jq -er '.expected_source_version' "$marker")"
+          export RECOVERY_SHADOW_MIN_OBSERVED_AT="$(date -u -d "$(jq -er '.source_min_observed_at' "$marker")" +%s%3N)"
+          export RECOVERY_SHADOW_ACTIVATION_AT="$RECOVERY_SHADOW_MIN_OBSERVED_AT"
+          export RECOVERY_PRIORITY_MIN_SLOT="$(jq -er '.previous_idea_slot' "$marker")"
+          node repair/scripts/recovery-shadow-canary-4874.mjs priority-ideas-active
+          node repair/scripts/recovery-shadow-canary-4874.mjs ideas-active-readback
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const h=JSON.parse(fs.readFileSync('recovery-shadow-4874-priority-ideas-active.json'));
+          const s=JSON.parse(fs.readFileSync('recovery-shadow-4874-ideas-active-readback.json'));
+          const a=h.evidence.agents.find(x=>x.agent==='asset_ready_ideas').intervention;
+          const r=s.evidence.asset_ready_ideas.lastReceipt;
+          assert.equal(h.status,'verified');assert.equal(s.status,'verified');
+          assert.equal(h.temporaryBridgeDeleted,true);assert.equal(s.temporaryBridgeDeleted,true);
+          assert.equal(h.sourceVersion,s.targetVersion);
+          assert.equal(Math.floor(a.startedAt/60000),r.slot);
+          assert.ok(r.at>=a.startedAt&&r.at<=a.finishedAt);
+          console.log(JSON.stringify({sourceVersion:s.targetVersion,targetVersion:h.targetVersion,ideaSlot:r.slot,native:r.native,productionOwner:s.evidence.stuck_production.owner,productionEpoch:s.evidence.stuck_production.epoch}));
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-priority-active-ideas-4874
+          path: recovery-shadow-4874-*.json
+          if-no-files-found: warn

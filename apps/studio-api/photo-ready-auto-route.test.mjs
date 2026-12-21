@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
+
+const id="recIdea00000000001", profile="recProf00000000001";
+const ids=["recMedia0000000001","recMedia0000000002"];
+const masters=ids.map(media_asset_record_id=>({media_asset_record_id,source:"idea_photo_wait",media_kind:"photo",mime_type:"image/jpeg",google_drive_file_id:media_asset_record_id}));
+const idea={Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Ready",Candidate_Status:"Generated",Production_Content_Type:"Feed Post",Production_Carousel_Slide_Count_Min:1,Production_Carousel_Slide_Count_Max:4,Studio_Matched_Media_Assets:ids,Suggested_Platforms:["Instagram","Threads","Facebook"],Primary_Location:"Chicago Cultural Center"};
+const request={Active:true,Request_Status:"Draft",Production_Notes:"origin=autonomous",Idea_Candidate:[id]};
+const route=(a=idea,r=request,m=masters)=>photoReadyDraftEvidence(a,r,m,{ideaId:id,now:0});
+test("Tiffany Feed Post preserves native destinations, not default video plan",()=>{
+  const x=route(), plan=photoReadyRoutePlan(x);
+  assert.equal(x.type,"Feed Post");
+  assert.deepEqual(x.platforms,["Instagram","Facebook"]);
+  assert.deepEqual(plan.expected,[{platform:"Instagram",output_type:"Carousel"},{platform:"Facebook",output_type:"Multi-Image Post"}]);
+  assert.equal(photoReadyRoutePlanMatches(plan.expected,plan),true);
+  assert.equal(photoReadyRoutePlanMatches([{platform:"Instagram",output_type:"Reel"}],plan),false);
+  assert.equal(photoReadyRoutePlanMatches([...plan.expected,{platform:"Instagram",output_type:"Story",companion:true}],plan),false);
+});
+test("Photo Set and Carousel retain native planner; video retains scoped stories",()=>{
+  for(const type of ["Photo Set","Carousel"]) assert.equal(photoReadyRoutePlan(route({...idea,Production_Content_Type:type})).package,"slides");
+  const p=photoReadyRoutePlan(route({...idea,Production_Content_Type:"Vertical Short Video",Production_Target_Platforms:["Instagram","TikTok","YouTube"]}));
+  assert.equal(p.package,"video");
+  const items=p.expected.map(x=>({...x,companion:x.output_type==="Story"}));
+  assert.equal(photoReadyRoutePlanMatches(items,p),true);
+  assert.equal(p.expected.some(x=>x.platform==="Facebook"),false);
+  assert.equal(photoReadyRoutePlanMatches(items.slice(0,-1),p),false);
+});
+test("existing manual, held, changed or linked requests cannot be rewritten",()=>{
+  assert.equal(ordinaryPhotoReadyDraft({...idea,Studio_Production_Mode:"manual"},request,masters),false);
+  assert.throws(()=>route({...idea,Studio_Photo_Wait_Status:"Waiting"}),/not ready/);
+  assert.throws(()=>route({...idea,Candidate_Status:"On Hold"}),/held/);
+  assert.throws(()=>route(idea,{...request,Request_Status:"Submitted"}),/editable/);
+  assert.throws(()=>route(idea,{...request,Promoted_Content_Item:["content"]}),/editable/);
+  assert.throws(()=>route(idea,{...request,Idea_Candidate:["different"]}),/editable/);
+  assert.throws(()=>route(idea,request,[...masters].reverse()),/selection changed/);
+  assert.throws(()=>route({...idea,Production_Target_Platforms:["Instagram","Threads"]}),/destinations/);
+});
+test("already attached wrong-place, wrong-profile and excluded media fail admission",()=>{
+  const assets=ids.map(assetId=>({id:assetId,fields:{Content_Profile:[profile],Location:"Chicago Cultural Center, The Loop"}}));
+  assert.equal(verifyPhotoReadyCatalog(route(),idea,assets,profile,()=>null),true);
+  assert.throws(()=>verifyPhotoReadyCatalog(route(),idea,[{...assets[0],fields:{...assets[0].fields,Location:"360 Chicago, John Hancock Center"}},assets[1]],profile,()=>null),/needs correction/);
+  assert.throws(()=>verifyPhotoReadyCatalog(route(),idea,assets,"wrong",()=>null),/needs correction/);
+  assert.throws(()=>verifyPhotoReadyCatalog(route(),idea,assets,profile,()=>"excluded"),/needs correction/);
+});
+
+test("machine-selected mismatched photos reopen only the same untouched Draft",()=>{
+  const a={...idea,Content_Profile:[profile],Studio_Photo_Match_JSON:JSON.stringify({action:"ready",selected:ids.map(id=>({id,confidence:"high"}))})};
+  const assets=ids.map((id,i)=>({id,fields:{Content_Profile:[profile],Location:i?"Chicago Cultural Center, The Loop":"360 Chicago, John Hancock Center"}}));
+  const requestId="recReq000000000001";
+  const row={id:"recOutput000000001",fields:{Production_Request:[requestId],Platform_Output_Exists:false,Content_Item_Exists:false,Platform_Output:[],Content_Item:[]}};
+  const opts={ideaId:id,requestId,rows:[row],job:{},now:0};
+  const decide=(i=a,r=request,media=assets,o=opts)=>photoReadyRematchDecision(i,r,masters,media,profile,()=>null,o);
+  assert.deepEqual(decide().invalid,[ids[0]]);
+  assert.equal(decide({...a,Studio_Candidate_Manual_Selection:true}),null);
+  assert.equal(decide({...a,Candidate_Status:"Approved"}),null);
+  assert.equal(decide({...a,Studio_Hold_At:"now"}),null);
+  assert.equal(decide({...a,Studio_Photo_Match_JSON:"{}"}),null);
+  assert.equal(decide(a,{...request,Request_Status:"Submitted"}),null);
+  assert.equal(decide(a,request,assets,{...opts,job:{step:"running"}}),null);
+  assert.equal(decide(a,request,assets,{...opts,rows:[{...row,fields:{...row.fields,Platform_Output_Exists:true,Platform_Output:["linked"]}}]}),null);
+  assert.equal(decide(a,request,assets.slice(1)),null);
+  assert.equal(decide(a,request,[{...assets[0],fields:{...assets[0].fields,Content_Profile:["other"]}},assets[1]]),null);
+  assert.equal(photoReadyRematchDecision(a,request,masters,assets,profile,()=>"excluded",opts),null);
+  assert.equal(decide(a,request,[{...assets[0],fields:assets[1].fields},assets[1]]),null);
+});
+
+test("canonical Supabase PRO projection permits only untouched request-owned destination rows",()=>{
+  const requestId="recReq000000000001";
+  const fields={Production_Request:[requestId],Platform_Output_Exists:false,Content_Item_Exists:false,
+    Platform_Output:[],Content_Item:[],Enabled:true,Active:true,Platform:"Instagram",Output_Type:"Reel"};
+  const row={id:"recOutput000000001",fields};
+  const safe=(patch)=>photoReadyUnmaterializedPlanRows([{...row,fields:{...fields,...patch}}],requestId);
+  assert.equal(photoReadyUnmaterializedPlanRows([],requestId),true);
+  assert.equal(safe({}),true); // actual SoR shape: no Output_Status column
+  assert.equal(safe({Enabled:false,Active:false}),true);
+  assert.equal(safe({Platform_Output_Exists:true}),false); // typed FK with missing join
+  assert.equal(safe({Content_Item_Exists:true}),false);
+  assert.equal(safe({Platform_Output:["recLinked"]}),false);
+  assert.equal(safe({Content_Item:["recLinked"]}),false);
+  assert.equal(safe({Platform_Output_Exists:undefined}),false);
+  assert.equal(safe({Content_Item_Exists:undefined}),false);
+  assert.equal(safe({Production_Request:["other"]}),false);
+  assert.equal(safe({Production_Request:[requestId,"other"]}),false);
+  assert.equal(safe({Output_Status:"Submitted"}),false);
+  assert.equal(photoReadyUnmaterializedPlanRows(null,requestId),false);
+  assert.equal(photoReadyUnmaterializedPlanRows([row,row],requestId),false);
+  assert.equal(photoReadyUnmaterializedPlanRows([row],""),false);
+});
+
+test("changed ready receipt is proof only for exact untouched request and absent failed asset",()=>{
+ const requestId="recReq000000000001", failed="rec12345678901234";
+ const old="2026-12-16T23:53:27.956Z",fresh="2026-12-17T00:04:26.204Z";
+ const a={...idea,Content_Profile:[profile],Studio_Photo_Match_JSON:JSON.stringify({
+   action:"ready",evaluated_at:fresh,selected:ids.map(id=>({id,confidence:"high"}))
+ })};
+ const req={...request,Updated_At:fresh};
+ const job={idea_id:id,profile_id:profile,status:"retry_wait",lease_expires_ms:0,owner:null,
+    production_request_id:requestId,last_error:"Photo-ready media needs correction: "+failed,updated_at:old};
+ const opts={ideaId:id,requestId,job,rows:[],producerJob:{}};
+ const check=(i=a,r=req,o=opts)=>photoReadyRematchWakeProof(i,r,masters,o);
+ assert.ok(photoReadyChangedMatchReceipt(a,job));
+ assert.equal(check().failed_asset,failed);
+ assert.equal(check(a,{...req,Updated_At:old}),null);
+ assert.equal(check({...a,Studio_Photo_Match_JSON:JSON.stringify({action:"ready",evaluated_at:old,selected:ids.map(id=>({id,confidence:"high"}))})}),null);
+ assert.equal(check(a,req,{...opts,job:{...job,last_error:"Photo-ready media needs correction: "+ids[0]}}),null);
+ assert.equal(check(a,req,{...opts,job:{...job,owner:"some-owner"}}),null);
+ assert.equal(check(a,req,{...opts,requestId:"other"}),null);
+ assert.equal(check({...a,Studio_Hold_At:"held"}),null);
+ assert.equal(check(a,req,{...opts,producerJob:{step:"render"}}),null);
+});
+
+test("photo-ready video suggestions retain YouTube Shorts as canonical YouTube Short",()=>{
+  const suggested={...idea,Production_Content_Type:"Vertical Short Video",Suggested_Platforms:["Instagram","TikTok","YouTube Shorts"]};
+  const p=photoReadyRoutePlan(route(suggested));
+  assert.deepEqual(p.platforms,["Instagram","TikTok","YouTube"]);
+  assert.deepEqual(p.expected,[{platform:"Instagram",output_type:"Reel"},{platform:"TikTok",output_type:"Video Draft"},{platform:"YouTube",output_type:"Short"},{platform:"Instagram",output_type:"Story"}]);
+  const complete=p.expected.map(row=>({...row,companion:row.output_type==="Story"}));
+  assert.equal(photoReadyRoutePlanMatches(complete,p),true);
+  assert.equal(photoReadyRoutePlanMatches(complete.filter(row=>row.platform!=="YouTube"),p),false);
+  assert.deepEqual(route({...suggested,Production_Target_Platforms:["Instagram","YouTube Shorts"]}).platforms,["Instagram","YouTube"]);
+  assert.throws(()=>route({...suggested,Production_Target_Platforms:["YouTube Shorts","YouTube"]}),/destinations/);
+  assert.throws(()=>route({...suggested,Production_Target_Platforms:["Instagram","Threads","YouTube Shorts"]}),/destinations/);
+  assert.deepEqual(route({...suggested,Suggested_Platforms:["Instagram","Threads","YouTube Shorts"]}).platforms,["Instagram","YouTube"]);
+  assert.deepEqual(route({...idea,Suggested_Platforms:["Instagram","YouTube Shorts","Facebook"]}).platforms,["Instagram","Facebook"]);
+});
+
+
+test("catalog-qualified photo-ready Draft corrects only stale metadata under the exact Idea revision",async()=>{
+  const payload={...idea,Content_Profile:[profile],Asset_Readiness:"Needs new media",Verified_Library_Asset_IDs:[],unrelated:"preserve"};
+  const record={id,revision:"2026-12-20T00:00:00Z",fields:{...payload}};
+  const req={fields:request};
+  const assets=ids.map(id=>({id,fields:{Content_Profile:[profile],Location:"Chicago Cultural Center"}}));
+  const row={airtable_record_id:id,content_profile_id:"uuid",status:"Generated",production_mode:"automatic",production_source:"idea",updated_at:record.revision,payload};
+  const calls=[];
+  const rest=async(env,path,options)=>{calls.push({path,options});return options?[{airtable_record_id:id,updated_at:"new",payload:options.body.payload}]:[row];};
+  const deps={rest,assets,profileId:profile,rejectReason:()=>null};
+  assert.equal(await recordVerifiedPhotoReadySelection({},record,req,masters,route(),deps),true);
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].path.includes("updated_at=eq."));
+  assert.equal(calls[1].options.body.payload.unrelated,"preserve");
+  assert.deepEqual(record.fields.Verified_Library_Asset_IDs,ids);
+  assert.equal(record.fields.Asset_Readiness,"Library candidates");
+  assert.equal(await recordVerifiedPhotoReadySelection({},record,req,masters,route(),deps),true);
+  assert.equal(calls.length,2);
+  const stale={id,revision:row.updated_at,fields:{...payload}};
+  await assert.rejects(recordVerifiedPhotoReadySelection({},stale,req,masters,route(),{...deps,rest:async()=>[]}),/revision changed/);
+  await assert.rejects(recordVerifiedPhotoReadySelection({},stale,req,masters,route(),{...deps,rest:async()=>[{...row,status:"On Hold"}]}),/held/);
+  assert.equal(await recordVerifiedPhotoReadySelection({}, {...stale,fields:{...payload,Asset_Sourcing_Mode:"explore"}},req,masters,route(),deps),false);
+  assert.equal(calls.length,2);
+});

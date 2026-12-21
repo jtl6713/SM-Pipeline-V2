@@ -6,7 +6,7 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const api = await readFile(path.join(here, "worker-functions-04.mjs"), "utf8");
+const api = [await readFile(path.join(here, "worker-functions-04.mjs"), "utf8"), await readFile(path.join(here, "worker-functions-06.mjs"), "utf8")].join("\n");
 const ui = await readFile(path.join(here, "../studio-web/assets/all-profiles-overview-1007.js"), "utf8");
 
 function functionSource(start, end) {

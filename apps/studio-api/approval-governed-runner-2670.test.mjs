@@ -49,10 +49,15 @@ test("failed or ambiguous network completion preserves Submitted until readback"
   assert.match(promote,/This request remains Submitted/);
   assert.match(promote,/recoveryHold: promotionHandoff\?\.recoveryHold === true/);
   assert.match(promote,/Request_Status: "Draft", Submitted_At: null/);
-  // Ambiguous network recovery keeps the legacy hold. Only the separate,
-  // exact zero-output cron may opt into review-only reconstruction.
+  // An unverified promotion still remains Submitted. Only a verified ordinary
+  // library promotion readback can omit the extra publishing hold; explicit
+  // provider/repair recovery and all other legacy safety fences remain.
   const seed=source.slice(source.indexOf("export function platformOutputSeedFields("),
     source.indexOf("/*__STUDIO_WORKER_END:platformOutputSeedFields__*/"));
-  assert.match(seed,/options\.recoveryReviewOnly === true \? \{\} : \{ Do_Not_Publish: true \}\),\s*Auto_Publish_Enabled: false/);
+  assert.match(promote,/promotionHandoff = \{ recoveryHold: true, promotionReadbackRecovery: true \}/);
+  assert.match(seed,/ordinaryPromotionReadback = options\.promotionReadbackRecovery === true/);
+  assert.match(seed,/ordinaryPromotionReadback \? \{\} : \(options\.recoveryReviewOnly === true \? \{\} : \{ Do_Not_Publish: true \}\)/);
+  assert.match(seed,/Auto_Publish_Enabled: false/);
+  assert.match(seed,/Publish_Status: "Not Ready"/);
   assert.doesNotMatch(promote,/recoveryReviewOnly/);
 });

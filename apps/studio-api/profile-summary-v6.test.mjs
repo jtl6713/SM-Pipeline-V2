@@ -127,6 +127,6 @@ test("durable V6 excludes emailed TikTok draft but preserves Manual Needed and u
 
 test("durable summary version invalidates pre-email-handoff calendar dates", () => {
   const source = readFileSync(new URL("./profile-summary-do.mjs", import.meta.url), "utf8");
-  assert.match(source, /v9_owner_manual_action_v1/);
+  assert.match(source, /v10_hold_calendar_exclude_v1/);
   assert.match(source, /putMeta\("future_count_reconcile_required", "true"\)/);
 });

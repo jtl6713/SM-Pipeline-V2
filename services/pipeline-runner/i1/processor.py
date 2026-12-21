@@ -12,6 +12,7 @@ from airtable.constants import CONTENT_PROFILES_TABLE, CONTENT_ITEMS_TABLE, SOUR
 from carousel.timeutil import chicago_now
 from i1.constants import MAKE_SCENARIO_ID, MAKE_SCENARIO_NAME
 from i1.openai_ideas import generate_ideas
+from i1.production_policy import automatic_profile_route, profile_policy_configured
 from i1.asset_sourcing import (
     sourcing_mode, load_sourcing_context, sourcing_prompt,
     idea_sourcing_fields, overused_topic,
@@ -39,9 +40,9 @@ PHOTO_LISTEN_FORMAT_RANGES: dict[str, tuple[int, int]] = {
 }
 
 
-def _auto_photo_listen_fields(idea: dict[str, Any]) -> dict[str, Any]:
+def _auto_photo_listen_fields(idea: dict[str, Any], *, content_type_override: str | None = None) -> dict[str, Any]:
     formats = _as_select_list(idea.get("suggested_format"))
-    content_type = next((value for value in formats if value in PHOTO_LISTEN_FORMAT_RANGES), "")
+    content_type = content_type_override or next((value for value in formats if value in PHOTO_LISTEN_FORMAT_RANGES), "")
     if not content_type:
         return {}
     minimum, maximum = PHOTO_LISTEN_FORMAT_RANGES[content_type]
@@ -63,7 +64,27 @@ def _candidate_fields(
     batch_id: str | None,
     test_run_id: str | None,
     sourcing_context: dict | None = None,
+    profile: dict | None = None,
+    accepted_index: int = 0,
+    requested_count: int = 1,
 ) -> dict[str, Any]:
+    automatic = production_mode_capture_enabled()
+    profile_platforms = field(profile, "Default_Platforms") if profile else None
+    profile_formats = field(profile, "Default_Formats") if profile else None
+    use_route_policy = (automatic and profile and field(profile, "Active") is True
+                        and field(profile, "Autonomous_Produce_Enabled") is True
+                        and profile_policy_configured(profile_platforms, profile_formats))
+    route = automatic_profile_route(
+        idea, platforms=profile_platforms, formats=profile_formats,
+        profile_id=profile_id, index=accepted_index, batch_size=requested_count,
+    ) if use_route_policy else None
+    # Save the chosen machine route before any request exists. Suggestions do
+    # not become implicit restrictions, and the existing edit path remains
+    # authoritative for deliberate platform/format exclusions.
+    auto_fields = (_auto_photo_listen_fields(idea, content_type_override=route[0])
+                   if route else {} if use_route_policy else _auto_photo_listen_fields(idea))
+    if route:
+        auto_fields["Production_Target_Platforms"] = route[1]
     fields: dict[str, Any] = {
         "Batch_Date": chicago_now().strftime("%Y-%m-%d"),
         "Candidate_Status": "Generated",
@@ -80,9 +101,9 @@ def _candidate_fields(
         "Why_This_Should_Work": str(idea.get("why_this_should_work") or "").strip(),
         "Duplicate_Risk": str(idea.get("duplicate_risk") or "Low").strip() or "Low",
         "Content_Profile": [profile_id],
-        **_auto_photo_listen_fields(idea),
+        **auto_fields,
     }
-    if production_mode_capture_enabled():
+    if automatic:
         # Internal create marker; model/user JSON cannot choose a mode.
         fields["Studio_Production_Mode"] = "automatic"
         fields["Studio_Production_Source"] = "idea"
@@ -308,6 +329,9 @@ def process_request(
                             batch_id=batch_record_id,
                             test_run_id=test_run_id,
                             sourcing_context=sourcing_context,
+                            profile=profile,
+                            accepted_index=len(created_ids),
+                            requested_count=remaining,
                         )
                     ],
                     typecast=True,

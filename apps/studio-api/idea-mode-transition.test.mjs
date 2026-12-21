@@ -123,3 +123,19 @@ test("source-controlled activation requires the exact production database; no ad
  for (const url of ["https://example.supabase.co","https://vkwvscgisqsbuwagdvtb.supabase.co.other.test","http://vkwvscgisqsbuwagdvtb.supabase.co"])
    assert.equal(scopedIdeaModeTransitionEnabled({SUPABASE_URL:url}),false);
 });
+
+test("ordinary unheld mode selection is independent of historical acquisition readiness",()=>{
+ for(const type of ["Carousel","Photo Set","Feed Post","Vertical Short Video","Longform Video"]){
+  const fields={...base,Production_Content_Type:type,Asset_Readiness:"Needs new media"};
+  assert.equal(ordinaryModeChoiceEligible(fields,"automatic"),true);
+  assert.equal(ordinaryModeChoiceEligible({...fields,Studio_Hold_At:"2026-12-15T00:00:00Z"},"automatic"),false);
+  assert.equal(ordinaryModeChoiceEligible({...fields,"Production Requests":[ideaId]},"automatic"),false);
+  assert.equal(ordinaryModeChoiceEligible({...fields,Production_Config_Notes:"new original photos only"},"automatic"),false);
+ }
+});
+test("forward RPC migration removes only the historical readiness veto, preserves CAS, holds and service grants",()=>{
+ const sql=readFileSync(new URL("./migrations/20261216_idea_mode_media_preference_4615.sql",import.meta.url),"utf8");
+ const historical=readFileSync(new URL("./migrations/20261130_idea_mode_transition_3094.sql",import.meta.url),"utf8");
+ const expected=historical.slice(historical.indexOf("create or replace function")).replace("or v.payload->>'Asset_Readiness'='Needs new media' or v_notes ~*","or v_notes ~*");
+ assert.equal(sql.slice(sql.indexOf("create or replace function")),expected);
+});

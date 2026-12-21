@@ -1,0 +1,72 @@
+name: Recovery Worker 4874 Protected Dormant Provision
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-recovery-worker/**'
+      - 'repair/scripts/recovery-shadow-canary-4874*'
+      - 'deploy/recovery-shadow-4874.json'
+      - '.github/workflows/recovery-shadow-4874-provision.yml'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-shadow-4874.json']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Hermetic release policy checks
+        run: |
+          node --check apps/studio-recovery-worker/runtime-entrypoint.mjs
+          node --test apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          jq -e '.schema==1 and .operation=="provision_paused" and .target=="studio-recovery-worker" and .source_entrypoint=="RecoveryShadowSource" and .actions_enabled==false and .crons==[]' deploy/recovery-shadow-4874.json
+          jq -e '.name=="studio-recovery-worker" and .main=="runtime-entrypoint.mjs" and .workers_dev==false and .preview_urls==false and .triggers.crons==[] and .vars.RECOVERY_SHADOW_ENABLED=="false" and ([.vars|to_entries[]|select(.key|endswith("_MODE"))|.value]|length==4 and all(.=="paused")) and (.services|length==1 and .[0].service=="chicagoshining-studio-api" and .[0].entrypoint=="RecoveryShadowSource") and (has("r2_buckets")|not) and (has("secrets")|not)' apps/studio-recovery-worker/wrangler.jsonc
+      - name: Pinned Wrangler build (no production credentials)
+        run: |
+          mkdir -p /tmp/recovery-worker-build-4874
+          cd /tmp/recovery-worker-build-4874
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.jsonc" --dry-run --outdir ./dryrun
+  provision:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify deployed private named Studio source and exact profile inventory; refuse any prior target Worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node repair/scripts/recovery-shadow-canary-4874.mjs preflight
+      - name: Provision private dormant Worker only after source canary
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          mkdir -p /tmp/recovery-worker-deploy-4874
+          cd /tmp/recovery-worker-deploy-4874
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.jsonc"
+      - name: Verify actual target bindings, no public route or cron, four paused states
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node repair/scripts/recovery-shadow-canary-4874.mjs verify-dormant
+      - name: Persist source and worker verification receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-shadow-4874-receipts
+          path: recovery-shadow-4874-*.json
+          if-no-files-found: warn

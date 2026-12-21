@@ -9,7 +9,7 @@ import {
 } from "./idea-title-uniqueness.mjs";
 const dir=dirname(fileURLToPath(import.meta.url));
 const f01=fs.readFileSync(join(dir,"worker-functions-01.mjs"),"utf8");
-const f04=fs.readFileSync(join(dir,"worker-functions-04.mjs"),"utf8");
+const f06=fs.readFileSync(join(dir,"worker-functions-06.mjs"),"utf8");
 const worker=fs.readFileSync(join(dir,"worker.js"),"utf8");
 test("numbered copies are not unique ideas; genuine years and road numbers remain meaningful",()=>{
   for(const other of ["Miami or Miami Beach 2","MIAMI — Or Miami Beach (3)","Miami or Miami Beach #4","Miami or Miami Beach - 5","Miami or Miami Beach Part 2"]) {
@@ -43,8 +43,8 @@ test("year guard uses paginated prefix matches and fail-closed results",async()=
 test("manual, autonomous, and worker modules include guard before insertion",()=>{
   assert.match(f01,/export async function createIdea[\s\S]*?studioFindRecentDuplicateTitle[\s\S]*?method: "POST"/);
   assert.match(f01,/export async function updateIdea[\s\S]*?studioFindRecentDuplicateTitle[\s\S]*?method: "PATCH"/);
-  assert.match(f04,/export async function createAutonomousIdea[\s\S]*?studioFindRecentDuplicateTitle[\s\S]*?method: "POST"/);
-  assert.match(f04,/autonomous hour skipped repeat subject/);
+  assert.match(f06,/export async function createAutonomousIdea[\s\S]*?studioFindRecentDuplicateTitle[\s\S]*?method: "POST"/);
+  assert.match(f06,/autonomous hour skipped repeat subject/);
   assert.match(worker,/idea-title-uniqueness\.mjs/);
 });
 

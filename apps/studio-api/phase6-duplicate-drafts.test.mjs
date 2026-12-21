@@ -28,7 +28,12 @@ test("Idea single-record reads densify hollow Production Requests from the FK", 
   const start = reads.indexOf("async function readIdeaRow(env, id)");
   const end = reads.indexOf("async function readRequestRow(env, id)", start);
   const block = reads.slice(start, end);
-  assert.match(block, /listSupabaseOpenProductionRequestsForIdea\(env, shaped\.id\)/);
+  // Same canonical FK and active ownership states, but a link-only read
+  // must no longer resolve the Idea again or transfer full request manifests.
+  assert.match(block, /idea_candidate_id=eq\.\$\{encodeURIComponent\(row\.id\)\}/);
+  assert.match(block, /request_status=in\.\(Draft,Ready,Submitted,Promoted\)&\$\{REQUEST_ACTIVE\}/);
+  assert.match(block, /select=airtable_record_id&order=created_at\.desc\.nullslast&limit=40/);
+  assert.doesNotMatch(block, /listSupabaseOpenProductionRequestsForIdea\(|REQUEST_SELECT\}/);
   assert.match(block, /shaped\.fields\["Production Requests"\] = open\.map/);
 });
 
@@ -41,8 +46,8 @@ test("photo_unconfigured lane excludes ideas that already have open PRs via FK",
 });
 
 test("existingDraftForIdea and findDraft fall back to the FK before minting", () => {
-  assert.match(wf02, /listSupabaseOpenProductionRequestsForIdea\(env, ideaRecordId\)/);
-  assert.match(wf03, /listSupabaseOpenProductionRequestsForIdea\(env, ideaRecordId\)/);
+  assert.match(wf02, /listSupabaseOpenProductionRequestIdsForIdea\(env, ideaRecordId\)/);
+  assert.match(wf03, /listSupabaseOpenProductionRequestIdsForIdea\(env, ideaRecordId\)/);
   const existing = wf02.slice(
     wf02.indexOf("export async function existingDraftForIdea"),
     wf02.indexOf("/*__STUDIO_WORKER_END:existingDraftForIdea__*/"),
@@ -53,9 +58,9 @@ test("existingDraftForIdea and findDraft fall back to the FK before minting", ()
   );
   assert.match(existing, /Phase 6 SoR/);
   assert.match(find, /Phase 6 SoR/);
-  assert.ok(existing.indexOf("listSupabaseOpenProductionRequestsForIdea")
+  assert.ok(existing.indexOf("listSupabaseOpenProductionRequestIdsForIdea")
     < existing.indexOf("if (!linkedIds.length) return null"));
-  assert.ok(find.indexOf("listSupabaseOpenProductionRequestsForIdea")
+  assert.ok(find.indexOf("listSupabaseOpenProductionRequestIdsForIdea")
     < find.indexOf("if (!ids.length) return null"));
 });
 

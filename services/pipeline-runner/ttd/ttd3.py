@@ -14,18 +14,12 @@ from item4.settings import PipelineSettings
 from publish.location import resolve_publish_location
 from render.fields import field, field_str, first_linked_id
 from ttd.assets import list_ready_slides
-from ttd.common import append_note, preview, response_json, retry_at, unlock_fields, valid_record_id
+from ttd.common import preview, response_json, retry_at, valid_record_id
 from ttd.constants import (
     DEFAULT_EMAIL_TO,
     EMAIL_RETRY_MINUTES,
     MAKE_TTD3_ID,
     MAKE_TTD3_NAME,
-    MANUAL_REQUIRED,
-    PUBLISH_STATUS_FAILED,
-    PUBLISH_STATUS_READY,
-    STAGE_TTD3,
-    STATUS_MANUAL_RECEIVED,
-    STATUS_RETRY,
 )
 from ttd.eligibility import ttd3_eligibility_reason
 from ttd.package import (
@@ -96,37 +90,31 @@ def process_request(
         return {"processed": False, "reason": "missing_completion_url", **result}
     if not supabase_configured(client._settings):
         return {"processed": False, "reason": "email_claim_store_unavailable", **result}
-    claim_key = f"TTD3:{record_id}:{publish_id}"
+    now = iso_utc()
+    fence = {
+        "p_record_id": record_id, "p_publish_id": publish_id,
+        "p_expected_publish_status": field_str(output, "Publish_Status"),
+        "p_expected_draft_status": field_str(output, "TikTok_Draft_Status"),
+        "p_clock": now, "p_signed_token": signed_token, "p_signed_url": signed_url,
+    }
     try:
-        claim = _rest(
-            client._settings, "rpc/claim_tiktok_handoff", "POST",
-            {"p_claim_key": claim_key, "p_output_record_id": record_id,
-             "p_publish_id": publish_id},
-        )
+        claim = _rest(client._settings, "rpc/studio_prepare_ttd3_handoff_5098", "POST",
+                      fence, prefer="return=representation")
+        if claim is not True and claim is not False:
+            raise RuntimeError("TTD3 preparation receipt unconfirmed")
     except Exception as exc:
-        # Fail closed rather than risk duplicate email delivery.
+        # A lost acknowledgement may mean the permanent claim committed.
+        # Never proceed to Gmail or repeat the preparation on this invocation.
         return {"processed": False, "reason": "email_claim_failed",
                 "claim_error": str(exc), **result}
-    if claim is not True:
+    if claim is False:
         return {"processed": False, "reason": "email_claim_already_exists", **result}
 
-    now = iso_utc()
-    client.update_record(
-        PLATFORM_OUTPUTS_TABLE,
-        record_id,
-        {
-            "Publish_Locked_At": now,
-            "Publish_Locked_By": STAGE_TTD3,
-            "Publish_Started_At": now,
-            "Publish_Error_Stage": "",
-            "Publish_Error_Message": "",
-            # Stamp the exact signed link that the email will contain. Even if
-            # an unrelated bag merge races, TTD4 independently validates the
-            # signed token against this output and its current publish ID.
-            "TikTok_Manual_Completion_Token": signed_token,
-            "TikTok_Manual_Completion_URL": signed_url,
-        },
-    )
+    def commit_result(**fields):
+        receipt = _rest(client._settings, "rpc/studio_commit_ttd3_handoff_5098", "POST",
+                        {**fence, **fields}, prefer="return=representation")
+        if receipt != {"committed": True}:
+            raise RuntimeError("TTD3 handoff result acknowledgement unconfirmed")
     output = {
         **output,
         "fields": {**output.get("fields", {}),
@@ -187,48 +175,21 @@ def process_request(
         if send.get("skipped"):
             raise RuntimeError("TTD3 Gmail send was blocked by the operational-email allowlist")
         result["gmail_id"] = send.get("id")
+        if not result["gmail_id"]:
+            raise RuntimeError("TTD3 Gmail acceptance identity unconfirmed")
     except Exception as exc:
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            record_id,
-            {
-                **unlock_fields(),
-                "Output_Notes": append_note(output, f"TTD3_EMAIL runtime failure at {stamp_minutes()}. {exc}"),
-                "Publish_Status": PUBLISH_STATUS_FAILED,
-                "Publish_Error_Stage": "TTD3_EMAIL",
-                "TikTok_Draft_Status": STATUS_RETRY,
-                "Publish_Error_Message": f"TTD3_EMAIL runtime failure. {exc}",
-                "Publish_Next_Retry_At": retry_at(EMAIL_RETRY_MINUTES),
-                "Publish_Retry_Eligible": True,
-                "TikTok_Draft_Response_JSON": response_json(
-                    {"runtime_error_type": type(exc).__name__, "runtime_error_message": str(exc)}
-                ),
-            },
-        )
+        commit_result(p_success=False, p_gmail_id=None,
+            p_note=f"TTD3_EMAIL runtime failure at {stamp_minutes()}. {exc}",
+            p_retry_at=retry_at(EMAIL_RETRY_MINUTES),
+            p_error_message=f"TTD3_EMAIL runtime failure. {exc}",
+            p_response_json=response_json(
+                {"runtime_error_type": type(exc).__name__, "runtime_error_message": str(exc)}))
         return {"processed": True, "retry": False, "manual_reconciliation_required": True, **result}
 
-    status = (
-        STATUS_MANUAL_RECEIVED
-        if field_str(output, "TikTok_Draft_Status") == STATUS_MANUAL_RECEIVED
-        else field_str(output, "TikTok_Draft_Status")
-    )
-    client.update_record(
-        PLATFORM_OUTPUTS_TABLE,
-        record_id,
-        {
-            **unlock_fields(),
-            "Output_Notes": append_note(output, f"TTD3 handoff email sent as text/plain at {stamp_minutes()}."),
-            "Publish_Status": PUBLISH_STATUS_READY,
-            "Publish_Error_Stage": "",
-            "TikTok_Draft_Status": status,
-            "Operational_Email_Key": f"TTD3:{field_str(output, 'TikTok_Draft_Publish_ID')}",
-            "Publish_Error_Message": "",
-            "Publish_Next_Retry_At": None,
-            "Publish_Retry_Eligible": False,
-            "Manual_Completion_Status": MANUAL_REQUIRED,
-            "Operational_Email_Sent_At": now,
-            "TikTok_Draft_Email_Sent_At": now,
-        },
-    )
+    # Do not catch and retry a failed/ambiguous accepted-receipt write.
+    # The permanent claim survives; a subsequent invocation cannot resend.
+    commit_result(p_success=True, p_gmail_id=result["gmail_id"],
+        p_note=f"TTD3 handoff email sent as text/plain at {stamp_minutes()}.",
+        p_retry_at=None, p_error_message=None, p_response_json=None)
     result["email_sent"] = True
     return {"processed": True, **result}

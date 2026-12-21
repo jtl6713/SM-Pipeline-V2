@@ -1,0 +1,36 @@
+name: Issue 4632 generated-column claim fence
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/studio-api/migrations/20261215_claim_stamp_generated_column_4632.sql'
+      - 'apps/studio-api/tests/claim-stamp-generated-column-4632.sql'
+      - '.github/workflows/issue4632-generated-column-claim-fence.yml'
+permissions:
+  contents: read
+jobs:
+  postgres-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: isolated_fixture_only
+          POSTGRES_DB: isolated_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Apply migrations and exercise real ledger in disposable database only
+        env:
+          PGPASSWORD: isolated_fixture_only
+        run: |
+          psql -h 127.0.0.1 -U postgres -d isolated_fixture -v ON_ERROR_STOP=1 -f apps/studio-api/tests/claim-stamp-generated-column-4632.sql

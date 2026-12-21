@@ -1,3 +1,5 @@
+import { reviewFactoryOutputCopy, factoryOutageCopyRequiresReview } from "./factory-copy-alignment.mjs";
+import { committedItem4FamilyIssue } from "./quality-committed-fanout-20261213.mjs";
 /**
  * Factory global approval authority. Supabase is the ONLY output/profile data
  * source in the Supabase write-SoR lane. Never fall back to Airtable here.
@@ -17,7 +19,7 @@ import {
   finalizeNycOwnerGalleryOnFactoryClick,
 } from "./native-gallery-package-guard.mjs";
 import { STORY_2915_ID, story2915GenerationValid, story2915NewApprovalValid, story2915HeldRecoveryReceiptValid } from "./story-expired-generation-2915.mjs";
-import { originalIntentCoversGallery } from "./factory-original-intent.mjs";
+import { originalIntentCoversGallery, originalIntentCoversSupabaseOutage } from "./factory-original-intent.mjs";
 import { generatedAudioSource, originalAudioIntentIssue } from "./factory-audio-intent.mjs";
 import { factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
@@ -33,8 +35,8 @@ const FACTORY_APPROVAL_SELECT = [
   "content_item_id", "content_item_airtable_id", "content_profile_id",
   "platform", "format", "studio_output_type", "platform_output_type", "aspect_ratio",
   "output_title", "output_status", "review_status", "publish_status", "publish_method", "render_status",
-  "do_not_publish", "publish_hold_released_at", "publish_hold_set_at", "publish_hold_reason", "publish_hold_source", "publish_hold_release_actor", "publish_retry_eligible", "test_run_id", "output_caption", "thumbnail_url",
-  "studio_preview_url", "final_file_url", "publish_asset_url", "publish_next_retry_at", "selected_clip_count", "selected_assets", "render_clip_list",
+  "do_not_publish", "publish_hold_released_at", "publish_hold_set_at", "publish_hold_reason", "publish_hold_source", "publish_hold_release_actor", "publish_retry_eligible", "test_run_id", "output_caption", "output_hashtags", "thumbnail_url",
+  "studio_preview_url", "final_file_url", "remotion_job_id", "publish_asset_url", "publish_next_retry_at", "selected_clip_count", "selected_assets", "render_clip_list",
   "image_count", "assets_ready_count", "image_output_selected", "ig_carousel_status", "fb_publish_status", "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_image_publish_mode", "fb_resolved_publish_mode", "tiktok_draft_status", "tiktok_9x16_ready_count", "tiktok_draft_type", "asset_aspect_family",
   "render_total_frames", "asset_set_revision", "studio_effective_voiceover_mode", "studio_effective_background_music_mode",
   "error_messages", "updated_at", "auto_publish_enabled", "scheduled_post_date",
@@ -93,10 +95,38 @@ export async function factorySupabaseApprovalRows(env, ids) {
   const contentIds = [...new Set(rows.map(row => row.content_item_id).filter(Boolean))];
   const contents = contentIds.length
     ? await supabaseRest(env,
-      "content_items?id=" + listFilter(contentIds) + "&select=id,content_profile_id,airtable_record_id,voiceover_intent:extras->>Include_Voiceover,music_intent:extras->>Include_Background_Music&limit=21")
+      "content_items?id=" + listFilter(contentIds) + "&select=id,content_profile_id,airtable_record_id,production_request_id,voiceover_intent:extras->>Include_Voiceover,music_intent:extras->>Include_Background_Music&limit=21")
     : [];
   if (!Array.isArray(contents)) throw Error("Factory Supabase content ownership unavailable");
   const contentMap = new Map(contents.map(row => [row.id, row]));
+  // Authoritative full-family Factory admission. A PO may exist but its PRO
+  // link may be null (Miami Facebook Reel #11903, #3094). No human Approve
+  // action, including bulk approval, may bypass this separate native check.
+  const familyRequestIds=[...new Set(contents.map(c=>c.production_request_id).filter(Boolean))];
+  const families=familyRequestIds.length?await supabaseRest(env,
+    "production_requests?id="+listFilter(familyRequestIds)
+      +"&select=id,request_status,promoted_content_item_id,output_plan,"
+      +"parent:content_items!production_requests_promoted_content_item_id_fkey("
+      +"id,production_request_id,content_profile_id,"
+      +"outputs:platform_outputs!platform_outputs_content_item_id_fkey("
+      +"id,content_item_id,content_profile_id,platform,studio_output_type,output_status"
+      +")),plans:production_request_outputs!production_request_outputs_production_request_id_fkey("
+      +"id,enabled,production_request_id,content_item_id,platform_output_id,platform,output_type"
+      +")&plans.enabled=eq.true&plans.limit=25&parent.outputs.limit=25&limit=21"):[];
+  if(!Array.isArray(families)||families.length!==familyRequestIds.length
+      ||new Set(families.map(f=>f.id)).size!==families.length)
+    throw Error("Cannot approve: canonical Production Request family unavailable or ambiguous");
+  const familyMap=new Map(families.map(f=>[f.id,f]));
+  for(const row of rows){
+    const owner=contents.find(c=>c.id===row.content_item_id);
+    if(!owner?.production_request_id)continue; // independent legacy approval path
+    const family=familyMap.get(owner.production_request_id);
+    if(!family)throw Error("Cannot approve: original Production Request owner missing");
+    const issue=committedItem4FamilyIssue(family);
+    if(issue)throw Error("Cannot approve: incomplete committed output family ("+issue
+      +"). Quality must reconcile the original PRO-to-PO links before Factory");
+  }
+
   // One bounded exact link read per batch; native galleries and prior approvals do not use it.
   const audioSources = new Map(rows.map(row => [row.airtable_record_id, generatedAudioSource(row)]));
   const audioLinkIds = [...new Set([...audioSources.values()].filter(Boolean).map(d=>d.production_request_output_record_id))];
@@ -119,6 +149,7 @@ export async function factorySupabaseApprovalRows(env, ids) {
     throw Error("Factory Supabase profile ownership incomplete");
   }
   const profileMap = new Map(profiles.map(row => [row.id, row.airtable_record_id]));
+  const profileMarkets = new Map(profiles.map(row => [row.id, row.market_name]));
   const profileZones = new Map(profiles.map(row => [row.id, maeNormalizeTimeZone(
     row.platform_setup?.Timezone || row.platform_setup?.timezone || maeTimeZoneFromTheme(row.market_name),
   )]));
@@ -147,11 +178,45 @@ export async function factorySupabaseApprovalRows(env, ids) {
         ? row.selected_assets : JSON.stringify(row.selected_assets);
     }
     result.set(id, { row, record, profileId, profileUuid: direct || linked,
+      profileMarket: profileMarkets.get(direct || linked), productionRequestId: content?.production_request_id,
       profileTimeZone: profileZones.get(direct || linked),
       originalAudioIssue: originalAudioIntentIssue(row,content,
         audioLinkMap.get(audioSources.get(id)?.production_request_output_record_id),audioSources.get(id)) });
   }
   return result;
+}
+
+// #5098: the recurring ledger repair is not an approval attempt. First read
+// only the exact identifiers/status and original-request receipt needed to
+// detect a possible committed approval. The common negative path must not
+// transfer media packages, plans, family/audio/ownership data. A possible
+// positive still runs the original full-batch reader and all existing checks;
+// the caller then verifies the exact request/profile/receipt and R2 CAS.
+export async function factorySupabaseApprovalReceiptRows(env, ids, {
+  rest = query => supabaseRest(env, query),
+  readFull = wanted => factorySupabaseApprovalRows(env, wanted),
+} = {}) {
+  const unique = validIds(ids);
+  const select = "airtable_record_id,output_number,review_status,output_status,receipt:error_messages->SM_Factory_Supabase_Approval_Receipt";
+  const rows = await rest("platform_outputs?airtable_record_id=" + listFilter(unique) + "&select=" + select + "&limit=21");
+  if (!Array.isArray(rows) || rows.length !== unique.length
+      || new Set(rows.map(row => row?.airtable_record_id)).size !== unique.length
+      || rows.some(row => !unique.includes(row?.airtable_record_id))) {
+    throw Error("Factory Supabase receipt discovery identity missing or ambiguous");
+  }
+  const possible = rows.some(row => {
+    const receipt = row.receipt;
+    return row.review_status === "Approved"
+      && ["Approved for Publishing", "Scheduled", "Published"].includes(String(row.output_status || ""))
+      && receipt?.authority === "supabase"
+      && receipt?.output_record_id === row.airtable_record_id
+      && Number(receipt?.output_number) === Number(row.output_number)
+      && Number.isFinite(Date.parse(String(receipt?.approved_at || "")));
+  });
+  // Preserve the original full-batch fail-closed ownership and family checks
+  // for every potentially reconcilable snapshot; no positive is inferred here.
+  if (possible) return readFull(unique);
+  return new Map();
 }
 
 // #3096: already-approved reservations need the current exact output and
@@ -442,8 +507,8 @@ export function nativeGalleryInitialReadiness(row, proof) {
 export async function factorySupabaseApproveOutput(env, id, profileId, {
   requestId = "", policy = null, pilotRollout = null,
   approvedByUserRecordId = null, submittedAt = null, originalIntentRecovery = false,
-  creativeReview = null,
-  verifyImages = verifyReviewImages, onStage = async () => {}, onTiming = async () => {},
+  supabaseOutageRecovery = false, supabaseOutageWait = false, creativeReview = null,
+  verifyImages = verifyReviewImages, reviewCopy = reviewFactoryOutputCopy, onStage = async () => {}, onTiming = async () => {},
 } = {}) {
   // These exact awaited checkpoints are observational only; the canonical
   // read, hold check, CAS write and readback remain the approval authority.
@@ -475,6 +540,40 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   if (state.already_satisfied) {
     return { id, already_approved: true, message: "Already approved or published in Supabase" };
   }
+  if (supabaseOutageRecovery && !originalIntentCoversSupabaseOutage({
+    requestId, approvedByUserRecordId, submittedAt,
+  }, entry.row)) throw Error("Supabase outage recovery: output changed since authenticated approval; fresh review required");
+  if ((supabaseOutageRecovery || supabaseOutageWait) && factoryOutageCopyRequiresReview(entry))
+    throw Error("Factory outage recovery: output copy may conflict with its profile; fresh review required");
+  // Review this exact output before the existing updated_at compare-and-swap.
+  // Unavailable/ambiguous evidence remains nonblocking; reviewed siblings and
+  // previously approved outputs are never changed by this check.
+  const copyReview = await reviewCopy(entry, {
+    readRequest: async requestId => {
+      const rows = await supabaseRest(env, "production_requests?id=eq." + encodeURIComponent(requestId)
+        + "&select=id,origin,production_notes,master_assets&limit=2");
+      return Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+    },
+    readAsset: async assetId => {
+      const rows=await supabaseRest(env,"media_assets?airtable_record_id=eq."+encodeURIComponent(assetId)
+        +"&select=airtable_record_id,metadata,updated_at&limit=2");
+      return Array.isArray(rows)&&rows.length===1?rows[0]:null;
+    },
+    review: async context => {
+      const base = String(env.PIPELINE_RUNNER_URL || "").trim().replace(/\/+$/, "");
+      if (!base || !env.PIPELINE_RUNNER_SHARED_SECRET) throw Error("runner unavailable");
+      const response = await fetch(base + "/stages/sai1", {method:"POST",signal:AbortSignal.timeout(35000),
+        headers:{"Content-Type":"application/json","X-Pipeline-Secret":String(env.PIPELINE_RUNNER_SHARED_SECRET)},
+        body:JSON.stringify({source:"studio-factory-copy-alignment",...context})});
+      if (!response.ok) throw Error("copy review unavailable");
+      const payload = await response.json();
+      return payload?.details?.copy_alignment;
+    },
+  });
+  if (copyReview.status === "uncertain" && copyReview.reason !== "insufficient_output_context")
+    console.warn("Factory output copy review unverified", id, copyReview.reason);
+  if (copyReview.status === "confirmed_mismatch")
+    throw Error("Cannot approve: this output's caption or hashtags conflict with its profile and selected assets. " + copyReview.reason);
   if(id===STORY_2915_ID&&(!story2915NewApprovalValid(entry.row,approvedByUserRecordId,submittedAt)||originalIntentRecovery))throw Error("Corrected Story requires a fresh authenticated approval after release");
   // Selected clips and covers never authorize publishing. For the exact
   // owner-released NYC pair only, distinguish verified gallery structure from

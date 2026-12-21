@@ -632,7 +632,14 @@ def process_batch(
     client = AirtableClient()
     if output_record_id:
         return [process_one(output_record_id=output_record_id, test_run_id=test_run_id, dry_run=dry_run, client=client)]
-    rows = select_outputs(client, test_run_id=test_run_id, max_records=max_runs)
+    # Discovery consumes only row IDs. process_one performs the existing full
+    # exact read and eligibility check before using any creative/receipt data.
+    rows = client.list_records(
+        PLATFORM_OUTPUTS_TABLE,
+        formula=t1_production_formula(),
+        max_records=max_runs,
+        fields=["Output_ID"],
+    )
     return [
         process_one(output_record_id=row["id"], test_run_id=test_run_id, dry_run=dry_run, client=client)
         for row in rows

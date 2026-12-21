@@ -48,6 +48,21 @@ test("#4038 parent-ready restore clears false Do_Not_Publish on Parent Ready", (
   assert.equal(carouselParentReadyRestorePatch(row, NOW).body.do_not_publish, false);
 });
 
+test("parent-ready restore refuses an ERROR or EXPIRED parent container", () => {
+  assert.equal(carouselParentReadyRestoreCandidate(tip({
+    error_messages: {
+      IG_Carousel_Parent_Container_ID: "17907047976575604",
+      IG_Carousel_Parent_Status: "ERROR",
+    },
+  }), NOW), false);
+  assert.equal(carouselParentReadyRestoreCandidate(tip({
+    error_messages: {
+      IG_Carousel_Parent_Container_ID: "17907047976575604",
+      IG_Carousel_Parent_Status: "EXPIRED",
+    },
+  }), NOW), false);
+});
+
 test("#4038 parent-ready restore skips healthy Parent Ready and blank parents", () => {
   assert.equal(carouselParentReadyRestoreCandidate(tip({
     ig_carousel_status: "Parent Ready", do_not_publish: false,

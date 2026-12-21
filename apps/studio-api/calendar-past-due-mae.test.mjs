@@ -364,3 +364,143 @@ test("#4208 finished Publish Now blocks future MAE and preserves provider/hold e
   const scheduled = finishedEntry({ bag: { Output_Notes: FINISHED_NOTES.replace("immediate", "scheduled") } });
   assert.equal(finishedVideoPublishNow(scheduled), false);
 });
+
+const HEALED_REEL_CDN = "https://media.chicagoshining.com/studio/previews/recJTxzoNdLj10Yan/jobs/job-20261023205912-85d84118.mp4";
+function healedFacebookReelEntry(overrides = {}) {
+  const tip = {
+    ...LIVE[3], n: 9109, rid: "recSOZAK2qAEoD1Pr", status: "Ready to Publish",
+    bag: {
+      FB_Slideshow_Status: "Video Ready",
+      FB_Slideshow_Public_URL: HEALED_REEL_CDN,
+      Publish_Asset_URL: HEALED_REEL_CDN,
+      Studio_Publish_Dispatch_Note: "fb-reel-ready-public: Video Ready",
+    },
+  };
+  return entry(tip, {
+    ...overrides,
+    bag: { ...tip.bag, ...(overrides.bag || {}) },
+    row: { publish_asset_url: HEALED_REEL_CDN, ...(overrides.row || {}) },
+  });
+}
+
+test("Chicago 9109 calendar MAE keeps healed Facebook Reel Video Ready with public CDN", async () => {
+  const current = healedFacebookReelEntry();
+  const writes = [];
+  const lane = {
+    ok: true,
+    lane: { content_profile_id: current.profileId, platform: "facebook" },
+    recent_reservations: [],
+  };
+  const booked = await commitScheduleMiss({}, current, lane, {
+    nowMs: NOW,
+    rest: async (query, options = {}) => {
+      if (options?.method === "PATCH") {
+        writes.push(options.body);
+        return [{ ...current.row, ...options.body, airtable_record_id: current.row.airtable_record_id }];
+      }
+      if (String(query).includes("id=eq.")) {
+        const body = writes.at(-1) || {};
+        return [{
+          ...current.row,
+          ...body,
+          airtable_record_id: current.row.airtable_record_id,
+          error_messages: body.error_messages || current.row.error_messages,
+        }];
+      }
+      return [];
+    },
+    atomic: async (_env, args, callbacks) => {
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      const written = await callbacks.write(plan, {});
+      assert.equal(await callbacks.verify(written, plan), plan.selectedIso);
+      return { atomic_schedule: true };
+    },
+  });
+  assert.equal(booked.ok, true);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].error_messages.FB_Slideshow_Status, "Video Ready");
+  assert.equal(writes[0].error_messages.FB_Slideshow_Public_URL, HEALED_REEL_CDN);
+
+  const committed = healedFacebookReelEntry({
+    bag: {
+      [CALENDAR_PAST_DUE_RECEIPT]: {
+        state: "committed", output_record_id: "recSOZAK2qAEoD1Pr", scheduled_for: DUE, immediate_publish: true,
+      },
+    },
+  });
+  const alignWrites = [];
+  const aligned = await commitScheduleMiss({}, committed, lane, {
+    nowMs: NOW,
+    rest: async (_query, options = {}) => {
+      if (options?.method === "PATCH") {
+        alignWrites.push(options.body);
+        return [{ ...committed.row, ...options.body }];
+      }
+      return [{ ...committed.row, error_messages: alignWrites.at(-1)?.error_messages || committed.row.error_messages }];
+    },
+    atomic: async () => ({ already_committed: true, reservation: { scheduled_iso: DUE } }),
+  });
+  assert.equal(aligned.ok, true);
+  assert.equal(alignWrites.length, 1);
+  assert.equal(alignWrites[0].error_messages.FB_Slideshow_Status, "Video Ready");
+
+  const stale = healedFacebookReelEntry({ bag: { FB_Slideshow_Public_URL: "", Publish_Asset_URL: "" }, row: { publish_asset_url: "" } });
+  const staleWrites = [];
+  const reset = await commitScheduleMiss({}, stale, {
+    ok: true,
+    lane: { content_profile_id: stale.profileId, platform: "facebook" },
+    recent_reservations: [],
+  }, {
+    nowMs: NOW,
+    rest: async (query, options = {}) => {
+      if (options?.method === "PATCH") {
+        staleWrites.push(options.body);
+        return [{ ...stale.row, ...options.body, airtable_record_id: stale.row.airtable_record_id }];
+      }
+      if (String(query).includes("id=eq.")) {
+        const body = staleWrites.at(-1) || {};
+        return [{
+          ...stale.row,
+          ...body,
+          airtable_record_id: stale.row.airtable_record_id,
+          error_messages: body.error_messages || stale.row.error_messages,
+        }];
+      }
+      return [];
+    },
+    atomic: async (_env, _args, callbacks) => {
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      const written = await callbacks.write(plan, {});
+      assert.equal(await callbacks.verify(written, plan), plan.selectedIso);
+      return { atomic_schedule: true };
+    },
+  });
+  assert.equal(reset.ok, true);
+  assert.equal(staleWrites[0].error_messages.FB_Slideshow_Status, "Ready to Render");
+});
+
+test("#4874 committed recovery ignores cleared provider counters without hiding real errors", () => {
+  const tip = { ...LIVE[3], n: 9072, status: "Ready to Schedule", bag: {} };
+  const receipt = { state: "committed", output_record_id: tip.rid, scheduled_for: DUE };
+  const committed = (bag = {}) => entry(tip, {
+    bag: { [CALENDAR_PAST_DUE_RECEIPT]: receipt, ...bag },
+  });
+  for (const zero of [0, "0", " 0 "]) {
+    const e = committed({ IG_Story_Attempt_Count: zero, FB_Slideshow_Attempt_Count: zero });
+    assert.equal(calendarPastDueMaeEvidence(e, NOW), null, "cleared counters must not rebook");
+  }
+  const fieldsOnly = committed();
+  fieldsOnly.record.fields.IG_Story_Attempt_Count = 0;
+  fieldsOnly.record.fields.FB_Slideshow_Attempt_Count = "0";
+  assert.equal(calendarPastDueMaeEvidence(fieldsOnly, NOW), null);
+  for (const scratch of [
+    { IG_Story_Attempt_Count: 1 },
+    { FB_Slideshow_Attempt_Count: "2" },
+    { FB_Slideshow_Attempt_Count: "invalid" },
+    { IG_Story_Attempt_Count: 0, Publish_Error_Stage: "FAILED" },
+  ]) {
+    assert.equal(calendarPastDueMaeEvidence(committed(scratch), NOW)?.receipt.soft_scratch_present, true);
+  }
+  assert.equal(calendarPastDueMaeEvidence(committed({ Platform_Post_ID: "1789", FB_Slideshow_Attempt_Count: 2 }), NOW), null);
+  assert.equal(calendarPastDueMaeEvidence(entry(tip, { bag: { FB_Slideshow_Attempt_Count: 0 } }), NOW)?.receipt.soft_scratch_present, false);
+});

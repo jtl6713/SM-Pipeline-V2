@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {originalFactoryIntent, originalIntentCoversGallery} from "./factory-original-intent.mjs";
+import {originalFactoryIntent, originalIntentCoversGallery, originalIntentCoversSupabaseOutage} from "./factory-original-intent.mjs";
 const profile="recgtK8Z7eNADNtVy", actor="recAuthUser123456";
 const childId="factory_child_2915", parentId="factory_parent_2915";
 const records=[{id:"recVoFLCOAGHNIkD3",output_id:10863,profile_id:profile},
@@ -44,4 +44,16 @@ test("post-submit changes, holds, partial slide decisions, publication or missin
 test("standalone authenticated submission uses its own original timestamp",()=>{
  const j={...job,group_request_id:null,submitted_by:actor};
  assert.equal(originalFactoryIntent(j).submittedAt,j.created_at);
+});
+
+test("Supabase circuit retry requires original authenticated unchanged output with no hold or delivery evidence",()=>{
+ const intent=originalFactoryIntent(job,parent);
+ assert.equal(originalIntentCoversSupabaseOutage(intent,output),true);
+ assert.equal(originalIntentCoversSupabaseOutage(null,output),false);
+ for(const changed of [{updated_at:"2026-11-24T12:00:00Z"},{updated_at:null},
+ {do_not_publish:true},{do_not_publish:null},{test_run_id:"test"},{published_at:"2026-11-24T12:00:00Z"},
+ {platform_post_url:"https://example.test/p"},{scheduled_post_date:"2027-01-01"},
+ {publish_hold_released_at:"2026-11-24T12:00:00Z"}]){
+ assert.equal(originalIntentCoversSupabaseOutage(intent,{...output,...changed}),false);
+ }
 });

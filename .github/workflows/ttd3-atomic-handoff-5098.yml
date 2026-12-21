@@ -1,0 +1,60 @@
+name: Atomic TTD3 receipt 5098 CI
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/migrations/20261219_ttd3_atomic_handoff_5098.sql'
+      - 'apps/studio-api/migrations/20261219_ttd1_handoff_rearm_5098.sql'
+      - 'apps/studio-api/tests/ttd1-handoff-rearm-5098.sql'
+      - 'apps/studio-api/tests/ttd3-atomic-handoff-5098.sql'
+      - '.github/workflows/ttd3-atomic-handoff-5098.yml'
+      - 'services/pipeline-runner/supabase_pipeline.py'
+      - 'services/pipeline-runner/ttd/ttd3.py'
+      - 'services/pipeline-runner/ttd/package.py'
+      - 'services/pipeline-runner/supabase_reads.py'
+      - 'services/pipeline-runner/tests/test_supabase_runner_reads.py'
+      - 'services/pipeline-runner/airtable/client.py'
+      - 'services/pipeline-runner/tests/test_ttd3_atomic_email_claim.py'
+permissions:
+  contents: read
+jobs:
+  receipt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: ttd_receipt_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ttd_receipt_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify receipt fence and grants in disposable DB
+        env:
+          PGPASSWORD: synthetic-ci-only
+        run: |
+          psql -h 127.0.0.1 -U postgres -d ttd_receipt_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/ttd3-atomic-handoff-5098.sql
+          psql -h 127.0.0.1 -U postgres -d ttd_receipt_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/ttd1-handoff-rearm-5098.sql
+
+  runner-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify actual TTD3 stage and client contract without production access
+        working-directory: services/pipeline-runner
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest
+          python -m pytest -q tests/test_ttd3_atomic_email_claim.py
+          python -m pytest -q tests/test_supabase_runner_reads.py -k ttd3_sibling_display

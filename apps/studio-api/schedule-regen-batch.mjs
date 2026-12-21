@@ -1,3 +1,4 @@
+import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 /** Durable Pipeline calendar schedule-regeneration job helpers. */
 
 import { maeSortRegenCombinations } from "./mae-schedule.mjs";
@@ -133,7 +134,7 @@ export const SCHEDULE_REGEN_STATUS = Object.freeze({
 });
 
 export function newScheduleRegenJobId() {
-  return `sr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return `sr_${Date.now().toString(36)}_${secureProductionIdSuffix(8)}`;
 }
 
 export function emptyScheduleRegenJobStore() {

@@ -1,10 +1,10 @@
 name: Issue 3498 Runner process identity safety
 on:
   pull_request:
-    paths: ['deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Start-ChicagoShiningHidden.ps1','.github/workflows/issue3498-runner-process-identity.yml']
+    paths: ['deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Start-ChicagoShiningHidden.ps1','deploy/local-services/test-remotion-stop-identity.ps1','repair/scripts/issue2846-remotion-retry-cutover.ps1','.github/workflows/issue3498-runner-process-identity.yml']
   push:
     branches: [main]
-    paths: ['deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Start-ChicagoShiningHidden.ps1','.github/workflows/issue3498-runner-process-identity.yml']
+    paths: ['deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Start-ChicagoShiningHidden.ps1','deploy/local-services/test-remotion-stop-identity.ps1','repair/scripts/issue2846-remotion-retry-cutover.ps1','.github/workflows/issue3498-runner-process-identity.yml']
 permissions:
   contents: read
 jobs:
@@ -30,3 +30,7 @@ jobs:
             if(-not $s.Contains($required)){throw "missing startup guard: $required"}
           }
           Write-Output 'RUNNER3498_STATIC_IDENTITY_CONTRACT=PASS'
+      - name: Exercise Remotion listener identity and access-denied behavior with mocks
+        shell: pwsh
+        run: |
+          & ./deploy/local-services/test-remotion-stop-identity.ps1

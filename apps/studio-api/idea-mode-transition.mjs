@@ -25,8 +25,9 @@ export function ordinaryModeChoiceEligible(fields, mode) {
   if (/\[story-first|\[vibe-cut\]|\[automatic-ez-|(?:origin|ez-input)\s*=\s*(?:az-finished-video|finished-video|scripted-short|story-first|vibe-cut)/i.test(text)) return false;
   if (!ordinaryTypes.has(fields.Production_Content_Type) && !(mode==="manual" && fields.Candidate_Status==="On Hold" && fields.Asset_Readiness==="Needs new media")) return false;
   // A production-mode change is never a hold release or an acceptance action.
+  // Historical media acquisition status is not a routing preference; admission still qualifies assets.
   if (mode==="automatic" && (fields.Candidate_Status==="On Hold" ||
-      fields.Studio_Hold_At || fields.Asset_Readiness==="Needs new media" ||
+      fields.Studio_Hold_At ||
       /new (?:original|authentic) (?:photos|images) only|shining beyond downtown/i.test(text))) return false;
   return true;
 }

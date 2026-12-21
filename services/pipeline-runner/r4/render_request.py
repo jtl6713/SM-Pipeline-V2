@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from typing import Any
 
 from render.fields import field, field_str, parse_json_field
+from render.isolated_narration_4891 import require_ordinary_render_allowed
 from render.youtube_first_frame import youtube_first_frame_enabled_for_output
 from audio.voiceover_duration import voiceover_is_disabled
 
@@ -212,6 +215,7 @@ def studio_visual_integrity_error(output: dict[str, Any], payload: dict[str, Any
 
 
 def voiceover_url(output: dict[str, Any], content_item: dict[str, Any] | None = None) -> str:
+    require_ordinary_render_allowed(output)
     from studio_produce.story_voiceover import is_story
     if is_story(output):
         return field_str(output, "Voiceover_URL")
@@ -226,7 +230,55 @@ def voiceover_is_required(output: dict[str, Any], content_item: dict[str, Any] |
     return mode in {"yes", "true", "1"}
 
 
+# #4632: one owner-directed, output-local corrective narration. The original
+# parent and its approved/held siblings remain immutable. Fail closed rather
+# than falling back to the wrong parent transcript on a malformed revision.
+LITTLE_TOKYO_NARRATION_REVISION = "Studio_Little_Tokyo_Narration_Revision_4632"
+LITTLE_TOKYO_CORRECTED_TEXT = "Craving a Little Tokyo snack walk in Los Angeles? From fluffy sweets to savory street bites, this is your sign to explore Japanese flavors around the city. Save this for your next foodie stroll and tell me which snack you’re grabbing first!"
+_LITTLE_TOKYO_ORIGINAL_SCRIPT_SHA = "63b52dbd672afc1ebcbc5f058e2e8a050845b081c5b93a4f76768403eceaf151"
+
+
+def _little_tokyo_corrected_text(output: dict[str, Any], content_item: dict[str, Any] | None) -> str | None:
+    raw = field(output, LITTLE_TOKYO_NARRATION_REVISION)
+    if raw is None or raw == "":
+        return None
+    revision = parse_json_field(raw)
+    parent = content_item or {}
+    if not isinstance(revision, dict):
+        raise RuntimeError("little_tokyo_narration_revision_invalid")
+    receipt = revision.get("provider_receipt")
+    file_id = revision.get("file_id")
+    url = revision.get("voiceover_url")
+    token = lambda value: isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{8,128}", value))
+    sha = lambda value: isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value))
+    if not (
+        output.get("id") == "recmyjHSI1tcZSVHW"
+        and parent.get("id") == "recNr0Y3Ek9Asz2vI"
+        and revision.get("output_record_id") == output["id"]
+        and revision.get("parent_record_id") == parent["id"]
+        and revision.get("profile_id") == "aa4b857d-e588-46aa-97ba-77cdd3c25dff"
+        and revision.get("state") == "committed"
+        and revision.get("voice_id") == "hv8WzBOrsvuSUeIQGOCM"
+        and revision.get("original_script_sha256") == _LITTLE_TOKYO_ORIGINAL_SCRIPT_SHA
+        and hashlib.sha256(field_str(parent, "Voiceover_Script").encode()).hexdigest() == _LITTLE_TOKYO_ORIGINAL_SCRIPT_SHA
+        and revision.get("text") == LITTLE_TOKYO_CORRECTED_TEXT
+        and revision.get("script_sha256") == hashlib.sha256(LITTLE_TOKYO_CORRECTED_TEXT.encode()).hexdigest()
+        and isinstance(receipt, dict) and receipt.get("provider") == "elevenlabs"
+        and receipt.get("requested_voice_id") == revision.get("voice_id")
+        and token(receipt.get("request_id")) and token(receipt.get("history_item_id"))
+        and sha(receipt.get("audio_sha256")) and sha(revision.get("normalized_audio_sha256"))
+        and token(file_id) and url == "https://drive.google.com/uc?id=" + file_id + "&export=download"
+        and url == field_str(output, "Voiceover_URL")
+    ):
+        raise RuntimeError("little_tokyo_narration_revision_invalid")
+    return LITTLE_TOKYO_CORRECTED_TEXT
+
+
 def render_voiceover_text(output: dict[str, Any], content_item: dict[str, Any] | None = None) -> str:
+    require_ordinary_render_allowed(output)
+    revised = _little_tokyo_corrected_text(output, content_item)
+    if revised is not None:
+        return revised
     from studio_produce.story_voiceover import is_story, RECEIPT
     if is_story(output):
         receipt = parse_json_field(field(output, RECEIPT))
@@ -475,6 +527,9 @@ def choose_render_request(
     default_music: float,
     default_voice: float,
 ) -> tuple[str, dict[str, Any]]:
+    revised = _little_tokyo_corrected_text(output, content_item)
+    if revised is not None and voiceover_is_disabled(output, content_item):
+        raise RuntimeError("little_tokyo_narration_revision_disabled")
     vo = "" if voiceover_is_disabled(output, content_item) else voiceover_url(output, content_item)
     if field_str(output, "Creative_Render_Manifest_JSON"):
         route = "p020_manifest"

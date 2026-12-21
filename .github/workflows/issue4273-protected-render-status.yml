@@ -1,0 +1,99 @@
+name: Issue 4273 protected exact render status (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4273-exact-render-status.py'
+      - '.github/workflows/issue4273-protected-render-status.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4273-exact-render-status.py'
+      - '.github/workflows/issue4273-protected-render-status.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue4273-protected-render-status
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python -m py_compile repair/scripts/issue4273-exact-render-status.py
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          s=Path('repair/scripts/issue4273-exact-render-status.py').read_text()
+          tree=ast.parse(s)
+          targets=ast.literal_eval(next(n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='targets' for t in n.targets)))
+          assert set(targets)=={11204,11709}
+          assert "http://127.0.0.1:3333" in s
+          assert "read('/status/'+job)" in s and "read('/health')" in s
+          for token in ('POST','PATCH','DELETE','PUT','subprocess','os.environ','open(','write(','/stages/','publish-now'):
+              if token=='open(': assert s.count('urlopen(')==1 and s.count('open(')==1
+              else: assert token not in s
+          PY
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read exact local renderer status through existing protected Ops
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue4273-exact-render-status.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue4273-status-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+          [[ "$code" == 202 ]] || { echo "audit_ops_http=$code"; exit 1; }
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 60); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=[line for line in job.get('log','').splitlines() if re.fullmatch(r'4273_(CAPACITY|JOB)=\{.*\}',line)]
+          for line in lines: print(line)
+          assert job['status']=='ok' and len(lines)==3
+          assert {json.loads(line.split('=',1)[1])['output'] for line in lines if line.startswith('4273_JOB=')}=={11204,11709}
+          assert json.loads(next(line.split('=',1)[1] for line in lines if line.startswith('4273_CAPACITY=')))['http']==200
+          PY

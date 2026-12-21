@@ -7,7 +7,7 @@ function Bag($row){$b=@{};if($row.error_messages){foreach($p in $row.error_messa
 function Emit($o){Write-Output ('HOME_PD_REELS='+((($o|ConvertTo-Json -Compress -Depth 6)|Out-String).Trim()))}
 function SupaGet($path){
  $tmp=Join-Path $env:TEMP ('sb-'+[guid]::NewGuid().ToString('n')+'.json')
- $code=curl.exe -sS --max-time 30 -o $tmp -w '%{http_code}' -H ('apikey: '+$k) -H ('Authorization: Bearer '+$k) ($sb+$path)
+ $code=curl.exe -sS --max-time 60 -o $tmp -w '%{http_code}' -H ('apikey: '+$k) -H ('Authorization: Bearer '+$k) ($sb+$path)
  if([int]$code -lt 200 -or [int]$code -ge 300){throw ('sb_'+$code)}
  $txt=[string](Get-Content $tmp -Raw);Remove-Item $tmp -Force -EA SilentlyContinue
  if(-not $txt){return @()};$d=$txt|ConvertFrom-Json;if($d -is [System.Array]){return @($d)};return @($d)
@@ -26,9 +26,10 @@ function Pulse($s,$id){
 }
 $out=New-Object System.Collections.Generic.List[object];$due=(Get-Date).ToUniversalTime().ToString('o')
 # FB Reels: poll processing + re-arm Video Ready when CDN present
-$fb=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_output_type=eq.Facebook%20Reel&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=4&select=output_number,airtable_record_id,publish_asset_url,final_file_url,error_messages'))
+$fb=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_output_type=eq.Facebook%20Reel&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=4&select=output_number,airtable_record_id,publish_asset_url,final_file_url,publish_hold_reason,error_messages'))
 foreach($row in $fb){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$bag=Bag $row
+ if([string]$row.publish_hold_reason){[void]$out.Add(@{n=$n;skip='hold'});continue}
  try{
   $ss=[string]$bag.FB_Slideshow_Status;$vid=[string]$bag.FB_Slideshow_Meta_Video_ID;if(-not $vid){$vid=[string]$bag.Platform_Post_ID}
   $asset=[string]$row.publish_asset_url;if(-not $asset){$asset=[string]$row.final_file_url};if(-not $asset){$asset=[string]$bag.FB_Slideshow_Public_URL}
@@ -42,16 +43,17 @@ foreach($row in $fb){
  }catch{[void]$out.Add(@{n=$n;err=[string]$_.Exception.Message})}
 }
 # IG Reels stuck Ready to Publish
-$ig=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_output_type=eq.Instagram%20Reel&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=3&select=output_number,airtable_record_id,error_messages'))
+$ig=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_output_type=eq.Instagram%20Reel&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=3&select=output_number,airtable_record_id,publish_hold_reason,error_messages'))
 foreach($row in $ig){
- $id=[string]$row.airtable_record_id;$n=[int]$row.output_number
+ $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$bag=Bag $row
+ if([string]$row.publish_hold_reason){[void]$out.Add(@{n=$n;skip='hold'});continue}
  try{[void]$out.Add(@{n=$n;p=(Pulse 'ap1_ig' $id)})}catch{[void]$out.Add(@{n=$n;err=[string]$_.Exception.Message})}
 }
 # TikTok: continue poll/email after ttd0
-$tt=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_output_type=eq.TikTok%20Video&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=4&select=output_number,airtable_record_id,error_messages,tiktok_draft_status'))
+$tt=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_output_type=eq.TikTok%20Video&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=4&select=output_number,airtable_record_id,publish_hold_reason,error_messages,tiktok_draft_status'))
 foreach($row in $tt){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$bag=Bag $row
- if([string]$bag.TikTok_Draft_Email_Sent_At){continue}
+ if([string]$row.publish_hold_reason -or [string]$bag.TikTok_Draft_Email_Sent_At -or ([string]$row.tiktok_draft_status -match 'Draft Delivered' -and [string]$bag.TikTok_Draft_Publish_ID)){[void]$out.Add(@{n=$n;skip='hold'});continue}
  try{
   [void]$out.Add(@{n=$n;p1=(Pulse 'ttd1' $id)});Start-Sleep 3
   [void]$out.Add(@{n=$n;p2=(Pulse 'ttd2' $id)});Start-Sleep 4

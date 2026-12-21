@@ -96,6 +96,70 @@ class AirtableClient:
             f"Supabase record lookup unsupported or unavailable for {table_id}/{record_id}; no Airtable fallback"
         )
 
+    def get_r5_discovery_record(self, record_id: str) -> dict:
+        """Preliminary R5 read only; exact canonical reread remains mandatory."""
+        import requests
+        from supabase_reads import SupabaseRecordMiss, read_r5_discovery_record
+        from airtable.constants import PLATFORM_OUTPUTS_TABLE
+
+        try:
+            return read_r5_discovery_record(self._settings, record_id)
+        except SupabaseRecordMiss:
+            err = requests.HTTPError(
+                f"404 Client Error: Not Found for Supabase record {PLATFORM_OUTPUTS_TABLE}/{record_id}"
+            )
+            err.response = type("R", (), {"status_code": 404, "reason": "Not Found", "ok": False})()
+            raise err from None
+
+    def get_ttd2_poll_record(self, record_id: str) -> dict:
+        """Stage-specific fresh, bounded polling authority; never read a full output."""
+        import requests
+        from supabase_reads import SupabaseRecordMiss, read_ttd2_poll_record
+
+        try:
+            return read_ttd2_poll_record(self._settings, record_id)
+        except SupabaseRecordMiss:
+            err = requests.HTTPError(
+                f"404 Client Error: Not Found for Supabase record {record_id}"
+            )
+            err.response = type("R", (), {"status_code": 404, "reason": "Not Found", "ok": False})()
+            raise err from None
+
+    def commit_ttd1_success_receipt(self, record_id: str, fields: dict, *,
+                                    expected_lock_at: str, expected_prior_publish_id: str) -> dict:
+        """Commit accepted provider receipt once; no generic mutation fallback."""
+        from supabase_pipeline import commit_ttd1_atomic_receipt
+        commit_ttd1_atomic_receipt(self._settings, record_id, fields,
+                                   expected_lock_at=expected_lock_at,
+                                   expected_prior_publish_id=expected_prior_publish_id)
+        return {"id": record_id, "fields": fields}
+
+    def commit_ttd2_poll_receipt(self, record_id: str, fields: dict, *,
+                                 expected_lock_at: str, expected_publish_id: str) -> dict:
+        from supabase_pipeline import commit_ttd2_atomic_receipt
+        commit_ttd2_atomic_receipt(self._settings, record_id, fields,
+                                   expected_lock_at=expected_lock_at,
+                                   expected_publish_id=expected_publish_id)
+        return {"id": record_id, "fields": fields}
+
+    def commit_fb2_receipt(self, record_id: str, fields: dict, *, expected_lock_at: str,
+                            expected_fingerprint: str, operation: str) -> dict:
+        from supabase_pipeline import commit_fb2_atomic_receipt
+        commit_fb2_atomic_receipt(self._settings,record_id,fields,expected_lock_at=expected_lock_at,
+                                  expected_fingerprint=expected_fingerprint,operation=operation)
+        return {"id":record_id,"fields":fields}
+
+    def commit_fb_followup_receipt(self, record_id: str, fields: dict, *, stage: str,
+                                    expected_lock_at: str, expected_post_id: str,
+                                    expected_fingerprint: str, expected_fb_state: str,
+                                    expected_publish_status: str) -> dict:
+        from supabase_pipeline import commit_fb_followup_atomic_receipt
+        commit_fb_followup_atomic_receipt(self._settings, record_id, fields, stage=stage,
+            expected_lock_at=expected_lock_at, expected_post_id=expected_post_id,
+            expected_fingerprint=expected_fingerprint, expected_fb_state=expected_fb_state,
+            expected_publish_status=expected_publish_status)
+        return {"id": record_id, "fields": fields}
+
     def update_record(self, table_id: str, record_id: str, fields: dict, *, typecast: bool = False) -> dict:
         from settings_store import commit_setting
 

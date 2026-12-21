@@ -1,0 +1,33 @@
+name: TikTok inbox publication guard regression
+on:
+  pull_request:
+    paths:
+      - apps/studio-api/migrations/20261210_tiktok_inbox_publication_guard_3096.sql
+      - tests/tiktok-inbox-publication-guard-3096.sql
+      - .github/workflows/tiktok-inbox-publication-guard-3096.yml
+permissions:
+  contents: read
+jobs:
+  disposable-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run migration and fixture
+        env:
+          PGPASSWORD: fixture-only
+        run: psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture -f tests/tiktok-inbox-publication-guard-3096.sql

@@ -5,6 +5,8 @@ on:
       - 'apps/studio-api/profiles-overview-refresh*'
       - 'apps/studio-api/profiles-overview-force-refresh-contract.test.mjs'
       - 'apps/studio-api/overview-dispatch-counts*'
+      - 'apps/studio-api/home-inventory-zero-parity*'
+      - 'apps/studio-api/supabase-pipeline-reads.mjs'
       - 'apps/studio-api/worker.js'
       - 'apps/studio-api/worker-functions-04.mjs'
       - 'apps/studio-web/assets/all-profiles-overview-1007.js'
@@ -29,7 +31,7 @@ jobs:
       - name: Targeted force-refresh tests
         run: |
           set -euo pipefail
-          node --test             apps/studio-api/profiles-overview-refresh.test.mjs             apps/studio-api/profiles-overview-force-refresh-contract.test.mjs             apps/studio-api/overview-dispatch-counts.test.mjs             apps/studio-web/all-profiles-load.test.mjs             apps/studio-web/all-profiles-cache-age.test.mjs             apps/studio-web/all-profiles-force-refresh.test.mjs
+          node --test             apps/studio-api/profiles-overview-refresh.test.mjs             apps/studio-api/profiles-overview-force-refresh-contract.test.mjs             apps/studio-api/overview-dispatch-counts.test.mjs             apps/studio-api/home-inventory-zero-parity.test.mjs             apps/studio-web/all-profiles-load.test.mjs             apps/studio-web/all-profiles-cache-age.test.mjs             apps/studio-web/all-profiles-force-refresh.test.mjs
       - name: Syntax checks
         run: |
           set -euo pipefail

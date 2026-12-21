@@ -1,0 +1,74 @@
+name: Issue 4891 protected exact Factory narration
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        required: true
+        options: [source_preflight, activate_lease, deactivate_lease, stage_group, audio_launch_group, launch_output, harvest_output]
+      target:
+        type: string
+        required: true
+        description: 'Exact cohort key or allowed LA output number'
+      lease_confirmation:
+        type: string
+        required: false
+        default: ''
+        description: 'For activation/deactivation only: ACTIVATE-EXACT-LA-NINE or DEACTIVATE-EXACT-LA-NINE'
+permissions:
+  contents: read
+concurrency:
+  group: issue4891-exact-factory
+  cancel-in-progress: false
+jobs:
+  exact:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 21
+    env:
+      OPERATION: ${{ inputs.operation }}
+      TARGET: ${{ inputs.target }}
+      LEASE_CONFIRMATION: ${{ inputs.lease_confirmation }}
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Pin exact reviewed main runtime and request
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=services/pipeline-runner python repair/scripts/issue4891-build-protected-request.py
+      - name: Dispatch one exact protected host operation
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          if [[ -z "$selected" ]]; then echo 'exact_ops_catalog_access_unverified'; exit 1; fi
+          # Wait only for the live server's explicit *not accepted* busy response.
+          source repair/scripts/issue4891-ops-admission.sh
+          job=$(issue4891_admit_once_when_available "$BASE" "$selected" /tmp/start.json)
+          echo "exact_ops_job=$job"
+          for attempt in $(seq 1 100); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          for line in lines:
+              if re.fullmatch(r'NARRATION_4891=\{.*\}|NARRATION_4891_BLOCKED=[A-Za-z_]+',line): print(line)
+          assert job['status']=='ok' and any(re.fullmatch(r'NARRATION_4891=\{.*\}',line) for line in lines)
+          PY

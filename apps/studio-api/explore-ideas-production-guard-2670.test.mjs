@@ -55,7 +55,7 @@ test("ready production and daily adoption exclude unapproved Explore even with R
   assert.match(eligibility, /exploreIdeaNeedsApproval\(/);
   assert.ok(eligibility.indexOf("exploreIdeaNeedsApproval(") <
     eligibility.indexOf('Studio_Photo_Wait_Status'));
-  const adopter = section(source04,
+  const adopter = section(read("./worker-functions-06.mjs"),
     "export async function adoptNextReadyDailyIdea(", "/*__STUDIO_WORKER_END:adoptNextReadyDailyIdea__*/");
   assert.match(adopter, /sourcing_mode: String\(f\(idea, "Asset_Sourcing_Mode"\)/);
   assert.match(adopter, /dailyIdeasReadyToProduce\(plain\.filter/);

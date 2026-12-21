@@ -115,6 +115,38 @@ export function facebookGraphCooldown(row) {
   return /^(FACEBOOK_STORY_RATE_LIMIT_368|FBS3_RATE_LIMIT|FB_GRAPH_RATE_LIMIT)$/i.test(stage);
 }
 
+/**
+ * A counted Facebook Story with no saved media id. Publication cannot be
+ * proven, so the row stays Failed and unpublished. It is not a retry and it
+ * is not Past Due.
+ */
+export function facebookStoryRemoteVerificationPending(row) {
+  if (String(row?.platform || "").trim() !== "Facebook") return false;
+  if (row.published_at || row.platform_post_url || row.manual_published_url) return false;
+  return String(row?.publish_error_stage || row?.error_messages?.Publish_Error_Stage || "").trim()
+    === "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING";
+}
+
+/**
+ * Meta already reported the Instagram Story container PUBLISHED, but no public
+ * Story id was saved. Automatic create/poll stops; Home must not keep counting
+ * it as Past Due. Never treat this as a Published receipt.
+ */
+export function instagramStoryPublishedUnverified(row) {
+  if (String(row?.platform || "").trim() !== "Instagram") return false;
+  if (row.published_at || row.platform_post_url || row.manual_published_url) return false;
+  const stage = String(row?.publish_error_stage || row?.error_messages?.Publish_Error_Stage || "").trim();
+  if (stage === "AP1_IGS_PUBLISHED_UNVERIFIED") return true;
+  // The poll arm used to wipe the stage while leaving the Graph receipt text.
+  const text = [
+    row?.publish_error_message,
+    row?.error_messages?.Publish_Error_Message,
+    row?.error_messages?.IG_Story_Error_Message,
+    row?.ig_story_error_message,
+  ].map((value) => String(value || "")).join(" ");
+  return /reports PUBLISHED[\s\S]*not confirmed/i.test(text);
+}
+
 /** Approved, auto-publish off, never dispatched. That is a manual send, not a late job. */
 export function homeManualPublishHold(row) {
   if (!row || row.do_not_publish || row.auto_publish_enabled !== false) return false;
@@ -148,7 +180,12 @@ export function homeNonterminalPublishError(row) {
  */
 export function homeOverdueDueAt(row) {
   if (!row || row.do_not_publish || isTikTokEmailedManualHandoff(row)) return 0;
-  if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)) return 0;
+  // Explicit creative/safety hold text is not a late auto-publish job. The
+  // home-pd-auto sweep used to re-enable auto_publish on these and inflate Past Due.
+  if (String(row.publish_hold_reason || "").trim()) return 0;
+  if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)
+      || facebookStoryRemoteVerificationPending(row)
+      || instagramStoryPublishedUnverified(row)) return 0;
   if (homeManualPublishHold(row) || homeNonterminalPublishError(row)) return 0;
   const review = String(row.review_status || "").trim().toLowerCase();
   const output = String(row.output_status || "").trim().toLowerCase();
@@ -176,10 +213,17 @@ export function homeOverdueDueAt(row) {
  * NOT used by the approved-but-unpublished Home parentheses.
  */
 export function homeApprovedUpcomingAt(row) {
-  // V6 indexed calendar dates must use the same manual-handoff rule as Home and QA.
-  // Otherwise the immutable date index keeps counting emailed drafts as overdue.
+  // V6 indexed calendar dates must use the same hold / receipt rules as
+  // Home Past Due (homeOverdueDueAt). Otherwise the immutable date index keeps
+  // counting held tips as Approved Past Due (~44 UI surge while SoR unheld ~4).
   if (!row || !HOME_PLATFORMS.includes(row.platform) || !homeApprovedUnpublished(row)
-      || isTikTokEmailedManualHandoff(row)) return 0;
+      || isTikTokEmailedManualHandoff(row)
+      || String(row.publish_hold_reason || "").trim()
+      || youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)
+      || facebookStoryRemoteVerificationPending(row)
+      || instagramStoryPublishedUnverified(row)
+      || homeManualPublishHold(row)
+      || homeNonterminalPublishError(row)) return 0;
   const when = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(when) || when <= 0) return 0;
   const state = String(row.studio_state || "").trim().toLowerCase();
@@ -204,7 +248,9 @@ export function homeApprovedUnpublished(row, _now = Date.now()) {
   if (!row || row.do_not_publish) return false;
   // Only authoritative final approval, not provisional output status.
   if (String(row.review_status || "").trim().toLowerCase() !== "approved") return false;
-  if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)) return false;
+  if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)
+      || facebookStoryRemoteVerificationPending(row)
+      || instagramStoryPublishedUnverified(row)) return false;
   const state = String(row.studio_state || "").trim().toLowerCase();
   const publish = String(row.publish_status || "").trim().toLowerCase();
   const platformPublish = String(row.platform_publish_status || "").trim().toLowerCase();
@@ -225,6 +271,7 @@ export function homeApprovedUnpublished(row, _now = Date.now()) {
  */
 export function homeApprovedExceptionKind(row, now = Date.now()) {
   if (!row || !HOME_PLATFORMS.includes(row.platform) || !homeApprovedUnpublished(row)) return "";
+  if (String(row.publish_hold_reason || "").trim()) return "";
   if (isTikTokEmailedManualHandoff(row) || homeManualPublishHold(row) || homeNonterminalPublishError(row)) return "";
   const due = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(due) || due <= 0) return "approved_missing_date";
@@ -232,7 +279,8 @@ export function homeApprovedExceptionKind(row, now = Date.now()) {
 }
 
 export function homeIsUnpublishedFailure(row) {
-  if (!row || facebookGraphCooldown(row) || homeNonterminalPublishError(row)) return false;
+  if (!row || facebookGraphCooldown(row) || facebookStoryRemoteVerificationPending(row)
+      || instagramStoryPublishedUnverified(row) || homeNonterminalPublishError(row)) return false;
   if (row.published_at || row.platform_post_url || row.manual_published_url) return false;
   const publish = String(row.publish_status || "").trim().toLowerCase();
   const output = String(row.output_status || "").trim().toLowerCase();

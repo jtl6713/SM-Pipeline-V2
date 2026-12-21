@@ -1,6 +1,8 @@
 // Dedicated Quality Agent. Only signed GitHub Actions OIDC from the exact
 // protected main workflow can access this bounded QA-only service route.
 import {handleQaApi} from "./qa-http.mjs";
+import {correctiveAgentPath,serveCorrectiveAgentMedia} from "./quality-corrective-media-2593.mjs";
+import {narrationAgentPath,serveNarrationAgentMedia} from "./quality-narration-4891.mjs";
 export const AGENT_ID="service:studio-quality-agent";
 export const AUDIENCE="studio-qa-agent";
 const ISSUER="https://token.actions.githubusercontent.com";
@@ -12,6 +14,7 @@ function bytes(s){
 }
 function decode(s){return JSON.parse(new TextDecoder().decode(bytes(s)));}
 export function allowedAgentPath(method,path){
+ if(correctiveAgentPath(method,path)||narrationAgentPath(method,path))return true;
  if(method==="GET")return /^(?:catalog|workload|runs|runs\/qa-[0-9a-f-]{36}(?:\/(?:gate|regressions))?)$/.test(path);
  if(method==="POST")return /^(?:runs|runs\/qa-[0-9a-f-]{36}\/(?:results|execute\/(?:QA-DIAG-001|QA-CAT-001|QA-AT-001)))$/.test(path);
  return false;
@@ -58,11 +61,13 @@ export async function verifyAgentToken(token,{fetchKeys=(...args)=>globalThis.fe
   return {user:{record_id:AGENT_ID},qaAgent:true,githubRunId:p.run_id,githubSha:p.sha};
  }catch{throw fail(403,"Verified Quality Agent workflow required ("+stage+")");}
 }
-export async function handleQaAgentRoute({request,url,env,respond}){
+export async function handleQaAgentRoute({request,url,env,respond,fetchHistoricalDrive,readCorrectiveBytes}){
  if(env.STUDIO_QA_AGENT_DISABLED==="true")throw fail(503,"Quality Agent disabled");
  const path=url.pathname.slice("/api/internal/qa-agent/".length);
  if(!allowedAgentPath(request.method,path))throw fail(403,"Quality Agent operation denied");
  const authorization=await verifyAgentToken((request.headers.get("Authorization")||"").replace(/^Bearer /,""));
+ if(narrationAgentPath(request.method,path))return serveNarrationAgentMedia({request,url,env,authorization,respond,readBytes:readCorrectiveBytes});
+ if(correctiveAgentPath(request.method,path))return serveCorrectiveAgentMedia({request,url,env,authorization,respond,fetchHistoricalDrive,readCorrectiveBytes});
  const internal=new URL(url);internal.pathname="/api/admin/qa/"+path;
  // No user/admin header is read or forwarded. Only the existing QA ledger
  // handler is reachable; approval, waiver, repair and publication routes are excluded.

@@ -1,0 +1,199 @@
+name: Issue 3334 exact two stalled automatic photo rematches
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3334-two-exact-rematch*'
+      - 'repair/scripts/issue3334-producer-lease-evidence.py'
+      - '.github/workflows/issue3334-two-exact-rematch.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3334-two-exact-rematch*'
+      - 'repair/scripts/issue3334-producer-lease-evidence.py'
+      - '.github/workflows/issue3334-two-exact-rematch.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue3334-ideas-readonly
+  cancel-in-progress: false
+jobs:
+  hermetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check repair/scripts/issue3334-two-exact-rematch.mjs
+          node --test repair/scripts/issue3334-two-exact-rematch.test.mjs
+          python repair/scripts/issue3334-producer-lease-evidence.py --self-test
+  live:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: hermetic
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BRIDGE_WORKER: chicagoshining-3334-rematch-${{ github.run_id }}
+      TARGET_WORKER: chicagoshining-studio-api
+    steps:
+      - uses: actions/checkout@v6
+      - name: Capture Worker identity and create fixed-scope one-time exact rematch bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          curl -fsS "$BASE/workers/scripts/$TARGET_WORKER/deployments" -H "$AUTH" -o /tmp/worker-before.json
+          jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/worker-before.json >/tmp/worker-before-id
+          TOKEN=$(python -c 'import secrets;print(secrets.token_urlsafe(36))')
+          echo "::add-mask::$TOKEN"
+          printf '%s' "$TOKEN" >/tmp/3334-token
+          printf 'const READBACK_TOKEN = "%s";\n' "$TOKEN" >/tmp/3334-worker.js
+          cat repair/scripts/issue3334-two-exact-rematch.mjs >>/tmp/3334-worker.js
+          cat >/tmp/3334-meta.json <<'EOF'
+          {"main_module":"worker.js","compatibility_date":"2026-08-02","bindings":[{"type":"service","name":"STUDIO_API","service":"chicagoshining-studio-api"}]}
+          EOF
+          curl -fsS -X PUT "$BASE/workers/scripts/$BRIDGE_WORKER/content" -H "$AUTH" \
+            -F 'metadata=@/tmp/3334-meta.json;type=application/json' \
+            -F 'worker.js=@/tmp/3334-worker.js;type=application/javascript+module;filename=worker.js' -o /tmp/3334-upload.json
+          jq -e '.success==true' /tmp/3334-upload.json >/dev/null
+          curl -fsS -X POST "$BASE/workers/scripts/$BRIDGE_WORKER/subdomain" -H "$AUTH" -H 'Content-Type: application/json' \
+            --data '{"enabled":true,"previews_enabled":false}' -o /tmp/3334-enable.json
+          jq -e '.success==true and .result.enabled==true' /tmp/3334-enable.json >/dev/null
+          curl -fsS "$BASE/workers/subdomain" -H "$AUTH" -o /tmp/3334-subdomain.json
+          jq -er '.result.subdomain' /tmp/3334-subdomain.json >/tmp/3334-subdomain
+      - name: Run exact authorized matcher once for Pilsen during verified owner-free catalog-mismatch backoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOKEN=$(cat /tmp/3334-token)
+          echo "::add-mask::$TOKEN"
+          DOMAIN=$(cat /tmp/3334-subdomain)
+          URL="https://$BRIDGE_WORKER.$DOMAIN.workers.dev"
+          ready=false
+          for attempt in $(seq 1 12); do
+            code=$(curl -sS --max-time 10 -o /tmp/3334-ready.json -w '%{http_code}' -H "X-3334-Acceptance-Token: $TOKEN" "$URL/ready" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ready==true and .scope=="3334-two-exact-rematch"' /tmp/3334-ready.json >/dev/null; then ready=true; break; fi
+            echo "readiness_attempt=$attempt http=$code"
+            sleep 5
+          done
+          test "$ready" = true
+          # The temporary workers.dev route can return a transient 404 even
+          # immediately after its first Ready receipt. Retry GET ONLY; the
+          # exact matcher POST below is never replayed.
+          observed=false
+          for attempt in $(seq 1 12); do
+            code=$(curl -sS --max-time 20 -H "X-3334-Acceptance-Token: $TOKEN" "$URL/diagnostics" -o /tmp/3334-evidence-before.json -w '%{http_code}' || true)
+            if [[ "$code" == 200 ]] && jq -e '.jobs|length==2' /tmp/3334-evidence-before.json >/dev/null 2>&1; then observed=true; break; fi
+            echo "read_only_diagnostic_attempt=$attempt http=$code"
+            sleep 5
+          done
+          test "$observed" = true
+          jq -c . /tmp/3334-evidence-before.json
+          failed=0
+          for candidate in 2663; do
+            # Each exact request may be attempted only once. No force or retry.
+            code=$(curl -sS --max-time 320 -o "/tmp/3334-evidence-$candidate.json" -w '%{http_code}' -X POST -H "X-3334-Acceptance-Token: $TOKEN" "$URL/match/$candidate" || true)
+            echo "exact_match_candidate=$candidate http=$code"
+            if [[ "$code" == 200 || "$code" == 409 ]]; then jq -c . "/tmp/3334-evidence-$candidate.json"; fi
+            if [[ "$code" != 200 ]] || ! jq -e --argjson n "$candidate" '.candidate==$n and .attempted and .accepted and .matched' "/tmp/3334-evidence-$candidate.json" >/dev/null; then failed=1; fi
+          done
+          curl -fsS --max-time 20 -H "X-3334-Acceptance-Token: $TOKEN" "$URL/diagnostics" -o /tmp/3334-evidence-after.json
+          jq -c . /tmp/3334-evidence-after.json
+          test "$failed" = 0
+      - name: Delete exact temporary bridge and verify active target unchanged
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          code=$(curl -sS -X DELETE "$BASE/workers/scripts/$BRIDGE_WORKER" -H "$AUTH" -o /tmp/3334-delete.json -w '%{http_code}')
+          if [[ "$code" != 404 ]]; then test "$code" = 200; jq -e '.success==true' /tmp/3334-delete.json >/dev/null; fi
+          if [[ -f /tmp/worker-before-id ]]; then
+            curl -fsS "$BASE/workers/scripts/$TARGET_WORKER/deployments" -H "$AUTH" -o /tmp/worker-after.json
+            test "$(cat /tmp/worker-before-id)" = "$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/worker-after.json)"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue3334-exact-rematch
+          path: /tmp/3334-evidence-*.json
+          retention-days: 7
+          if-no-files-found: warn
+
+  runner-lease-evidence:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: hermetic
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read only the exact two existing producer ownership keys
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue3334-producer-lease-evidence.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue3334-governor-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
+          if ! jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-idle.json >/dev/null; then echo DIAGNOSTIC_DEFERRED_OPS_BUSY; exit 1; fi
+          job=''
+          for attempt in $(seq 1 1); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 5
+          done
+          test -n "$job"
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 45); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          proofs=[]
+          for line in job.get('log','').splitlines():
+              if re.fullmatch(r'IDEA_LEASE=\{.*\}',line):
+                  value=json.loads(line.split('=',1)[1])
+                  proofs.append(value)
+                  print(json.dumps(value,separators=(',',':')))
+              elif re.fullmatch(r'IDEA_LEASE_BLOCKED=[A-Za-z0-9_]+',line): print(line)
+          assert job['status']=='ok' and len(proofs)==1
+          PY
+

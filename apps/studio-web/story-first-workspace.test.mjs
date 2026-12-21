@@ -103,3 +103,21 @@ test("Open Production reconciles incomplete story-first drafts instead of openin
   assert.match(opener, /openProd\.hidden = promoted \|\| !canOpenStoryOrDraft/);
   assert.match(opener, /storyFirstAssignedIds/);
 });
+
+
+test("Media completion is not approval; only the explicit button can submit the storyboard",()=>{
+  const route=app.slice(app.indexOf('$("storyFirstProduction")?.addEventListener("click"'));
+  const prior=app.slice(0,app.indexOf('$("storyFirstProduction")?.addEventListener("click"'));
+  assert.match(route,/approve_storyboard: true/);
+  assert.ok(route.indexOf("if (!confirm(resuming?")<route.indexOf("approve_storyboard: true"));
+  assert.doesNotMatch(prior,/approve_storyboard:\s*true/);
+});
+test("An approved saved storyboard resumes the same request without PATCHing the locked Idea",()=>{
+  const route=app.slice(app.indexOf('$("storyFirstProduction")?.addEventListener("click"'));
+  assert.match(app,/Resume Production Handoff/);
+  assert.match(route,/fresh.record.status==="Approved"/);
+  assert.match(route,/record=fresh.record/);
+  assert.match(route,/if\(!record\) record=await save\(\)/);
+  assert.match(app,/function refreshStoryboardHandoffStatus/);
+  assert.match(app,/No durable queue receipt/);
+});

@@ -73,7 +73,7 @@ test("production fanout gates atomic seed writes by exact profile/platform lane"
     "export async function fanoutProductionRequestOutputsToContentItems",
     "/*__STUDIO_WORKER_END:fanoutProductionRequestOutputsToContentItems__*/",
   );
-  assert.match(worker02, /import \{ scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled \} from/);
+  assert.match(worker02, /import \{ scheduleReservationAuthorityEnabled, scheduleReservationLaneEnabled, readScheduleReservationLane \} from "\.\/schedule-reservation-authority\.mjs"/);
   assert.match(fanout, /const seedProfileId = studioFirstLinkedId\(f\(parent, "Content_Profile"\)\)/);
   assert.match(fanout, /if \(options\.recoveryReviewOnly !== true\s*&& scheduleReservationLaneEnabled\(env, seedProfileId, effective\.platform\)\s*&& Object\.prototype\.hasOwnProperty\.call\(seed, "Scheduled_Post_Date"\)\)/);
   assert.doesNotMatch(fanout, /if \(scheduleReservationAuthorityEnabled\(env\)/);
@@ -92,7 +92,10 @@ test("Submitted replay fans out only missing rows and preserves existing Remotio
 
 test("cron independently recovers stale Submitted approvals even when request parent backlink is missing", () => {
   const healer = sliceBetween(worker03, "export async function studioHealPromotedMissingFanout", "/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/");
-  assert.match(healer, /\{Request_Status\}="Submitted"/);
+  // Ordinary scan is Supabase SoR (Airtable listRecords left stamp-waits unscanned).
+  assert.match(healer, /request_status=eq\.Submitted/);
+  assert.match(healer, /Waiting for complete committed platform destination handoff/);
+  assert.doesNotMatch(healer, /filterFormula: 'AND\(\{Test_Run_ID\}=BLANK\(\),\{Active\}=1,\{Request_Status\}="Submitted"\)'/);
   assert.doesNotMatch(healer, /\{Request_Status\}="Submitted",\{Promoted_Content_Item\}!=BLANK\(\)/);
   assert.match(healer, /submittedApprovalAge\(/);
   assert.match(healer, /verifySubmittedPromotionOwnership\(/);
@@ -101,7 +104,7 @@ test("cron independently recovers stale Submitted approvals even when request pa
   assert.match(healer, /finalizeProductionRequestPromotion\(env, latest\.id, currentIdea, ctx\)/);
   assert.match(healer, /attemptedSubmitted = true/);
   assert.doesNotMatch(healer, /fetchPromotionHandoff/);
-  assert.match(worker, /ctx\.waitUntil\(studioHealPromotedMissingFanout\(env, \{ limit: cadence\.heavy \? 8 : 4, ctx \}\)/);
+  assert.match(worker, /ctx\.waitUntil\(runRecoveryPriorityProduction\(env,ctx,scheduledAt,\{actor:'legacy',guarded:false,limit:cadence\.heavy\?8:4\}\)/);
 });
 
 test("Atomic seed respects separate Story lane and rejects collisions after MAE selection", () => {

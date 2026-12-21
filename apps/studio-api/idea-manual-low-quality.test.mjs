@@ -23,7 +23,7 @@ const googleDriveFileId = (record) => record.fields["Google Drive File ID"] || "
 const ideaLibraryFileBytes = (record) => Number(record.fields.File_Size_Bytes || 0);
 const eligible = extractedFunction("ideaLibraryIsEligibleImage", { f, googleDriveFileId });
 const reject = extractedFunction("ideaLibraryRejectReason", {
-  f, ideaLibraryIsEligibleImage: eligible, ideaLibraryIsEligibleVideo: () => false,
+  f, googleDriveFileId, ideaLibraryIsEligibleImage: eligible, ideaLibraryIsEligibleVideo: () => false,
   ideaLibraryFileBytes, ITEM4_MAX_FILE_BYTES: 25 * 1024 * 1024,
   ITEM4_MAX_CLIP_FILE_BYTES: 200 * 1024 * 1024,
 });
@@ -57,11 +57,20 @@ test("Lurie 2, 5, and 6 Low Quality-only images are operator-selectable, not aut
   }
 });
 
-test("strict quality-only exception cannot bypass unrelated exclusions or unusable media", () => {
+test("owner creative flags are advisory; hard exclusions remain effective", () => {
+  for (const reasons of [["Wrong Subject"], ["Low Quality", "Wrong Subject"], [{name:"Wrong Subject"}], "Low Quality, Wrong Subject"]) {
+    const asset = lurie({Exclusion_Reasons: reasons});
+    assert.equal(eligible(asset), false);
+    assert.equal(eligible(asset, {allowLowQuality:true}), true);
+    assert.equal(reject(asset, {allowLowQuality:true}), null);
+    assert.equal(reject(asset, {approvedStoryboard:true}), null);
+  }
   const disallowed = [
-    { Exclusion_Reasons: ["Low Quality", "Wrong Subject"] },
+    { Exclusion_Reasons: ["Wrong Subject", "Watermarked/Branded"] },
     { Exclusion_Reasons: ["Watermarked/Branded"] },
-    { Exclusion_Reasons: ["Wrong Subject"] },
+    { Exclusion_Reasons: ["Wrong Subject"], Rights_Status: "Unknown" },
+    { Exclusion_Reasons: ["Wrong Subject"], Rights_Status: "" },
+    { Exclusion_Reasons: ["Wrong Subject", "Unrecognized Restriction"] },
     { Exclusion_Reasons: "Low Quality, Burned-in Text/Captions" },
     { Do_Not_Use: true },
     { Active: false },
@@ -99,9 +108,15 @@ test("manual browse and suggestions include quality-only images but never preche
   );
   assert.match(mapper, /quality_warning:/);
   assert.match(mapper, /"Low Quality"/);
+  assert.match(mapper, /relevance_warning:/);
+  const map = extractedFunction("mapIdeaLibraryAsset", { f, googleDriveFileId, ideaLibraryIsEligibleVideo:()=>false, ideaLibraryIntakeDate:()=>null });
+  const marked = map(lurie({Exclusion_Reasons:"Low Quality, Wrong Subject"}));
+  assert.equal(marked.quality_warning,"Low Quality");
+  assert.equal(marked.relevance_warning,"Wrong Subject");
+  assert.match(ui, /relevance_warning === "Wrong Subject"/);
 });
 
-test("only an explicit manual POST opts into low-quality attachment, with validation before watermarking", () => {
+test("only an explicit manual POST or exact governed human candidate selection opts in, with validation before watermarking", () => {
   const attach = workerFunctions.slice(
     workerFunctions.indexOf("export async function attachItem4LibraryAssets"),
     workerFunctions.indexOf("/*__STUDIO_WORKER_END:attachItem4LibraryAssets__*/"),
@@ -114,7 +129,17 @@ test("only an explicit manual POST opts into low-quality attachment, with valida
     workerFunctions.indexOf("export async function attachItem4LibraryAssetIds"),
     workerFunctions.indexOf("/*__STUDIO_WORKER_END:attachItem4LibraryAssetIds__*/"),
   );
-  assert.doesNotMatch(internal, /allow_low_quality/);
+  // New #3334 policy: the already committed human selection may be carried
+  // through the governed native dispatcher; default automatic calls stay strict.
+  assert.match(internal, /allowLowQuality = false/);
+  assert.match(internal, /allowLowQuality === true \? \{allow_low_quality:true\} : \{\}/);
+  const admission = fs.readFileSync(path.join(here,"idea-auto-selected-admission.mjs"),"utf8");
+  assert.match(admission, /Studio_Candidate_Auto_Assigned_Ids === null \? \{allowLowQuality:true\}/);
+  assert.match(admission, /Studio_Candidate_Manual_Selection===true && idea\.fields\?\.Studio_Candidate_Auto_Assigned_Ids===null/);
+  assert.match(admission, /sameSelected\(idea\.fields\?\.Studio_Matched_Media_Assets,selectedAdmission\.ids\)/);
+  const dispatcher = fs.readFileSync(path.join(here,"worker-functions-04.mjs"),"utf8");
+  assert.match(dispatcher, /selectedResume\.ids,authorization,\{allowLowQuality:qualification\.allowLowQuality===true\}/);
+  assert.match(dispatcher, /plan\.libraryIds, authorization,\{allowLowQuality:plan\.allowLowQuality===true\}/);
   assert.match(ui, /media_asset_ids: \[id\],[\s\S]{0,125}allow_low_quality: true/);
   assert.match(ui, /await attachSelectedLibraryAssetsOneByOne\(requestId, mediaAssetIds/);
   assert.match(ui, /await attachSelectedLibraryAssetsOneByOne\(requestId, toAdd/);

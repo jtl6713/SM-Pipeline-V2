@@ -1,0 +1,91 @@
+name: Issue 4273 final Factory acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4273-final-factory-acceptance.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4273-final-factory-acceptance.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4273-final-factory-acceptance
+  cancel-in-progress: false
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          s=Path('.github/workflows/issue4273-final-factory-acceptance.yml').read_text()
+          shell=s.split('      - name: Read-only exact acceptance\n',1)[1].split('        run: |\n',1)[1]
+          shell='\n'.join(line[10:] for line in shell.splitlines())+'\n'
+          subprocess.run(['bash','-n'],input=shell,text=True,check=True)
+          assert ' -X ' not in shell and '--location' not in shell and '/api/factory/desk' in shell
+          assert '/api/factory/outputs/' in shell and 'sha256sum' in shell and 'ffmpeg' in shell
+          assert '11439:recpMq6F8OTaR3Znv:' in shell and '11629:recpFyEvEMCB37NoH:' in shell and '11666:recbxH6ugLXhvTbQM:' in shell
+          assert not any(x in shell for x in ('/api/shell','/publish-now','/approve','/jobs/studio-produce/resume'))
+          PY
+  live:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+    steps:
+      - name: Read-only exact acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CF_ACCESS_CLIENT_ID" && test -n "$CF_ACCESS_CLIENT_SECRET"
+          base=https://studio.chicagoshining.com
+          auth=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null
+          failures=0
+          if curl --fail --silent --show-error --max-time 90 --max-filesize 30000000 "${auth[@]}" -H 'Accept: application/json' "$base/api/factory/desk" -o "$tmp/desk.json"; then
+            if ! node - "$tmp/desk.json" <<'NODE'
+          const d=JSON.parse(require('node:fs').readFileSync(process.argv[2],'utf8'));
+          const rows=Object.entries(d.lanes||{}).flatMap(([lane,cards])=>Array.isArray(cards)?cards.map(c=>({lane,c})):[]);
+          const matches=rows.filter(({c})=>Number(c.output_id)===11439&&c.id==='recpMq6F8OTaR3Znv');
+          const c=matches[0]?.c||{};
+          const ok=d.ok===true&&d.read_source==='supabase'&&matches.length===1&&matches[0].lane==='needs_eyes'&&c.profile_id==='recT2rbKX3MF7cVFU'&&c.output_status==='Ready for Review'&&c.render_status==='Rendered'&&c.publish_status==='Not Ready'&&c.review_package_ready===true&&c.can_preview===true;
+          const qa=d.quality_agent_handoff||{};
+          console.log('4273_FINAL_FACTORY='+JSON.stringify({output:11439,ok,matched:matches.length,lane:matches[0]?.lane||null,quality_scan:qa.scanned===true,quality_status:qa.status||null}));
+          if(!ok)process.exitCode=1;
+          NODE
+            then failures=$((failures+1)); fi
+          else
+            echo '4273_FINAL_FACTORY=authentication_or_route_unverified'
+            failures=$((failures+1))
+          fi
+          for target in 11439:recpMq6F8OTaR3Znv:11600503:abbb67f7df3e29e658197192dacfbd0b8685c43dbc78b33f067656d89373eec8:300 11629:recpFyEvEMCB37NoH:12875065:d530ec321adccdc7034c1681a5f14479584db02a7c6d4525d913b0a079901750:900 11666:recbxH6ugLXhvTbQM:11654591:b7421a49bc3b6d77c75f49b9745f73b767e3ea2d9b01d71dd90976e56d42d069:300; do
+            IFS=: read -r n id size sha frames <<< "$target"
+            url="$base/api/factory/outputs/$id/preview"
+            code=$(curl -sS --max-time 45 --max-filesize 1024 "${auth[@]}" -H 'Accept: video/mp4' -H 'Range: bytes=0-0' -o "$tmp/range" -D "$tmp/headers" -w '%{http_code}' "$url" || true)
+            if [[ "$code" != 206 ]] || [[ $(wc -c <"$tmp/range") != 1 ]] || ! grep -qi "^content-range: bytes 0-0/$size" "$tmp/headers"; then
+              echo "4273_FINAL_PLAYBACK output=$n range=FAIL http=$code"
+              failures=$((failures+1)); continue
+            fi
+            code=$(curl -sS --max-time 90 --max-filesize 33000000 "${auth[@]}" -H 'Accept: video/mp4' -o "$tmp/video.mp4" -w '%{http_code}' "$url" || true)
+            if [[ "$code" != 200 ]] || [[ $(wc -c <"$tmp/video.mp4") != "$size" ]] || [[ $(sha256sum "$tmp/video.mp4" | cut -d' ' -f1) != "$sha" ]]; then
+              echo "4273_FINAL_PLAYBACK output=$n bytes=FAIL http=$code"
+              failures=$((failures+1)); continue
+            fi
+            if ! ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=width,height,nb_read_frames -of csv=p=0 "$tmp/video.mp4" | grep -qx "1080,1920,$frames" || ! ffprobe -v error -select_streams a:0 -show_entries stream=codec_type -of csv=p=0 "$tmp/video.mp4" | grep -qx audio || ! ffmpeg -v error -xerror -i "$tmp/video.mp4" -map 0:v:0 -map 0:a:0 -f null - >/dev/null 2>&1; then
+              echo "4273_FINAL_PLAYBACK output=$n decode=FAIL"
+              failures=$((failures+1)); continue
+            fi
+            echo "4273_FINAL_PLAYBACK output=$n range=PASS checksum=PASS frames=PASS audio=PASS decode=PASS"
+          done
+          echo "4273_FINAL_ACCEPTANCE_FAILURES=$failures"
+          test "$failures" -eq 0

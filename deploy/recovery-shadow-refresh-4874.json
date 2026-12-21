@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "operation": "refresh_priority_shadow_only",
+  "target": "studio-recovery-worker",
+  "actions_enabled": false,
+  "crons": [
+    "*/5 * * * *"
+  ],
+  "expected_worker_version": "96675949-0974-4f7a-b4a2-f012af58b699",
+  "expected_source_version": "caa91041-78d2-4a26-a4d8-d17405565270",
+  "source_release_run": "50062878694",
+  "source_min_observed_at": "2026-12-17T13:24:45Z"
+}

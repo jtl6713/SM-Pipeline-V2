@@ -77,6 +77,12 @@ export function errorClassFromText(text) {
   if (/(^|[^0-9])401([^0-9]|$)|unauthorized/i.test(value) && !/permission denied/i.test(value)) {
     return "transient_http";
   }
+  // Remotion private Drive proxy 500s are infrastructure flakes, not deleted music.
+  if (/download failed\s+500/i.test(value) && /drive-media|internal\/drive/i.test(value)) {
+    return "transient_http";
+  }
+  // R5 finished the out MP4 but the SoR write of Final_File_URL did not land.
+  if (/supabase mutation not confirmed/i.test(value)) return "transient_http";
   if (/exit code 1|delayrender|request closed/i.test(value)) return "render_crash";
   if (/clip count mismatch/i.test(value)) return "clip_count_mismatch";
   if (isProduceStamp422Error(value)) return produceStamp422ErrorClass(value);
@@ -98,7 +104,7 @@ export function deskTransientRenderError(text) {
   const errorClass = errorClassFromText(value);
   return errorClass === "transient_http"
     || errorClass === "render_crash"
-    || /exit code 1|delayrender|request closed|timed?\s*out|timeout|502|503|504|econnreset|connection reset/i.test(value);
+    || /exit code 1|delayrender|request closed|timed?\s*out|timeout|502|503|504|econnreset|connection reset|download failed\s+500|supabase mutation not confirmed/i.test(value);
 }
 
 export function isFacebookPublishRateLimitError(text) {

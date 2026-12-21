@@ -252,3 +252,21 @@ test("GET history exposes both existing events and truthful empty legacy history
     assert.equal(calls.filter(x=>x.opt.method==="PATCH").length,0);
   }
 });
+
+
+test("explicit creative QA source cannot be released even with an authenticated historical approval",async()=>{
+  for(const source of ["quality_assurance_2593","issue_2618_preapproval_creative_qa","quality_assurance","creative_qa_future"]){
+    const held={...row(),publish_hold_source:source,publish_hold_reason:"Exact rendered artifact failed creative QA",error_messages:{SM_Factory_Supabase_Approval_Receipt:{actor_provenance:"authenticated_factory_submission"}}};
+    assert.equal(classifyAdminPublishingHold(held).releasable,false,source);
+    const {ops,calls}=fixture({held});
+    const response=await handle(req("/api/operations/publishing-holds/"+REC+"/release",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({confirm_output_id:REC,release_note:"Approve and release historical media",revision:held.updated_at,hold_set_at:held.publish_hold_set_at})
+    }),ops);
+    assert.equal(response.status,409,source);
+    assert.match((await response.json()).error,/Protected creative QA hold/);
+    assert.equal(calls.filter(x=>x.opt.method==="PATCH").length,0);
+    assert.equal(held.do_not_publish,true);
+  }
+  assert.equal(classifyAdminPublishingHold({...row(),publish_hold_source:"pipeline"}).releasable,true);
+});

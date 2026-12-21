@@ -580,3 +580,38 @@ def test_3096_ap2c_unlock_clears_clock_preserves_provider_evidence(monkeypatch):
     assert untouched["Publish_Locked_By"] == "AP2C"
 
 # #3096 regression must run with the corrected main-branch read-only audit guard (#3108).
+
+
+def test_r5_storage_status_full_and_sparse_projection_2593():
+    from supabase_pipeline import _output_row, _partial_patch, _partial_output_bag_and_json
+    row = _output_row({"id": "recOutput1", "fields": {
+        "Platform": "Instagram", "Final_File_Storage_Status": "Uploading",
+    }}, "00000000-0000-0000-0000-000000000001", None)
+    assert row["final_file_storage_status"] == "Uploading"
+    assert "Final_File_Storage_Status" not in row["error_messages"]
+    for status, expected in (("Uploading", "Uploading"), ("Uploaded", "Uploaded"), ("", None)):
+        record = {"id": "recOutput1", "fields": {"Final_File_Storage_Status": status}}
+        assert _partial_patch(record, "output") == {"final_file_storage_status": expected}
+    assert _partial_patch({"id": "recOutput1", "fields": {"Render_Status": "Rendering"}}, "output") == {"render_status": "Rendering"}
+
+
+def test_r5_storage_status_update_clears_only_stale_legacy_key_2593(monkeypatch):
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append((method, url, json))
+        if method == "GET" and "platform_outputs" in url and "error_messages" in url:
+            return Response([{"error_messages": {
+                "Final_File_Storage_Status": "Uploaded",
+                "Studio_Scoped_Mix_4324": {"revision_id": "keep"},
+                "Remotion_Status_URL": "keep-url",
+            }}])
+        return Response("")
+    monkeypatch.setattr(requests, "request", fake_request)
+    AirtableClient(settings=_settings(studio_write_source="supabase")).update_record(
+        PLATFORM_OUTPUTS_TABLE, "recOutput1", {"Final_File_Storage_Status": "Uploading"})
+    patches = [x[2] for x in seen if x[0] == "PATCH" and "platform_outputs" in x[1]]
+    assert len(patches) == 1
+    assert patches[0]["final_file_storage_status"] == "Uploading"
+    assert patches[0]["error_messages"] == {
+        "Studio_Scoped_Mix_4324": {"revision_id": "keep"}, "Remotion_Status_URL": "keep-url",
+    }

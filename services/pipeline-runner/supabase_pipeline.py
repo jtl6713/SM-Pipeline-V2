@@ -63,7 +63,7 @@ TYPED_OUTPUT = {
     "Output_ID", "Platform", "Format", "Platform_Output_Type", "Studio_Output_Type", "Aspect_Ratio",
     "Output_Status", "Render_Status", "Review_Status", "Publish_Status", "Publish_Method",
     "Do_Not_Publish", "Test_Run_ID", "Output_Title", "Output_Caption", "Output_Hashtags",
-    "Thumbnail_URL", "Final_File_URL", "Publish_Asset_URL", "Studio_Preview_URL", "Platform_Post_URL",
+    "Thumbnail_URL", "Final_File_URL", "Final_File_Storage_Status", "Publish_Asset_URL", "Studio_Preview_URL", "Platform_Post_URL",
     "Scheduled_Post_Date", "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At", "Published_At",
     "Remotion_Job_ID", "Selected_Clip_Count", "Content_Item", "Content_Profile",
     "Publish_Next_Retry_At", "YouTube_Stage", "TikTok_Draft_Status", "Auto_Publish_Enabled",
@@ -96,6 +96,7 @@ OUTPUT_PATCH_COLUMNS = {
     "Output_Hashtags": "output_hashtags",
     "Thumbnail_URL": "thumbnail_url",
     "Final_File_URL": "final_file_url",
+    "Final_File_Storage_Status": "final_file_storage_status",
     "Publish_Asset_URL": "publish_asset_url",
     "Studio_Preview_URL": "studio_preview_url",
     "Platform_Post_URL": "platform_post_url",
@@ -251,6 +252,130 @@ def _ready(record: dict, kind: str) -> bool:
     )
 
 
+# #2670: local sampled endpoint attribution. No extra network, parsing, body
+# copy, query values, user IDs or credentials. Cap logs even during an outage.
+from threading import Lock as _EgressLock
+_egress_lock = _EgressLock()
+_egress_minute = -1
+_egress_emitted = 0
+# Unsampled, finite-purpose aggregate; flushed by ordinary next-minute traffic.
+# A stopped process or unflushed minute is unknown, not zero usage.
+_egress_totals = {}
+_EGRESS_SUMMARY_CAP = 32
+_EGRESS_ENDPOINTS = frozenset({
+    "platform_outputs", "production_requests", "content_items", "content_profiles",
+    "idea_candidates", "idea_batches", "media_assets", "engagement_settings", "production_request_outputs",
+    "studio_media_transfer_queue", "studio_media_transfer_targets", "rpc",
+    "rendering_review_jobs", "carousel_slides", "studio_side_effect_outbox",
+})
+
+
+def _egress_route(path, method):
+    """Classify known read shapes; never return URL, filter values or IDs."""
+    from urllib.parse import parse_qs
+
+    route, _, query = path.lstrip("/").partition("?")
+    endpoint = route.split("/", 1)[0]
+    endpoint = endpoint if endpoint in _EGRESS_ENDPOINTS else "other"
+    params = parse_qs(query)
+    select = params.get("select", [None])[0]
+    exact_id = "airtable_record_id" in params
+    if method != "GET":
+        purpose = "mutation"
+    elif endpoint == "platform_outputs":
+        if exact_id and select in {
+            "do_not_publish",
+            "do_not_publish,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at",
+        }:
+            purpose = "hold_preservation"
+        elif exact_id and select == "error_messages":
+            purpose = "receipt_merge_read"
+        elif exact_id and (select is None or "*" in select):
+            purpose = "exact_output_authority"
+        elif select and "studio_management_scan_error_messages" in select:
+            purpose = "management_receipt_list"
+        elif select and ("compat_explicit_" in select or "compat_output_id" in select):
+            purpose = "lean_output_projection"
+        else:
+            purpose = "other_output_read"
+    elif endpoint == "idea_batches" and exact_id and select in {"fields", "fields,updated_at"}:
+        purpose = "idea_batch_snapshot"
+    elif endpoint == "idea_candidates" and exact_id:
+        purpose = "idea_identity_check" if select == "airtable_record_id" else "idea_payload_merge_read"
+    elif endpoint in {"content_items", "media_assets", "engagement_settings", "studio_media_transfer_queue"}:
+        if exact_id and select in {"extras", "metadata", "payload"}:
+            purpose = "receipt_merge_read"
+        elif select and "compat_explicit_" in select:
+            purpose = "lean_field_projection"
+        else:
+            purpose = "other_read"
+    else:
+        purpose = "other_read"
+    return endpoint, select, purpose
+
+
+def _sample_egress(path, method, response, decoded_bytes, header_bytes):
+    import random
+    import time
+    import hashlib
+    global _egress_minute, _egress_emitted, _egress_totals
+    if os.getenv("STUDIO_SUPABASE_EGRESS_SAMPLE_ENABLED", "").lower() == "false":
+        return
+    endpoint, select, purpose = _egress_route(path, method)
+    large = decoded_bytes is not None and decoded_bytes >= 1024 * 1024
+    minute = int(time.time() // 60)
+    previous = None
+    sample = large or random.random() < .01
+    with _egress_lock:
+        if minute != _egress_minute:
+            if _egress_totals:
+                previous = (_egress_minute, _egress_totals)
+            _egress_minute, _egress_emitted, _egress_totals = minute, 0, {}
+        group = (endpoint, purpose)
+        if group not in _egress_totals and len(_egress_totals) >= _EGRESS_SUMMARY_CAP - 1:
+            group = ("other", "overflow")
+        totals = _egress_totals.setdefault(group, {
+            "completed_responses": 0, "decoded_response_bytes": 0,
+            "unknown_decoded_bytes": 0, "http_error_responses": 0,
+            "large_responses": 0,
+        })
+        totals["completed_responses"] += 1
+        if decoded_bytes is None:
+            totals["unknown_decoded_bytes"] += 1
+        else:
+            totals["decoded_response_bytes"] += decoded_bytes
+        if response.status_code < 200 or response.status_code >= 300:
+            totals["http_error_responses"] += 1
+        if large:
+            totals["large_responses"] += 1
+        sample = sample and _egress_emitted < 20
+        if sample:
+            _egress_emitted += 1
+    if previous:
+        window, groups = previous
+        logger.info("SUPABASE_EGRESS_LANE_SUMMARY_5098 %s", json.dumps({
+            "schema": 1, "runtime": "pipeline-runner",
+            "minute_start_unix": window * 60,
+            "groups": [
+                {"endpoint": ep, "purpose": lane, **totals}
+                for (ep, lane), totals in sorted(groups.items())
+            ],
+        }))
+    if not sample:
+        return
+    projection = ("implicit-all" if select is None else
+                  ("wildcard:" if "*" in select else "projected:") +
+                  hashlib.sha256(select[:2048].encode()).hexdigest()[:8])
+    logger.info("SUPABASE_EGRESS_SAMPLE_2670 %s", json.dumps({
+        "schema": 1, "runtime": "pipeline-runner", "endpoint": endpoint,
+        "method": method if method in {"GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"} else "other",
+        "status": response.status_code, "projection": projection, "purpose": purpose,
+        "decoded_response_bytes": decoded_bytes, "reported_content_length": header_bytes,
+        "sample_reason": "large" if large else "random", "random_fraction": .01,
+        "per_process_minute_cap": 20,
+    }))
+
+
 def _rest(settings: dict, path: str, method: str, body: Any = None, *, prefer: str | None = None) -> Any:
     import requests
     import time
@@ -261,11 +386,24 @@ def _rest(settings: dict, path: str, method: str, body: Any = None, *, prefer: s
     if prefer is None:
         prefer = "return=representation" if method == "GET" else "return=minimal"
 
-    def _metric(failed: bool, latency_ms: float) -> None:
+    def _metric(failed: bool, latency_ms: float, response=None) -> None:
         # Telemetry must never turn an otherwise successful canonical write into
         # a retryable failure that could duplicate external side effects.
         try:
-            governor.record_db_request(method, failed=failed, latency_ms=latency_ms)
+            decoded_bytes = None
+            header_bytes = None
+            if response is not None:
+                content = getattr(response, "content", None)
+                if isinstance(content, bytes):
+                    decoded_bytes = len(content)
+                headers = getattr(response, "headers", {}) or {}
+                value = headers.get("content-length")
+                if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 15:
+                    header_bytes = int(value)
+            governor.record_db_request(method, failed=failed, latency_ms=latency_ms,
+                                       decoded_bytes=decoded_bytes, header_bytes=header_bytes)
+            if response is not None:
+                _sample_egress(path, method, response, decoded_bytes, header_bytes)
         except Exception:
             logger.warning("governor request-metrics update failed", exc_info=True)
 
@@ -296,12 +434,14 @@ def _rest(settings: dict, path: str, method: str, body: Any = None, *, prefer: s
     # requests.ok is true for 3xx (including PostgREST PGRST201 HTTP 300).
     # Only 2xx are successful record payloads.
     if response.status_code < 200 or response.status_code >= 300:
-        _metric(True, elapsed_ms)
-        if governor.enabled() and response.status_code in {429, 500, 502, 503, 504, 522}:
+        _metric(True, elapsed_ms, response)
+        if governor.enabled() and response.status_code == 402:
+            governor.trip_database_quota(cooldown_seconds=900)
+        elif governor.enabled() and response.status_code in {429, 500, 502, 503, 504, 521, 522}:
             governor.trip_database_circuit()
         detail = (response.text or "")[:400]
         raise RuntimeError(f"Supabase {method} {path} failed {response.status_code}: {detail}")
-    _metric(False, elapsed_ms)
+    _metric(False, elapsed_ms, response)
     if governor.enabled() and elapsed_ms >= 8000:
         # Slow successful calls are an early capacity warning, not a failure.
         # Preserve the successful result; reduce *future* heavy admissions.
@@ -445,6 +585,7 @@ def _output_row(record: dict, profile_uuid: str, content_uuid: str | None) -> di
         "error_messages": _projection_bag(bag, links, complete=complete),
     }
     optional = {
+        "Final_File_Storage_Status": ("final_file_storage_status", "select"),
         "Publish_Next_Retry_At": ("publish_next_retry_at", "time"),
         "YouTube_Stage": ("youtube_stage", "select"),
         "TikTok_Draft_Status": ("tiktok_draft_status", "select"),
@@ -533,7 +674,7 @@ def _partial_patch(record: dict, kind: str) -> dict:
         if airtable_key in {
             "Platform", "Format", "Platform_Output_Type", "Studio_Output_Type", "Aspect_Ratio",
             "Output_Status", "Render_Status", "Review_Status", "Publish_Status", "Publish_Method",
-            "Content_Status", "Voiceover_Status",
+            "Final_File_Storage_Status", "Content_Status", "Voiceover_Status",
             "YouTube_Stage", "TikTok_Draft_Status", "TikTok_Draft_Type", "Asset_Aspect_Family",
             "FB_Publish_Status", "FB_Image_Publish_Mode", "Studio_Effective_Voiceover_Mode",
             "Studio_Effective_Background_Music_Mode", "IG_Carousel_Status", "FB_Resolved_Publish_Mode",
@@ -578,8 +719,8 @@ def _merge_json_bag(settings: dict, table: str, record_id: str, column: str, pat
     return merged
 
 
-def _partial_output_bag_and_json(settings: dict, record: dict) -> dict:
-    """Bag + JSON columns for a partial Output mutation (TTD1 publish_id, etc.)."""
+def _partial_output_delta(record: dict) -> tuple[dict, dict]:
+    """Return sparse bag delta and JSON-column patch without database I/O."""
     fields = record.get("fields") or {}
     body: dict[str, Any] = {}
     bag = _pack(fields, TYPED_OUTPUT, OUTPUT_EXCLUDE)
@@ -597,10 +738,6 @@ def _partial_output_bag_and_json(settings: dict, record: dict) -> dict:
     for key in fields:
         if key in TYPED_OUTPUT:
             bag[key] = ""
-    if bag:
-        body["error_messages"] = _merge_json_bag(
-            settings, "platform_outputs", record["id"], "error_messages", bag
-        )
     for airtable_key, column in OUTPUT_JSON_COLUMNS.items():
         if airtable_key not in fields:
             continue
@@ -609,7 +746,107 @@ def _partial_output_bag_and_json(settings: dict, record: dict) -> dict:
             body[column] = parsed
         elif fields.get(airtable_key) in (None, ""):
             body[column] = None
+    return bag, body
+
+
+def _partial_output_bag_and_json(settings: dict, record: dict) -> dict:
+    """Existing sparse writer retains its legacy merge until each lane migrates."""
+    bag, body = _partial_output_delta(record)
+    if bag:
+        body["error_messages"] = _merge_json_bag(
+            settings, "platform_outputs", record["id"], "error_messages", bag
+        )
     return body
+
+
+def commit_ttd1_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
+                               expected_lock_at: str, expected_prior_publish_id: str) -> None:
+    """Candidate exact TTD1 accepted receipt writer; no GET or fallback.
+
+    Only call after the protected SQL release and fenced stage integration.
+    A missing/ambiguous acknowledgement is not permission to initialize again.
+    """
+    import re
+
+    if not re.fullmatch(r"rec[A-Za-z0-9]{14}", record_id or "") or not expected_lock_at:
+        raise ValueError("Missing exact TTD1 receipt identity")
+    record = {"id": record_id, "fields": fields}
+    bag, json_columns = _partial_output_delta(record)
+    typed = {**_partial_patch(record, "output"), **json_columns}
+    payload = {
+        "p_record_id": record_id,
+        "p_expected_lock_at": expected_lock_at,
+        "p_expected_prior_publish_id": expected_prior_publish_id or "",
+        "p_typed": typed,
+        "p_delta": bag,
+    }
+    receipt = _rest(settings, "rpc/studio_commit_ttd1_receipt_5098", "POST",
+                    payload, prefer="return=representation")
+    if receipt != {"committed": True}:
+        raise RuntimeError("TTD1 exact atomic receipt not confirmed")
+
+def commit_ttd2_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
+                              expected_lock_at: str, expected_publish_id: str) -> None:
+    """Commit a single fenced poll receipt, never retry a lost acknowledgment."""
+    import re
+
+    if (not re.fullmatch(r"rec[A-Za-z0-9]{14}", record_id or "")
+            or not expected_lock_at or not expected_publish_id):
+        raise ValueError("Missing exact TTD2 receipt identity")
+    record = {"id": record_id, "fields": fields}
+    bag, json_columns = _partial_output_delta(record)
+    payload = {
+        "p_record_id": record_id,
+        "p_expected_lock_at": expected_lock_at,
+        "p_expected_publish_id": expected_publish_id,
+        "p_typed": {**_partial_patch(record, "output"), **json_columns},
+        "p_delta": bag,
+    }
+    receipt = _rest(settings, "rpc/studio_commit_ttd2_receipt_5098", "POST",
+                    payload, prefer="return=representation")
+    if receipt != {"committed": True}:
+        raise RuntimeError("TTD2 exact atomic receipt not confirmed")
+
+
+def commit_fb2_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
+                             expected_lock_at: str, expected_fingerprint: str,
+                             operation: str) -> None:
+    """FB2 prepared/accepted exact receipt; no fallback or transport replay."""
+    import re
+    if (not re.fullmatch(r"rec[A-Za-z0-9]{14}", record_id or "") or not expected_lock_at
+            or operation not in ("prepare", "accepted") or expected_fingerprint is None):
+        raise ValueError("Missing exact FB2 receipt identity")
+    record = {"id": record_id, "fields": fields}
+    bag, json_columns = _partial_output_delta(record)
+    body = {"p_record_id":record_id,"p_expected_lock_at":expected_lock_at,
+            "p_expected_fingerprint":expected_fingerprint,"p_operation":operation,
+            "p_typed":{**_partial_patch(record,"output"),**json_columns},"p_delta":bag}
+    receipt = _rest(settings,"rpc/studio_commit_fb2_receipt_5098","POST",body,
+                    prefer="return=representation")
+    if receipt != {"committed":True}:
+        raise RuntimeError("FB2 exact atomic receipt not confirmed")
+
+
+def commit_fb_followup_atomic_receipt(settings: dict, record_id: str, fields: dict, *,
+                                      stage: str, expected_lock_at: str,
+                                      expected_post_id: str, expected_fingerprint: str,
+                                      expected_fb_state: str, expected_publish_status: str) -> None:
+    """Commit exact FB2R/FB3 result once; no full bag GET, fallback or replay."""
+    import re
+    if not re.fullmatch(r"rec[A-Za-z0-9]{14}", record_id or "") or stage not in ("FB2R", "FB3") or not expected_lock_at:
+        raise ValueError("Missing exact Facebook followup identity")
+    record = {"id": record_id, "fields": fields}
+    bag, json_columns = _partial_output_delta(record)
+    payload = {
+        "p_record_id": record_id, "p_stage": stage, "p_expected_lock_at": expected_lock_at,
+        "p_expected_post_id": expected_post_id, "p_expected_fingerprint": expected_fingerprint,
+        "p_expected_fb_state": expected_fb_state, "p_expected_publish_status": expected_publish_status,
+        "p_typed": {**_partial_patch(record, "output"), **json_columns}, "p_delta": bag,
+    }
+    receipt = _rest(settings, "rpc/studio_commit_fb_followup_5098", "POST", payload,
+                    prefer="return=representation")
+    if receipt != {"committed": True}:
+        raise RuntimeError("Facebook exact followup receipt not confirmed")
 
 
 def _partial_content_extras(settings: dict, record: dict) -> dict:
@@ -1281,11 +1518,26 @@ def _preserve_existing_native_gallery_hold(settings: dict, row: dict) -> dict:
     record_id = str(row.get("airtable_record_id") or "")
     if not record_id:
         raise RuntimeError("native_gallery_hold_identity_missing")
+    # The only effect of a positive hold read is to write these exact five
+    # protective values. When ALL are explicitly present and already match
+    # (and no outgoing provider/schedule evidence is present), either hold
+    # result yields the identical write. Do not spend a read on that no-op.
+    # Any missing, ambiguous, or potentially hold-clearing value still
+    # requires a fresh authoritative read; never cache hold authority.
+    if (
+        row.get("do_not_publish") is True
+        and row.get("auto_publish_enabled") is False
+        and row.get("publish_retry_eligible") is False
+        and all(key in row and row[key] is None for key in (
+            "scheduled_post_date", "studio_scheduled_at",
+            "youtube_scheduled_publish_at", "published_at", "platform_post_url",
+        ))
+    ):
+        return row
     existing = _rest(
         settings,
         f"platform_outputs?airtable_record_id=eq.{record_id}"
-        "&select=do_not_publish,auto_publish_enabled,publish_retry_eligible,"
-        "scheduled_post_date,studio_scheduled_at&limit=1",
+        "&select=do_not_publish&limit=1",
         "GET",
     )
     if not isinstance(existing, list) or len(existing) > 1:
@@ -1520,7 +1772,7 @@ def _first_record_link(value: Any) -> str | None:
     return None
 
 
-def commit_idea_batches(settings: dict | None, records: list[dict], *, partial: bool = True) -> dict:
+def commit_idea_batches(settings: dict | None, records: list[dict], *, partial: bool = True, _append_idea_id: str | None = None) -> dict:
     """Commit Idea Batch rows to Supabase. Airtable is not written."""
     if not side_table_export_enabled(settings, IDEA_BATCHES_TABLE):
         return {"ok": False, "reason": "disabled"}
@@ -1534,17 +1786,34 @@ def commit_idea_batches(settings: dict | None, records: list[dict], *, partial: 
         record_id = str(record["id"])
         patch_fields = dict(record.get("fields") or {})
         prior: dict[str, Any] = {}
+        row0 = None
         if partial:
+            projection = "fields,updated_at" if _append_idea_id else "fields"
             existing = _rest(
                 cfg,
-                f"idea_batches?airtable_record_id=eq.{record_id}&select=fields&limit=1",
+                f"idea_batches?airtable_record_id=eq.{record_id}&select={projection}&limit=1",
                 "GET",
                 prefer="return=representation",
-            ) or []
+            )
+            if _append_idea_id and (
+                not isinstance(existing, list) or len(existing) > 1
+                or (existing and (
+                    not isinstance(existing[0], dict)
+                    or not isinstance(existing[0].get("fields"), dict)
+                    or not existing[0].get("updated_at")
+                ))
+            ):
+                raise RuntimeError("Idea batch append inventory unavailable; refusing overwrite")
             row0 = existing[0] if isinstance(existing, list) and existing else None
             if isinstance(row0, dict) and isinstance(row0.get("fields"), dict):
                 prior = dict(row0["fields"])
         merged = {**prior, **patch_fields}
+        if _append_idea_id:
+            links = [item for item in (merged.get("Idea Candidates") or []) if isinstance(item, str)]
+            if _append_idea_id not in links:
+                links.append(_append_idea_id)
+            merged["Idea Candidates"] = links
+            merged["Generated_Count"] = len(links)
         profile_id = _first_record_link(merged.get("Content_Profile"))
         body = {
             "airtable_record_id": record_id,
@@ -1559,32 +1828,38 @@ def commit_idea_batches(settings: dict | None, records: list[dict], *, partial: 
             "completed_at": merged.get("Completed_At") or None,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
-        _rest(
-            cfg,
-            "idea_batches?on_conflict=airtable_record_id",
-            "POST",
-            [body],
-            prefer="resolution=merge-duplicates,return=minimal",
-        )
+        if _append_idea_id and row0:
+            receipt = _rest(
+                cfg,
+                f"idea_batches?airtable_record_id=eq.{quote(record_id, safe='')}"
+                f"&updated_at=eq.{quote(str(row0['updated_at']), safe='')}"
+                "&select=airtable_record_id,updated_at",
+                "PATCH", body, prefer="return=representation",
+            )
+            if (not isinstance(receipt, list) or len(receipt) != 1
+                    or not isinstance(receipt[0], dict)
+                    or receipt[0].get("airtable_record_id") != record_id
+                    or not receipt[0].get("updated_at")):
+                raise RuntimeError("Idea batch revision changed or append unverified; reload")
+        elif _append_idea_id:
+            # Do not merge-overwrite a concurrently created batch.
+            _rest(cfg, "idea_batches", "POST", [body], prefer="return=minimal")
+        else:
+            _rest(
+                cfg,
+                "idea_batches?on_conflict=airtable_record_id",
+                "POST",
+                [body],
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
         saved += 1
     return {"ok": saved == len(records), "kind": "idea_batches", "count": saved}
 
 
 def _append_idea_to_batch(settings: dict, batch_id: str, idea_id: str) -> None:
-    existing = _rest(
-        settings,
-        f"idea_batches?airtable_record_id=eq.{batch_id}&select=fields&limit=1",
-        "GET",
-        prefer="return=representation",
-    ) or []
-    row0 = existing[0] if isinstance(existing, list) and existing else None
-    fields = dict(row0.get("fields") or {}) if isinstance(row0, dict) else {}
-    links = [item for item in (fields.get("Idea Candidates") or []) if isinstance(item, str)]
-    if idea_id not in links:
-        links.append(idea_id)
-    fields["Idea Candidates"] = links
-    fields["Generated_Count"] = len(links)
-    commit_idea_batches(settings, [{"id": batch_id, "fields": fields}], partial=True)
+    # One authoritative snapshot, not a full read followed by another full read.
+    commit_idea_batches(settings, [{"id": batch_id, "fields": {}}], partial=True,
+                        _append_idea_id=idea_id)
 
 
 def _new_candidate_photo_watch(fields: dict, *, source=None, creating=False, existing=None):
@@ -1629,9 +1904,11 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         # Even a full snapshot must preserve the independently owned watch.
         # A missing inventory response is not evidence that an Idea is new.
         prior: dict[str, Any] = {}
+        # Capture rejects any existing identity; never download its full payload.
+        projection = "airtable_record_id" if capturing else "airtable_record_id,payload,updated_at"
         existing = _rest(
             cfg,
-            f"idea_candidates?airtable_record_id=eq.{record_id}&select=airtable_record_id,payload,updated_at&limit=2",
+            f"idea_candidates?airtable_record_id=eq.{record_id}&select={projection}&limit=2",
             "GET",
             prefer="return=representation",
         )

@@ -1,0 +1,42 @@
+name: Recovery Worker 4874 Protected Native Ideas Lease Observation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-native-ideas-lease-4874.yml'
+      - 'repair/scripts/recovery-native-ideas-lease-4874.py'
+      - 'deploy/recovery-native-ideas-lease-4874.json'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-native-ideas-lease-4874.json']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          set -euo pipefail
+          python3 repair/scripts/recovery-native-ideas-lease-4874.py --self-test
+          jq -e '.schema==1 and .operation=="observe_native_ideas_lease_only" and (.expected_source_version|test("^[0-9a-f-]{36}$")) and (.expected_worker_version|test("^[0-9a-f-]{36}$"))' deploy/recovery-native-ideas-lease-4874.json
+  observe:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Observe exact native lease over next natural Ideas slot; read only
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 repair/scripts/recovery-native-ideas-lease-4874.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-native-ideas-lease-4874
+          path: recovery-native-ideas-lease-4874-evidence.json
+          if-no-files-found: warn

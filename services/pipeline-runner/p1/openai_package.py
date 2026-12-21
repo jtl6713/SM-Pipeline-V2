@@ -53,6 +53,12 @@ def generate_package(prompt_row: dict[str, Any], runtime_context: str) -> dict[s
     user = (
         f"{field_str(prompt_row, 'User Prompt Template')}\n\n"
         f"{runtime_context}\n\n"
+        "GENERATED NARRATION RULE (not a change to creator-supplied exact scripts): "
+        "If writing voiceover_script, make its first complete spoken sentence at least 10 words "
+        "(prefer 10–16, maximum 20). It is reused for companion Stories and sent to ElevenLabs. "
+        "Ground it in the actual subject and market; do not start with a standalone short question, "
+        "fragment, profanity, nonsense, or filler. Count the opening words before returning JSON; "
+        "rewrite the opening if it is shorter. Let later sentences follow the ordinary creative timing.\n\n"
         f"REQUIRED OUTPUT STRUCTURE\n{field_str(prompt_row, 'JSON Schema')}"
     )
     response = post_responses(

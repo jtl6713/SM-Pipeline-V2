@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "operation": "provision_paused",
+  "target": "studio-recovery-worker",
+  "source_entrypoint": "RecoveryShadowSource",
+  "actions_enabled": false,
+  "crons": [],
+  "reason": "#4874 initial private shadow worker provisioning; observe exact source via protected canary before creation. Do not enable schedules or actions."
+}

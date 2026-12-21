@@ -1,8 +1,19 @@
-// Technical staging is a receipt only; actual approvals retain the MAE owner.
+// Technical staging is a receipt only; actual approvals follow the selected mode.
 const exact=id=>/^rec[A-Za-z0-9]{14}$/.test(String(id||""));
 const field=(row,key)=>row?.fields?.[key];
 export function finishedVideoStageReceipt(notes,requestId){
   return exact(requestId)&&String(notes||"").replace(/\\[nr]/g," ").split(/\s+/).includes("az-group-stage-v2="+requestId);
+}
+// TikTok inbox delivery completes this destination's handoff, not a public post.
+// Require the same output's exact receipt and the original immediate intent.
+export function finishedVideoTikTokDraftDelivered(row,requestId){
+  if(!exact(requestId)||!exact(row?.id)||field(row,"Platform")!=="TikTok"||
+    field(row,"Studio_Output_Type")!=="Video Draft"||field(row,"Publish_Status")!=="Manual Publish Required"||
+    !String(field(row,"Review_Notes")||"").includes("Finished Video Publish Now authorization "+requestId))return false;
+  let receipt;try{receipt=JSON.parse(String(field(row,"TikTok_Draft_Response_JSON")||""));}catch{return false;}
+  const id=String(field(row,"TikTok_Draft_Publish_ID")||"").trim();
+  return !!id&&receipt?.ok===true&&receipt?.status==="SEND_TO_USER_INBOX"&&receipt?.draft_delivered===true&&
+    receipt.publish_id===id&&Number.isFinite(Date.parse(String(field(row,"TikTok_Draft_Delivered_At")||"")));
 }
 export async function stageFinishedVideoGroupMember({requestId,outputId,read,patch,lock,ready}={}){
   if(!exact(requestId)||!exact(outputId))throw new Error("Invalid Finished Video group identity");

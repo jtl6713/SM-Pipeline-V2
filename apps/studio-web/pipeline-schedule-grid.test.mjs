@@ -237,6 +237,7 @@ test("calendar discards late window, profile and closed-view responses; rejects 
     pipelineScheduleGridApiPath: () => "/calendar",
     renderPipelineScheduleGrid: (rows, error) => renders.push({ ids: rows.map(r => r.id), error }),
     setPipelineScheduleGridMessage: () => {},
+    noteInventoryCheck: () => {},
     pipelineScheduleEntryOutputId: r => r.id,
     pipelineScheduleWindowLabel: () => "week",
   });

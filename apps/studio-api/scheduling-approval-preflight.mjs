@@ -101,6 +101,44 @@ export function assessSchedulingPreflight(row, { allowVerifiedCompactNative = fa
   };
 }
 
+
+// Use the same UTF-8 bytes as PostgreSQL octet_length/sha256. Keep legacy
+// exact strings <= 4096 bytes; oversized signatures use a versioned digest
+// over the complete original equality fingerprint, not a truncated caption.
+export const PREFLIGHT_SIGNATURE_MAX_BYTES = 4096;
+const PREFLIGHT_DIGEST_PREFIX = "sha256:";
+async function preflightDigest(signature) {
+  const bytes = new TextEncoder().encode(signature);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return PREFLIGHT_DIGEST_PREFIX + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function compactSchedulingPreflightSignature(signature) {
+  return new TextEncoder().encode(signature).byteLength <= PREFLIGHT_SIGNATURE_MAX_BYTES
+    ? signature : preflightDigest(signature);
+}
+
+// Exact and compact receipts share all prior authorization and eligibility
+// predicates. Normalize a cryptographically matching digest only in memory;
+// never mint a receipt or turn a compact photo cover into a new media proof.
+export async function verifiedSchedulingPreflightCompact(row) {
+  const receipt = row?.error_messages?.[PREFLIGHT_KEY];
+  if (typeof receipt?.signature !== "string" ||
+      !receipt.signature.startsWith(PREFLIGHT_DIGEST_PREFIX)) {
+    return verifiedSchedulingPreflight(row);
+  }
+  if (!/^sha256:[0-9a-f]{64}$/.test(receipt.signature)) return false;
+  const exact = schedulingPreflightSignature(row);
+  if (receipt.signature !== await preflightDigest(exact)) return false;
+  return verifiedSchedulingPreflight({
+    ...row,
+    error_messages: {
+      ...row.error_messages,
+      [PREFLIGHT_KEY]: { ...receipt, signature: exact },
+    },
+  });
+}
+
 export function verifiedSchedulingPreflight(row) {
   const assess = assessSchedulingPreflight(row, { allowVerifiedCompactNative: true });
   const receipt = row?.error_messages?.[PREFLIGHT_KEY];
@@ -143,6 +181,33 @@ const SELECT = [
   "updated_at",
 ].join(",");
 
+// Discovery needs only the native selected_clip array (not the full manifest)
+// and the exact guard/receipt keys used by assessSchedulingPreflight. Full
+// canonical JSON is required only for the admitted CAS mutation.
+const DISCOVERY_BAG_KEYS = [
+  "Publish_Locked_At", "Publish_Started_At", "Studio_Publish_Dispatch_At",
+  "Platform_Post_ID", "Platform_Media_ID", "Factory_Review_Handoff_Safety_Hold_At",
+  "Studio_Render_Review_Hold_Active", "Studio_Publish_Dispatch_Count",
+  "Publish_Attempt_Count", "Studio_Publish_Attempt_Count", PREFLIGHT_KEY,
+];
+const DISCOVERY_SELECT = [
+  ...SELECT.split(",").filter(column => !["selected_assets", "error_messages"].includes(column)),
+  "preflight_clips:selected_assets->selected_clips",
+  ...DISCOVERY_BAG_KEYS.map((key, index) => `preflight_guard_${index}:error_messages->${key}`),
+].join(",");
+function shapePreflightDiscovery(row) {
+  if (!row || !Object.hasOwn(row, "preflight_clips")
+    || DISCOVERY_BAG_KEYS.some((_, index) => !Object.hasOwn(row, `preflight_guard_${index}`))) {
+    throw Error("Scheduling preflight discovery projection unavailable");
+  }
+  return {
+    ...row,
+    selected_assets: { selected_clips: row.preflight_clips },
+    error_messages: Object.fromEntries(DISCOVERY_BAG_KEYS.map((key, index) =>
+      [key, row[`preflight_guard_${index}`]])),
+  };
+}
+
 /**
  * Independent five-minute cron: a small bounded number of outputs per cycle.
  * It does not re-render, send review mail, approve, schedule, lift holds or
@@ -158,7 +223,7 @@ export async function sweepSchedulingApprovalPreflight(env, {
   // exceeds 100, the FIFO-only scan can permanently miss freshly rendered
   // NYC entries even though their complete public media is reviewable.
   const preflightScan = "platform_outputs?output_status=eq.Ready%20for%20Review&do_not_publish=eq.false" +
-    "&published_at=is.null&select=" + SELECT;
+    "&published_at=is.null&select=" + DISCOVERY_SELECT;
   const [oldestRows, newestRows] = await Promise.all([
     supabaseRest(env, preflightScan + "&order=created_at.asc.nullslast&limit=100"),
     supabaseRest(env, preflightScan + "&order=created_at.desc.nullslast&limit=100"),
@@ -166,14 +231,23 @@ export async function sweepSchedulingApprovalPreflight(env, {
   if (!Array.isArray(oldestRows) || !Array.isArray(newestRows))
     throw Error("Scheduling approval Supabase scan unavailable");
   const rows = [...new Map([...oldestRows, ...newestRows]
-    .filter(row => row?.id).map(row => [row.id, row])).values()];
+    .filter(row => row?.id).map(row => [row.id, shapePreflightDiscovery(row)])).values()];
   report.scanned = rows.length;
-  for (const row of rows) {
+  for (const candidate of rows) {
     if (report.eligible >= max) break;
-    const eligibility = assessSchedulingPreflight(row);
-    if (!eligibility.ready) { report.skipped++; continue; }
-    if (verifiedSchedulingPreflight(row)) { report.skipped++; continue; }
+    const discovery = assessSchedulingPreflight(candidate);
+    if (!discovery.ready || await verifiedSchedulingPreflightCompact(candidate)) { report.skipped++; continue; }
     report.eligible++;
+    // At most max exact full reads per invocation. Never authorize a write
+    // from a projected bag or reuse it to patch unrelated receipt data.
+    const exact = await supabaseRest(env, "platform_outputs?id=eq." +
+      encodeURIComponent(candidate.id) + "&airtable_record_id=eq." +
+      encodeURIComponent(candidate.airtable_record_id) + "&select=" + SELECT + "&limit=1");
+    const row = Array.isArray(exact) && exact.length === 1 ? exact[0] : null;
+    if (!row || row.id !== candidate.id || row.airtable_record_id !== candidate.airtable_record_id
+        || row.updated_at !== candidate.updated_at) { report.races++; continue; }
+    const eligibility = assessSchedulingPreflight(row);
+    if (!eligibility.ready || await verifiedSchedulingPreflightCompact(row)) { report.skipped++; continue; }
     // Verify ownership at its authoritative linked Content Item. The output
     // UUIDs merely being present is not proof they refer to the same profile.
     const parents = await supabaseRest(env, "content_items?id=eq." +
@@ -190,7 +264,7 @@ export async function sweepSchedulingApprovalPreflight(env, {
       version: 1,
       status: "verified",
       checked_at: stamp,
-      signature: eligibility.signature,
+      signature: await compactSchedulingPreflightSignature(eligibility.signature),
       evidence: media.reason,
       native_source_count: row.render_status === "Native Photo Route" ? Number(row.selected_clip_count) : null,
       scope: "technical_media_only",
@@ -215,7 +289,7 @@ export async function sweepSchedulingApprovalPreflight(env, {
         "review_status=eq." + encodeURIComponent(row.review_status))
       + "&" + (row.publish_status == null ? "publish_status=is.null" :
         "publish_status=eq." + encodeURIComponent(row.publish_status));
-    const changed = await supabaseRest(env, query, {
+    const changed = await supabaseRest(env, query + "&select=id,airtable_record_id", {
       method: "PATCH",
       body: {
         error_messages: { ...(row.error_messages || {}), [PREFLIGHT_KEY]: receipt },
@@ -223,7 +297,7 @@ export async function sweepSchedulingApprovalPreflight(env, {
       },
       headers: { Prefer: "return=representation" },
     });
-    if (!Array.isArray(changed) || changed.length !== 1) { report.races++; continue; }
+    if (!Array.isArray(changed) || changed.length !== 1 || changed[0]?.id !== row.id || changed[0]?.airtable_record_id !== row.airtable_record_id) { report.races++; continue; }
     // Only existing metadata changed. Never infer actual editorial/rights QA.
     report.verified++;
   }

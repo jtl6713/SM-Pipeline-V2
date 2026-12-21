@@ -78,6 +78,7 @@ _OUTPUT_FIELDS = {
     "Output_Filename": "output_filename",
     "Render_Total_Frames": "render_total_frames",
     "Publish_Hold_Reason": "publish_hold_reason",
+    "Publish_Hold_Source": "publish_hold_source",
 }
 _CONTENT_FIELDS = dict(CONTENT_PATCH_COLUMNS)
 _REQUEST_FIELDS = {
@@ -416,7 +417,20 @@ def try_list_supabase_records(
         CAROUSEL_SLIDES_TABLE, SOURCE_CANDIDATES_TABLE, CONTENT_PROFILES_TABLE, IDEA_BATCHES_TABLE,
     }:
         return None
-    if fields and columns and any(name not in columns for name in fields):
+    # Only these audited orchestrator shapes can bypass full receipt hydration.
+    # The selected stage still reads its own authoritative exact record.
+    output_dispatch_only = table_id == PLATFORM_OUTPUTS_TABLE and fields == [
+        "Output_ID", "Test_Run_ID", "Replace_Transaction_ID", "Replace_Fingerprint",
+    ]
+    output_promote_only = table_id == PLATFORM_OUTPUTS_TABLE and fields == ["Output_ID", "Output_Notes"]
+    output_sibling_display_only = (
+        table_id == PLATFORM_OUTPUTS_TABLE
+        and tuple(fields or ()) == _TTD_SIBLING_DISPLAY_FIELDS
+    )
+    if fields and columns and any(name not in columns for name in fields) and not (
+        output_dispatch_only or output_promote_only or output_sibling_display_only
+        or (table_id == PLATFORM_OUTPUTS_TABLE and tuple(fields or ()) == R5_DISCOVERY_FIELDS)
+    ):
         return None
     order_column = "airtable_record_id"
     if sort_field:
@@ -427,7 +441,28 @@ def try_list_supabase_records(
             return None
     direction = "desc" if str(sort_direction or "").lower() == "desc" else "asc"
     limit = max(1, min(int(max_records or 10), 100))
-    select = _list_select(table_id)
+    # The exact-family preflight lists identities before fetching each full
+    # canonical receipt. Never transfer all JSON twice or drop the legacy
+    # Output_ID fallback on rows with a null typed number.
+    output_identity_only = table_id == PLATFORM_OUTPUTS_TABLE and fields == ["Output_ID"]
+    select = (
+        "airtable_record_id,output_number,compat_output_id:error_messages->Output_ID"
+        if output_identity_only or output_dispatch_only or output_promote_only else _list_select(table_id)
+    )
+    if output_dispatch_only:
+        select += (",test_run_id,compat_test_run_id:error_messages->Test_Run_ID,"
+                   "compat_replace_transaction_id:error_messages->Replace_Transaction_ID,"
+                   "compat_replace_fingerprint:error_messages->Replace_Fingerprint")
+    elif output_promote_only:
+        select += ",compat_output_notes:error_messages->Output_Notes"
+    # Explicit small field lists must constrain the wire projection, not just
+    # filter the result after downloading entire receipt bags and joins.
+    # Retain the older three proof-specific shapes unchanged.
+    field_projection = None
+    if not (output_identity_only or output_dispatch_only or output_promote_only):
+        field_projection = _explicit_field_projection(table_id, fields)
+        if field_projection:
+            select = field_projection[0]
     if "->>" in order_column:
         order_clause = f"{order_column}.{direction}.nullslast"
     else:
@@ -443,13 +478,41 @@ def try_list_supabase_records(
         logger.warning("supabase runner read failed for %s; using Airtable: %s", table_id, error)
         return None
     stopped = table_id in FALLBACK_STOPPED_TABLES
+    if field_projection and not isinstance(payload, list):
+        return None
     if not isinstance(payload, list) or not payload:
         return [] if stopped else None
     records = []
     for row in payload:
         if not isinstance(row, dict):
             return None
-        shaped = _record_from_row(row, table_id)
+        if output_identity_only or output_dispatch_only or output_promote_only:
+            shaped = _shaped(row, {"Output_ID": "output_number", "Test_Run_ID": "test_run_id"}, fields)
+            aliases = {
+                "Output_ID": "compat_output_id",
+                "Test_Run_ID": "compat_test_run_id",
+                "Replace_Transaction_ID": "compat_replace_transaction_id",
+                "Replace_Fingerprint": "compat_replace_fingerprint",
+                "Output_Notes": "compat_output_notes",
+            }
+            if shaped:
+                for name in fields or []:
+                    value = row.get(aliases[name])
+                    if name not in shaped["fields"] and value is not None:
+                        shaped["fields"][name] = value
+        elif field_projection:
+            # An incomplete response is unavailable, never an empty match
+            # or permission to retry with a full payload.
+            if any(key not in row for key in field_projection[2]):
+                return None
+            # R5 checks both receipt envelopes and scoped authority before the
+            # existing exact read; typed JSON wins over its legacy bag copy.
+            projection_columns = ({**columns, **OUTPUT_JSON_COLUMNS}
+                                  if table_id == PLATFORM_OUTPUTS_TABLE and tuple(fields or ()) == R5_DISCOVERY_FIELDS
+                                  else columns)
+            shaped = _shape_explicit_fields(row, projection_columns, field_projection[1])
+        else:
+            shaped = _record_from_row(row, table_id)
         # Unmarked rows are still valid when Supabase is the runner read
         # source. Skipping them forced Airtable fallback and hid Worker lean
         # stamps (TikTok_Draft_Publish_ID) after the archive freeze.
@@ -479,6 +542,110 @@ _CONTENT_ITEM_REQUEST_EMBED = (
 )
 
 
+# Maps exactly the compatibility bags used by _record_from_row. The output
+# management projection only excludes historical audit/preflight keys, none
+# of which are in _OUTPUT_FIELDS; individual mapped-key reads preserve its
+# typed-first/legacy-fallback semantics without transferring the full bag.
+_EXPLICIT_FIELD_BAGS = {
+    PLATFORM_OUTPUTS_TABLE: "error_messages",
+    CONTENT_ITEMS_TABLE: "extras",
+    PRODUCTION_REQUESTS_TABLE: "publish_status",
+    MEDIA_ASSETS_TABLE: "metadata",
+}
+# These two output values may be derived from additional data in the full
+# shaper. Keep their existing complete read until a dependency-specific
+# projection is audited. Linked/synthetic/unmapped fields likewise stay on
+# their existing path, and exact get_record/transaction reads never use this.
+_OUTPUT_PROJECTION_EXCLUDED = frozenset({"Output_Title", "FB_Resolved_Publish_Mode"})
+
+# Initial R5 polling candidate only: neither status polling nor finalization
+# can proceed until the existing full exact authority read succeeds.
+R5_DISCOVERY_FIELDS = (
+    "Output_ID", "Remotion_Job_ID", "Remotion_Status_URL",
+    "Selected_Assets_JSON", "Remotion_Props_JSON", "Studio_Scoped_Mix_4324",
+)
+_R5_EXACT_DISCOVERY_FIELDS = (*R5_DISCOVERY_FIELDS, "Test_Run_ID")
+
+# TTD3 finished-video email only: status labels, schedule and permalink.
+# Recommended_Publication_At is a legacy bag key, not a typed output column.
+# Do not generalize arbitrary bag-only projections into operational reads.
+_TTD_SIBLING_DISPLAY_FIELDS = (
+    "Platform", "Studio_Output_Type", "Format", "Platform_Output_Type",
+    "Platform_Post_URL", "Publish_Status", "Scheduled_Post_Date",
+    "Recommended_Publication_At", "Output_Status",
+)
+
+
+def _explicit_field_projection(
+    table_id: str, fields: list[str] | None,
+) -> tuple[str, list[tuple[str, str, str | None]], set[str]] | None:
+    """Build a bounded typed + legacy JSON-key SELECT for explicit flat fields.
+
+    JSON (not text) arrows preserve booleans, numbers, arrays and objects.
+    Only known server-side mappings are allowed; no caller-supplied SQL/path.
+    A null typed value retains the legacy key exactly as full shaping does.
+    """
+    bag = _EXPLICIT_FIELD_BAGS.get(table_id)
+    columns = _columns_for(table_id)
+    sibling_display = (
+        table_id == PLATFORM_OUTPUTS_TABLE
+        and tuple(fields or ()) == _TTD_SIBLING_DISPLAY_FIELDS
+    )
+    r5_discovery = table_id == PLATFORM_OUTPUTS_TABLE and tuple(fields or ()) in (
+        R5_DISCOVERY_FIELDS, _R5_EXACT_DISCOVERY_FIELDS,
+    )
+    if not bag or not fields or len(fields) > 12 or any(
+        name not in columns and not (sibling_display and name == "Recommended_Publication_At")
+        and not r5_discovery
+        for name in fields
+    ):
+        return None
+    if table_id == PLATFORM_OUTPUTS_TABLE and _OUTPUT_PROJECTION_EXCLUDED.intersection(fields):
+        return None
+    selected = ["airtable_record_id"]
+    required = {"airtable_record_id"}
+    aliases: list[tuple[str, str, str | None]] = []
+    for index, name in enumerate(dict.fromkeys(fields)):
+        column = columns.get(name)
+        if r5_discovery:
+            column = OUTPUT_JSON_COLUMNS.get(name, column)
+        if column is not None and column not in required:
+            selected.append(column)
+            required.add(column)
+        alias = f"compat_explicit_{index}"
+        # The known Media Asset mappings contain spaces; PostgREST's quoted
+        # JSON path names preserve those exact legacy keys.
+        key = f'"{name}"' if " " in name else name
+        selected.append(f"{alias}:{bag}->{key}")
+        required.add(alias)
+        secondary = None
+        if table_id == MEDIA_ASSETS_TABLE and name == "Google Drive URL":
+            # The full media shaper additionally supports this lower-case key.
+            secondary = f"{alias}_secondary"
+            selected.append(f"{secondary}:metadata->google_drive_url")
+            required.add(secondary)
+        aliases.append((name, alias, secondary))
+    return ",".join(selected), aliases, required
+
+
+def _shape_explicit_fields(
+    row: dict, columns: dict[str, str], aliases: list[tuple[str, str, str | None]],
+) -> dict | None:
+    shaped = _shaped(row, columns, [name for name, _, _ in aliases])
+    if not shaped:
+        return None
+    values = shaped["fields"]
+    for name, alias, secondary in aliases:
+        if name in values:
+            continue  # Non-null typed value wins, including False/0/"".
+        value = row[alias]
+        if value is not None:
+            values[name] = value
+        elif secondary and row[secondary]:
+            values[name] = row[secondary]
+    return shaped
+
+
 def _list_select(table_id: str) -> str:
     if table_id in _REVIEW_TABLES:
         return "airtable_record_id,fields,created_at"
@@ -487,7 +654,7 @@ def _list_select(table_id: str) -> str:
     if table_id == PLATFORM_OUTPUTS_TABLE:
         blobs = ",".join(OUTPUT_JSON_COLUMNS.values())
         return (
-            f"{base},content_profile_id,error_messages,{blobs},"
+            f"{base},content_profile_id,error_messages:studio_management_scan_error_messages,{blobs},"
             f"{_CONTENT_ITEM_REQUEST_EMBED},content_profiles(airtable_record_id)"
         )
     if table_id == CONTENT_ITEMS_TABLE:
@@ -778,6 +945,115 @@ class SupabaseRecordMiss(LookupError):
     """
 
 
+
+# #5098 TTD2 is a provider status poll, not a render or mutable output snapshot.
+# Include exact replacement, hold, retry, token and historical catch-up proof
+# dependencies. Keep canonical link precedence and destination fallback.
+_TTD2_POLL_FIELDS = (
+    "Asset_Aspect_Family", "Auto_Publish_Enabled", "Brand_Name", "Content_Item",
+    "Content_Profile", "Content_Profile_Name", "Do_Not_Publish", "Final_File_ID",
+    "Final_File_URL", "Image_Output_Selected", "Image_Output_Type", "Image_Publish_Mode",
+    "Last_Publish_Attempt_At", "Manual_Published_URL", "Market_Name", "Output_ID",
+    "Output_Notes", "Output_Status", "Platform", "Platform_Output_Type",
+    "Platform_Post_ID", "Platform_Post_URL", "Profile_Name", "Publish_Asset_URL",
+    "Publish_Attempt_Count", "Publish_Error_Stage", "Publish_Hold_Reason", "Publish_Hold_Source",
+    "Publish_Locked_At", "Publish_Locked_By", "Publish_Next_Retry_At", "Publish_Status",
+    "Published_At", "Replace_Fingerprint", "Replace_Transaction_ID", "Review_Status",
+    "Scheduled_Post_Date", "State_Region", "Studio_3096_Historical_MAE_Receipt", "Studio_3096_Historical_Qualification",
+    "Studio_Output_Type", "Studio_Scheduled_At", "Test_Run_ID", "TikTok_Draft_Delivered_At",
+    "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Poll_Attempt_Count", "TikTok_Draft_Publish_ID", "TikTok_Draft_Status",
+    "TikTok_Draft_Type", "TikTok_Manual_Completion_Token", "TikTok_Manual_Completion_URL",
+)
+
+
+def _ttd2_poll_projection() -> tuple[str, list[tuple[str, str, str | None]], set[str]]:
+    selected = ["airtable_record_id"]
+    required = {"airtable_record_id", "content_items", "content_profiles"}
+    aliases = []
+    for index, name in enumerate(_TTD2_POLL_FIELDS):
+        column = _OUTPUT_FIELDS.get(name)
+        if column is not None and column not in required:
+            selected.append(column)
+            required.add(column)
+        alias = f"compat_explicit_ttd2_{index}"
+        selected.append(f"{alias}:error_messages->{name}")
+        required.add(alias)
+        aliases.append((name, alias, None))
+    selected.extend(("content_items(airtable_record_id)", "content_profiles(airtable_record_id)"))
+    return ",".join(selected), aliases, required
+
+
+def read_r5_discovery_record(settings: dict | None, record_id: str) -> dict:
+    """One indexed preliminary R5 read; the existing full canonical fence is separate.
+
+    Preserve exact record/test-run ownership and complete legacy/typed receipt
+    envelopes. Missing fields are unavailable, never permission to poll.
+    """
+    record_id = str(record_id or "").strip()
+    if not record_id or runner_table_read_source(settings, PLATFORM_OUTPUTS_TABLE) != "supabase":
+        raise RuntimeError("R5 discovery authority unavailable")
+    select, aliases, required = _explicit_field_projection(
+        PLATFORM_OUTPUTS_TABLE, list(_R5_EXACT_DISCOVERY_FIELDS))
+    path = (
+        "platform_outputs?airtable_record_id=eq." + quote(record_id, safe="")
+        + "&select=" + quote(select, safe="(),") + "&limit=1"
+    )
+    payload = _rest(settings or {}, path, "GET")
+    if isinstance(payload, list) and not payload:
+        raise SupabaseRecordMiss(PLATFORM_OUTPUTS_TABLE, record_id)
+    if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+        raise RuntimeError("R5 discovery authority response unavailable")
+    row = payload[0]
+    if row.get("airtable_record_id") != record_id or not required.issubset(row):
+        raise RuntimeError("R5 discovery authority identity or projection unavailable")
+    record = _shape_explicit_fields(row, {**_OUTPUT_FIELDS, **OUTPUT_JSON_COLUMNS}, aliases)
+    if record is None:
+        raise RuntimeError("R5 discovery authority shaping unavailable")
+    return record
+
+
+def read_ttd2_poll_record(settings: dict | None, record_id: str) -> dict:
+    """Fresh exact TTD2 authority (one indexed GET, no wildcard or fallback).
+
+    Only the polling stage uses this shape. Null typed columns retain the
+    matching legacy JSON key. Null relationships preserve old compatibility
+    fallback; missing aliases or malformed relationships are unavailable,
+    not permission to poll. Never truncate any requested safety field.
+    """
+    record_id = str(record_id or "").strip()
+    if not record_id or runner_table_read_source(settings, PLATFORM_OUTPUTS_TABLE) != "supabase":
+        raise RuntimeError("TTD2 poll authority unavailable")
+    select, aliases, required = _ttd2_poll_projection()
+    path = (
+        "platform_outputs?airtable_record_id=eq." + quote(record_id, safe="")
+        + "&select=" + quote(select, safe="(),") + "&limit=1"
+    )
+    payload = _rest(settings or {}, path, "GET")
+    if isinstance(payload, list) and not payload:
+        raise SupabaseRecordMiss(PLATFORM_OUTPUTS_TABLE, record_id)
+    if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+        raise RuntimeError("TTD2 poll authority response unavailable")
+    row = payload[0]
+    if row.get("airtable_record_id") != record_id or not required.issubset(row):
+        raise RuntimeError("TTD2 poll authority identity or projection unavailable")
+    for key in ("content_items", "content_profiles"):
+        value = row[key]
+        if value is not None and (
+            not isinstance(value, dict)
+            or not isinstance(value.get("airtable_record_id"), str)
+            or not value["airtable_record_id"].strip()
+        ):
+            raise RuntimeError("TTD2 poll authority relationship unavailable")
+    record = _shape_explicit_fields(row, _OUTPUT_FIELDS, aliases)
+    if record is None:
+        raise RuntimeError("TTD2 poll authority shaping unavailable")
+    for key, field_name in (("content_items", "Content_Item"), ("content_profiles", "Content_Profile")):
+        linked = _linked(row, key)
+        if linked:
+            record["fields"][field_name] = [linked]
+    return record
+
+
 def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str) -> dict | None:
     """One Airtable-shaped record, or None when this call must use Airtable.
 
@@ -798,7 +1074,10 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
     if table_id == PLATFORM_OUTPUTS_TABLE:
         select = f"*,{_CONTENT_ITEM_REQUEST_EMBED},content_profiles(airtable_record_id)"
     elif table_id == CONTENT_ITEMS_TABLE:
-        select = "*,content_profiles(airtable_record_id)"
+        # Content compatibility shaping consumes only these typed fields,
+        # extras and the profile link; unlike Output/Request, no raw snapshot
+        # is retained for a guarded transaction.
+        select = _list_select(table_id)
     else:
         select = "*"
     path = (
@@ -833,6 +1112,12 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
     record = _record_from_row(row, table_id)
     if record is not None and table_id == PLATFORM_OUTPUTS_TABLE:
         from studio_produce.selected_photo_render import source_receipt, render_receipt
+        from render.concurrent_claim import trial_enabled, claim_marker
+        if trial_enabled() or claim_marker(record) is not None:
+            record['_render_claim_output_snapshot'] = {
+                key: value for key, value in row.items()
+                if key not in {'content_items', 'content_profiles'}
+            }
         if source_receipt(record) is not None or render_receipt(record) is not None:
             # Full single-record GET only. Retain the exact typed snapshot
             # (not the joined projections) for the atomic R5 finalizer.

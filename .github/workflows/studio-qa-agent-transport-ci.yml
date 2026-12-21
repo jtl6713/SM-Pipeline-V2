@@ -1,0 +1,21 @@
+name: Signed Quality Agent transport CI
+on:
+  pull_request:
+    paths:
+      - 'scripts/studio-qa-agent-bridge*.mjs'
+      - 'scripts/studio_qa_agent.py'
+      - 'scripts/studio_corrective_qa.py'
+      - 'scripts/test_studio_corrective_qa.py'
+      - '.github/workflows/studio-qa-agent-transport-ci.yml'
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node --test scripts/studio-qa-agent-bridge.test.mjs
+      - run: python -m unittest discover -s scripts -p 'test_studio_corrective_qa.py' -v

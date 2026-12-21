@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "operation": "verify_native_priority_receipts_only",
+  "phase": "ideas_active",
+  "required_cycles": 2,
+  "expected_worker_version": "acfffe0d-6444-4273-8a1f-6c9f84032b9a",
+  "expected_source_version": "682c05a2-25ee-48f1-8e99-df8fd7d03bff",
+  "source_release_run": "50499755592",
+  "source_release_sha": "cdd59d9f82543eec98accaa89dab5af2d6707200",
+  "source_artifact_id": "17314148429",
+  "source_artifact_digest": "sha256:9c1de57d5a30d22427340f620716d339f5fb23ec4f6fed8d23b96a106cb68101",
+  "source_min_observed_at": "2026-12-19T14:37:35Z",
+  "previous_idea_slot": 29959245
+}

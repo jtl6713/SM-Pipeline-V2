@@ -21,3 +21,5 @@ jobs:
           node-version: '22'
       - run: node --check services/remotion-renderer/render-server.js
       - run: node --test services/remotion-renderer/render-retry-policy.test.js services/remotion-renderer/remotion-cleanup.test.js services/remotion-renderer/remotion-admission-fence.test.js
+
+      - run: node --experimental-strip-types --test services/remotion-renderer/photo-sequence-frame-contract.test.mjs

@@ -1,0 +1,63 @@
+name: Issue 4874 exact read lease ownership observation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/scripts/issue4874-read-lease-owner-observe.ps1'
+      - '.github/workflows/issue4874-read-lease-owner-observe.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/issue4874-read-lease-owner-observe.ps1'
+      - '.github/workflows/issue4874-read-lease-owner-observe.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('lease-owner-observe-{0}', github.ref) || 'production-pipeline-runner' }}
+  cancel-in-progress: false
+jobs:
+  fixture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Read-only local coordination fixture, no network or live files
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./.github/scripts/issue4874-read-lease-owner-observe.ps1 -Fixture
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read only fixed local lease ownership through protected Ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${OPS_TOKEN:-}"
+          BASE=https://ops.chicagoshining.com
+          test "$(wc -m < .github/scripts/issue4874-read-lease-owner-observe.ps1)" -le 8000
+          jq -Rs '{command:.,confirm:true}' .github/scripts/issue4874-read-lease-owner-observe.ps1 >/tmp/request.json
+          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          echo "ops_observe_submit_http=$code"
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 35); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" >/tmp/job.json
+            state=$(jq -r '.job.status' /tmp/job.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -e '.job.status=="ok"' /tmp/job.json >/dev/null
+          jq -r '.job.log // ""' /tmp/job.json | tr -d '\r' | grep -E '^LEASE4874_OBSERVATION=\{"live":[0-9]+,"dead":[0-9]+,"legacy":[0-9]+,"unknown":[0-9]+,"total":[0-9]+,"persistent":[0-9]+,"dead_settled":[0-9]+,"persistent_dead":[0-9]+,"min_expiry_seconds":[0-9]+,"max_expiry_seconds":[0-9]+\}$'

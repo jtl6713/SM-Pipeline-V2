@@ -1,0 +1,59 @@
+name: Recovery Worker 4874 Shadow Contract
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-recovery-worker/**'
+      - 'apps/studio-api/recovery-shadow-*.mjs'
+      - 'apps/studio-api/recovery-priority-*.mjs'
+      - 'apps/studio-api/existing-library-auto-selection*.mjs'
+      - 'apps/studio-api/automatic-narrated-idea-readiness*.mjs'
+      - 'apps/studio-api/idea-candidate-media*.mjs'
+      - 'apps/studio-api/worker-functions-03.mjs'
+      - 'apps/studio-api/recovery-runtime-entrypoint.mjs'
+      - 'apps/studio-api/ready-production-release-readback*.mjs'
+      - 'apps/studio-api/home-dashboard-cache.mjs'
+      - 'apps/studio-api/home-dashboard-source.mjs'
+      - 'apps/studio-api/production-intake-pressure*.mjs'
+      - 'apps/studio-api/worker-functions-04.mjs'
+      - 'apps/studio-api/home-dashboard-refresh-policy*.mjs'
+      - 'apps/studio-api/worker.js'
+      - '.github/workflows/deploy-cloudflare-worker-production.yml'
+      - '.github/workflows/recovery-shadow-4874-ci.yml'
+permissions:
+  contents: read
+jobs:
+  shadow-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Syntax and hermetic tests (no secrets or production calls)
+        run: |
+          node --check apps/studio-api/worker.js
+          node --check apps/studio-api/recovery-shadow-source.mjs
+          node --check apps/studio-api/recovery-runtime-entrypoint.mjs
+          node --check apps/studio-api/home-dashboard-cache.mjs
+          node --check apps/studio-recovery-worker/worker.mjs
+          node --test apps/studio-api/ready-production-release-readback.test.mjs apps/studio-api/recovery-priority-admission.test.mjs apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/home-dashboard-v2.test.mjs apps/studio-api/home-dashboard-refresh-policy.test.mjs apps/studio-api/recovery-shadow-idea-triage.test.mjs apps/studio-api/recovery-shadow-warm-receipt.test.mjs apps/studio-api/recovery-shadow-family-observation.test.mjs apps/studio-api/recovery-shadow-predue.test.mjs apps/studio-api/production-intake-pressure.test.mjs apps/studio-api/recovery-shadow-idea-qualification.test.mjs apps/studio-api/automatic-narrated-idea-readiness.test.mjs apps/studio-api/idea-auto-selected-admission.test.mjs apps/studio-api/existing-library-auto-selection.test.mjs apps/studio-api/idea-candidate-media.test.mjs
+      - name: Assert runtime-only private source wrapper preserves existing exports
+        run: |
+          grep -Fx "export { default } from './worker.js';" apps/studio-api/recovery-runtime-entrypoint.mjs
+          grep -Fx "export * from './worker.js';" apps/studio-api/recovery-runtime-entrypoint.mjs
+          grep -Fx "export { RecoveryShadowSource } from './recovery-shadow-source.mjs';" apps/studio-api/recovery-runtime-entrypoint.mjs
+          if grep -q 'recovery-shadow-source.mjs' apps/studio-api/worker.js; then exit 1; fi
+          grep -Fx 'export class RecoveryShadowSource extends WorkerEntrypoint {' apps/studio-api/recovery-shadow-source.mjs
+      - name: Dry-run actual Cloudflare runtime wrapper (no deploy or secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fq "'main':'recovery-runtime-entrypoint.mjs'," .github/workflows/deploy-cloudflare-worker-production.yml
+          mkdir -p /tmp/recovery-wrapper-4874
+          cp apps/studio-api/worker.js apps/studio-api/*.mjs /tmp/recovery-wrapper-4874/
+          cd /tmp/recovery-wrapper-4874
+          cat > wrangler.jsonc <<'JSON'
+          {"name":"studio-recovery-source-dryrun","main":"recovery-runtime-entrypoint.mjs","compatibility_date":"2026-08-02","workers_dev":false,"triggers":{"crons":[]},"r2_buckets":[{"binding":"STUDIO_MEDIA","bucket_name":"dryrun-studio-media"},{"binding":"QA_RENDER_PREVIEWS","bucket_name":"dryrun-qa-previews"}],"durable_objects":{"bindings":[{"name":"STUDIO_PROFILE_SUMMARIES","class_name":"StudioProfileSummary"},{"name":"STUDIO_SCHEDULE_RESERVATIONS","class_name":"ScheduleReservationLane"}]},"migrations":[{"tag":"dryrun","new_sqlite_classes":["StudioProfileSummary","ScheduleReservationLane"]}]}
+          JSON
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config wrangler.jsonc --dry-run --outdir dryrun

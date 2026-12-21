@@ -17,8 +17,9 @@ export function readStudioWorkerSource() {
   if (beginning < 0 || declarations < 0 || ending < 0) throw new Error("Split Worker markers missing");
   const code = worker.slice(0, beginning) + worker.slice(declarations, ending);
   const body = new Map();
-  for (const i of ["01", "02", "03", "04"]) {
-    const moduleSource = fs.readFileSync(path.join(here, "worker-functions-" + i + ".mjs"), "utf8");
+  const modules = fs.readdirSync(here).filter(name => /^worker-functions-\d+\.mjs$/.test(name)).sort();
+  for (const name of modules) {
+    const moduleSource = fs.readFileSync(path.join(here, name), "utf8");
     for (const m of moduleSource.matchAll(/^export (?:async )?function ([A-Za-z_$][\w$]*)\(/gm)) {
       const name = m[1];
       const stop = moduleSource.indexOf("/*__STUDIO_WORKER_END:" + name + "__*/", m.index + 7);

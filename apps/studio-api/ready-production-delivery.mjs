@@ -18,6 +18,22 @@ export async function resolveReadyProductionRequest(env, idea, {f, linkedRecordI
     if(!Array.isArray(canonical)||canonical.length>1||ids.some(id=>id!==canonical[0]?.id))
       throw new HttpError(409,"Automatic EZ request ownership requires reconciliation");
     ids=canonical.map(row=>row.id);
+  } else if (f(idea, "Studio_Production_Mode") === "automatic" &&
+      f(idea, "Studio_Production_Source") === "idea") {
+    // Ordinary automatic admission must distinguish verified absence from an
+    // unavailable canonical ownership read, even with a reciprocal link.
+    const canonical = await listSupabaseOpenProductionRequestsForIdea(env, idea.id).catch(() => null);
+    if (!Array.isArray(canonical)) throw new HttpError(503, "Automatic Idea canonical request ownership unavailable");
+    if (canonical.length > 1 || canonical.some(row => !/^rec[A-Za-z0-9]{14}$/.test(String(row?.id || ""))) ||
+        ids.some(id => id !== canonical[0]?.id))
+      throw new HttpError(409, "Automatic Idea canonical request ownership requires reconciliation");
+    if (!canonical.length) return null;
+    const request = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, canonical[0].id);
+    if (request?.id !== canonical[0].id || !f(request, "Active") ||
+        !linkedRecordIds(f(request, "Idea_Candidate")).includes(idea.id) ||
+        !["Draft", "Ready", "Submitted", "Promoted"].includes(String(f(request, "Request_Status") || "").trim()))
+      throw new HttpError(409, "Automatic Idea canonical request readback requires reconciliation");
+    return request;
   }
   // Phase 6 SoR: Idea reciprocal bag is often empty. Fall back to
   // production_requests.idea_candidate_id before treating this as "no request".

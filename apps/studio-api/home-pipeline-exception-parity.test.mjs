@@ -59,6 +59,28 @@ test("a Facebook Graph 368 cooldown leaves Past Due and Failed", () => {
   assert.equal(homeIsUnpublishedFailure(reel), false);
   assert.equal(homeIsUnpublishedFailure(plain), true);
   assert.equal(homeApprovedCalendarCounts([story, reel], now).past_due, 0);
+  const unverified = {
+    ...story,
+    publish_error_stage: "FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING",
+    studio_publish_dispatch_count: 1,
+    auto_publish_enabled: false,
+  };
+  assert.equal(homeIsUnpublishedFailure(unverified), false);
+  assert.equal(homeApprovedExceptionKind(unverified, now), "");
+  assert.equal(homeApprovedCalendarCounts([unverified], now).past_due, 0);
+  const igUnverified = {
+    platform: "Instagram",
+    platform_output_type: "Instagram Story",
+    review_status: "Approved",
+    output_status: "Approved for Publishing",
+    publish_status: "Publishing",
+    auto_publish_enabled: true,
+    scheduled_post_date: "2026-10-19T12:00:00Z",
+    publish_error_stage: "AP1_IGS_PUBLISHED_UNVERIFIED",
+  };
+  assert.equal(homeIsUnpublishedFailure(igUnverified), false);
+  assert.equal(homeApprovedExceptionKind(igUnverified, now), "");
+  assert.equal(homeApprovedCalendarCounts([igUnverified], now).past_due, 0);
 });
 test("a leftover carousel error stays out of Failed and Past Due until the publish status is terminal", () => {
   const queued = {
@@ -130,8 +152,12 @@ test("historic route and browser use Home's classifier, not newest-250 filtering
 test("Home and canonical census project the same typed publishing evidence",()=>{
  const source=fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),"supabase-pipeline-reads.mjs"),"utf8");
  const overview=source.slice(source.indexOf("const OVERVIEW_OUTPUT_SELECT = ["),source.indexOf("const OVERVIEW_IDEA_SELECT"));
- for(const field of ["publish_asset_url","publish_next_retry_at","publish_retry_eligible","youtube_stage","tiktok_draft_type","image_count","fb_publish_status","ig_carousel_status","ig_carousel_next_retry_at","ig_carousel_child_count","ig_carousel_children_ready_count","fb_resolved_publish_mode"]){
+ for(const field of ["publish_hold_reason","publish_asset_url","publish_next_retry_at","publish_retry_eligible","youtube_stage","tiktok_draft_type","image_count","fb_publish_status","ig_carousel_status","ig_carousel_next_retry_at","ig_carousel_child_count","ig_carousel_children_ready_count","fb_resolved_publish_mode"]){
    assert.ok(overview.includes('"'+field+'"'),"Missing Home classification evidence: "+field);
  }
- assert.match(source,/select=\$\{OVERVIEW_OUTPUT_SELECT\}&order=output_number\.desc\.nullslast,airtable_record_id\.asc/);
+ // #5098: Home reads the census projection through the changes-only scan with
+ // the original overview page order.
+ assert.match(source,/select:OVERVIEW_OUTPUT_SELECT,ownerPart:"",profileUuid:uuid,cache:overviewRowCache/);
+ assert.match(source,/scan:\(get,path\)=>overviewOffsetScan\(get,path,/);
+ assert.match(source,/\$\{path\}&order=output_number\.desc\.nullslast,airtable_record_id\.asc&limit=\$\{limit\}&offset=\$\{offset\}/);
 });

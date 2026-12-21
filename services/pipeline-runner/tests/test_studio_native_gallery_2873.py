@@ -209,7 +209,7 @@ def test_build_both_native_siblings_as_exact_unapproved_packages(monkeypatch, du
 def test_native_tiktok_stamps_missing_typed_ratio_without_truncating_photos():
     from studio_produce.stamp import stamp_fields
     clips = [{"order": i+1, "url": f"https://media.chicagoshining.com/studio/previews/item4/example/{i}.jpg",
-              "media_asset_record_id": f"rec{i:014d}", "aspect_ratio": "9:16",
+              "media_asset_record_id": f"rec{i:014d}", "google_drive_file_id": f"drive_{i:020d}", "aspect_ratio": "9:16",
               "media_kind": "photo", "durationFrames": 30} for i in range(19)]
     package = {"native": True, "ratio": "9:16", "clips": clips, "clip_count": 19,
                "total_frames": 570, "effective": {"platform": "TikTok", "output_type": "Multi-Photo"},
@@ -219,6 +219,9 @@ def test_native_tiktok_stamps_missing_typed_ratio_without_truncating_photos():
     fields = stamp_fields(package, None, existing={"fields": {"Platform": "TikTok", "Studio_Output_Type": "Multi-Photo"}})
     assert fields["Aspect_Ratio"] == "9:16"
     assert fields["Selected_Clip_Count"] == 19
+    assert fields["Image_Count"] == 19 and fields["Image_Output_Selected"] is True
+    assert fields["TikTok_Draft_Type"] == "Photo Carousel" and fields["Publish_Status"] == "Not Ready"
+    assert fields["Auto_Publish_Enabled"] is False
     assert fields["Output_Status"] == "Ready for Review"
     assert len(json.loads(fields["Selected_Assets_JSON"])["selected_clips"]) == 19
     assert "Aspect_Ratio" not in stamp_fields(package, None, existing={"fields": {"Aspect_Ratio": "9:16"}})
@@ -255,3 +258,150 @@ def test_body_source_wrong_ratio_small_or_wrong_format_fails_closed(fmt,size):
     Image.new("RGB",size).save(b,fmt)
     with pytest.raises(RuntimeError,match="source geometry invalid"):
         g._prepare_body_jpeg(b.getvalue())
+
+
+def test_exact_pipeline_fanout_hold_is_producer_recoverable_not_generic_release():
+    bag={"Publish_Hold_Reason":g.FANOUT_HOLD}
+    row={"do_not_publish":True,"publish_hold_source":"pipeline","publish_hold_reason":g.FANOUT_HOLD,
+         "publish_hold_set_at":"2026-12-12T02:00:00Z","auto_publish_enabled":False,"error_messages":bag,
+         "platform_output_type":"Facebook Photo Set","output_status":"Ready for Review",
+         "render_status":"Native Photo Route","review_status":"Pending Review","publish_status":"Not Ready"}
+    assert g._fanout_hold(row) and g._safe_output(row)
+    assert not g._fanout_hold({**row,"publish_hold_source":"quality_assurance"})
+    assert not g._fanout_hold({**row,"error_messages":{**bag,"Copyright_Hold":True}})
+    assert not g._fanout_hold({**row,"error_messages":{**bag,"Publish_Attempt_Count":1}})
+    assert not g._fanout_hold({**row,"scheduled_post_date":"2026-12-12"})
+    assert not g._fanout_hold({**row,"auto_publish_enabled":True})
+    shaped={"fields":{"Platform":"Facebook","Studio_Output_Type":"Multi-Image Post",
+         "Output_Status":"Ready for Review","Render_Status":"Native Photo Route","Review_Status":"Pending Review",
+         "Publish_Status":"Not Ready","Do_Not_Publish":True,"Publish_Hold_Reason":g.FANOUT_HOLD,
+         "Selected_Assets_JSON":json.dumps({"authority":g.AUTHORITY,"selected_clips":[{"id":1}]})}}
+    assert g.pending_gallery(shaped)
+    assert pick_resume_step({},[shaped])=="render"
+    assert not g.pending_gallery({"fields":{**shaped["fields"],"Copyright_Hold":True}})
+
+def test_4522_missing_manifest_cannot_complete_linked_gallery():
+    row={"id":"rec"+"x"*14,"fields":{
+        "Platform":"Instagram","Studio_Output_Type":"Carousel","Platform_Output_Type":"Instagram Carousel",
+        "Production_Request_Output":["rec"+"p"*14],"Output_Status":"Ready for Review",
+        "Render_Status":"Native Photo Route","Studio_Preview_URL":g.CDN+"studio/previews/old.jpg",
+        "Selected_Clip_Count":4}}
+    assert not _output_file_ready(row)
+    assert not g.native_review_manifest_ready(row)
+
+
+def test_4522_matching_manifest_and_marker_are_both_required():
+    clips=[{"order":i,"media_asset_record_id":"rec"+str(i).zfill(14),
+            "google_drive_file_id":"drive"+str(i).zfill(15),
+            "url":g.CDN+"studio/previews/"+str(i)+".jpg"} for i in range(1,3)]
+    package={"authority":g.AUTHORITY,"selected_clips":clips}
+    row={"id":"rec"+"x"*14,"fields":{
+        "Platform":"Facebook","Studio_Output_Type":"Multi-Image Post","Output_Status":"Ready for Review",
+        "Render_Status":"Native Photo Route","Selected_Clip_Count":2,
+        "Selected_Assets_JSON":json.dumps(package),"Render_Clip_List_JSON":json.dumps(clips)}}
+    assert g.native_review_manifest_ready(row) and not _output_file_ready(row)
+    package[g.KEY]={"complete":True,"human_approval_required":True,"provider_writes":0,
+                    "slide_count":2,"package_sha256":"a"*64}
+    row["fields"]["Selected_Assets_JSON"]=json.dumps(package)
+    assert g.verified_gallery(row) and _output_file_ready(row)
+    row["fields"]["Render_Clip_List_JSON"]=json.dumps(clips[::-1])
+    assert not g.native_review_manifest_ready(row) and not _output_file_ready(row)
+
+
+
+def test_large_crop_verified_decoder_draft_preserves_full_composition_and_output_budget():
+    import hashlib
+    from PIL import ImageDraw
+    source=io.BytesIO()
+    with Image.new("RGB",(4320,5400),(230,20,30)) as img:
+        draw=ImageDraw.Draw(img)
+        draw.rectangle((0,0,600,600),fill=(20,220,30))
+        draw.rectangle((3720,4800,4319,5399),fill=(30,40,230))
+        img.save(source,"JPEG",quality=95)
+    data=source.getvalue();sha=hashlib.sha256(data).hexdigest()
+    with pytest.raises(RuntimeError,match="geometry"):
+        g._prepare_body_jpeg(data)
+    normalized=g._prepare_verified_large_body_jpeg(data,len(data),sha)
+    assert len(normalized)<=8*1024*1024 and g._image_proof(normalized)
+    with Image.open(io.BytesIO(normalized)) as image:
+        assert image.size==g.SIZE and image.getpixel((20,20))[1]>180 and image.getpixel((1050,1320))[2]>180
+    with pytest.raises(RuntimeError,match="receipt"):
+        g._prepare_verified_large_body_jpeg(data,len(data),"0"*64)
+    # Bounds must be applied before load even for a real, otherwise correct JPEG.
+    original=g.DRAFT_PIXELS
+    try:
+        g.DRAFT_PIXELS=1
+        with pytest.raises(RuntimeError,match="draft budget"):
+            g._prepare_verified_large_body_jpeg(data,len(data),sha)
+    finally:
+        g.DRAFT_PIXELS=original
+
+
+def test_large_crop_receipt_requires_both_exact_provider_and_preview_lineage():
+    rid="rec"+"r"*14;sid="source";dest="rec"+"d"*14
+    drive="verified_drive_identity";aid="rec"+"a"*14;master_id="rec"+"m"*14
+    tid="ITEM4-VARIANT-fill-crop-v2-"+rid+"-"+sid+"-4x5"
+    size=14_343_915;sha="a"*64
+    master={"id":sid,"source_google_drive_file_id":"master_drive","media_asset_record_id":master_id}
+    clip={"source_asset_id":sid,"google_drive_file_id":drive,"media_asset_record_id":master_id,"url":"preview"}
+    proof={"producer":"item4.platform_variant","provider":"google_drive","schema_version":1,"recipe_version":"fill-crop-v2",
+           "aspect_ratio":"4:5","target_dimensions":{"width":1080,"height":1350},"transfer_id":tid,
+           "provider_file_id":drive,"source_asset_identity":sid,"source_drive_file_id":"master_drive",
+           "source_media_asset_id":master_id,"output_bytes":size,"output_sha256":sha}
+    preview={"schema_version":1,"producer":"item4.preview","provider":"r2","transfer_id":tid,
+             "production_request_record_id":rid,"source_drive_file_id":drive,"provider_key":"preview_key",
+             "content_type":"image/jpeg","upload_receipt_verified":True,"output_bytes":size,"output_sha256":sha}
+    crop={"aspect_ratio":"4:5","width":1080,"height":1350,"drive_file_id":drive,"transfer_id":tid,
+          "production_request_record_id":rid,"media_asset_record_id":aid,"source_asset_id":sid,
+          "source_drive_file_id":"master_drive","source_media_asset_id":master_id,"preview_url":"preview",
+          "target_production_request_output_ids":[dest],"preview_r2_key":"preview_key","preview_artifact_lifecycle_v1":preview}
+    asset={"airtable_record_id":aid,"google_drive_file_id":drive,"file_size_bytes":size,
+           "metadata":{"studio_transfer_id":tid,"artifact_lifecycle_v1":proof}}
+    assert g._large_crop_receipt(asset,crop,clip,master,rid,dest)==(size,sha)
+    for bad in ({**crop,"source_drive_file_id":"foreign"}, {**crop,"target_production_request_output_ids":[]},
+                {**crop,"preview_artifact_lifecycle_v1":{**preview,"output_sha256":"b"*64}}):
+        with pytest.raises(RuntimeError,match="provenance"):
+            g._large_crop_receipt(asset,bad,clip,master,rid,dest)
+    with pytest.raises(RuntimeError,match="provenance"):
+        g._large_crop_receipt({**asset,"file_size_bytes":size+1},crop,clip,master,rid,dest)
+
+
+def test_stale_native_preapproval_only_for_clean_original_unapproved_revision():
+    row={"output_status":"In Production","review_status":"Pending Review","publish_status":"Ready to Publish",
+         "publish_retry_eligible":True,"auto_publish_enabled":False,"do_not_publish":False,
+         "platform_output_type":"Instagram Carousel","render_status":"Native Photo Route","selected_assets":{"authority":g.AUTHORITY}}
+    assert not g._safe_output(row) and g._stale_native_preapproval(row)
+    for change in ({"production_approved_at":"now"},{"scheduled_post_date":"now"},{"publish_retry_eligible":False},
+                   {"auto_publish_enabled":True},{"error_messages":{"Publish_Attempt_Count":1}},
+                   {"selected_assets":{g.KEY:{"complete":True}}},{"review_status":"Approved"}):
+        assert not g._stale_native_preapproval({**row,**change})
+
+
+def test_stale_ready_to_publish_native_gallery_stays_pending_until_verified():
+    shaped={"fields":{
+        "Platform":"Facebook","Studio_Output_Type":"Multi-Image Post","Platform_Output_Type":"Facebook Photo Set",
+        "Output_Status":"In Production","Render_Status":"Native Photo Route","Review_Status":"Pending Review",
+        "Publish_Status":"Ready to Publish","Publish_Retry_Eligible":True,"Auto_Publish_Enabled":False,
+        "Do_Not_Publish":False,"Selected_Assets_JSON":json.dumps({"authority":g.AUTHORITY,"selected_clips":[{"id":1}]})}}
+    assert g.pending_gallery(shaped)
+    assert pick_resume_step({},[shaped])=="render"
+    assert not g.pending_gallery({"fields":{**shaped["fields"],"Production_Approved_At":"now"}})
+    assert not g.pending_gallery({"fields":{**shaped["fields"],"Publish_Retry_Eligible":False}})
+
+
+def test_duplicate_crop_receipts_keep_the_single_verified_geometry(monkeypatch):
+    bad={"preview_url":g.CDN+"studio/previews/item4/bad.jpg","drive_file_id":"old"}
+    good={"preview_url":g.CDN+"studio/previews/item4/good.jpg","drive_file_id":"new"}
+    monkeypatch.setattr(g,"_crop_preview_geometry_ok",lambda crop: crop["drive_file_id"]=="new")
+    assert g._select_crop_receipt([bad])==bad
+    assert g._select_crop_receipt([bad,good])==good
+    monkeypatch.setattr(g,"_crop_preview_geometry_ok",lambda crop: True)
+    with pytest.raises(RuntimeError,match="ambiguous"):
+        g._select_crop_receipt([bad,good])
+
+
+def test_exact_duplicate_sources_can_finish_a_shorter_unique_gallery():
+    source = open(g.__file__, encoding="utf-8").read()
+    assert "unique_count = target_body + 1 - len(skipped_duplicates)" in source
+    assert "not fanout and skipped_duplicates and len(prepared) == unique_count and 2 <= len(prepared) <= 10" in source
+    assert "if adopted:" in source and "prepared, fingerprint = adopted" in source

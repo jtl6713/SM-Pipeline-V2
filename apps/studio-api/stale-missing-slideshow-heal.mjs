@@ -9,7 +9,7 @@
  * when the public CDN URL is present. Never create a new slideshow or pulse
  * Graph from this heal — studioReconcileFacebookReels owns FBS3.
  */
-import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 
 export const STALE_MISSING_SLIDESHOW_HEAL_RECEIPT = "Studio_Stale_Missing_Slideshow_Heal_v1";
 export const STALE_MISSING_SLIDESHOW_NOTE_RE =
@@ -95,7 +95,8 @@ export async function studioHealStaleMissingSlideshowSkip(env, options = {}) {
   const select = [
     "airtable_record_id", "output_number", "platform", "platform_output_type",
     "review_status", "output_status", "publish_status", "do_not_publish", "test_run_id",
-    "published_at", "platform_post_url", "scheduled_post_date", "error_messages",
+    "published_at", "platform_post_url", "scheduled_post_date", "publish_hold_reason",
+    "auto_publish_enabled", "error_messages:studio_home_overview_error_messages",
   ].join(",");
   const rows = await supabaseRest(env,
     "platform_outputs?platform=eq.Facebook&platform_output_type=eq.Facebook%20Reel"
@@ -113,9 +114,10 @@ export async function studioHealStaleMissingSlideshowSkip(env, options = {}) {
   for (const row of rows) {
     const patch = staleMissingSlideshowHealPatch(row, nowMs);
     if (!patch) continue;
-    await supabaseRest(env,
+    const updated = await patchOutputReceipts(env,
       "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id),
-      { method: "PATCH", body: patch.body });
+      { method: "PATCH", body: patch.body, scannedBag: row.error_messages, scannedRow: row });
+    if (updated == null) continue;
     dirtyIds.push(row.airtable_record_id);
     healed.push({
       key: "STALE_MISSING_SLIDESHOW_CLEARED",

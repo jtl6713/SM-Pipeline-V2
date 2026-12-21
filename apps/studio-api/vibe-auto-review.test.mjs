@@ -85,8 +85,9 @@ test("Vibe source, notes and chosen outputs are preserved throughout automatic p
   assert.match(claim, /if \(!manualAssetSelection\) \{/);
   assert.match(claim, /if \(!verifiedVibeDraft && !\/origin=/);
   assert.match(claim, /if \(!autonomousHasUsableItem4Plan\(requestRecord\)\)/);
-  const finish = src.slice(src.indexOf("export async function finishAutonomousProductionRequest("),
-    src.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
+  const autonomous = readFileSync(new URL("./worker-functions-06.mjs", import.meta.url), "utf8");
+  const finish = autonomous.slice(autonomous.indexOf("export async function finishAutonomousProductionRequest("),
+    autonomous.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/"));
   assert.match(finish, /incoming\.length && !vibeAutoReviewVerifiedSource/);
   assert.match(finish, /prepareItem4Variants/);
   assert.match(finish, /promoteProductionRequestViaI3I4/);
@@ -167,7 +168,7 @@ test("verified single-video Vibe auto-reconciles its video passthrough instead o
 });
 
 test("source-to-production bridge uses complete saved request after variant PATCH echo", () => {
-  const worker = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
+  const worker = readFileSync(new URL("./worker-functions-06.mjs", import.meta.url), "utf8");
   const start = worker.indexOf("export async function finishAutonomousProductionRequest(");
   const end = worker.indexOf("/*__STUDIO_WORKER_END:finishAutonomousProductionRequest__*/", start);
   assert.ok(start >= 0 && end > start);

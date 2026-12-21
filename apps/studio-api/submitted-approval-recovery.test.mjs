@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, selectedPhotoOrphanPlanEligible, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
 import { CHICAGO_PROFILE_ID, REVIEW_PILOT, reviewEligibility } from "./rendering-review-policy.mjs";
 
 const requestId = "rec9xNB230bZy3I6K";
@@ -121,7 +121,10 @@ test("cron scans Submitted regardless of absent Promoted_Content_Item and readba
   const start=source.indexOf("export async function studioHealPromotedMissingFanout");
   const end=source.indexOf("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/",start);
   const body=source.slice(start,end);
-  assert.match(body,/\{Request_Status\}="Submitted"\)/);
+  assert.match(body,/request_status=eq\.Submitted/);
+  assert.match(body,/Waiting for complete committed platform destination handoff/);
+  assert.match(body,/Submitted stamp recovery scan unverified/);
+  assert.doesNotMatch(body,/filterFormula: 'AND\(\{Test_Run_ID\}=BLANK\(\),\{Active\}=1,\{Request_Status\}="Submitted"\)'/);
   assert.doesNotMatch(body,/\{Request_Status\}="Submitted",\{Promoted_Content_Item\}!=BLANK\(\)/);
   assert.match(body,/verifySubmittedPromotionOwnership\(/);
   assert.match(body,/if \(!proof\.safe\)/);
@@ -170,7 +173,7 @@ test("Submitted approval recovery is fair; Michigan Avenue never starves behind 
 test("Submitted recovery persists failure diagnostics but never fabricates approved status", () => {
   const source = readFileSync(new URL("./worker-functions-03.mjs",import.meta.url), "utf8");
   const body = source.split("export async function studioHealPromotedMissingFanout(")[1].split("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/")[0];
-  assert.match(body, /for \(const pendingRequest of orderSubmittedRecoveryRequests\(pending, f\)\)/);
+  assert.match(body, /for \(const pendingRequest of orderSubmittedRecoveryRequests\(pending, f, \{oldestFirst:guardedSelectedPhotoOnly\}\)\)/);
   assert.match(body, /Studio_Approval_Recovery_Error: String\(error\?\.message \|\| error\)/);
   assert.match(body, /Studio_Approval_Recovery_Error: `ownership proof withheld:/);
   assert.match(body, /Studio Submitted recovery proof diagnostic failed/);
@@ -182,18 +185,22 @@ test("Submitted recovery persists failure diagnostics but never fabricates appro
 
 test("Submitted approval recovery owns an independent cron task, never two overlapping inline heal calls", () => {
   const entry = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
-  const calls = [...entry.matchAll(/studioHealPromotedMissingFanout\(env,/g)];
+  const calls = [...entry.matchAll(/runRecoveryPriorityProduction\(env,/g)];
   assert.equal(calls.length, 2, "one invocation in each mutually exclusive guarded and legacy branch");
+  assert.doesNotMatch(entry,/studioHealPromotedMissingFanout\(env,/,"native fanout cannot bypass the shared gate");
+  const adapter=readFileSync(new URL("./recovery-priority-adapters.mjs",import.meta.url),"utf8");
+  assert.match(adapter,/runPriorityAdmission\(env\.STUDIO_MEDIA,\x27stuck_production\x27,actor,scheduledAt,async\(\)=>\{[\s\S]*?studioHealPromotedMissingFanout\(env,\{limit:4,ctx,guardedSelectedPhotoOnly:true,\s*agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy\}\)/,"agent can only call the scoped guarded producer through the shared gate");
+  assert.match(adapter,/runPriorityAdmission\(env\.STUDIO_MEDIA,\x27stuck_production\x27,actor,scheduledAt,async\(\)=>\{[\s\S]*?await studioHealPromotedMissingFanout\(env,\{limit,ctx,guardedSelectedPhotoOnly:guarded\}\)/,"legacy remains behind the same gate");
   const guardedStart = entry.indexOf("if (windowsOutageGuardedScheduler()) {");
   const guardedEnd = entry.indexOf("// #2853: verified independent Supabase production recovery",guardedStart);
   const guarded = entry.slice(guardedStart,guardedEnd);
-  assert.match(guarded,/collectorMinute % 5 === 1 && !windowsOutageState\(\)\.active[\s\S]*?studioHealPromotedMissingFanout\(env, \{ limit: 4, ctx, guardedSelectedPhotoOnly: true \}\)/);
+  assert.match(guarded,/collectorMinute % 5 === 1 && !windowsOutageState\(\)\.active[\s\S]*?runRecoveryPriorityProduction\(env,ctx,scheduledAt,\{actor:'legacy',guarded:true,limit:4\}\)/);
   assert.match(guarded,/return;\s*\}\s*$/);
   assert.ok(calls[0].index < guardedEnd && calls[1].index > guardedEnd);
-  const independent = entry.indexOf("ctx.waitUntil(studioHealPromotedMissingFanout(env,");
+  const independent = entry.indexOf("ctx.waitUntil(runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor:'legacy',guarded:false");
   const publish = entry.indexOf("await studioReconcileOverdueScheduledPublishes(env");
   assert.ok(independent >= 0 && independent < publish, "recovery begins before lengthy publish maintenance");
-  assert.match(entry, /studioPhase6WriteSource\(env\) === "supabase" \|\| airtableCooldownWaitMs\(\) <= AIRTABLE_SLOT_FAIL_FAST_MS\) \{\s*ctx.waitUntil\(studioHealPromotedMissingFanout/);
+  assert.match(entry, /studioPhase6WriteSource\(env\) === "supabase" \|\| airtableCooldownWaitMs\(\) <= AIRTABLE_SLOT_FAIL_FAST_MS\) \{\s*ctx.waitUntil\(runRecoveryPriorityProduction/);
 });
 
 test("guarded selected-photo recovery proves exact original request, ordered media, receipt and stamp",async()=>{
@@ -259,7 +266,7 @@ test("guarded sweep is scoped, leased and cannot enter the broad Promoted repair
 test("guarded fanout takes its turn before the competing same-minute ready queue and records denied broker receipts",()=>{
  const entry=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
  const body=entry.slice(entry.indexOf("// #4090: the guarded return"),entry.indexOf("// Scan fresh due slots",entry.indexOf("// #4090: the guarded return")));
- assert.match(body,/studioHealPromotedMissingFanout[\s\S]*?\.then\(\(\) => studioReadyProductionCronResume/);
+ assert.match(body,/runRecoveryPriorityProduction[\s\S]*?\.then\(\(\) => studioReadyProductionCronResume/);
  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  const lane=source.slice(source.indexOf("export async function studioHealPromotedMissingFanout"),source.indexOf("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/"));
  assert.match(lane,/if \(!admission\.admitted\) \{[\s\S]*?attemptedSubmitted = true;[\s\S]*?throw new Error\(libraryRecovery[\s\S]*?guarded selected-photo admission withheld: "/);
@@ -344,7 +351,458 @@ test("automatic library stamp recovery preserves reverse-owned held Shorts and c
  await assert.rejects(()=>linkAutonomousLibraryFanout({request,parent,rest:async(path,opts)=>opts?[]:rest(path),assertOwned:()=>{}}),/CAS unverified/);
  await assert.rejects(()=>linkAutonomousLibraryFanout({request,parent,rest,assertOwned:()=>{throw Error("lease lost")}}),/lease lost/);
  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
- assert.match(source,/production_job->>route=eq.uploaded%3Aphoto_sequence/);
+ assert.match(source,/rpc\/studio_guarded_production_discovery/);
+ const discoverySql=readFileSync(new URL("./migrations/20261218_guarded_production_discovery.sql",import.meta.url),"utf8");
+ assert.match(discoverySql,/production_job->>'route'='uploaded:photo_sequence'/);
+ assert.match(discoverySql,/production_notes LIKE 'origin=autonomous cited_trend=library%'/);
  assert.match(source,/libraryRecovery\s*\? await runnerWorkerLease\(env, "claim_autonomous_library_fanout"/);
  assert.match(source,/recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true/);
+});
+
+test("ordinary photo-wait recovery proves exact accepted video and preserves advanced committed siblings (#3094)", async()=>{
+ const rid="recs3qslILVOAx64x",iid="recyrFR5eCE8NAt32",cid="recnhR2HQBXYs7dBS";
+ const assets=["recxkPFegEnCK9rXL","rec00000000000001"];
+ const destinations=[["Instagram","Reel"],["Facebook","Reel"],["TikTok","Video Draft"],["YouTube","Short"],["Instagram","Story"],["Facebook","Story"]];
+ const request={id:"request",airtable_record_id:rid,idea_candidate_id:"idea",promoted_content_item_id:"parent",request_status:"Submitted",
+  production_notes:"origin=autonomous",publish_status:{Active:true,Master_Content_Type:"Vertical Short Video",Voiceover_Mode:"Yes"},
+  production_job:{schema_version:"studio.production-job.1",step:"stamp",job_id:"spj",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"},
+  master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+  master_assets:assets.map((media_asset_record_id,n)=>({media_kind:"photo",media_asset_record_id,google_drive_file_id:"drive"+n,source:"idea_photo_wait",authoritative_storage:"google_drive",order:n+1})),
+  output_plan:{production_request_record_id:rid,source_asset_count:2,photo_count_kind:"multiple-photos",items:destinations.map(([platform,output_type])=>({platform,output_type}))}};
+ const idea={id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",
+  payload:{Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Yes",Studio_Photo_Wait_Status:"Ready",Studio_Matched_Media_Assets:assets,
+   Production_Config_Notes:"Approved via I2/I3 video configuration form. Content type=Vertical Short Video; platforms=Instagram,Facebook,TikTok,YouTube; include_voiceover=Yes;",
+   Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
+ const parent={id:"parent",airtable_record_id:cid,production_request_id:request.id,content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
+ const fixture={request,idea,parent};
+ assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true);
+ for(const alter of [
+  x=>x.idea.payload.Production_Content_Type="Carousel",
+  x=>x.idea.payload.Production_Config_Notes="Approved via I2/I3 carousel configuration form. Content type=Carousel;",
+  x=>x.idea.payload.Studio_Photo_Wait_Status="Waiting",
+  x=>x.idea.payload.Studio_Matched_Media_Assets.reverse(),
+  x=>x.request.master_assets[0].source="other",
+  x=>x.request.master_assets[0].authoritative_storage="other",
+  x=>x.request.master_assets[0].order=2,
+  x=>x.request.publish_status.Master_Content_Type="Carousel",
+  x=>x.request.promoted_content_item_id=null,
+  x=>x.idea.production_mode="manual",
+  x=>x.idea.payload.Studio_Hold_At="now",
+  x=>x.request.production_notes="origin=autonomous\n[factory-revision-open]",
+  x=>x.request.publish_status.Approved_At="now",
+  x=>x.parent.content_profile_id="wrong",
+ ]) {
+  const bad=structuredClone(fixture);alter(bad);
+  assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false);
+ }
+ const plans=destinations.map(([platform,output_type],i)=>({id:"plan"+i,airtable_record_id:"rec"+String(i).padStart(14,"0"),production_request_id:request.id,enabled:true,platform,output_type,updated_at:"now",content_item_id:i<4?parent.id:null,platform_output_id:i<4?"out"+i:null}));
+ const outputs=plans.slice(0,4).map((p,i)=>({id:"out"+i,airtable_record_id:"rec"+String(20+i).padStart(14,"0"),content_item_id:parent.id,content_profile_id:parent.content_profile_id,platform:p.platform,studio_output_type:p.output_type,
+  output_status:["In Production","Ready for Review","Approved for Publishing","Published"][i],
+  review_status:["Pending Review","Review Sent","Approved","Approved"][i],
+  publish_status:["Not Ready","Not Ready","Ready to Publish","Published"][i],
+  final_file_url:i?"existing-file":null,auto_publish_enabled:i>=2,published_at:i===3?"2026-12-12T00:00:00Z":null,
+  do_not_publish:i===0,error_messages:{Production_Request_Output:[p.airtable_record_id]},production_request_output_text:JSON.stringify([p.airtable_record_id])}));
+ const data={request,parent,plans,outputs};
+ const decision=planAutonomousLibraryFanout(data);
+ assert.equal(decision.ok,true);
+ assert.equal(decision.links.length,0);
+ assert.deepEqual(decision.missing.map(p=>p.id),["plan4","plan5"]);
+ for(const alter of [
+  x=>x.plans[3].platform_output_id=null,
+  x=>x.plans[2].content_item_id=null,
+  x=>x.outputs[3].review_status="Pending Review",
+  x=>x.outputs[3].published_at=null,
+  x=>x.outputs[1].final_file_url=null,
+  x=>x.outputs[1].production_request_output_text="[]",
+  x=>x.outputs[0].auto_publish_enabled=true,
+  x=>x.outputs.push({...x.outputs[3],id:"duplicate"}),
+  x=>x.outputs[3].content_profile_id="wrong",
+  x=>x.request.production_notes="origin=autonomous cited_trend=library",
+ ]) {
+  const bad=structuredClone(data);alter(bad);
+  assert.equal(planAutonomousLibraryFanout(bad).ok,false);
+ }
+ const before=structuredClone(outputs);
+ let writes=0;
+ const rest=async(path,opts)=>{
+  if(opts){writes++;throw Error("existing sibling must not be written");}
+  if(path.includes("platform_output_id=in."))return plans.slice(0,4).map(p=>({id:p.id,platform_output_id:p.platform_output_id}));
+  if(path.startsWith("platform_outputs?"))return outputs;
+  return plans;
+ };
+ assert.deepEqual(await linkAutonomousLibraryFanout({request,parent,rest,assertOwned:()=>{}}),{linked:0,missing:2});
+ assert.equal(writes,0);assert.deepEqual(outputs,before);
+ await assert.rejects(()=>linkAutonomousLibraryFanout({request,parent,assertOwned:()=>{},rest:async(path,opts)=>path.includes("platform_output_id=in.")?[{id:"other",platform_output_id:"out0"}]:rest(path,opts)}),/already claimed/);
+ // #4632: keep the old eligibility gate strict, but repair the exact
+ // missing backlink without changing the request stage, sibling or hold.
+ const missing={...request,promoted_content_item_id:null,updated_at:"2026-12-14T05:00:00Z"};
+ for(const defect of ["none","competing","manual","reverse","changed","lost_lease"]){
+  let current=structuredClone(missing), writes=[];
+  const ci=structuredClone(idea), cc=structuredClone(parent), oo=structuredClone(outputs);
+  if(defect==="manual")ci.production_mode="manual";
+  if(defect==="reverse")oo[0].production_request_output_text="[]";
+  const read=async(path,opts)=>{
+    if(opts){
+      assert.match(path,/request_status=eq.Submitted&promoted_content_item_id=is.null&updated_at=eq./);
+      assert.deepEqual(opts.body,{promoted_content_item_id:parent.id});
+      writes.push(opts.body);current={...current,...opts.body};
+      return [current];
+    }
+    if(path.startsWith("production_requests?id=eq."))return [defect==="changed"?{...current,updated_at:"changed"}:current];
+    if(path.startsWith("idea_candidates?id=eq."))return [ci];
+    if(path.startsWith("content_items?id=eq."))return [cc];
+    if(path.startsWith("content_items?"))return [{id:parent.id}];
+    if(path.startsWith("production_requests?promoted_content_item_id="))return defect==="competing"?[{id:"other"}]:[];
+    if(path.startsWith("production_requests?idea_candidate_id="))return [{id:request.id}];
+    if(path.startsWith("production_request_outputs?platform_output_id=in."))return plans.slice(0,4).map(p=>({id:p.id,platform_output_id:p.platform_output_id}));
+    if(path.startsWith("production_request_outputs?"))return plans;
+    if(path.startsWith("platform_outputs?"))return oo;
+    throw Error("unexpected query");
+  };
+  const run=()=>repairPhotoWaitRequestBacklink({request:missing,idea,parent,rest:read,assertOwned:()=>{if(defect==="lost_lease")throw Error("lease lost");}});
+  if(defect==="none"){
+    const repaired=await run();
+    assert.equal(repaired.request_status,"Submitted");
+    assert.equal(repaired.promoted_content_item_id,parent.id);
+    assert.equal(repaired.production_job.job_id,request.production_job.job_id);
+    assert.equal(writes.length,1);assert.deepEqual(oo,outputs);
+  }else{
+    await assert.rejects(run);assert.equal(writes.length,0);
+  }
+ }
+ const worker=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+ assert.match(worker,/rpc\/studio_guarded_production_discovery/);
+ const discoverySql=readFileSync(new URL("./migrations/20261218_guarded_production_discovery.sql",import.meta.url),"utf8");
+ assert.match(discoverySql,/production_notes='origin=autonomous'/);
+ assert.match(worker,/libraryRecovery && latestProof\.repairParentOwner/);
+ assert.match(worker,/resumeExistingProducerOnly:photoWaitRecovery/);
+ const finalizer=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+ assert.match(finalizer,/options\.resumeExistingProducerOnly === true[\s\S]*?currentJob\?\.step!=="stamp"[\s\S]*?enqueueStudioProductionJob\(env, requestRecordId, \{resume:true\}\)/);
+});
+
+test("photo-wait carousel resumes its exact partially committed native-photo family", async()=>{
+ const rid="recYRODQWRRkZYjHG",iid="recrCk1TIg055cLtt",cid="recguvicBU92scw6L";
+ const assets=["recUpOTbrTY78qKeV","rec6qUDpKzQclxPfw"];
+ const destinations=[["Instagram","Carousel"],["Facebook","Multi-Image Post"],["TikTok","Multi-Photo"]];
+ const request={id:"request",airtable_record_id:rid,idea_candidate_id:"idea",promoted_content_item_id:"parent",request_status:"Submitted",
+  production_notes:"origin=autonomous",publish_status:{Active:true,Master_Content_Type:"Carousel",Voiceover_Mode:"Yes"},
+  production_job:{schema_version:"studio.production-job.1",step:"stamp",job_id:"spj",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"},
+  master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+  master_assets:assets.map((media_asset_record_id,n)=>({media_kind:"photo",media_asset_record_id,google_drive_file_id:"drive"+n,source:"idea_photo_wait",authoritative_storage:"google_drive",order:n+1})),
+  output_plan:{production_request_record_id:rid,source_asset_count:2,photo_count_kind:"multiple-photos",items:destinations.map(([platform,output_type])=>({platform,output_type}))}};
+ const idea={id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",
+  payload:{Production_Content_Type:"Carousel",Production_Include_Voiceover:"Yes",Studio_Photo_Wait_Status:"Ready",Studio_Matched_Media_Assets:assets,
+   Production_Config_Notes:"Approved via I2/I3 carousel configuration form. Content type=Carousel; platforms=Instagram,Facebook,TikTok; include_voiceover=Yes;",
+   Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
+ const parent={id:"parent",airtable_record_id:cid,production_request_id:request.id,content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
+ const fixture={request,idea,parent};
+ assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true);
+ for(const alter of [
+   x=>x.idea.production_mode="manual",x=>x.idea.payload.Studio_Hold_At="now",
+   x=>x.idea.payload.Studio_Photo_Wait_Status="Waiting",x=>x.idea.payload.Studio_Matched_Media_Assets.reverse(),
+   x=>x.request.master_assets[0].order=2,x=>x.request.master_assets[0].authoritative_storage="other",
+   x=>x.idea.payload.Production_Config_Notes="Approved via I2/I3 carousel configuration form. Content type=Carousel; platforms=Instagram; include_voiceover=Yes;",
+   x=>x.request.output_plan.items[0].output_type="Reel",x=>x.request.output_plan.items.pop(),
+   x=>x.parent.content_profile_id="other",x=>x.request.publish_status.Approved_At="now",
+   x=>x.request.promoted_content_item_id=null,x=>x.request.production_notes="origin=autonomous cited_trend=library",
+ ]) {const bad=structuredClone(fixture);alter(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false);}
+ const plans=destinations.map(([platform,output_type],n)=>({id:"plan"+n,airtable_record_id:"rec"+String(n).padStart(14,"0"),production_request_id:request.id,enabled:true,platform,output_type,updated_at:"now",content_item_id:n===0?parent.id:null,platform_output_id:n===0?"out0":null}));
+ const output={id:"out0",airtable_record_id:"rec0fm2C82wa0ELcG",content_item_id:parent.id,content_profile_id:"profile",platform:"Instagram",studio_output_type:"Carousel",output_status:"In Production",review_status:"Pending Review",auto_publish_enabled:false,error_messages:{Production_Request_Output:[plans[0].airtable_record_id]},production_request_output_text:JSON.stringify([plans[0].airtable_record_id])};
+ const data={request,parent,plans,outputs:[output]};
+ assert.deepEqual(planAutonomousLibraryFanout(data).missing.map(x=>x.id),["plan1","plan2"]);
+ for(const alter of [x=>x.plans[0].platform_output_id="other",x=>x.outputs[0].content_profile_id="other",x=>x.outputs[0].production_request_output_text="[]",x=>x.plans[2].enabled=false,x=>x.outputs.push({...x.outputs[0],id:"duplicate"}),x=>x.request.output_plan.items[2].output_type="Video Draft"]) {
+   const bad=structuredClone(data);alter(bad);assert.equal(planAutonomousLibraryFanout(bad).ok,false);
+ }
+ const missing={...request,promoted_content_item_id:null,updated_at:"revision"};
+ for(const defect of ["none","competing","reverse","changed","lost_lease"]){
+  let current=structuredClone(missing), writes=0;const rows=structuredClone([output]);
+  if(defect==="reverse")rows[0].production_request_output_text="[]";
+  const rest=async(path,opts)=>{
+   if(opts){writes++;assert.deepEqual(opts.body,{promoted_content_item_id:parent.id});current={...current,...opts.body};return [current];}
+   if(path.startsWith("production_requests?id=eq."))return [defect==="changed"?{...current,updated_at:"changed"}:current];
+   if(path.startsWith("idea_candidates?id=eq."))return [idea];
+   if(path.startsWith("content_items?id=eq."))return [parent];
+   if(path.startsWith("content_items?"))return [{id:parent.id}];
+   if(path.startsWith("production_requests?promoted_content_item_id="))return defect==="competing"?[{id:"other"}]:[];
+   if(path.startsWith("production_requests?idea_candidate_id="))return [{id:request.id}];
+   if(path.startsWith("production_request_outputs?platform_output_id=in."))return [{id:plans[0].id,platform_output_id:output.id}];
+   if(path.startsWith("production_request_outputs?"))return plans;
+   if(path.startsWith("platform_outputs?"))return rows;
+   throw Error("unexpected path "+path);
+  };
+  const run=()=>repairPhotoWaitRequestBacklink({request:missing,idea,parent,rest,assertOwned:()=>{if(defect==="lost_lease")throw Error("lease lost");}});
+  if(defect==="none"){const repaired=await run();assert.equal(repaired.promoted_content_item_id,parent.id);assert.equal(writes,1);assert.deepEqual(rows,[output]);}
+  else {await assert.rejects(run);assert.equal(writes,0);}
+ }
+});
+
+test("#3334 original native Feed Post with two missing reciprocal links reattaches the exact parent under lease, never creates outputs",async()=>{
+ const rid="recdAmrBOcDDm8Z6k",iid="reclVjWmg8dEgeIl0",cid="rec6uqT6d6pa9185u";
+ const assets=["recWpKhMTw6tYjlZ9","rec0CCpsUH5LLKHbL","recL5tN2odNHWolR4","recpfDPWr3qzoxWSF"];
+ const dest=[["Instagram","Carousel"],["Facebook","Multi-Image Post"]];
+ const request={id:"request",airtable_record_id:rid,idea_candidate_id:"idea",promoted_content_item_id:null,request_status:"Submitted",updated_at:"revision",
+   production_notes:"origin=autonomous",publish_status:{Active:true,Master_Content_Type:"Feed Post",Voiceover_Mode:"Yes",Target_Platforms:["Instagram","Facebook"]},
+   production_job:{schema_version:"studio.production-job.1",step:"stamp",job_id:"spj-1e27498f29b6",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"},
+   master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+   master_assets:assets.map((media_asset_record_id,n)=>({media_kind:"photo",media_asset_record_id,google_drive_file_id:"drive"+n,source:"idea_photo_wait",authoritative_storage:"google_drive",order:n+1})),
+   variant_manifest:{plan_complete:true,plan_ready_count:8,plan_target_count:8,assets:assets.map((media_asset_record_id,n)=>({media_asset_record_id,variants:{"4:5":{preview_status:"Ready",google_drive_file_id:"variant"+n}}}))},
+   output_plan:{production_request_record_id:rid,source_asset_count:4,photo_count_kind:"multiple-photos",items:dest.map(([platform,output_type])=>({platform,output_type,aspect_ratio:"4:5"}))}};
+ const idea={id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",
+   payload:{Production_Content_Type:"Feed Post",Production_Include_Voiceover:"Yes",Studio_Photo_Wait_Status:"Ready",Studio_Matched_Media_Assets:assets,
+   Production_Config_Notes:"Approved via I2 production config button. Content type=Feed Post; platforms=Instagram,Facebook; image mode=; slide count=; received=2026-12-17T04:17:19.831Z",
+   Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
+ const parent={id:"parent",airtable_record_id:cid,production_request_id:null,content_profile_id:"profile",content_status:"Idea Approved",updated_at:"parent-revision",extras:{Source_Candidate:[iid]}};
+ const plans=dest.map(([platform,output_type],n)=>({id:"plan"+n,airtable_record_id:"rec"+String(n).padStart(14,"0"),production_request_id:request.id,enabled:true,platform,output_type,updated_at:"now",content_item_id:null,platform_output_id:null}));
+ const fixture={request:{...request,promoted_content_item_id:parent.id},idea,parent:{...parent,production_request_id:request.id}};
+ assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true);
+ assert.equal(guardedAutonomousLibraryRecoveryEligible({request,idea,parent}),false);
+ for(const alter of [
+  x=>x.request.publish_status.Target_Platforms.push("TikTok"),
+  x=>x.request.output_plan.items[0].aspect_ratio="9:16",
+  x=>x.request.variant_manifest.plan_complete=false,
+  x=>x.request.variant_manifest.plan_ready_count=7,
+  x=>x.request.variant_manifest.assets[0].variants["4:5"].google_drive_file_id="",
+  x=>x.request.variant_manifest.assets.reverse(),
+  x=>x.request.publish_status.Approved_At="now",
+  x=>x.idea.payload.Production_Config_Notes="unapproved",
+  x=>x.idea.payload.Studio_Matched_Media_Assets.reverse(),
+  x=>x.idea.payload.Studio_Hold_At="now",
+  x=>x.parent.content_profile_id="other",
+  x=>x.request.output_plan.items.push({platform:"TikTok",output_type:"Multi-Photo",aspect_ratio:"4:5"})
+ ]){const bad=structuredClone(fixture);alter(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false);}
+ for(const defect of ["none","competing_backlink","duplicate_source","existing_output","linked_plan","changed_parent","lost_lease","split_retry"]){
+  let req=structuredClone(request),par=structuredClone(parent),writes=[],attempts=0;
+  const rest=async(path,opts)=>{
+   if(opts){
+    writes.push({path,body:opts.body});
+    if(path.startsWith("content_items?id=")){
+     assert.match(path,/production_request_id=is.null/);assert.match(path,/updated_at=eq.parent-revision/);
+     if(defect==="changed_parent")return [];
+     par={...par,...opts.body};return [{id:par.id,production_request_id:par.production_request_id}];
+    }
+    assert.match(path,/promoted_content_item_id=is.null/);assert.deepEqual(opts.body,{promoted_content_item_id:par.id});
+    req={...req,...opts.body};return [req];
+   }
+   if(path.startsWith("production_requests?id=eq."))return [req];
+   if(path.startsWith("idea_candidates?id=eq."))return [idea];
+   if(path.startsWith("content_items?airtable_record_id=")||path.startsWith("content_items?id=eq."))return [par];
+   if(path.startsWith("content_items?production_request_id="))return par.production_request_id?[{id:par.id}]:[];
+   if(path.startsWith("content_items?extras->Source_Candidate="))return defect==="duplicate_source"?[{id:par.id},{id:"other"}]:[{id:par.id}];
+   if(path.startsWith("production_requests?promoted_content_item_id="))return defect==="competing_backlink"?[{id:"other"}]:[];
+   if(path.startsWith("production_requests?idea_candidate_id="))return [{id:req.id}];
+   if(path.startsWith("production_request_outputs?"))return defect==="linked_plan"?[{...plans[0],platform_output_id:"other"},plans[1]]:plans;
+   if(path.startsWith("platform_outputs?"))return defect==="existing_output"?[{id:"other"}]:[];
+   throw Error("unexpected path "+path);
+  };
+  const assertOwned=()=>{attempts++;if(defect==="lost_lease")throw Error("lease lost")};
+  const attach=()=>linkAutonomousLibraryOrphanParent({request:req,idea,parentId:cid,rest,assertOwned});
+  if(defect==="none"||defect==="split_retry"){
+   const attached=await attach();assert.equal(attached.production_request_id,req.id);
+   assert.equal(req.promoted_content_item_id,null);assert.equal(writes.length,1);
+   const recovered=await repairPhotoWaitRequestBacklink({request:req,idea,parent:attached,rest,assertOwned});
+   assert.equal(recovered.promoted_content_item_id,par.id);assert.equal(writes.length,2);
+   assert.equal(guardedAutonomousLibraryRecoveryEligible({request:recovered,idea,parent:par}),true);
+  }else{await assert.rejects(attach);assert.equal(writes.length,defect==="changed_parent"?1:0);assert.equal(req.promoted_content_item_id,null);}
+ }
+});
+
+
+test("#4874 accepted photo-wait destinations are exact per Idea, not all-platform defaults",async()=>{
+ const rid="rec00000000000001",iid="rec00000000000002",cid="rec00000000000003";
+ const assets=["rec00000000000004","rec00000000000005"];
+ const families=[
+   {type:"Photo Set",prefix:"I2 production config button.",platforms:["Instagram","Facebook"],targets:["Instagram","Facebook"],dest:[["Instagram","Carousel","4:5"],["Facebook","Multi-Image Post","4:5"]]},
+   {type:"Carousel",prefix:"I2/I3 carousel configuration form.",platforms:["Instagram","Facebook"],targets:["Instagram","Facebook"],dest:[["Instagram","Carousel","4:5"],["Facebook","Multi-Image Post","4:5"]]},
+   {type:"Vertical Short Video",prefix:"I2/I3 video configuration form.",platforms:["YouTube","Facebook"],targets:["YouTube","Facebook","Facebook"],dest:[["YouTube","Short","9:16"],["Facebook","Reel","9:16"],["Facebook","Story","9:16"]]},
+   {type:"Vertical Short Video",prefix:"I2/I3 video configuration form.",platforms:["Instagram","TikTok","YouTube"],targets:["Instagram","TikTok","YouTube","Instagram"],dest:[["Instagram","Reel","9:16"],["TikTok","Video Draft","9:16"],["YouTube","Short","9:16"],["Instagram","Story","9:16"]]}
+ ];
+ for(const {type,prefix,platforms,targets,dest} of families){
+  const request={id:"request",airtable_record_id:rid,idea_candidate_id:"idea",promoted_content_item_id:"parent",request_status:"Submitted",
+    production_notes:"origin=autonomous",publish_status:{Active:true,Master_Content_Type:type,Voiceover_Mode:"Yes",Target_Platforms:targets},
+    production_job:{schema_version:"studio.production-job.1",step:"stamp",job_id:"spj",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"},
+    master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+    master_assets:assets.map((media_asset_record_id,n)=>({media_kind:"photo",media_asset_record_id,google_drive_file_id:"drive"+n,source:"idea_photo_wait",authoritative_storage:"google_drive",order:n+1})),
+    variant_manifest:{plan_complete:true,plan_ready_count:4,plan_target_count:4,assets:assets.map((media_asset_record_id,n)=>({media_asset_record_id,variants:{"4:5":{preview_status:"Ready",google_drive_file_id:"variant"+n}}}))},
+    output_plan:{production_request_record_id:rid,source_asset_count:assets.length,photo_count_kind:"multiple-photos",items:dest.map(([platform,output_type,aspect_ratio])=>({platform,output_type,aspect_ratio}))}};
+  const idea={id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",
+    payload:{Production_Content_Type:type,Production_Include_Voiceover:"Yes",Production_Target_Platforms:platforms,Studio_Photo_Wait_Status:"Ready",Studio_Matched_Media_Assets:assets,
+     Production_Config_Notes:"Approved via "+prefix+" Content type="+type+"; platforms="+platforms.join(",")+"; include_voiceover=Yes;",
+     Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
+  const parent={id:"parent",airtable_record_id:cid,production_request_id:"request",content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
+  const fixture={request,idea,parent};
+  assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true,type);
+  for(const alter of [
+   x=>x.idea.payload.Production_Target_Platforms=["TikTok"],
+   x=>delete x.idea.payload.Production_Target_Platforms,
+   x=>x.idea.payload.Production_Config_Notes=x.idea.payload.Production_Config_Notes.replace(/platforms=[^;]+/,"platforms=TikTok"),
+   x=>x.request.publish_status.Target_Platforms=["Unrecognized"],
+   x=>delete x.request.publish_status.Target_Platforms,
+   x=>x.request.output_plan.items.pop(),
+   x=>x.request.output_plan.items.push({...x.request.output_plan.items[0]}),
+   x=>x.request.output_plan.items[0].output_type="Unknown",
+   x=>x.idea.payload.Studio_Hold_At="now",x=>x.parent.extras.Do_Not_Produce=true,
+   x=>x.idea.payload.Studio_Matched_Media_Assets.reverse(),x=>x.request.publish_status.Approved_At="now",
+  ]){const bad=structuredClone(fixture);alter(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false,type);}
+  const plans=dest.map(([platform,output_type],n)=>({id:"plan"+n,airtable_record_id:"rec"+String(n).padStart(14,"0"),production_request_id:request.id,enabled:true,platform,output_type,updated_at:"now",content_item_id:null,platform_output_id:null}));
+  const data={request,parent,plans,outputs:[]};
+  assert.equal(planAutonomousLibraryFanout(data).missing.length,dest.length);
+  const disabled=structuredClone(data);disabled.plans[0].enabled=false;assert.equal(planAutonomousLibraryFanout(disabled).ok,false);
+  const alien=structuredClone(data);alien.plans[0].platform="TikTok";alien.plans[0].output_type="Unknown";assert.equal(planAutonomousLibraryFanout(alien).ok,false);
+  // Both missing reciprocal FKs must be restored on the same original I4
+  // parent, and only after the unchanged owner/plan/lease checks pass.
+  for(const defect of ["none","competing_backlink","existing_output","lease_lost"]){
+   let req={...structuredClone(request),promoted_content_item_id:null,updated_at:"r1"};
+   let par={...structuredClone(parent),production_request_id:null,updated_at:"p1"};
+   const writes=[];
+   const rest=async(path,opts)=>{
+    if(opts){
+     writes.push({path,body:opts.body});
+     if(path.startsWith("content_items?id=")){
+      assert.match(path,/production_request_id=is.null/);
+      par={...par,...opts.body};return [par];
+     }
+     assert.match(path,/promoted_content_item_id=is.null/);
+     assert.deepEqual(opts.body,{promoted_content_item_id:par.id});
+     req={...req,...opts.body};return [req];
+    }
+    if(path.startsWith("production_requests?id=eq."))return [req];
+    if(path.startsWith("idea_candidates?id=eq."))return [idea];
+    if(path.startsWith("content_items?airtable_record_id=")||path.startsWith("content_items?id=eq."))return [par];
+    if(path.startsWith("content_items?production_request_id="))return par.production_request_id?[{id:par.id}]:[];
+    if(path.startsWith("content_items?extras->Source_Candidate="))return [{id:par.id}];
+    if(path.startsWith("production_requests?promoted_content_item_id="))return defect==="competing_backlink"?[{id:"other"}]:[];
+    if(path.startsWith("production_requests?idea_candidate_id="))return [{id:req.id}];
+    if(path.startsWith("production_request_outputs?"))return plans;
+    if(path.startsWith("platform_outputs?"))return defect==="existing_output"?[{id:"other"}]:[];
+    throw Error("unexpected path "+path);
+   };
+   const assertOwned=()=>{if(defect==="lease_lost")throw Error("lease lost")};
+   const attach=()=>linkAutonomousLibraryOrphanParent({request:req,idea,parentId:cid,rest,assertOwned});
+   if(defect==="none"){
+    const attached=await attach();
+    assert.equal(attached.production_request_id,req.id);
+    assert.equal(req.promoted_content_item_id,null);
+    const rebound=await repairPhotoWaitRequestBacklink({request:req,idea,parent:attached,rest,assertOwned});
+    assert.equal(rebound.promoted_content_item_id,par.id);
+    assert.equal(writes.length,2);
+    assert.equal(guardedAutonomousLibraryRecoveryEligible({request:rebound,idea,parent:par}),true);
+   }else{await assert.rejects(attach);assert.equal(writes.length,0);}
+  }
+ }
+});
+
+test("selected-photo orphan reuses the owner-approved revision and exact existing I4 parent only",async()=>{
+ const selected=["receQLGWaNYmw24YB","recBn8siaz6xJX7kb","recCHN06osLEfjNjY"],revision="fcefaddc-9097-4300-9bff-bbb709dcae04";
+ const rid="rec6z2XqfKNBebQty",iid="recCVB6qbNYobDSj5",pid="recxgDvDGQJ0F872j";
+ const items=[["Instagram","Reel"],["Instagram","Story"],["Facebook","Reel"],["Facebook","Story"],["YouTube","Short"],["TikTok","Video Draft"]].map(([platform,output_type])=>({platform,output_type}));
+ const fixture={
+  request:{id:"request-uuid",airtable_record_id:rid,idea_candidate_id:"idea-uuid",updated_at:"2026-12-17T23:40:00Z",
+    promoted_content_item_id:null,request_status:"Submitted",publish_status:{Active:true,Master_Content_Type:"Vertical Short Video",Voiceover_Mode:"Yes"},
+    production_notes:"origin=prepare-to-review\n[selected-vo-revision.1] "+revision+"\n[selected-vo-intake.1] "+selected.join(","),
+    production_job:{schema_version:"studio.production-job.1",step:"stamp",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff",job_id:"spj-d20c8c7bcecf",selected_photo_identity:{production_request_id:rid,selection_revision:revision,selected_ids:selected}},
+    master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+    master_assets:selected.map(media_asset_record_id=>({media_asset_record_id,google_drive_file_id:"drive-file",media_kind:"image"})),
+    output_plan:{schema_version:"item4.output-plan.1",production_request_record_id:rid,items}},
+  idea:{id:"idea-uuid",airtable_record_id:iid,status:"Promoted",content_profile_id:"profile-uuid",
+    payload:{Candidate_Status:"Promoted",Studio_Photo_Wait_Status:"Not Needed",
+      Production_Config_Notes:"Approved via I2/I3 video configuration form. Content type=Vertical Short Video; platforms=Instagram,Facebook,TikTok,YouTube; include_voiceover=Yes;",
+      Studio_Matched_Media_Assets:selected,Promoted_Content_Record_ID:pid,"Content Items":[pid],"Production Requests":[rid],
+      Studio_Selected_VO_Receipt:{schema:"studio.selected-vo.1",request_id:rid,actor_id:"recaKAksAFrEv21RO",accepted_at:"2026-12-06T17:51:56Z",selection_revision:revision,selected_ids:selected}}},
+  parent:{id:"parent-uuid",airtable_record_id:pid,updated_at:"2026-12-17T23:40:01Z",production_request_id:null,content_profile_id:"profile-uuid",content_status:"Idea Approved",extras:{Source_Candidate:[iid]}},
+ };
+ const ownership={requestId:rid,requestStatus:"Submitted",requestNotes:fixture.request.production_notes,requestIdeaIds:[iid],requestParentIds:[],submittedAt:"2026-12-17T23:00:00Z",ideaId:iid,ideaStatus:"Promoted",ideaRequestIds:[rid],ideaContentIds:[pid],ideaPromotedContentId:pid,parentId:pid,parentIdeaIds:[iid],parentRequestIds:[],nowMs:Date.parse("2026-12-18T01:00:00Z")};
+ assert.equal(verifySubmittedPromotionOwnership(ownership).safe,false);
+ assert.equal(verifySubmittedSelectedPhotoOrphan(ownership,fixture.idea.payload,fixture.request.production_job).reason,"selected_photo_orphan_candidate");
+ for(const change of [{parentRequestIds:[rid]},{ideaRequestIds:[rid,pid]},{parentIdeaIds:[]},{requestNotes:"origin=prepare-to-review"},{submittedAt:null}]){
+   assert.equal(verifySubmittedSelectedPhotoOrphan({...ownership,...change},fixture.idea.payload,fixture.request.production_job).safe,false);
+ }
+ assert.equal(verifySubmittedSelectedPhotoOrphan(ownership,{...fixture.idea.payload,Studio_Hold_At:"now"},fixture.request.production_job).safe,false);
+ const plans=items.map((p,n)=>({...p,id:"plan-"+n,airtable_record_id:"rec"+String(n).padStart(14,"0"),production_request_id:fixture.request.id,enabled:true,content_item_id:null,platform_output_id:null}));
+ assert.equal(selectedPhotoOrphanPlanEligible({request:fixture.request,parent:fixture.parent,plans,outputs:[]}),true);
+ assert.equal(selectedPhotoOrphanPlanEligible({request:fixture.request,parent:fixture.parent,plans,outputs:[{}]}),false);
+ const run=async (conflict,mutate)=>{
+   const {request,idea,parent}=structuredClone(fixture);if(mutate)mutate({request,idea,parent});const writes=[];
+   const rest=async(path,opts)=>{
+     if(opts?.method==="PATCH"){writes.push({path,body:opts.body});if(conflict==="cas")return [];
+       if(path.startsWith("content_items?")){Object.assign(parent,opts.body);return [structuredClone(parent)]}
+       if(path.startsWith("production_requests?")){Object.assign(request,opts.body);return [structuredClone(request)]}
+       throw Error("unexpected write");}
+     if(path.startsWith("production_requests?id=eq."))return [structuredClone(request)];
+     if(path.startsWith("idea_candidates?id=eq."))return [structuredClone(idea)];
+     if(path.startsWith("content_items?airtable_record_id=eq."))return [structuredClone(parent)];
+     if(path.startsWith("content_items?production_request_id=eq."))return conflict==="parent"?[{id:"other"}]:[];
+     if(path.startsWith("content_items?extras->Source_Candidate"))return [{id:parent.id}];
+     if(path.startsWith("production_requests?promoted_content_item_id=eq."))return [];
+     if(path.startsWith("production_requests?idea_candidate_id=eq."))return conflict==="duplicate"?[{id:request.id},{id:"another"}]:[{id:request.id}];
+     if(path.startsWith("production_request_outputs?production_request_id=eq."))return plans;
+     if(path.startsWith("platform_outputs?content_item_id=eq."))return conflict==="output"?[{}]:[];
+     if(path.startsWith("production_request_outputs?content_item_id=eq."))return [];
+     throw Error("unexpected read "+path);
+   };
+   const go=()=>bindSelectedPhotoOrphanOwnership({request,idea,parentId:pid,rest,assertOwned:()=>{if(conflict==="lease")throw Error("lease lost")}});
+   return {go,writes,request,parent};
+ };
+ const success=await run();const result=await success.go();
+ assert.equal(result.parent.production_request_id,fixture.request.id);assert.equal(result.request.promoted_content_item_id,fixture.parent.id);
+ assert.equal(success.writes.length,2);assert.deepEqual(result.request.production_job,fixture.request.production_job);
+ assert.equal(success.writes[1].body.promoted_content_item_id,fixture.parent.id);
+ for(const bad of ["parent","duplicate","output","lease","cas"]){const r=await run(bad);await assert.rejects(r.go);assert.equal(r.writes.length,bad==="cas"?1:0);}
+ const mismatch=await run(null,x=>x.idea.payload.Studio_Selected_VO_Receipt.selection_revision="wrong");
+ await assert.rejects(mismatch.go);assert.equal(mismatch.writes.length,0);
+});
+
+test("native manually-selected photo review recovers only the missing committed destination",()=>{
+ const rid="recYRODQWRRkZYjHG",iid="recrCk1TIg055cLtt",cid="recguvicBU92scw6L";
+ const assets=["recUpOTbrTY78qKeV","rec6qUDpKzQclxPfw"],targets=["Instagram","TikTok"];
+ const items=[{platform:"Instagram",output_type:"Carousel",aspect_ratio:"4:5"},{platform:"TikTok",output_type:"Multi-Photo",aspect_ratio:"9:16"}].map(p=>({...p,source_asset_count:2,requires_variant_review:false}));
+ const request={id:"request",airtable_record_id:rid,idea_candidate_id:"idea",promoted_content_item_id:"parent",request_status:"Submitted",
+  production_notes:"origin=prepare-to-review\n\nIdea creative direction",publish_status:{Active:true,Master_Content_Type:"Vertical Short Video",Target_Platforms:targets,Voiceover_Mode:"Use Profile Default"},
+  production_job:{schema_version:"studio.production-job.1",step:"stamp",job_id:"spj",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"},
+  master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+  master_assets:assets.map((media_asset_record_id,n)=>({media_kind:"photo",media_asset_record_id,google_drive_file_id:"drive"+n,source:"library",authoritative_storage:"google_drive",order:n+1})),
+  output_plan:{schema_version:"item4.output-plan.1",production_request_record_id:rid,source_asset_count:2,photo_count_kind:"multiple-photos",items},
+  variant_manifest:{plan_complete:true,plan_ready_count:4,plan_target_count:4,assets:assets.map(media_asset_record_id=>({media_asset_record_id,variants:Object.fromEntries(["4:5","9:16"].map(r=>[r,{media_asset_record_id,preview_status:"Ready",google_drive_file_id:"drive"}]))}))}};
+ const idea={id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",
+  payload:{Studio_Candidate_Manual_Selection:true,Studio_Photo_Wait_Status:"Not Needed",Studio_Matched_Media_Assets:assets,Production_Target_Platforms:targets,
+   Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
+ const parent={id:"parent",airtable_record_id:cid,production_request_id:request.id,content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
+ const fixture={request,idea,parent};
+ assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true);
+ for(const alter of [
+ x=>x.idea.payload.Studio_Candidate_Manual_Selection=false,x=>x.idea.payload.Studio_Hold_At="now",
+ x=>x.idea.payload.Studio_Matched_Media_Assets.reverse(),x=>x.request.master_assets[0].source="other",
+ x=>x.request.output_plan.items[1].output_type="Video Draft",x=>x.request.output_plan.items[1].aspect_ratio="4:5",
+ x=>x.request.variant_manifest.assets[0].variants["9:16"].preview_status="Missing",
+ x=>x.request.variant_manifest.plan_ready_count=3,x=>x.request.publish_status.Target_Platforms=["Instagram"],
+ x=>x.parent.production_request_id="other",x=>x.request.promoted_content_item_id=null,
+ x=>x.request.production_notes="not-authorized\norigin=prepare-to-review"
+ ]){const bad=structuredClone(fixture);alter(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false);}
+ const plans=items.map((p,n)=>({...p,id:"plan"+n,airtable_record_id:"rec"+String(n).padStart(14,"0"),production_request_id:request.id,enabled:true,updated_at:"now",content_item_id:n===0?parent.id:null,platform_output_id:n===0?"out0":null}));
+ const output={id:"out0",airtable_record_id:"rec0fm2C82wa0ELcG",content_item_id:parent.id,content_profile_id:"profile",platform:"Instagram",studio_output_type:"Carousel",output_status:"In Production",review_status:"Pending Review",auto_publish_enabled:false,error_messages:{Production_Request_Output:[plans[0].airtable_record_id]},production_request_output_text:JSON.stringify([plans[0].airtable_record_id])};
+ const result=planAutonomousLibraryFanout({request,parent,plans,outputs:[output]});
+ assert.equal(result.ok,true);assert.deepEqual(result.links,[]);assert.deepEqual(result.missing.map(p=>p.id),["plan1"]);
+ assert.equal(planAutonomousLibraryFanout({request,parent,plans,outputs:[{...output,production_request_output_text:"[]"}]}).ok,false);
+});
+
+
+test("guarded parent-evidenced fanout prioritizes the oldest unattempted request, not newer incoming work",()=>{
+ const row=(id,date,attempt)=>({id,fields:{Submitted_At:date,Studio_Approval_Recovery_Last_Attempt_At:attempt}});
+ const older=row("older","2026-12-20T08:00:00Z",null),newer=row("newer","2026-12-20T12:00:00Z",null),tried=row("tried","2026-12-20T07:00:00Z","2026-12-20T12:01:00Z");
+ assert.deepEqual(orderSubmittedRecoveryRequests([newer,tried,older],(r,k)=>r.fields[k],{oldestFirst:true}).map(r=>r.id),["older","newer","tried"]);
+});
+
+
+test("ordinary committed stamp waits do not enter the Draft prep or I3 submission path",()=>{
+ const source=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+ const start=source.indexOf("const submittedJob=requestRecord?parseStudioProductionJob(requestRecord):null;");
+ const end=source.indexOf("if (!readyProductionIdeaEligible(idea, requestRecord,env))",start);
+ assert.ok(start>0&&end>start);
+ const block=source.slice(start,end);
+ assert.match(block,/Request_Status"\)==="Submitted"/);
+ assert.match(block,/submittedJob\?\.step==="stamp"/);
+ assert.match(block,/productionNotesRevisionOpen/);
+ assert.match(block,/retry_delay_ms:5\*60\*1000/);
+ assert.match(block,/I4 Content Item not yet committed/);
+ assert.match(block,/I4 parent committed; awaiting guarded destination reconciliation/);
+ assert.doesNotMatch(block,/attachItem4|promoteProductionRequestViaI3I4|enqueueStudioProductionJob/);
 });

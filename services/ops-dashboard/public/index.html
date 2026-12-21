@@ -124,6 +124,10 @@
             <div id="status"></div>
           </section>
           <section style="margin-top:18px">
+            <h2>Render capacity</h2>
+            <div id="renderCapacity" class="sub">Awaiting authenticated host observation.</div>
+          </section>
+          <section style="margin-top:18px">
             <h2>PowerShell console</h2>
             <p class="sub">Runs on this Windows PC as the Ops host user. Requires confirm. Audited under <code>Deployment Logs\Local Services\ops-shell-audit.log</code>. Prefer allowlisted Actions when one exists.</p>
             <div class="chips" id="shellChips"></div>
@@ -252,6 +256,21 @@
           ${pill(row.publicOk, "PUBLIC", "DOWN", "NO PUBLIC")}
         </div>
       `).join("");
+      const sample=data.renderCapacity,renderer=sample?.renderer,capacity=renderer?.capacity;
+      const number=v=>Number.isFinite(v)?String(v):"Unavailable";
+      const gib=v=>Number.isFinite(v)?(v/1073741824).toFixed(1)+" GiB":"Unavailable";
+      $("renderCapacity").textContent=sample?[
+        "Logical CPU: "+number(sample.logicalCpu)+" · CPU load: "+(Number.isFinite(sample.cpuPercent)?sample.cpuPercent+"%":"Unavailable"),
+        "Free RAM: "+gib(sample.freeMemoryBytes)+" / "+gib(sample.totalMemoryBytes),
+        "Renderer volume free: "+gib(sample.freeDiskBytes)+" / "+gib(sample.totalDiskBytes),
+        "Physical active: "+number(renderer?.active)+" · Preparing: "+number(renderer?.preparing)+" · Internal waiters: "+number(renderer?.queued),
+        "Configured cap: "+number(capacity?.configured)+" · Reserved: "+number(capacity?.reserved)+" · Available: "+number(capacity?.available),
+        "Admission: "+(capacity?.reason||"Unverified")+" · Observed completions (last hour): "+number(renderer?.completedObservedLastHour),
+        "Median created-to-last-update span (seconds): "+number(renderer?.medianCreatedToUpdatedSeconds)+" (not controlled benchmark)",
+        "Canonical backlog: see Studio Operations queue. Host counts are not queue authority.",
+        "Sample UTC: "+sample.sampledAt
+      ].join("\n"):"Host observation unavailable";
+      $("renderCapacity").style.whiteSpace="pre-line";
       return data;
     }
 

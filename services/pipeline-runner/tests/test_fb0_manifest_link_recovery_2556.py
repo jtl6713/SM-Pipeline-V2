@@ -164,4 +164,12 @@ def test_foreign_location_manifest_guard_blocks_every_fb_stage(monkeypatch):
         result = stage.process_request(output_record_id=OUTPUT_REC)
         assert result["processed"] is False
         assert result["reason"] == "source_location_mismatch"
-        assert client.updates == []
+        if stage is fb0:
+            assert client.updates == [{
+                "Publish_Error_Stage": "source_location_mismatch",
+                "Publish_Error_Message": "source_location_mismatch",
+            }]
+            assert "Publish_Attempt_Count" not in client.updates[0]
+            assert "Publish_Locked_By" not in client.updates[0]
+        else:
+            assert client.updates == []
