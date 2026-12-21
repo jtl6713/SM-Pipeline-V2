@@ -483,6 +483,17 @@ export function existingLandmarkEvidence(idea={},asset={}) {
   return (" "+desc+" ").includes(" "+site+" ") && !/\b(?:not|near|nearby|unlike|outside|towards?|without)\b/.test(desc);
 }
 
+// Existing narrated selection, discovery counts and the later qualification
+// must apply the same location predicate. Keep the existing downstream
+// whole-component token/landmark policy; a city suffix is not a mismatch.
+// This does not authorize assets, relax acquisition, or bypass high confidence.
+export function existingNarratedPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
+  const locality = v => String(v ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const target = locality(ideaFields.Primary_Location);
+  return existingLandmarkEvidence(ideaFields,assetFields) ||
+    Boolean(target && String(assetFields.Location || "").split(",").some(component => ideaLibraryHasToken(locality(component),target)));
+}
+
 export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
   const norm = value => String(value || "").normalize("NFKD").replace(/\p{M}/gu,"")
     .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();

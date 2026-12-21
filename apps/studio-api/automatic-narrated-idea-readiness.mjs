@@ -1,7 +1,7 @@
 import {selectedPhotoNarrationCandidate,selectedPhotoNarrationEnabled} from "./production-mode-policy.mjs";
 import {qualifyAutomaticIdeaPhoto} from "./idea-photo-source-readiness.mjs";
 import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candidateAssetIsNew,candidateWatchLocationMatches,commitCandidateMedia,verifiedExistingPhotoAttributes} from "./idea-candidate-media.mjs";
-import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,ideaLibraryHasToken,existingLandmarkEvidence} from "./idea-photo-wait.mjs";
+import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,existingNarratedPhotoLocationMatches} from "./idea-photo-wait.mjs";
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
 import {buildSelectedVoIntent,PENDING_SELECT} from "./selected-voiceover-pending.mjs";
 import {autonomousItem4Platforms} from "./autonomous-produce.mjs";
@@ -73,7 +73,6 @@ export function automaticNarratedRoute(fields,profile){
   return {content_type:"Vertical Short Video",platforms};
 }
 
-function locality(v){return text(v).toLowerCase().replace(/[^a-z0-9]+/g," ").trim();}
 export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
   const a=asset?.fields||{};
   const ownerSelected=fields.Studio_Candidate_Manual_Selection===true &&
@@ -87,9 +86,8 @@ export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
   const acquisition=candidateRequiresNewMedia(fields);
   const ordinaryOwnerOriginal=!acquisition&&ownerSelected&&fields.Asset_Sourcing_Mode==="existing"&&
       fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea";
-  const target=locality(fields.Primary_Location);
   if(acquisition?!candidateWatchLocationMatches(fields,asset):
-      (!ordinaryOwnerOriginal&&!existingLandmarkEvidence(fields,a)&&(!target||!String(a.Location||"").split(",").some(component=>ideaLibraryHasToken(locality(component),target)))))return null;
+      (!ordinaryOwnerOriginal&&!existingNarratedPhotoLocationMatches(fields,a)))return null;
   const qualified=qualifyAutomaticIdeaPhoto(asset,profileId,{rejectReason,allowLowQuality:ownerSelected,
     requireRawRole:ordinaryOwnerOriginal,requireExplicitEligibility:!ordinaryOwnerOriginal});
   return qualified.ok?{id:qualified.id,drive:qualified.drive,preferred:qualified.preferred}:null;
