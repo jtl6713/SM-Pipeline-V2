@@ -27,13 +27,14 @@ test("Worker production deploy preserves and verifies Cloudflare bindings", () =
   assert.match(workerDeploy, /studio_home_overview_force_refresh_v1/);
 });
 
-test("Pages production deploy verifies the exact force-refresh asset on custom domain", () => {
+test("Pages production deploy verifies the exact scoped section asset on custom domain", () => {
   assert.match(pagesDeploy, /EXPECTED_OVERVIEW_URL/);
   assert.match(pagesDeploy, /all-profiles-overview-1007/);
   assert.match(pagesDeploy, /custom-overview\.js/);
-  assert.match(pagesDeploy, /\/api\/profiles\/overview\/refresh/);
-  assert.match(pagesDeploy, /min_generation=/);
-  assert.match(pagesDeploy, /Updated just now/);
+  assert.match(pagesDeploy, /\/api\/profiles\/overview\?section=/);
+  assert.match(pagesDeploy, /sectionSnapshots\.set\(id,saved\)/);
+  assert.match(pagesDeploy, /state\.deferred = true/);
+  assert.match(pagesDeploy, /Obsolete whole Home refresh route served/);
   assert.match(pagesDeploy, /custom-domain Home overview cache-busted asset/);
 });
 

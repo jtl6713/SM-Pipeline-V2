@@ -134,3 +134,11 @@ test('Home section refresh requires exact Worker and verifies both deployed sect
  assert.match(workflow,/home_section_refresh_custom_domain_assets=PASS/);
  assert.match(workflow,/for asset in home-dashboard-v2.mjs all-profiles-overview-1007.js/);
 });
+
+test('Scoped Home production verification checks actual route and exact prior Worker source',()=>{
+ assert.match(workflow,/\/api\/profiles\/overview\?section=/);
+ assert.match(workflow,/Obsolete whole Home refresh route served/);
+ assert.match(workflow,/home_section_worker_verified/);
+ assert.match(workflow,/819e373518621e624c76d22c2b0746179979dc49/);
+ assert.match(workflow,/git diff --quiet "\$worker_sha" "\$GITHUB_SHA" -- apps\/studio-api/);
+});
