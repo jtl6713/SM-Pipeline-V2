@@ -12616,9 +12616,12 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
       const job = await processReadyProductionClaim(env, authorization, ctx, lease, {
-        // Only one new heavy produce enqueue per pass; existing render queue
-        // and later ticks advance the other durable R2 jobs safely.
-        deferProduce: index > 0,
+        // Keep one enqueue per pass. A confirmed wait before the producer
+        // handoff did not use it. Unknown outcomes still consume the turn.
+        deferProduce: index > 0 && settled.some(prior =>
+          prior.status !== "retry_wait" || !["awaiting_i4_parent","waiting_assets",
+            "waiting_variants","production_backpressure"].includes(prior.stage)),
+
         pressureRead,
       });
       heartbeat.assertOwned();
