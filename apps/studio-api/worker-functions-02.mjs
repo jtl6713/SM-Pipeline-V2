@@ -15589,8 +15589,17 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       if (!Array.isArray(existing) || existing.length > 1)
         throw new HttpError(409, "Existing Production ownership requires reconciliation.");
       const hasDraft = existing.length === 1 || arrayOrEmpty(f(intake.current, "Production Requests")).length > 0;
+      // #5272: a settings save could re-arm the acquisition wait after the
+      // revision-bound selection already owned an empty Draft. Resuming that
+      // exact blocked revision (same actor, ordered ids, single reciprocal
+      // Draft, no flagged asset) may release the spurious wait again.
+      const resumeOwnedDraft = hasDraft && existing.length === 1 && pending?.status === "blocked" &&
+        !pending.preparation_failure?.asset_id && pending.selection_revision !== undefined && pending.selection_revision === pending.id &&
+        arrayOrEmpty(f(intake.current, "Production Requests")).length === 1 &&
+        arrayOrEmpty(f(intake.current, "Production Requests"))[0] === existing[0].id &&
+        selectedVoIntentMatches({...pending,status:"queued"},authorization,intakeIds,recordId,profileId);
       if (releasePhotoWait) {
-        if (hasDraft || pending || body.library_asset_ids.some((id,i)=>id!==intakeIds[i]))
+        if ((hasDraft || pending) && !resumeOwnedDraft || body.library_asset_ids.some((id,i)=>id!==intakeIds[i]))
           throw new HttpError(409,"Photo wait or saved selection changed; reopen Manage to verify the existing Production owner.");
         // Use the same catalog checks as ordinary admission before releasing
         // acquisition wait. Videos/dedicated flows cannot enter this path.

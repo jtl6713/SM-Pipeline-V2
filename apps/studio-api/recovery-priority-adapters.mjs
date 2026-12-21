@@ -1,3 +1,10 @@
+import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
+import {repairPreDue} from './recovery-prevention.mjs';
+import {readRecoveryShadowInventory} from './home-dashboard-cache.mjs';
+import {validPredueObservation} from './recovery-shadow-predue.mjs';
+import {PRE_DUE_KEY} from './predue-readiness.mjs';
+import {runPreDueWeedRepair} from './predue-weed.mjs';
+import {factorySupabaseApprovalRows} from './factory-supabase-approval.mjs';
 import {withSupabaseEgressLane} from './supabase-egress-sample.mjs';
 // #4874: two fixed existing recovery adapters. Legacy and dedicated callers
 // must cross the same durable admission boundary; no new producer or provider.
@@ -100,4 +107,43 @@ export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='
 }
 export async function readRecoveryPriorityOwnership(env){
  return Object.fromEntries(await Promise.all(['asset_ready_ideas','stuck_production'].map(async lane=>[lane,await readPriorityOwnership(env.STUDIO_MEDIA,lane)])));
+}
+
+// Dormant until legacy admission has been fenced in a separate protected
+// release. No runtime variable alone can transfer ownership or arm a write.
+export async function runRecoveryPreDue(env,scheduledAt){
+ const policy=PRIORITY_OWNERS.past_due;
+ if(policy.owner!=='agent')return {status:'not_owner',...policy};
+ env=withSupabaseEgressLane(effective(env),'past_due_agent');
+ const healthy=()=>env.RECOVERY_PREDUE_CANARY==='true'&&canonicalHealthy(env)&&
+   windowsOutageGuardedScheduler()&&agentTick(scheduledAt)&&Date.now()>=scheduledAt&&Date.now()-scheduledAt<60000;
+ const bucket=env.STUDIO_MEDIA;
+ return repairPreDue({
+   healthy,
+   admit:execute=>runPriorityAdmission(bucket,'past_due','agent',scheduledAt,execute,{healthy}),
+   readSnapshot:async()=>{
+     if(!await exactAgentScope(env))throw Error('scope_unverified');
+     // readRecoveryShadowInventory checks the complete pinned Home membership.
+     const snapshot=await readRecoveryShadowInventory(bucket,PROFILES.split(',').map(id=>({id})));
+     if(!validPredueObservation(snapshot.predueObservation,snapshot.profiles,Date.now()))
+       return {...snapshot,predueObservation:null};
+     return snapshot;
+   },
+   readReadiness:async()=> (await bucket.get(PRE_DUE_KEY))?.json(),
+   repair:readiness=>runPreDueWeedRepair(env,{
+     readiness,healthy,
+     ticket:async()=>({ok:false}),ticketBlocked:async()=>({ok:false}),
+     read:async id=>{
+       const [item]=readiness.items;
+       if(!healthy()||item.id!==id)return null;
+       const entry=(await factorySupabaseApprovalRows(env,[id])).get(id);
+       const row=entry?.row;
+       if(!healthy()||row?.airtable_record_id!==id||row.platform!=='Facebook'||
+         row.content_profile_id!==item.profile||row.output_number!==item.output||
+         row.publish_hold_set_at||row.platform_post_id||row.publish_error_stage||
+         Date.parse(row.scheduled_post_date)!==Date.parse(item.due)||Date.parse(item.due)<=Date.now())return null;
+       return entry;
+     }
+   })
+ });
 }

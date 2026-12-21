@@ -158,3 +158,33 @@ test("pure helpers", () => {
   const dup = draftNotes(ids) + "\n" + selectedVoMarker(ids);
   assert.throws(() => rebindDraftNotes(dup, ids, ids.with(3, NEW), 3, ""), /ambiguous/);
 });
+
+test("an owning queued/blocked revision is detected; stale or non-revision intents are not", async () => {
+  const { selectedVoIntentOwnsSelection } = await import("./selected-vo-flagged-replacement.mjs");
+  const fx = fixture();
+  const fields = {...fx.idea.payload, Candidate_Status:"Generated"};
+  assert.equal(selectedVoIntentOwnsSelection(fields), true);
+  const p = fields.Studio_Selected_VO_Pending;
+  assert.equal(selectedVoIntentOwnsSelection({...fields, Studio_Selected_VO_Pending:{...p, status:"queued"}}), true);
+  assert.equal(selectedVoIntentOwnsSelection({...fields, Studio_Selected_VO_Pending:{...p, status:"accepted"}}), false);
+  assert.equal(selectedVoIntentOwnsSelection({...fields, Studio_Selected_VO_Pending:{...p, selection_revision:undefined}}), false);
+  assert.equal(selectedVoIntentOwnsSelection({...fields, Studio_Selected_VO_Pending:{...p, selected_ids:ids.toReversed()}}), false);
+  assert.equal(selectedVoIntentOwnsSelection({...fields, Candidate_Status:"Approved"}), false);
+});
+
+test("resuming the same blocked revision may release a re-armed photo wait; nothing else may", async () => {
+  const { writeSelectedVoIntent } = await import("./selected-voiceover-pending.mjs");
+  const prior = {schema:"studio.selected-vo.pending.1",id:REV,selection_revision:REV,status:"blocked",reason:"idea_changed",selected_ids:ids};
+  const next = {...prior,status:"queued",reason:"awaiting_capacity",attempts:0};
+  const row = payload => ({airtable_record_id:IDEA,content_profile_id:"p",status:"Generated",production_mode:"automatic",production_source:"idea",updated_at:"t",payload});
+  let written = null;
+  const rest = async (_e, _p, o) => { written = o.body.payload; return [{...row(o.body.payload)}]; };
+  await writeSelectedVoIntent(env, rest, row({Studio_Photo_Wait_Status:"Waiting",Studio_Selected_VO_Pending:prior}), next, {releasePhotoWait:true});
+  assert.equal(written.Studio_Photo_Wait_Status, "Not Needed");
+  assert.equal(written.Studio_Selected_VO_Pending.status, "queued");
+  for (const p of [{...prior,status:"queued"}, {...prior,id:"29839e59-845e-49a8-870c-899785ed1550"}, {...prior,selection_revision:undefined}]) {
+    written = null;
+    await assert.rejects(writeSelectedVoIntent(env, rest, row({Studio_Photo_Wait_Status:"Waiting",Studio_Selected_VO_Pending:p}), next, {releasePhotoWait:true}), /Photo wait changed/);
+    assert.equal(written, null);
+  }
+});
