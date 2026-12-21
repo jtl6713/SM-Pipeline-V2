@@ -6455,7 +6455,33 @@ async function studioHomeVerifiedIdeasRows(env, records) {
     } : row;
   });
 }
-export async function profilesOverview(request, env, authorization, ctx) {
+export async function profilesOverview(request, env, authorization, ctx, sectionProfileIds = null) {
+  const sectionUrl = new URL(request.url);
+  if (sectionUrl.searchParams.has("section")) {
+    const section = sectionUrl.searchParams.get("section");
+    const fields = {
+      scheduled: ["ready_by_platform"],
+      issues: ["approved_calendar_slots", "approved_missing_date", "manual", "failed"],
+      pipeline: ["ideas", "approval"],
+    }[section];
+    if (!fields || !["scheduled","issues","pipeline"].includes(section) || [...sectionUrl.searchParams.keys()].length !== 1)
+      return respond(request, env, {ok:false,error:"Invalid Home section"}, 400);
+    // Read only the last committed canonical snapshot; never schedule a rebuild,
+    // reconcile Ideas, read a visibility fence, or start a force-refresh receipt.
+    const saved = await readStudioProfilesOverviewSnapshot(env, {});
+    const ids = new Set(sectionProfileIds || []);
+    const rows = saved?.rows || [];
+    if (!saved?.complete || saved.schemaVersion !== 6 || studioProfilesOverviewReadSource(saved) !== "supabase" ||
+        !ids.size || rows.length !== ids.size || rows.some(row=>!ids.has(row.id)) ||
+        new Set(rows.map(row=>row.id)).size !== ids.size || !Number.isFinite(saved.at) || saved.at <= 0)
+      return respond(request, env, {ok:true,section,records:[],pending:true,stale:true}, 200);
+    return respond(request, env, {
+      ok:true,section,cached:true,stale:Date.now()-saved.at>=studioProfilesOverviewFreshMs(saved),
+      snapshot:true,snapshot_at:saved.at,snapshot_generation:saved.generation,sourceCurrentness:"unknown",
+      ideas_at:saved.ideasAt||null,
+      records:rows.map(row=>Object.fromEntries(["id","name","city_label",...fields].map(key=>[key,row[key]]))),
+    });
+  }
   if (env?.STUDIO_HOME_PROFILE_SUMMARY_READS === "true") {
     try {
       const summary = await readStudioProfileSummary(env);
@@ -12209,7 +12235,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         && f(idea,"Studio_Production_Source")==="idea" && !manualAssetSelection && !acceptedEz) {
       let familyObservation=null;
       const pressure=await readProductionPressure(env,firstLinkedRecordId(f(idea,"Content_Profile")),
-        pressureRead,{observePending:receipt=>{familyObservation=receipt;}});
+        pressureRead,{validatedSelection:selectedAdmission,observePending:receipt=>{familyObservation=receipt;}});
       if(familyObservation&&ctx?.waitUntil)try{ctx.waitUntil(recordCommittedFamilyObservation(env.STUDIO_MEDIA,familyObservation).catch(()=>console.warn("RECOVERY_FAMILY_OBSERVATION_4874 unavailable")));}catch{/* observation cannot block ready claim */}
       console.info("4632 automatic intake pressure",JSON.stringify(pressure));
       if(pressure.defer)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
@@ -12328,15 +12354,17 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const discovered = await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
   stage = "enqueue";
   const enqueued = [];
+  const selectedReadyIds = new Set();
   let correctedMatchReads=0;
   for (const idea of discovered) {
     try {
+      const nativeCandidate=automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields);
       let result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
         canonicalIdeaDiscovery:studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
-        nativeSelectionIdentity:nativeSelectionIdentity(automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields)),
+        nativeSelectionIdentity:nativeSelectionIdentity(nativeCandidate),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
       });
       // A verified newer match should not sit on the obsolete error's
@@ -12363,6 +12391,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           console.warn("Photo-ready corrected match wake deferred",idea.id,String(error?.message||error).slice(0,150));
         }
       }
+      if(nativeCandidate && result.job?.status==="queued" && result.job.stage==="discovered")
+        selectedReadyIds.add(idea.id);
       enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
     } catch (error) {
       // A conflicting selected-photo delivery must not stall other profiles.
@@ -12483,6 +12513,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if (result.created || result.revived) {
         backfilled += 1;
         jobs.push(result.job);
+      } else if (!prior && result.job?.idea_id===ideaId && result.job.production_request_id===draft.id &&
+          result.job.status==="retry_wait" && result.job.stage==="waiting_variants") {
+        // The rotating page missed this existing request. Enqueue already
+        // returned its durable state. Reuse it without a second read or write.
+        jobs.push(result.job);
       }
       known.set(ideaId, result.job);
       if (preparedLibrary && result.job && (!result.job.production_request_id || result.job.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);
@@ -12514,6 +12549,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
+    selectedReadyIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
   });
   stage = "claim";
@@ -12529,7 +12565,15 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       console.warn("Ready-production denial journal unavailable", job.idea_id);
     }
   };
+  // Runner reserves one heavy slot for Python. Finish and release each
+  // Worker turn before requesting another, never queue behind our own lease.
+  const settled = [];
+  const pressureRead = createProductionPressureReadCoalescer(path=>supabaseRest(env,path));
+  let releaseConfirmed = true;
   for (const job of selected) {
+    if (!releaseConfirmed || (settled.length && (Date.now()-Date.parse(startedAt)>=45000 ||
+        settled.at(-1).error || settled.at(-1).status==="deferred"))) break;
+    stage = "claim";
     const owner = crypto.randomUUID();
     // The Windows runner is the existing local shared limiter. Its durable
     // claim is obtained before any R2 Ready-production claim.
@@ -12552,7 +12596,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           );
         } catch {
           await deferAdmission(job, "global_rpc_unconfirmed");
-          continue;
+          break;
         }
         if (!globalClaim.accepted) {
           await deferAdmission(job, "global_capacity_denied");
@@ -12566,23 +12610,27 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if (!lease) {
         if (globalClaim?.accepted) {
           try {
-            await globalWorkloadRpc(env, "release", {
+            const receipt = await globalWorkloadRpc(env, "release", {
               scope: globalClaim.scope, key: globalClaim.key,
               fence: globalClaim.fence, verifiedProgress: false,
             });
+            releaseConfirmed = receipt?.accepted === true;
           } catch {
             // A stale/uncertain lease expires remotely. Never retry admission
             // or write a synthetic R2 completion to hide a release failure.
+            releaseConfirmed = false;
             console.warn("Ready-production global lease release unconfirmed");
           }
         }
-        await runnerWorkerLease(env, "release", job.idea_id, owner);
+        const local = await runnerWorkerLease(env, "release", job.idea_id, owner);
+        releaseConfirmed = releaseConfirmed && local?.released === true;
       }
     }
+    if (!lease) continue;
+    stage = "process";
+    settled.push(await processClaim(lease, owner, globalClaim, settled.length));
   }
-  stage = "process";
-  const pressureRead = createProductionPressureReadCoalescer(path=>supabaseRest(env,path));
-  const settled = await Promise.all(claims.map(async ({ lease, owner, globalClaim }, index) => {
+  async function processClaim(lease, owner, globalClaim, index) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
     try {
@@ -12594,9 +12642,12 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
       const job = await processReadyProductionClaim(env, authorization, ctx, lease, {
-        // Only one new heavy produce enqueue per pass; existing render queue
-        // and later ticks advance the other durable R2 jobs safely.
-        deferProduce: index > 0,
+        // Keep one enqueue per pass. A confirmed wait before the producer
+        // handoff did not use it. Unknown outcomes still consume the turn.
+        deferProduce: index > 0 && settled.some(prior =>
+          prior.status !== "retry_wait" || !["awaiting_i4_parent","waiting_assets",
+            "waiting_variants","production_backpressure"].includes(prior.stage)),
+
         pressureRead,
       });
       heartbeat.assertOwned();
@@ -12625,17 +12676,20 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if (globalHeartbeat) await globalHeartbeat.stop();
       if (globalClaim?.accepted) {
         try {
-          await globalWorkloadRpc(env, "release", {
+          const receipt = await globalWorkloadRpc(env, "release", {
             scope: globalClaim.scope, key: globalClaim.key,
             fence: globalClaim.fence, verifiedProgress: false,
           });
+          releaseConfirmed = receipt?.accepted === true;
         } catch {
+          releaseConfirmed = false;
           console.warn("Ready-production global lease release unconfirmed");
         }
       }
-      await runnerWorkerLease(env, "release", lease.job.idea_id, owner);
+      const local = await runnerWorkerLease(env, "release", lease.job.idea_id, owner);
+      releaseConfirmed = releaseConfirmed && local?.released === true;
     }
-  }));
+  }
   const outcome = {
     ok: true,
     discovered: discovered.length,

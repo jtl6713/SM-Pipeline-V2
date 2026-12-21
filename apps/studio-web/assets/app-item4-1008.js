@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1220-photo-swap-5272";
+  const BUILD_ID = "item4-0.6.1228-home-section-refresh";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -2331,6 +2331,9 @@
   }
 
   function applyOperationsNavVisibility(session, { failOpen = false } = {}) {
+    document.querySelectorAll("[data-work-activity]").forEach(panel => {
+      panel.hidden = session?.authorized !== true || session?.permissions?.tenant_admin !== true;
+    });
     const navOps = $("navOperations");
     const footerOps = $("footerOperations");
     const navFactory = $("navFactory");
@@ -2542,6 +2545,11 @@
   }
 
   async function loadDashboard(force = false, { snapshotOnly = false } = {}) {
+    // The replaced single-profile cards are deliberately hidden by Home CSS.
+    // Do not query their oversized output and Idea inventories on navigation
+    // or after unrelated mutations when no visible section consumes them.
+    const legacyCards = $("studioHubScheduled")?.closest(".studio-hub-hello");
+    if (!legacyCards || getComputedStyle(legacyCards).display === "none") return;
     const key = selectedProfileId || "default";
     // Background polls coalesce. Refresh / force always starts a new read.
     if (!homePageActive()) return;
@@ -28852,14 +28860,17 @@ function timedScriptAssetLabel(asset, index) {
     button.disabled = true;
     button.textContent = "Override selected and upload";
     if (!count) return;
-    if (hint) hint.textContent = `Studio held ${count} file${count === 1 ? "" : "s"} for a possible third-party overlay. Inspect each preview. Select only files you have the right to use; unchecked files will not be uploaded.`;
+    const updateHint = (count) => {
+      if (hint) hint.textContent = `Studio held ${count} file${count === 1 ? "" : "s"} for a possible third-party overlay. Inspect each preview. Select only files you have the right to use; unchecked files will not be uploaded. Remove skips a file and keeps the original on your device.`;
+    };
+    updateHint(count);
     const updateCount = () => {
       const selected = list.querySelectorAll("input:checked").length;
       button.disabled = !selected;
       button.textContent = selected ? `Override and upload ${selected} selected` : "Override selected and upload";
     };
     pending.files.forEach((file, index) => {
-      const card = document.createElement("label");
+      const card = document.createElement("div");
       card.className = "library-overlay-review-card";
       const isPhoto = !item4FileLooksLikeVideo(file);
       const preview = document.createElement(isPhoto ? "img" : "video");
@@ -28877,14 +28888,37 @@ function timedScriptAssetLabel(asset, index) {
       name.textContent = file.name;
       const reason = document.createElement("small");
       reason.textContent = pending.reasons?.[index] || "Possible third-party watermark or credit";
-      const choice = document.createElement("span");
+      const choice = document.createElement("label");
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.dataset.overlayIndex = String(index);
       checkbox.checked = false;
       checkbox.addEventListener("change", updateCount);
       choice.append(checkbox, document.createTextNode(" Override this file"));
-      description.append(name, reason, choice);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "secondary-button";
+      remove.textContent = "Remove";
+      remove.setAttribute("aria-label", "Remove " + file.name + " from upload review");
+      remove.addEventListener("click", () => {
+        if (libraryOverlayOverridePending !== pending || !list.contains(card)) return;
+        const position = Number(checkbox.dataset.overlayIndex);
+        pending.files.splice(position, 1);
+        pending.reasons?.splice(position, 1);
+        card.remove();
+        if (!pending.files.length) {
+          setLibraryOverlayOverridePanel(null);
+          return;
+        }
+        const urlIndex = libraryOverlayPreviewUrls.indexOf(preview.src);
+        if (urlIndex !== -1) URL.revokeObjectURL(libraryOverlayPreviewUrls.splice(urlIndex, 1)[0]);
+        list.querySelectorAll("input[data-overlay-index]").forEach((input, i) => {
+          input.dataset.overlayIndex = String(i);
+        });
+        updateHint(pending.files.length);
+        updateCount();
+      });
+      description.append(name, reason, choice, remove);
       card.append(preview, description);
       list.append(card);
     });

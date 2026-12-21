@@ -39,7 +39,7 @@ test("pressure is bounded and reopens when active inventory drains",async()=>{
   const read=async path=>{queries.push(path);return path.startsWith("content_profiles?")?[{id:P1}]:path.startsWith("production_requests?")?[]:rows(n);};
   const env={STUDIO_4632_BACKPRESSURE_MODE:"enforce"};
   assert.equal((await readProductionPressure(env,"recProfile",read)).defer,true);
-  assert.match(queries[1],/limit=21/);
+  assert.match(queries[1],/limit=29/);
   assert.match(queries[1],/do_not_publish=eq.false/);
   assert.match(queries[1],/output_caption.is.null/);
   assert.doesNotMatch(queries[1],/render_status\.not\.in/);
@@ -82,7 +82,7 @@ test("unlinked submitted census uses bounded canonical reads and reopens after d
   assert.match(paths[2],/request_status=eq.Submitted/);
   assert.match(paths[2],/promoted_content_item_id=is.null/);
   assert.match(paths[2],/limit=21/);
-  assert.match(paths[2],/production_request_outputs\(id,platform,output_type,enabled,platform_output_id\)/);
+  assert.match(paths[2],/production_request_outputs\(id,platform,output_type,enabled,platform_output_id,content_item_id\)/);
   pending=[];
   assert.equal((await readProductionPressure({},"recProfile",read)).defer,false);
 });
@@ -318,7 +318,7 @@ test("count only exact partially materialized links already in the physical inve
      return [asPressureRow(request)];
    },{observePending:value=>{observed=value}});
    assert.equal(paths.length,3);
-   assert.match(paths[1],/parent:content_items\(request:production_request_id\)/);
+   assert.match(paths[1],/parent:content_items\(request:production_request_id,producer:production_requests!content_items_production_request_id_fkey\(id,request_status,step:production_job->>step\)\)/);
    assert.equal(observed.families[0].reservedDestinations,res.committedBudget);
    return res;
  };
@@ -337,4 +337,86 @@ test("count only exact partially materialized links already in the physical inve
  assert.equal((await run(physical,duplicate)).committedBudget,6);
  const busy=await run([...physical,...Array.from({length:12},(_,i)=>({id:uuidForLabel("busy"+i),content_profile_id:P2}))]);
  assert.equal(busy.defer,true);
+});
+
+test("#4874 native preparation reserves primaries and possible extras without new reads or promotion authority",async()=>{
+ const selection={content_type:"Photo Set",ids:["recReadyImg000001","recReadyImg000002"],platforms:["Instagram","Facebook","TikTok"]};
+ const check=async (validatedSelection,n=17,pending=[])=>{
+   let calls=0;
+   const result=await readProductionPressure({},"recProfile",async path=>{
+     calls++;
+     if(path.startsWith("content_profiles?"))return [{id:P1}];
+     if(path.startsWith("platform_outputs?"))return rows(0,n);
+     if(path.startsWith("production_requests?"))return pending;
+     throw Error(path);
+   },{validatedSelection});
+   assert.equal(calls,3);
+   return result;
+ };
+ assert.equal((await check(selection)).defer,false);
+ assert.equal((await check(selection,18)).defer,true);
+ assert.equal((await check(selection,17,[asPressureRow(pendingIdentity("reserved"))])).defer,true);
+ const feed={...selection,content_type:"Feed Post"};
+ assert.equal((await check(feed,15)).admissionReserve,5);
+ assert.equal((await check(feed,15)).defer,false);
+ assert.equal((await check(feed,16)).defer,true);
+ for(const bad of [undefined,{...selection,ids:[]},{...selection,request_id:"existing"},
+   {...selection,platforms:["TikTok","TikTok"]},{...selection,content_type:"Video"}])
+   assert.equal((await check(bad)).defer,true);
+});
+
+test("#4874 separate only positively idle exceptions on a complete inventory, without extra requests",async()=>{
+ const request=uuidForLabel("request"), parent={request,producer:{id:request,request_status:"Promoted",step:"escalated"}};
+ const idle={id:uuidForLabel("idle"),content_profile_id:P1,output_status:"In Production",parent,
+   remotion_job_id:null,open_claims:[],render_status:"Native Photo Route"};
+ const run=async (patch={},count=14)=>{
+   const calls=[];
+   const result=await readProductionPressure({},"recProfile",async path=>{
+     calls.push(path);
+     if(path.startsWith("content_profiles?"))return [{id:P1}];
+     if(path.startsWith("platform_outputs?"))return [...rows(0,count).map((r,i)=>({...r,id:uuidForLabel("active"+i)})),{...idle,...patch}];
+     return [];
+   });
+   assert.equal(calls.length,3);
+   assert.match(calls[1],/open_claims.state=in\.\(claimed,attached\)/);
+   assert.doesNotMatch(calls[1],/select=\*|error_messages|production_job,/);
+   return result;
+ };
+ const r=await run();
+ assert.equal(r.defer,false);assert.equal(r.unfinished,15);assert.equal(r.global,14);
+ assert.equal(r.idleExceptions,1);assert.equal(r.profile,0);
+ assert.equal((await run({render_status:"Blocked",parent:{request,producer:{...parent.producer,step:"render"}}})).defer,false);
+ for(const patch of [{remotion_job_id:"bound"},{open_claims:[{state:"attached"}]},{open_claims:[{state:"claimed"}]},
+   {open_claims:null},{parent:null},{parent:{...parent,request:uuidForLabel("other")}},
+   {parent:{request,producer:{...parent.producer,request_status:"Submitted"}}},
+   {parent:{request,producer:{...parent.producer,step:"render"}}},{render_status:"Rendering"},
+   {render_status:"Waiting in Render Queue"},{id:uuidForLabel("active0")},{output_status:"Ready for Review"}])
+    assert.equal((await run(patch)).defer,true);
+ assert.equal((await run({},28)).idleExceptions,0);
+});
+
+test("#4874 cap the idle allowance even with a larger inactive backlog",async()=>{
+ const request=uuidForLabel("owner");
+ const sample=Array.from({length:10},(_,i)=>({id:uuidForLabel("blocked"+i),content_profile_id:P1,
+   output_status:"In Production",render_status:"Blocked",remotion_job_id:null,open_claims:[],
+   parent:{request,producer:{id:request,request_status:"Promoted",step:"render"}}}));
+ const r=await readProductionPressure({},"recProfile",async path=>path.startsWith("content_profiles?")?[{id:P1}]:
+   path.startsWith("platform_outputs?")?sample:[]);
+ assert.equal(r.idleExceptions,8);assert.equal(r.profile,2);assert.equal(r.global,2);
+});
+
+test("#4874 a single pre-incident stranded stamp retains global capacity and immediately counts again on progress",()=>{
+ const items=["Instagram","Facebook","TikTok","YouTube"].map(platform=>({platform,output_type:"Video"}));
+ const family={id:P2,request_status:"Submitted",promoted_content_item_id:null,parents:[],step:"stamp",
+   stamp_at:"2026-12-17T17:09:50Z",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff",
+   idea_candidates:{content_profile_id:P1,status:"Generated",production_mode:"automatic",production_source:"idea",parent_ref:null},
+   output_plan_status:"Ready",output_plan:{items},production_request_outputs:items.map((x,i)=>({...x,id:uuidForLabel("link"+i),enabled:true,content_item_id:null,platform_output_id:null}))};
+ const run=(row,b=1)=>evaluateCommittedPressure(evaluateProductionPressure(rows(5,b),P1,enforce,5),[row],enforce,P1);
+ const ok=run(family);assert.equal(ok.defer,false);assert.equal(ok.strandedProfileBudget,4);
+ assert.equal(ok.effectiveGlobal,10);assert.equal(ok.effectiveProfile,5);
+ assert.equal(run(family,7).defer,true);
+ for(const patch of [{parents:[{id:P3}]},{parents:null},{stamp_at:"2026-12-20T00:00:00Z"},{step:"render"},
+    {idea_candidates:{...family.idea_candidates,status:"Approved"}},{promoted_content_item_id:P3},
+    {production_request_outputs:family.production_request_outputs.map(o=>({...o,content_item_id:P3}))}])
+    assert.equal(run({...family,...patch}).defer,true);
 });

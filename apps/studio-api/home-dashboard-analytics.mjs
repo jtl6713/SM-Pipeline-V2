@@ -46,7 +46,7 @@ export async function dashboardInfrastructure(env,{fetcher=fetch,now=Date.now()}
  }
  return {observedAt:now,runner,outageActive:outage.active,productionPaused:windowsOutageProductionPaused(now),guardedScheduler:windowsOutageGuardedScheduler(now)};
 }
-export async function readDashboardAnalytics(env,{read,profiles,scan,outputFields,mapRows,now=Date.now(),fetcher=fetch,ownerPart=null,witnessEpoch=undefined,rowCacheFor=key=>makeDashboardRowCache(env,'analytics-'+key.replace(/_/g,'-'))}){
+export async function readDashboardAnalytics(env,{read,profiles,scan,outputFields,mapRows,now=Date.now(),fetcher=fetch,ownerPart=null,ownerVersionPart='',witnessEpoch=undefined,rowCacheFor=key=>makeDashboardRowCache(env,'analytics-'+key.replace(/_/g,'-'))}){
  const from=now-7*DAY,to=now,range='gte.'+encodeURIComponent(new Date(from).toISOString()),end='lt.'+encodeURIComponent(new Date(to).toISOString());
  let publication=null,production=null,recovery=null,sourceVisibilityComplete=true;
  const byUuid=new Map(profiles.map(p=>[p.id,p]));
@@ -59,7 +59,7 @@ export async function readDashboardAnalytics(env,{read,profiles,scan,outputField
   const cache=ownerPart===null?null:rowCacheFor(key);
   for(const p of profiles){
    const base='platform_outputs?content_profile_id=eq.'+p.id+'&test_run_id=is.null&'+key+'='+range+'&'+key+'='+end;
-   const result=await scanDashboardOutputs({get:read,scan:(get,path,o)=>scan(get,path,{...o,limit:1000,pageSize:250}),basePath:base,select:fields,ownerPart:ownerPart||"",profileUuid:p.id,cache,now,witnessEpoch});
+   const result=await scanDashboardOutputs({get:read,scan:(get,path,o)=>scan(get,path,{...o,limit:1000,pageSize:250}),basePath:base,select:fields,ownerPart:ownerPart||"",ownerVersionPart:ownerPart?ownerVersionPart:"",profileUuid:p.id,cache,now,witnessEpoch});
    if(result.witnessComplete!==true)sourceVisibilityComplete=false;
    rows.push(...result.rows);
   }

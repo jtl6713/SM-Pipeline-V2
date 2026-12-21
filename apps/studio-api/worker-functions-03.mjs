@@ -10704,8 +10704,17 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           : await runnerWorkerLease(env, "claim_selected_photo_fanout", leaseIdeaId, leaseToken);
         if (!admission.admitted) {
           attemptedSubmitted = true;
+          // A newly reserved 330-second turn is not a mutation attempt.
+          // Preserve the prior deadline so the next normal five-minute slot
+          // can use it. An already-pending turn takes the usual cooldown.
+          if (nativeSelectedRecovery && admission.http_status===429 &&
+              admission.denial_reason==="fanout_turn_created") {
+            if(agentEvaluation)agentEvaluation.deferred++;
+            console.info("Guarded shared fanout turn reserved",pendingRequest.id);
+            continue;
+          }
           throw new Error(libraryRecovery
-            ? "guarded automatic library admission withheld: " + (admission.reason || "broker_receipt_invalid")
+            ? "guarded automatic library admission withheld: " + (admission.denial_reason || admission.reason || "broker_receipt_invalid")
             : "guarded selected-photo admission withheld: " + (admission.reason || "broker_receipt_invalid"));
         }
         recoveryProbe = admission.recovery_probe === true;

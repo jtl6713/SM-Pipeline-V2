@@ -77,12 +77,12 @@ export function makeDashboardIndex(source,profiles,observedAt,base){
  const homePastDueCount=homeApprovedCalendarCounts(source.outputs,observedAt).past_due;
  return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,priorityIdeaRevisions,recoveryProfileMap:source.recoveryProfileMap??null};
 }
-export function projectDashboardIndex(index,f){
+export function projectDashboardIndex(index,f,panelId=''){
  if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
  const generation=token(index.base,f),dates=localDays(index.profiles,index.observedAt,f);
  const calendar=new Map(index.profiles.map(p=>[p.id,localDays([p],index.observedAt,{...f,profileId:p.id})]));
  const point=p=>p.count===null?p:{...p,count:rowsFor(index,p.drilldown.metricId,f,calendar).length,drilldown:{...p.drilldown,snapshotGeneration:generation}};
- const panels=index.aggregate.panels.map(p=>{
+ const panels=index.aggregate.panels.filter(p=>!panelId||p.id===panelId).map(p=>{
   const next={...p};
   if(p.total)next.total=point(p.total);
   for(const k of ['segments','points','extras'])if(p[k])next[k]=p[k].filter(x=>!f.profileId||!x.drilldown?.profileId||x.drilldown.profileId===f.profileId).map(point);
@@ -101,10 +101,12 @@ async function loadIndex(bucket,profiles,base,now){
  if(!i||i.schema!==1||i.scope!==scope.scope||i.base!==base||!Number.isFinite(i.observedAt)||i.observedAt>now||now-i.observedAt>MAX_AGE_MS)return null;
  return i;
 }
-export async function dashboardCachedAggregate(bucket,profiles,head,filters,now){
- if(JSON.stringify(filters)===JSON.stringify(defaultFilters))return head.aggregate;
+export async function dashboardCachedAggregate(bucket,profiles,head,filters,now,panelId=''){
+ if(JSON.stringify(filters)===JSON.stringify(defaultFilters)){
+  return panelId?{...head.aggregate,panels:head.aggregate.panels.filter(p=>p.id===panelId)}:head.aggregate;
+ }
  const index=await loadIndex(bucket,profiles,head.base,now);
- return index?projectDashboardIndex(index,filters):null;
+ return index?projectDashboardIndex(index,filters,panelId):null;
 }
 export async function dashboardCachedRecords(bucket,profiles,generation,metric,offset,limit,now){
  const d=decodeToken(generation);

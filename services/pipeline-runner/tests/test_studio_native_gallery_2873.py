@@ -464,3 +464,34 @@ def test_source_bound_duplicate_crops_preserve_original_and_derived_identity(mon
     for change in ({"id":"elsewhere"},{"google_drive_file_id":"other"},{"media_asset_record_id":mid}):
         with pytest.raises(RuntimeError, match="ambiguous"):
             pick([crop,crop.copy()],{**master,**change})
+
+def test_direct_gallery_4874_requires_unique_exact_clean_generated_source():
+    for n,(oid,rid,pid,dest,platform,kind,drive) in g._DIRECT_GALLERY_4874.items():
+        row={"output_number":n,"airtable_record_id":oid,"id":"out","platform":platform,"studio_output_type":kind,
+             "content_item_id":"parent","output_status":"In Production","review_status":"Pending Review",
+             "publish_status":"Ready to Publish","publish_retry_eligible":True,"auto_publish_enabled":False,
+             "do_not_publish":False,"platform_output_type":"Facebook Photo Set" if platform=="Facebook" else "Instagram Carousel",
+             "render_status":"Native Photo Route","selected_assets":{"authority":g.AUTHORITY,"production_request_record_id":rid,
+             "production_request_output_record_id":None if n==13428 else dest}}
+        parent={"id":"parent","production_request_id":"req","extras":{"Thumbnail_Status":"Generated",
+            "Thumbnail_Google_Drive_File_ID":drive},"thumbnail_url":"https://drive.google.com/uc?id="+drive+"&export=download"}
+        link={"enabled":True,"airtable_record_id":dest,"production_request_id":"req","content_item_id":"parent",
+              "aspect_ratio":"4:5","platform":platform,"output_type":kind}
+        def check(patch=None,change=None,links=None):
+            calls=[]
+            def read(path):
+                calls.append(path)
+                assert path.startswith("production_request_outputs?platform_output_id=eq.out&select=") and path.endswith("&limit=2")
+                return [link] if links is None else links
+            result=g._verified_direct_gallery(read,{**row,**(patch or {})},rid,pid,{"id":"req"},{**parent,**(change or {})})
+            assert len(calls)<=1
+            return result
+        assert check()
+        for patch in [{"do_not_publish":True},{"output_number":0},{"airtable_record_id":"other"},
+                      {"review_status":"Approved"},{"auto_publish_enabled":True},{"production_approved_at":"now"},
+                      {"selected_assets":{}},{"scheduled_post_date":"now"},{"platform":"other"}]:
+            assert not check(patch)
+        for change in [{"production_request_id":"other"},{"extras":{}},{"thumbnail_url":parent["thumbnail_url"]+"x"}]:
+            assert not check(change=change)
+        for links in [[],[link,link],[{**link,"enabled":False}],[{**link,"airtable_record_id":"other"}]]:
+            assert not check(links=links)

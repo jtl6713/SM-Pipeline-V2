@@ -68,7 +68,9 @@ export async function runnerWorkerLease(
         : code === 400 || code === 413 || code === 422 ? "broker_request_rejected"
         : code >= 500 && code <= 599 ? "broker_http_unavailable"
         : response.ok ? "broker_receipt_invalid" : "broker_unavailable";
-      const detail = action === "claim" && reason === "capacity_or_circuit" && WORKER_CLAIM_DENIALS.includes(result?.denial_reason)
+      const fanout = action === "claim_autonomous_library_fanout";
+      const detail = reason === "capacity_or_circuit" && ((fanout && result.denial_reason === "fanout_turn_created") ||
+          ((action === "claim" || fanout) && WORKER_CLAIM_DENIALS.includes(result?.denial_reason)))
         ? { denial_reason: result.denial_reason } : {};
       return { admitted: false, reason, ...detail, http_status: Number.isInteger(code) && code >= 100 && code <= 599 ? code : null };
     }

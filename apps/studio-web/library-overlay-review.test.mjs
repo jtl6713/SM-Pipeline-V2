@@ -5,6 +5,7 @@ import vm from "node:vm";
 const code=readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"utf8");
 class Element {
  constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.listeners={};}
+ setAttribute(name,value){this[name]=value;}
  append(...children){this.children.push(...children);}
  replaceChildren(){this.children=[];}
  addEventListener(event,fn){this.listeners[event]=fn;}
@@ -31,6 +32,7 @@ test("asset import overlay review selects exact individual files and retains unc
  const list=elements.libraryOverlayOverrideList,btn=elements.libraryOverlayOverrideBtn;
  assert.equal(list.children.length,2);assert.equal(list.children[0].children[0].src,"blob:First.jpg");
  assert.equal(btn.disabled,true);btn.listeners.click();assert.equal(uploads.length,0);
+ assert.equal(list.children[1].children[1].children[3]["aria-label"],"Remove Second.jpg from upload review");
  const check=list.children[1].children[1].children[2].children[0];
  assert.equal(check.checked,false);check.checked=true;check.listeners.change();
  assert.equal(btn.disabled,false);assert.match(btn.textContent,/1 selected/);btn.listeners.click();

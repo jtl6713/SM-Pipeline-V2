@@ -221,7 +221,7 @@ test('diagnostic is attached only to the private head, not the index or public a
  const source=fs.readFileSync(new URL('./home-dashboard-cache.mjs',import.meta.url),'utf8');
  assert.match(source,/classifyHomeVisibilityBuild\(\{enabled:scoped\|\|homeVisibilityFenceEnabled\(env\)/);
  assert.match(source,/homePastDueCount:index\.homePastDueCount,visibilityFence,\.\.\.\(visibilityFenceDiagnostic\?\{visibilityFenceDiagnostic\}:\{\}\)/);
- assert.match(source,/return head\.aggregate/);
+ assert.match(source,/return panelId\?\{\.\.\.head\.aggregate,panels:head\.aggregate\.panels\.filter\(p=>p\.id===panelId\)\}:head\.aggregate/);
 });
 
 test('protected bridge preserves only the fixed diagnostic classification in its sanitized artifact',()=>{
@@ -263,7 +263,7 @@ test('scoped schema never treats a legacy database-wide proof as valid',async()=
  assert.equal(calls,1);
 });
 test('scoped delta epoch never forces a scan or relabels unchanged cached rows from an older incarnation',async()=>{
- const {scanDashboardOutputs,deltaSelectKey,DELTA_FULL_SCAN_MS}=await import('./home-dashboard-delta-scan.mjs');
+ const {scanDashboardOutputs,deltaSelectKey,DELTA_COVERED_FULL_SCAN_MS}=await import('./home-dashboard-delta-scan.mjs');
  const profile='00000000-0000-4000-8000-000000000001',id='rec00000000000001',other='rec00000000000002';
  const epoch='a'.repeat(32),oldEpoch='b'.repeat(32),select='airtable_record_id,content_profile_id,output_status';
  const row=(key,v)=>({airtable_record_id:key,content_profile_id:profile,output_status:'Rendered',studio_row_version:v});
@@ -274,9 +274,9 @@ test('scoped delta epoch never forces a scan or relabels unchanged cached rows f
  wide=[row(other,2)];
  const delta=await run();assert.equal(delta.mode,'delta');assert.equal(calls,2);assert.equal(delta.witnessComplete,false);assert.equal(state.witnessEpoch,undefined);
  calls=0;const next=await run();assert.equal(next.mode,'delta');assert.equal(calls,1);assert.equal(next.witnessComplete,false);
- calls=0;const naturalFull=await run(1000+DELTA_FULL_SCAN_MS);assert.equal(naturalFull.mode,'full_refresh');assert.equal(calls,1);assert.equal(naturalFull.witnessComplete,true);assert.equal(state.witnessEpoch,epoch);
- calls=0;const inherited=await run(1000+DELTA_FULL_SCAN_MS+1);assert.equal(inherited.mode,'delta');assert.equal(calls,1);assert.equal(inherited.witnessComplete,true);
- calls=0;const missing=await run(1000+DELTA_FULL_SCAN_MS+2,null);assert.equal(missing.witnessComplete,false);assert.equal(calls,1);
+ calls=0;const naturalFull=await run(1000+DELTA_COVERED_FULL_SCAN_MS);assert.equal(naturalFull.mode,'full_refresh');assert.equal(calls,1);assert.equal(naturalFull.witnessComplete,true);assert.equal(state.witnessEpoch,epoch);
+ calls=0;const inherited=await run(1000+DELTA_COVERED_FULL_SCAN_MS+1);assert.equal(inherited.mode,'delta');assert.equal(calls,1);assert.equal(inherited.witnessComplete,true);
+ calls=0;const missing=await run(1000+DELTA_COVERED_FULL_SCAN_MS+2,null);assert.equal(missing.witnessComplete,false);assert.equal(calls,1);
 });
 test('capture-only stage never certifies on ordinary v2 request and protected deploy rejects unreviewed flags',()=>{
  const http=fs.readFileSync(new URL('./home-dashboard-v2-http.mjs',import.meta.url),'utf8');

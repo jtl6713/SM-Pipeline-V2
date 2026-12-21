@@ -724,7 +724,8 @@ def claim_next() -> tuple[str, str] | None:
         # A denied, authenticated fanout request may reserve the next free
         # Worker turn, not a running slot. Preserve one Python slot, the
         # global cap, and all circuit/probe/maintenance fences.
-        if not has_outage and allowed > 1 and not worker_active and _fanout_turn_pending(db, now):
+        if (not has_outage and allowed > 1 and not worker_active
+                and (_fanout_turn_pending(db, now) or _ready_turn_pending(db, now))):
             allowed -= 1
         if active >= allowed:
             db.commit()
@@ -767,14 +768,26 @@ FANOUT_TURN_KEY = "singleton"
 FANOUT_TURN_SECONDS = 330  # one five-minute recovery interval plus jitter
 
 
+# The ready queue backs off 90s after denial, then awaits the minute tick.
+# A single expiring hint lets Python yield one refill through that tick.
+# No lease, no extra slot, no extension from repeated denials.
+READY_TURN_SECONDS = 155
+READY_TURN_COOLDOWN = 600
+
+
+def _ready_turn_pending(db, now):
+    return bool(db.execute("SELECT 1 FROM governor_control WHERE name='ready_turn' AND until_at>?",
+                           (now,)).fetchone())
+
+
 def _fanout_turn_pending(db, now):
     return bool(db.execute("SELECT 1 FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until>?",
                            (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, now)).fetchone())
 
 
-def claim_worker_fanout_heavy(idea_id: str, token: str) -> bool:
+def claim_worker_fanout_heavy(idea_id: str, token: str, *, denial: list[str] | None = None) -> bool:
     """Ordinary closed-circuit admission with one expiring next-turn signal."""
-    return _claim_worker_heavy(idea_id, token, selected_vo=False, fanout=True)[0]
+    return _claim_worker_heavy(idea_id, token, selected_vo=False, fanout=True, denial=denial)[0]
 
 
 # One explicitly selected-photo admission checkpoint may prove a cooled
@@ -857,13 +870,22 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool, fanout: 
                 db.commit()
                 return deny("probe_busy")
         elif (allowed == 1 and python_ready) or worker_running >= worker_limit or running + worker_running >= allowed:
+            if (not fanout and not selected_vo and allowed > 1 and not worker_running
+                    and running >= allowed and not _fanout_turn_pending(db, now)
+                    and not producer_only_recovery_enabled()):
+                db.execute("""INSERT INTO governor_control(name,until_at) VALUES('ready_turn',?)
+                    ON CONFLICT(name) DO UPDATE SET until_at=excluded.until_at
+                    WHERE governor_control.until_at<=?""", (now + READY_TURN_SECONDS, now - READY_TURN_COOLDOWN))
             if fanout and allowed > 1 and running + worker_running >= allowed:
                 # No lease or write authority is granted here. A bounded,
                 # lane-level demand signal survives a denied token's release.
                 db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until<=?",
                            (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, now))
-                db.execute("INSERT OR IGNORE INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
-                           (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, "pending", now + FANOUT_TURN_SECONDS))
+                turn = db.execute("INSERT OR IGNORE INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                                  (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, "pending", now + FANOUT_TURN_SECONDS))
+                if turn.rowcount == 1:
+                    db.commit()
+                    return deny("fanout_turn_created")
             db.commit()
             return deny("producer_turn" if allowed == 1 and python_ready else
                         "global_capacity" if running + worker_running >= allowed else "worker_capacity")
@@ -874,6 +896,10 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool, fanout: 
         claimed = db.execute("""INSERT OR IGNORE INTO resource_leases
             (scope,lease_key,token,lease_until) VALUES (?,?,?,?)""",
             (WORKER_HEAVY_SCOPE, idea_id, token, now + WORKER_HEAVY_LEASE_SECONDS)).rowcount
+        if claimed and epoch is None:
+            # A Worker now has the opening. Start cooldown even if fanout
+            # took it, never withhold a second slot after that lease exits.
+            db.execute("UPDATE governor_control SET until_at=? WHERE name='ready_turn' AND until_at>?", (now, now))
         if claimed and fanout:
             db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=?",
                        (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY))

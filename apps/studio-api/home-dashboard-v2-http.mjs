@@ -7,6 +7,7 @@ export async function resolveProtectedHomeProofProfiles(env,authorization,member
  if(!homeVisibilityFenceEnabled(env)&&homeScopedRevisionMode(env)==='off')return null;
  return readHomeProofProfiles({authorization,membershipAllowsBrand,mapProfile,read:(path,options)=>supabaseRest(env,path,options)});
 }
+const panelIds=new Set(['ideas','production','factory','publishing','upcoming','attention','work_by_profile','publishing_performance','production_performance','agents','recovery_performance','infrastructure_health']);
 const pending=new Map();
 function reply(body,status=200){return {body,status};}
 function enqueue(env,profiles,ctx,force,refresh){
@@ -28,6 +29,8 @@ export async function dashboardV2Request(env,url,profiles,{readCapacity=readDash
    return reply({ok:false,error:'Invalid Home proof-only request'},400);
   return readExistingHomeVisibilityReceipt({profiles,readHead:t=>readDashboardHead(bucket,profiles,t),readFence:witnessRead,clock,freshMs:FRESH_MS,enabled:scoped||homeVisibilityFenceEnabled(env),proofSchema});
  }
+ const panelId=q.get('panel')||'';
+ if(q.has('panel')&&(url.pathname!=='/api/profiles/overview/v2'||!panelIds.has(panelId)||[...q.keys()].some(k=>!['panel','profile','platform','type','mode','days'].includes(k))||q.getAll('panel').length!==1))return reply({ok:false,error:'Invalid section request'},400);
  if(url.pathname.endsWith('/capacity')){
   const profile=profiles.find(p=>p.id===q.get('profile')),platform=q.get('platform'),days=Number(q.get('days')||7);
   if(!profile)return reply({ok:false,error:'Select one authorized profile'},403);
@@ -47,14 +50,14 @@ export async function dashboardV2Request(env,url,profiles,{readCapacity=readDash
  try{
   const head=await readDashboardHead(bucket,profiles,now);
   const stale=!head||now-head.observedAt>=FRESH_MS,force=q.get('refresh')==='1';
-  if(stale||force)enqueue(env,profiles,ctx,force,refresh);
-  if(!head)return reply({ok:false,pending:true,retryAfterMs:10000,error:'Preparing the first dashboard snapshot; Table View is available'},202);
-  const data=await dashboardCachedAggregate(bucket,profiles,head,{profileId,platform,outputType,mode,days},now);
-  if(!data){enqueue(env,profiles,ctx,true,refresh);return reply({ok:false,pending:true,retryAfterMs:10000,error:'Dashboard snapshot is being refreshed'},202);}
+  if(!panelId&&(stale||force))enqueue(env,profiles,ctx,force,refresh);
+  if(!head)return reply({ok:false,pending:true,retryAfterMs:10000,error:'No saved dashboard snapshot available yet; retry after the existing source refresh'},202);
+  const data=await dashboardCachedAggregate(bucket,profiles,head,{profileId,platform,outputType,mode,days},now,panelId);
+  if(!data||panelId&&data.panels.length!==1){if(!panelId)enqueue(env,profiles,ctx,true,refresh);return reply({ok:false,pending:true,retryAfterMs:10000,error:'Dashboard snapshot is being refreshed'},202);}
   // Compare only the immutable generation returned by this request. Profiles
   // (including presentation/timezone metadata) must match the authorized scope.
   const sameProfiles=JSON.stringify([...profiles].sort((a,b)=>a.id.localeCompare(b.id)))===JSON.stringify([...(data.profiles||[])].sort((a,b)=>a.id.localeCompare(b.id)));
-  const evidence=sameProfiles&&scopedMode!=='capture'?await checkHomeVisibilityFence(head.visibilityFence,head.scope,head.observedAt,witnessRead,{clock,proofSchema}):{sourceCurrentness:'unknown',sourceVerifiedAt:null};
+  const evidence=!panelId&&sameProfiles&&scopedMode!=='capture'?await checkHomeVisibilityFence(head.visibilityFence,head.scope,head.observedAt,witnessRead,{clock,proofSchema}):{sourceCurrentness:'unknown',sourceVerifiedAt:null};
   return reply({ok:true,...evidence,source:'supabase',...data,cached:true,stale,refreshRequested:force,snapshotAgeMs:now-head.observedAt});
  }catch(error){
   console.warn('Home dashboard cache unavailable',String(error?.message||error).slice(0,160));

@@ -10,7 +10,7 @@ import { runPublishedReservationRecovery } from "./published-reservation-recover
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
-import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
+import { runSelectedVoPending, verifiedPreparedDraft } from "./selected-voiceover-pending.mjs";
 import { automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
 import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction} from "./recovery-priority-adapters.mjs";
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
@@ -1614,7 +1614,7 @@ export default {
           // Previous release: 0.10.1353-pressure-family-identity-5098
           // Previous release: 0.10.1354-pastdue-ig-reel-publishing-lock-975a
           // Previous release: 0.10.1355-pastdue-carousel-expired-children-975a
-          version: "0.10.1378-shared-feed-crop-4874",
+          version: "0.10.1393-factory-continuation-fairness-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4212,8 +4212,16 @@ export default {
 
       if (url.pathname === "/api/profiles/overview") {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
-        const response=await profilesOverview(request, env, authorization, ctx);
-        if(!response.ok)return response;
+        const section=url.searchParams.get("section");
+        let sectionProfileIds=null;
+        if(url.searchParams.has("section")){
+          if(!["scheduled","issues","pipeline"].includes(section)||[...url.searchParams.keys()].length!==1)
+            throw new HttpError(400,"Invalid Home section");
+          const scoped=await resolveFactoryReviewResolveAuthorization(env,authorization);
+          sectionProfileIds=scoped.authorized_profile_ids;
+        }
+        const response=await profilesOverview(request, env, authorization, ctx, sectionProfileIds);
+        if(!response.ok||section&&section!=="issues")return response;
         try{
           const body=await response.clone().json();
           const health=await readPublicationHealth(env.STUDIO_MEDIA,(body.records||[]).map(row=>row.id));
@@ -5112,7 +5120,7 @@ export default {
       ctx.waitUntil(runSelectedVoPending(env,{
         rest:selectedVoPendingRest,shape:selectedVoPendingShape,
         authorize:email=>resolveAuthorization({headers:{get:name=>String(name).toLowerCase()==="cf-access-authenticated-user-email"?email:""}},env),
-        verifyRecovery:async(row,idea,authorization,ids)=>{
+        verifyRecovery:async(row,idea,authorization,ids,prepared)=>{
           if(windowsOutageState().active||windowsOutageProductionPaused()||recoverySupabaseCircuitOpen()||
               env.STUDIO_PRODUCTION_MODE_ROUTING!=="true")return false;
           const profileId=idea.fields.Content_Profile[0];
@@ -5122,7 +5130,7 @@ export default {
           const profile=await recoveryReadProfile4615(env,profileId);
           if(profile?.fields?.Active!==true||profile.fields.Autonomous_Produce_Enabled!==true)return false;
           const requests=await recoveryOpenRequests4615(env,idea.id);
-          if(!Array.isArray(requests)||requests.length)return false;
+          if(prepared ? !verifiedPreparedDraft(prepared,idea,requests) : (!Array.isArray(requests)||requests.length))return false;
           const drives=new Set();
           for(const id of ids){
             const asset=await studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id);
@@ -8728,6 +8736,7 @@ const STUDIO_INSIGHTS_CTA_PATTERN = /\b(follow|save|link in bio|link|tap|comment
 /*__STUDIO_WORKER_EXTRACT:studioInsightsSaveObservationsStore__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsFindObservation__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsUpsertObservation__*/
+/*__STUDIO_WORKER_EXTRACT:studioInsightsUpsertObservationFieldsBatch__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsUpsertObservations__*/
 /*__STUDIO_WORKER_EXTRACT:studioInsightsLoadObservations__*/
 /*__STUDIO_WORKER_EXTRACT:parseSimilarAccountStatusCache__*/
