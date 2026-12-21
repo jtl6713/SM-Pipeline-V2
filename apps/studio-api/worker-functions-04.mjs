@@ -12568,7 +12568,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     .filter(entry=>overduePhotoReadyClaim(entry?.job,priorityNow))
     .map(entry=>entry.idea_id);
   for(const [index,job] of jobs.entries()){
-    if(job.last_error!=="stamp_4874_handoff_unconfirmed")continue;
+    if(job.last_error!=="stamp_4874_handoff_unconfirmed" &&
+       !(job.stage==="selected_vo_delivery_identity_unverified" && !job.committed_selection_rechecked))continue;
     try { jobs[index]=await wakeCommittedStamp(env.STUDIO_MEDIA,job,path=>supabaseRest(env,path)); }
     catch { console.warn("Committed stamp receipt unavailable"); }
   }

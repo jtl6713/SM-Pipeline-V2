@@ -1007,6 +1007,6 @@ export async function wakeCommittedStamp(bucket,job,rest){
  if(!await committedStampReceipt(bucket,job,rest))return job;
  const key=readyProductionJobKey(job.idea_id),old=await read(bucket,key);
  if(!old || JSON.stringify(old.value)!==JSON.stringify(job))return job;
- const next={...job,stage:"awaiting_i4",last_error:null,next_attempt_ms:0,updated_at:new Date().toISOString()};
+ const next={...job,...(job.status==="blocked"?{committed_selection_rechecked:true}:{}),status:"retry_wait",completed_reason:null,stage:"awaiting_i4",last_error:null,next_attempt_ms:0,updated_at:new Date().toISOString()};
  return await putMatch(bucket,key,next,old.etag)?next:job;
 }
