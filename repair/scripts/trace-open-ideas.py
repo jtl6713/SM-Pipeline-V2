@@ -125,12 +125,13 @@ def main():
             if str(e)!="cloudflare_read_http_404":raise
             batch[n]={"state":"missing"}
             continue
-        batch[n]=queue_evidence(job,key,EXPECTED_REQUESTS.get(n))
+        batch[n]=queue_evidence(job,key,"recMfHh7Mti4htWBx" if n=="2820" else EXPECTED_REQUESTS.get(n))
         marker={"2726":"spj-c0c373598ab1","2730":"spj-6a93f0452f05"}.get(n)
         if marker:
             try:
-                get(prefix+quote("recovery/4874/submitted-stamp/"+marker+".json",safe=""),16384)
+                receipt=get(prefix+quote("recovery/4874/submitted-stamp/"+marker+".json",safe=""),16384)
                 batch[n]["fenced"]=True
+                batch[n]["receipt_matches"]=isinstance(receipt,dict) and receipt.get("idea")==key and receipt.get("job")==marker and receipt.get("request")==EXPECTED_REQUESTS[n]
             except ValueError as e:
                 if str(e)!="cloudflare_read_http_404":raise
                 batch[n]["fenced"]=False
