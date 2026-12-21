@@ -1,7 +1,7 @@
 import {selectedPhotoNarrationCandidate} from "./production-mode-policy.mjs";
 import {qualifyAutomaticIdeaPhoto} from './idea-photo-source-readiness.mjs';
 import {SELECTED_VO_MIN,SELECTED_VO_MAX} from './selected-voiceover-intake.mjs';
-import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,sortHighConfidenceMatches,existingLandmarkEvidence} from './idea-photo-wait.mjs';
+import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,sortHighConfidenceMatches,existingNarratedPhotoLocationMatches} from './idea-photo-wait.mjs';
 const list=v=>Array.isArray(v)?v:[];
 const id=v=>typeof v==='string'&&/^rec[A-Za-z0-9]{14}$/.test(v);
 const photoTypes=new Set(['Carousel','Photo Set','Feed Post']);
@@ -34,9 +34,9 @@ function selectExistingLibraryPhotos(fields,matches,profileId,{rejectReason,now=
  const rejected=new Set(productionPhotoWaitRejectedIds(fields.Production_Config_Notes)),seen=new Set(),chosen=[];
  for(const m of sortHighConfidenceMatches(matches)){
    if(!id(m.id)||m.record?.id!==m.id||rejected.has(m.id)||chosen.includes(m.id))continue;
-   // The downstream narrated intake requires exact primary locality.
-   // Verify that same invariant before persisting an automatic selection.
-   if(narrated&&locality(m.record?.fields?.Location)!==locality(fields.Primary_Location)&&!existingLandmarkEvidence(fields,m.record?.fields))continue;
+   // Use the downstream narrated location policy before persisting selection.
+   // Catalog locations may include a city suffix or a verified landmark alias.
+   if(narrated&&!existingNarratedPhotoLocationMatches(fields,m.record?.fields))continue;
    const q=qualifyAutomaticIdeaPhoto(m.record,profileId,{rejectReason,requireRawRole:true,requireExplicitEligibility:true});
    if(!q.ok||seen.has(q.drive))continue;
    seen.add(q.drive);chosen.push(m.id);
@@ -58,11 +58,10 @@ export function existingLibraryNarratedSelection(fields,matches,profileId,option
 // yet fail the exact narrated location check. Never let it stop page two.
 export function automaticPhotoDiscoveryCount(fields,rows,profileId,rejectReason){
  const narrated=fields.Production_Content_Type==='Vertical Short Video';
- const place=locality(fields.Primary_Location);
  const rejected=new Set(productionPhotoWaitRejectedIds(fields.Production_Config_Notes));
  return distinctHighPhotoCount(rows.filter(m=>{
    if(!id(m?.id)||m.record?.id!==m.id||m.confidence!=='high'||rejected.has(m.id))return false;
-   if(narrated&&(!place||place!==locality(m.record.fields?.Location))&&!existingLandmarkEvidence(fields,m.record.fields))return false;
+   if(narrated&&!existingNarratedPhotoLocationMatches(fields,m.record.fields))return false;
    return qualifyAutomaticIdeaPhoto(m.record,profileId,{rejectReason,requireRawRole:true,requireExplicitEligibility:true}).ok;
  }));
 }

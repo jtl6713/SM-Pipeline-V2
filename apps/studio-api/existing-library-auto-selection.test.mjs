@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {automaticNarratedAsset} from './automatic-narrated-idea-readiness.mjs';
 import {automaticPhotoDiscoveryCount,existingLibraryNativeSelection,existingLibraryNarratedSelection,distinctHighPhotoCount} from './existing-library-auto-selection.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0'),profile=id(99);
 const fields={Candidate_Status:'Generated',Studio_Production_Mode:'automatic',Studio_Production_Source:'idea',Asset_Sourcing_Mode:'existing',Studio_Photo_Wait_Status:'Waiting',Studio_Candidate_Photo_Watch:{enabled:true},Production_Content_Type:'Carousel',Production_Carousel_Image_Mode:'Manual Upload',Production_Carousel_Slide_Count_Mode:'Target range',Production_Carousel_Slide_Count_Min:2,Production_Carousel_Slide_Count_Max:3};
@@ -40,4 +41,34 @@ test('automatic discovery continues past ineligible, duplicate or wrong-location
  assert.equal(automaticPhotoDiscoveryCount(video,[...matches,match(8,here)],profile,reject),2);
  assert.equal(automaticPhotoDiscoveryCount(fields,matches,profile,reject),2);
  assert.equal(automaticPhotoDiscoveryCount(video,matches,profile,undefined),0);
+});
+
+test('Find Images and automatic narrated selection accept verified city-qualified catalog locations without weakening rights or confidence',()=>{
+ const video={...fields,Production_Content_Type:'Vertical Short Video',Primary_Location:'Maggie Daley Park'};
+ const valid=[match(1,{Location:'Maggie Daley Park, Chicago, IL'}),match(2,{Location:'Chicago, Maggie Daley Park'})];
+ const rejected=[match(3,{Location:'Maggie Daley Parkway, Chicago'}),match(4,{Location:'Millennium Park, Chicago'}),
+   match(5,{Location:'Maggie Daley Park, Chicago',Rights_Status:'Unknown'}),
+   match(6,{Location:'Maggie Daley Park, Chicago',Content_Profile:[id(70)]}),
+   match(7,{Location:'Maggie Daley Park, Chicago','Google Drive File ID':'drive1'}),
+   match(8,{Location:'Maggie Daley Park, Chicago'},{confidence:'medium'})];
+ const rows=[...rejected,...valid];
+ assert.equal(automaticPhotoDiscoveryCount(video,rows,profile,()=>null),2);
+ const selected=existingLibraryNarratedSelection(video,rows,profile,{rejectReason:()=>null});
+ assert.deepEqual(selected,[id(1),id(2)]);
+ const committed={...video,Studio_Candidate_Manual_Selection:true,Studio_Candidate_Auto_Assigned_Ids:selected,Studio_Photo_Wait_Status:'Not Needed'};
+ for(const photo of valid) assert.equal(automaticNarratedAsset(committed,photo.record,profile,()=>null)?.id,photo.id);
+ for(const photo of rejected.slice(0,4)) assert.equal(automaticNarratedAsset({...committed,Studio_Candidate_Auto_Assigned_Ids:[photo.id]},photo.record,profile,()=>null),null);
+ assert.equal(existingLibraryNarratedSelection({...video,Studio_Hold_At:'held'},rows,profile,{rejectReason:()=>null}),null);
+ assert.equal(existingLibraryNarratedSelection(video,rows,profile,{rejectReason:a=>a.id===id(2)?'excluded':null}),null);
+});
+test('city-qualified brief uses only existing verified landmark alias; broader area alone is not sufficient',()=>{
+ const video={...fields,Production_Content_Type:'Vertical Short Video',Primary_Location:'Echo Park Lake, Los Angeles'};
+ const alias={Location:'Echo Park, Los Angeles',Asset_Description:'Echo Park Lake at sunset'};
+ const yes=match(1,alias),also=match(2,{Location:'Echo Park Lake, Los Angeles, CA'});
+ const no=match(3,{Location:'Echo Park, Los Angeles',Asset_Description:'Local storefront'});
+ const near=match(4,{Location:'Echo Park, Los Angeles',Asset_Description:'Near Echo Park Lake'});
+ const other=match(5,{Location:'Echo Park, Miami',Asset_Description:'Echo Park Lake at sunset'});
+ const rows=[yes,also,no,near,other];
+ assert.equal(automaticPhotoDiscoveryCount(video,rows,profile,()=>null),2);
+ assert.deepEqual(existingLibraryNarratedSelection(video,rows,profile,{rejectReason:()=>null}),[id(1),id(2)]);
 });
