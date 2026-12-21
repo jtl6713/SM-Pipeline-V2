@@ -15,3 +15,5 @@
 2026-12-20 CT — 0.10.1398-exact-stamp-recovery-4874: One guarded promotion opportunity for the two reviewed missing-parent submissions under existing ready production admission and recovery holds.
 
 2026-12-20 CT — 0.10.1399-landmark-match-4874: Accept exact named landmark evidence within matching city and area for existing library video; preserve source and quality checks.
+
+2026-12-20 CT — 0.10.1400-interrupted-turn-4874: Give the two overdue verified interrupted submissions an ordinary committed turn, with all admission, freshness and lease checks unchanged.

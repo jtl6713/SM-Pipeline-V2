@@ -1,3 +1,4 @@
+import { interruptedStampTurn } from "./historical-stamp-4874.mjs";
 import { WORKER_CLAIM_DENIALS } from "./worker-shared-admission.mjs";
 import { formalFactoryApprovalReady, factoryApprovalHoldReleaseEligibility } from "./review-package-readiness.mjs";
 /**
@@ -562,7 +563,8 @@ export function readyProductionSelectJobs(jobs, {
   // Drain it before admitting another draft; exact request/owner checks
   // still run when the job is claimed. Keep overdue owner-upload priority.
   const committed = job => ID.test(String(job.production_request_id || "")) &&
-    (job.stage === "awaiting_i4" || (job.status === "running" && job.prior_stage === "awaiting_i4"));
+    (job.stage === "awaiting_i4" || (job.status === "running" && job.prior_stage === "awaiting_i4") ||
+     (job.last_error===PARENT_WAIT_UNCHANGED && interruptedStampTurn(job)));
   // Promoted Ideas leave new-Idea discovery. A transient pre-monitor
   // failure can therefore leave the same due job below fresh drafts forever.
   // Age the actual retry deadline, never the original Idea or its attempt count.

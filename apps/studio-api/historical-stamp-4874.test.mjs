@@ -44,3 +44,14 @@ test("changed source, linked work, holds and stale claims fail before reservatio
   await assert.rejects(reserveHistoricalStamp(args));assert.equal(count(),0);
  }
 });
+
+test("a due interrupted original gets a turn before drafts without skipping leases or deadlines",async()=>{
+ const {readyProductionSelectJobs}=await import("./ready-production-queue.mjs");
+ const draft={idea_id:"rec00000000000001",profile_id:"same",status:"queued",stage:"discovered",next_attempt_ms:1};
+ const job={idea_id:idea,production_request_id:id,profile_id:"same",status:"retry_wait",stage:"awaiting_i4_parent",lease_expires_ms:0,next_attempt_ms:500,
+   last_error:"I4 Content Item not yet committed; existing Submitted request preserved",consecutive_parent_wait_observations:3};
+ const first=patch=>readyProductionSelectJobs([draft,{...job,...patch}],{nowMs:1000,maxConcurrency:1,priorityIdeaIds:[draft.idea_id]})[0].idea_id;
+ assert.equal(first({}),idea);
+ for(const patch of [{lease_expires_ms:2000},{next_attempt_ms:1100},{owner:"other"},{production_request_id:"rec00000000000002"},
+  {last_error:"stamp_4874_handoff_unconfirmed"},{consecutive_parent_wait_observations:0}])assert.equal(first(patch),draft.idea_id);
+});
