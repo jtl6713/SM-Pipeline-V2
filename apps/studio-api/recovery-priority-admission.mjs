@@ -58,6 +58,8 @@ const status=(s,extra={})=>({status:s,...extra});
 export function nativePriorityReceipt(lane,actor,result){
  const safe=['busy','unavailable','scope_or_health_unverified'];
  if(safe.includes(result?.status))return {status:result.status};
+ if(lane==='past_due'&&actor==='legacy'&&result?.status==='legacy_checked')
+   return {status:'legacy_checked',eligible:result.eligible,committed:result.committed};
  if(lane==='past_due')return result?.status==='readiness_repaired'&&/^rec[A-Za-z0-9]{14}$/.test(result.id)
    ?{status:'readiness_repaired',id:result.id}:{status:'no_verified_repair'};
  if(lane==='stuck_production')return actor==='agent'?sanitizeProductionAgentEvaluation(result):{status:result?.status==='adapter_returned'?'adapter_returned':'unverified'};
@@ -255,4 +257,31 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
   }catch{/* bounded reread; the callback is never invoked here */}
  }
  return status('settlement_unconfirmed');
+}
+
+// Only the single Facebook readiness correction overlaps this canary.
+// Keep the existing lease, one native call, one budget and one cursor. Never
+// replay a callback whose outcome or durable settlement is ambiguous.
+export async function runLegacyReadiness(bucket,scheduledAt,readiness,healthy,execute,options={}) {
+ const items=readiness?.items;
+ if(readiness?.status!=='structural_scan_only'||!Array.isArray(items))return execute(readiness);
+ const at=Date.parse(readiness.checked_at);
+ const overlap=new Set(items.filter(item=>item?.platform==='Facebook'&&item.window==='2h'&&
+   item.reasons?.length===1&&item.reasons[0]==='ready_to_schedule_unarmed'&&
+   (!Number.isFinite(at)||Date.parse(item.due)<=at+3600000)).map(item=>item.id));
+ if(!overlap.size)return execute(readiness);
+ let started=false,native;
+ const result=await runPriorityAdmission(bucket,'past_due','legacy',scheduledAt,async()=>{
+   started=true;
+   native=await execute(readiness);
+   const committed=[...new Set((native?.repaired??[]).map(r=>r.output_record_id)
+     .filter(id=>overlap.has(id)&&/^rec[A-Za-z0-9]{14}$/.test(id)))].slice(0,6);
+   return {status:'legacy_checked',eligible:overlap.size,committed};
+ },{...options,healthy});
+ if(started)return native??{status:'execution_unconfirmed',repaired:[]};
+ // The shared fence applies only to overlapping records. Other platforms
+ // and unrelated readiness stages continue through their normal guards.
+ const rest=items.filter(item=>!overlap.has(item.id));
+ if(!rest.length||!healthy())return {status:result.status,repaired:[]};
+ return execute({...readiness,items:rest,scanned:rest.length,risk_count:rest.filter(r=>r.reasons?.length).length});
 }

@@ -270,3 +270,29 @@ test('the restricted adapter filters the canonical RPC before mapping or mutatio
  assert.ok(block.indexOf('if(postIncidentOnly&&!guardedSelectedPhotoOnly)throw')>0);
  assert.match(block,/rpc\/studio_guarded_production_discovery[\s\S]*?postIncidentOnly\?rows\.filter\(postIncidentProductionRequest\):rows[\s\S]*?orderSubmittedRecoveryRequests/);
 });
+
+import {runLegacyReadiness} from './recovery-priority-admission.mjs';
+test('4874 legacy readiness fences only overlapping items, no extra native or idle reads',async()=>{
+ const b=bucket(), now=()=>at,opts={now,uuid:()=>'one'};
+ const a={id:'rec00000000000001',platform:'Facebook',window:'2h',due:new Date(at+600000).toISOString(),reasons:['ready_to_schedule_unarmed']};
+ const other={...a,id:'rec00000000000002',platform:'Instagram'};
+ const ready={status:'structural_scan_only',checked_at:new Date(at).toISOString(),items:[a,other]};
+ const seen=[];
+ const exec=async r=>{seen.push(r.items.map(x=>x.id));return {repaired:r.items.map(x=>({output_record_id:x.id}))};};
+ await runLegacyReadiness({get:()=>assert.fail()},at,{...ready,items:[other]},()=>true,exec,opts);
+ await runLegacyReadiness(b,at,ready,()=>true,exec,opts);
+ const owner=await readPriorityOwnership(b,'past_due');
+ assert.equal(owner.owner,'legacy');
+ assert.deepEqual(owner.lastReceipt.native.committed,[a.id]);
+ const next={owner:'agent',epoch:2};
+ assert.equal((await runPriorityAdmission(b,'past_due','agent',at+60000,()=>assert.fail(),{policy:next,now:()=>at+60000})).status,'ownership_transferred');
+ await runLegacyReadiness(b,at+120000,ready,()=>true,exec,{now:()=>at+120000});
+ assert.deepEqual(seen,[[other.id],[a.id,other.id],[other.id]]);
+});
+test('4874 uncertain readiness outcome cannot be replayed',async()=>{
+ let calls=0;
+ const b=bucket(),ready={status:'structural_scan_only',checked_at:new Date(at).toISOString(),items:[
+  {id:'rec00000000000001',platform:'Facebook',window:'2h',due:new Date(at+600000).toISOString(),reasons:['ready_to_schedule_unarmed']}]};
+ for(const time of [at,at+60000])await runLegacyReadiness(b,time,ready,()=>true,async()=>{calls++;throw Error('unknown');},{now:()=>time,uuid:()=>'locked'});
+ assert.equal(calls,1);
+});
