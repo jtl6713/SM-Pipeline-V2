@@ -1,1 +1,1 @@
-2026-12-20 CT — 0.10.1389-prepared-resume-4874: Resume fully checkpointed selected photos on the original empty draft once after 503.
+2026-12-20 CT — 0.10.1390-adopted-narration-4874: Give accepted narrated requests a first planning turn after adopting an old discovery record.

@@ -565,8 +565,14 @@ export function readyProductionSelectJobs(jobs, {
   // A revision-bound accepted narration can leave the discovery page before
   // its first claim. Give it one first turn, then share oldest-due ordering
   // on denial. This changes neither the claim gate nor its deadline.
-  const acceptedFirst = job => job.status==="queued" && job.stage==="discovered" &&
-    job.attempts===0 && !job.owner && validSelectedPhotoIdentity({
+  // A newly accepted revision may adopt an old unbound discovery key.
+  // Its previous attempt count belongs to discovery. Preserve that count
+  // and give the verified handoff one turn until claim changes its stage.
+  const acceptedFirst = job => job.status==="queued" && !job.owner &&
+    ((job.stage==="discovered" && job.attempts===0) ||
+     (job.stage==="rediscovered" && Number.isSafeInteger(job.attempts) && job.attempts>=0 &&
+      job.lease_expires_ms===0 && job.completed_reason===null && job.last_error===null)) &&
+    validSelectedPhotoIdentity({
       selection_revision:job.selected_photo_revision, production_request_id:job.production_request_id
     });
   // Attaching masters takes a selected Idea out of new-Idea discovery.
