@@ -15,6 +15,7 @@
   },
   "vars": {
     "RECOVERY_SHADOW_ENABLED": "true",
+    "RECOVERY_PAST_DUE_INTERVENTION": "false",
     "RECOVERY_PAST_DUE_MODE": "shadow",
     "RECOVERY_FAILED_MODE": "shadow",
     "RECOVERY_IDEAS_MODE": "shadow",

@@ -2,9 +2,10 @@
 // The source owns the release epoch and durable gate. No arbitrary entity,
 // profile, filters, operation, provider, credentials or mode from the caller.
 import {WorkerEntrypoint} from 'cloudflare:workers';
-import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction,readRecoveryPriorityOwnership} from './recovery-priority-adapters.mjs';
+import {runRecoveryPreDue,runRecoveryPriorityIdeas,runRecoveryPriorityProduction,readRecoveryPriorityOwnership} from './recovery-priority-adapters.mjs';
 export class RecoveryPriorityIntervention extends WorkerEntrypoint {
  async readOwnership(){return readRecoveryPriorityOwnership(this.env);}
+ async runPreDue(scheduledAt){return runRecoveryPreDue(this.env,scheduledAt);}
  async runIdeas(scheduledAt){return runRecoveryPriorityIdeas(this.env,this.ctx,scheduledAt,{actor:'agent'});}
  async runProduction(scheduledAt,transferProtocol=null){return runRecoveryPriorityProduction(this.env,this.ctx,scheduledAt,{actor:'agent',guarded:true,limit:4,transferProtocol});}
 }

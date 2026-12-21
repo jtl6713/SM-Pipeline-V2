@@ -1,3 +1,4 @@
+import {preventionPlan} from '../studio-api/recovery-prevention.mjs';
 import {AGENTS,agentModes,validateInventory,summarizeAgent,slotFor,shadowTimeout} from './shadow.mjs';
 
 import {requestedInterventions,invokePriorityIntervention} from './recovery-priority-target.mjs';
@@ -18,7 +19,8 @@ export class RecoveryShadowState {
         const saved=records.get(agentKey(agent));
         return {agent,mode:modes[agent],status:modes[agent]==='paused'?'paused':
           saved?.heartbeatAt&&now-saved.heartbeatAt<600000?saved.status:'degraded',
-          lastHeartbeatAt:saved?.heartbeatAt??null,rawCount:saved?.rawCount??null,
+          proposedChecks:modes[agent]!=='paused'&&saved?.status==='shadow'&&now-saved.heartbeatAt<600000?saved.proposedChecks??null:null,
+          actionAvailable:Boolean(requested[agent]),lastHeartbeatAt:saved?.heartbeatAt??null,rawCount:saved?.rawCount??null,
           observedAt:saved?.observedAt??null,coverage:saved?.coverage??null,byProfile:saved?.byProfile??null,
           triageByReason:saved?.status==='shadow'&&saved.heartbeatAt&&now-saved.heartbeatAt<600000?(saved?.triageByReason??null):null,
           predueSummary:agent==='past_due'&&saved?.status==='shadow'&&saved.heartbeatAt&&now-saved.heartbeatAt<600000&&saved.predueSummary&&now-saved.predueSummary.observedAt<600000?saved.predueSummary:null,
@@ -30,12 +32,12 @@ export class RecoveryShadowState {
     if(request.method!=='POST'||url.pathname!=='/tick')return json({error:'not_found'},404);
     const now=Date.now(),{scheduledTime}=await request.json(),slot=slotFor(scheduledTime,now);
     if(slot===null)return json({status:'stale_tick'},409);
-    const modes=agentModes(this.env),enabled=AGENTS.filter(a=>modes[a]==='shadow');
+    const modes=agentModes(this.env),enabled=AGENTS.filter(a=>modes[a]!=='paused');
     if(!enabled.length)return json({status:'paused',mutationsEnabled:false});
     // At most one attempt per tick; ownership is only for shadow observation,
     // NOT the cross-system production mutation claim required for later cutover.
     const observationOnly=!Object.values(requestedInterventions(this.env)).some(Boolean);
-    const modeKey=enabled.join(',');
+    const modeKey=enabled.map(a=>a+':'+modes[a]).join(',');
     const claimed=await this.storage.transaction(async tx=>{
       const last=await tx.get(slotKey);
       if(last&&last.slot>=slot)return false;
@@ -69,6 +71,8 @@ export class RecoveryShadowState {
         return {status:'unchanged_no_new_observation',mutationsEnabled:false};
       }
       const result=[];
+      const plan=snapshot?preventionPlan(snapshot,finished):null;
+      if(plan)delete plan.past_due.risks;
       for(const agent of enabled) {
         const previous=await tx.get(agentKey(agent));
         if(snapshot&&previous?.observedAt>snapshot.observedAt){
@@ -78,6 +82,7 @@ export class RecoveryShadowState {
         }
         const entry=snapshot?summarizeAgent(agent,snapshot,previous?.status==='shadow'?previous:null,finished):
           {agent,status:'degraded',heartbeatAt:finished,rawCount:null,actionableCount:null,mutationsEnabled:false};
+        entry.proposedChecks=plan?.[agent]??null;
         await tx.put(agentKey(agent),entry);
         result.push({agent,status:entry.status,rawCount:entry.rawCount??null,coverage:entry.coverage??null});
       }
@@ -92,6 +97,7 @@ export class RecoveryShadowState {
     const interventions={};
     if(receipt.status==='observed')for(const agent of enabled){
       if(!receipt.agents?.some(a=>a.agent===agent&&a.status==='shadow'))continue;
+      if(agent==='past_due'&&!preventionPlan(snapshot,Date.now()).past_due.checkReadiness)continue;
       const r=await invokePriorityIntervention(this.env,agent,scheduledTime);
       if(r){await this.storage.put(interventionKey(agent),r);interventions[agent]=r;}
     }
@@ -103,7 +109,7 @@ export default {
   // No public control/health endpoints; this Worker has no public route.
   fetch(){return json({error:'not_found'},404);},
   async scheduled(event,env,ctx){
-    if(event.cron!=='*/5 * * * *'||!AGENTS.some(a=>agentModes(env)[a]==='shadow'))return;
+    if(event.cron!=='*/5 * * * *'||!AGENTS.some(a=>agentModes(env)[a]!=='paused'))return;
     const stub=env.RECOVERY_SHADOW_STATE.get(env.RECOVERY_SHADOW_STATE.idFromName('coordinator-v1'));
     ctx.waitUntil((async()=>{
       try {

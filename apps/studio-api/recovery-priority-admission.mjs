@@ -3,8 +3,9 @@ import {sanitizeProductionAgentEvaluation} from './recovery-priority-production-
 // R2 conditional writes fence invocations. Supabase domain state and existing
 // per-Idea revision CAS / Runner native family claim remain authoritative.
 // No expiry takeover: an ambiguous invocation requires reconciliation.
-export const PRIORITY_LANES=Object.freeze(['asset_ready_ideas','stuck_production']);
+export const PRIORITY_LANES=Object.freeze(['asset_ready_ideas','stuck_production','past_due']);
 export const PRIORITY_OWNERS=Object.freeze({
+ past_due:Object.freeze({epoch:1,owner:'legacy'}),
  asset_ready_ideas:Object.freeze({epoch:2,owner:'agent'}),
  stuck_production:Object.freeze({epoch:2,owner:'agent'}),
 });
@@ -57,6 +58,8 @@ const status=(s,extra={})=>({status:s,...extra});
 export function nativePriorityReceipt(lane,actor,result){
  const safe=['busy','unavailable','scope_or_health_unverified'];
  if(safe.includes(result?.status))return {status:result.status};
+ if(lane==='past_due')return result?.status==='readiness_repaired'&&/^rec[A-Za-z0-9]{14}$/.test(result.id)
+   ?{status:'readiness_repaired',id:result.id}:{status:'no_verified_repair'};
  if(lane==='stuck_production')return actor==='agent'?sanitizeProductionAgentEvaluation(result):{status:result?.status==='adapter_returned'?'adapter_returned':'unverified'};
  const counters=actor==='agent'?(result?.status==='returned'?result.result:null):result;
  if(!counters||!['examined','queued','errors'].every(k=>Number.isSafeInteger(counters[k])&&counters[k]>=0)||
