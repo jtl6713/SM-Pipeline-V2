@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'apps/studio-api/migrations/20261221_meta_bulk_recovery_4630.sql'
+      - 'apps/studio-api/migrations/20261221_meta_bulk_story_metadata_4630.sql'
       - 'apps/studio-api/tests/meta-bulk-recovery-4630.sql'
       - '.github/workflows/meta-bulk-recovery-4630.yml'
 permissions:
