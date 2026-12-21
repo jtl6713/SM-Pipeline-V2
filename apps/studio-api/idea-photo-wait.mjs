@@ -490,7 +490,21 @@ export function existingLandmarkEvidence(idea={},asset={}) {
 export function existingNarratedPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
   const locality = v => String(v ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const target = locality(ideaFields.Primary_Location);
-  return existingLandmarkEvidence(ideaFields,assetFields) ||
+  // A structured locality must be compared to the catalog's structured
+  // locality, not to one comma-delimited component of that catalog value.
+  // Allow only exact ordered locality evidence and explicit state/country
+  // spelling aliases; never strip a conflicting city, county or state.
+  const aliases = {ca:"california",il:"illinois",fl:"florida",ny:"new york"};
+  const parts = value => {
+    const result = String(value ?? "").split(",").map(locality);
+    if(result.some(part=>!part))return [];
+    if(result.length>1 && ["us","usa","united states","united states of america"].includes(result.at(-1)))result.pop();
+    if(result.length>1 && Object.hasOwn(aliases,result.at(-1)))result[result.length-1]=aliases[result.at(-1)];
+    return result;
+  };
+  const expected=parts(ideaFields.Primary_Location),actual=parts(assetFields.Location);
+  const structuredMatch=expected.length>1&&expected.length===actual.length&&expected.every((part,i)=>part===actual[i]);
+  return structuredMatch || existingLandmarkEvidence(ideaFields,assetFields) ||
     Boolean(target && String(assetFields.Location || "").split(",").some(component => ideaLibraryHasToken(locality(component),target)));
 }
 
