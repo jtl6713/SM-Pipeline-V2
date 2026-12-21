@@ -32,7 +32,12 @@ function marker(bag) {
 function safeRow(row, bag) {
   return Boolean(marker(bag))
     && platforms.has(row.platform)
-    && row.output_status === "In Production"
+    // The historical protected marker survives a premature RFR promotion.
+    // The recovery is not complete until its owning workflow reconciles DNP
+    // and the marker; an old rendered file is not proof of corrected media.
+    && (row.output_status === "In Production"
+      || (row.output_status === "Ready for Review"
+        && marker(bag).reason === "production_media_recovery_required"))
     && blank(row.review_status)
     && row.do_not_publish === true
     && row.auto_publish_enabled === false
