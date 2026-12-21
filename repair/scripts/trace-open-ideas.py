@@ -41,6 +41,11 @@ def queue_evidence(job,key,expected_request=None):
         if isinstance(values,list) and len(values)<=100 and all(isinstance(v,str) and 0<len(v)<=200 for v in values):
             if len(values)==len(set(values)):
                 result[field+"_count"]=len(values)
+    # #5350 separates unchanged confirmed parentless observations from
+    # actual attempts. Keep that bounded numeric evidence distinct.
+    count=job.get("consecutive_parent_wait_observations")
+    if type(count) is int and 0<=count<=1000:
+        result["parent_wait_observation_count"]=count
     result["tags"]=classify(job.get("last_error"))
     return result
 
@@ -64,6 +69,11 @@ def main():
     assert out["original_request_match"] and out["output_count"]==3 and out["expected_output_count"]==4
     assert out["missing_output_routes_count"]==1 and out["pending_output_routes_count"]==1
     assert out["updated_at"]==fixture["updated_at"] and "private" not in str(out) and original not in str(out)
+    fixture["consecutive_parent_wait_observations"]=2
+    assert queue_evidence(fixture,key,original)["parent_wait_observation_count"]==2
+    for invalid in (True,-1,1001,"2"):
+        fixture["consecutive_parent_wait_observations"]=invalid
+        assert "parent_wait_observation_count" not in queue_evidence(fixture,key,original)
     fixture["missing_output_routes"]=["duplicate","duplicate"]
     fixture["pending_output_routes"]=[{"private":"object"}]
     out=queue_evidence(fixture,key,"rec00000000000002")
@@ -108,5 +118,6 @@ def main():
             continue
         batch[n]=queue_evidence(job,key,EXPECTED_REQUESTS.get(n))
     pin(SOURCE,expected_source)
+    print("TRACE_SOURCE_VERSION="+expected_source)
     print("EVIDENCE="+json.dumps(batch))
 if __name__=="__main__":main()
