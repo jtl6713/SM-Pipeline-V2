@@ -16,6 +16,8 @@ PROFILE = "3d0d5221-9e53-4513-972c-67b70963a97d"
 JOB = "05b1b386-f988-4176-b1a0-f7fab5c7827a"
 IDEM = "YT-13618-recc78eb173ce1a4a-BASE"
 PROJECT = "https://vkwvscgisqsbuwagdvtb.supabase.co"
+CHICAGO_PUBLIC = "https://youtube-upload.chicagoshining.com"
+CHICAGO_LOCAL = "http://127.0.0.1:3340"
 HOLD = {"Premature YouTube upload in this family. Require final approval before publishing.",
         "Unapproved YouTube staging detected. Preserve remote receipt and require human review before release."}
 PREFIX = {"Chicago": "", "Los Angeles": "LA_", "Miami": "MIAMI_", "New York City": "NYC_"}
@@ -37,7 +39,7 @@ class NoRedirect(HTTPRedirectHandler):
 class Getter:
     def __init__(self):
         self.opener = build_opener(NoRedirect())
-        self.db_calls = self.db_rows = self.db_bytes = self.provider_calls = 0
+        self.db_calls = self.db_rows = self.db_bytes = self.provider_calls = self.local_health_gets = 0
     def get(self, url, headers, cap=32768):
         try:
             with self.opener.open(Request(url, headers=headers, method="GET"), timeout=45) as r:
@@ -58,12 +60,21 @@ class Getter:
         self.db_bytes += size
         need(len(rows) <= cap_rows and self.db_rows <= 6 and self.db_bytes <= 32768, "db_budget_exceeded")
         return rows
+    def local_chicago(self, city, base):
+        need(city == "Chicago" and base.rstrip("/") == CHICAGO_PUBLIC, "wrong_chicago_local_owner")
+        need(self.local_health_gets == 0, "local_health_budget")
+        self.local_health_gets += 1
+        code, doc, _ = self.get(CHICAGO_LOCAL+"/health", {}, 16384)
+        need(code == 200 and isinstance(doc, dict) and doc.get("ok") is True and
+             doc.get("service") == "sm-pipeline-youtube-uploader" and doc.get("oauthConfigured") is True,
+             "local_chicago_uploader_not_verified")
+        return CHICAGO_LOCAL
     def provider(self, base, path, headers):
         u = urlsplit(base)
-        need(u.scheme == "https" and bool(u.hostname) and
+        need((base == CHICAGO_LOCAL and self.local_health_gets == 1) or (u.scheme == "https" and bool(u.hostname) and
              (u.hostname == "chicagoshining.com" or u.hostname.endswith(".chicagoshining.com")) and
              u.port in (None, 443) and not u.username and not u.password and not u.query and
-             not u.fragment and u.path in ("", "/"), "wrong_provider_config")
+             not u.fragment and u.path in ("", "/")), "wrong_provider_config")
         need(self.provider_calls < 2 and
              (path == "/youtube/jobs/" + JOB or re.fullmatch(r"/youtube/videos/[A-Za-z0-9_-]{11}", path)),
              "provider_scope")
@@ -169,6 +180,8 @@ def run():
         channel = values.get(prefix+"YOUTUBE_CHANNEL_ID","")
         secret = values.get(prefix+"YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET") or values.get("YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET")
         need(base and re.fullmatch(r"UC[A-Za-z0-9_-]{22}",channel) and secret, "incomplete_exact_owner_config")
+        base = g.local_chicago(city, base)
+        report["route"] = "documented_authenticated_chicago_loopback"
         h = {"X-SM-Pipeline-Key":secret,"Accept":"application/json"}
         code, job = g.provider(base, "/youtube/jobs/"+JOB, h)
         report.update(disposition(code, job, o, lambda v:g.provider(base,"/youtube/videos/"+v,h),channel))
@@ -176,12 +189,25 @@ def run():
         report["state"] = str(e)
     except Exception:
         report["state"] = "diagnostic_unavailable"
-    report.update(db_calls=g.db_calls,db_rows=g.db_rows,db_bytes=g.db_bytes,provider_gets=g.provider_calls)
+    report.update(db_calls=g.db_calls,db_rows=g.db_rows,db_bytes=g.db_bytes,provider_gets=g.provider_calls,local_health_gets=g.local_health_gets)
     print("ISSUE4874_13618_YOUTUBE_GETONLY="+json.dumps(report,separators=(",",":")))
     return 0
 
 def selftest():
     assert settings_query({"YOUTUBE_CHANNEL_ID"})["payload->>Active"] == "in.(true,True)"
+    g=Getter()
+    def mock_health(url, headers, cap):
+        assert url == CHICAGO_LOCAL+"/health" and not headers
+        return 200, {"ok":True,"service":"sm-pipeline-youtube-uploader","oauthConfigured":True}, 100
+    g.get=mock_health
+    assert g.local_chicago("Chicago",CHICAGO_PUBLIC) == CHICAGO_LOCAL
+    for city,base in [("Los Angeles",CHICAGO_PUBLIC),("Chicago","https://other.chicagoshining.com")]:
+        try:
+            Getter().local_chicago(city,base)
+        except Stop:
+            pass
+        else:
+            raise AssertionError("wrong owner admitted")
     owner = "UC"+"o"*22
     v = "abcdefghijk"
     good = {"id":JOB,"idempotencyKey":IDEM,"outputRecordId":RID,"status":"completed","videoId":v}
@@ -209,7 +235,7 @@ def selftest():
     assert p["remote_owner_verified"] and p["remote_privacy"] == "private" and not p["remote_public_verified"]
     assert not disposition(200,good,o,video,"UC"+"x"*22)["remote_owner_verified"]
     assert disposition(200,good,o,lambda _: (404,None),owner)["state"] == "video_receipt_unavailable_inconclusive"
-    print("13 assertions: exact scope, disallowed approvals, identity, missing receipt, remote owner, private state; no live calls")
+    print("Hermetic assertions: exact scope, disallowed approvals, identity, missing receipt, remote owner, private state; no live calls")
     return 0
 
 if __name__ == "__main__":

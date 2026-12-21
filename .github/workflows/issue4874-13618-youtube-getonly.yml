@@ -100,7 +100,7 @@ jobs:
           assert evidence['output']==13618 and evidence['read_only'] is True
           assert evidence['output_writes']==evidence['provider_writes']==evidence['publish_calls']==evidence['approval_actions']==0
           assert evidence['retry_authorized'] is evidence['hold_release_authorized'] is False
-          assert evidence['db_calls']<=3 and evidence['db_rows']<=6 and evidence['db_bytes']<=32768 and evidence['provider_gets']<=2
+          assert evidence['db_calls']<=3 and evidence['db_rows']<=6 and evidence['db_bytes']<=32768 and evidence['provider_gets']<=2 and evidence['local_health_gets']<=1
           pathlib.Path('/tmp/yt-evidence.json').write_text(json.dumps(evidence))
           print('ISSUE4874_13618_VERIFIED_GETONLY='+json.dumps(evidence,separators=(',',':')))
           PY
