@@ -464,6 +464,25 @@ function broaderIntersectionBriefMatches(idea, asset, target, normalize) {
 
 // A named-place acquisition brief requires the actual municipality or neighborhood,
 // not generic words from its checklist or another idea in the same profile.
+// Reconcile city-qualified landmark names with catalog neighborhood labels.
+// A broader neighborhood alone is never evidence of the requested landmark.
+export function existingLandmarkEvidence(idea={},asset={}) {
+  if(idea.Asset_Sourcing_Mode!=="existing" || idea.Studio_Production_Mode!=="automatic" ||
+     idea.Studio_Production_Source!=="idea" || idea.Production_Content_Type!=="Vertical Short Video" ||
+     idea.Initiative==="Shining Beyond Downtown")return false;
+  const norm=v=>String(v||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+  const parts=v=>String(v||"").split(",").map(norm);
+  const [site,city,...suffix]=parts(idea.Primary_Location);
+  const [area,town,...tail]=parts(asset.Location);
+  if(!site||!city||!area||city!==town||!["los angeles","chicago","miami","new york","new york city"].includes(city))return false;
+  const states={"los angeles":["ca","california"],chicago:["il","illinois"],miami:["fl","florida"]}[city]||["ny","new york"];
+  if([...suffix,...tail].some(s=>![...states,"usa","us","united states"].includes(s)))return false;
+  if(site===area)return true;
+  if(area.split(" ").length<2 || !site.startsWith(area+" ") || !["lake","pier","beach","fountain","museum","garden","gardens"].includes(site.slice(area.length+1)))return false;
+  const desc=norm(asset.Asset_Description);
+  return (" "+desc+" ").includes(" "+site+" ") && !/\b(?:not|near|nearby|unlike|outside|towards?|without)\b/.test(desc);
+}
+
 export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
   const norm = value => String(value || "").normalize("NFKD").replace(/\p{M}/gu,"")
     .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
@@ -497,7 +516,7 @@ export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {
     !/\b(16th|sixteenth|street|avenue|block|intersection)\b/.test(brief) &&
     components.includes("pilsen") && components.every(x=>["pilsen","chicago","illinois","il","usa","united states"].includes(x));
   const matchesPlace = geographic.every(token => ideaLibraryHasToken(location, token));
-  if (!matchesPlace && !neighborhoodMural &&
+  if (!matchesPlace && !neighborhoodMural && !existingLandmarkEvidence(ideaFields,assetFields) &&
       !broaderIntersectionBriefMatches(ideaFields, assetFields, target, norm)) return false;
   if (/\bmurals?\b/.test(target) && !ideaLibraryFieldHits(subject, ["mural"]).length) return false;
   // Generic Cultural Center photography is not evidence of the dome itself.
