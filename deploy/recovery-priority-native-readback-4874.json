@@ -11,5 +11,5 @@
   "source_artifact_digest": "sha256:ed1145bc0bc5e249b8c9a16e0d5137d3a297d820c25b946c9d2a343a72e46836",
   "source_min_observed_at": "2026-12-21T14:55:05Z",
   "previous_idea_slot": 29964415,
-  "verify_idea_blockers": true
+  "verify_idea_qualification_only": true
 }

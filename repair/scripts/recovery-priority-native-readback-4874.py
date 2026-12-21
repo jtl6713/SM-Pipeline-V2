@@ -503,6 +503,71 @@ class IdeaBlockerTests(unittest.TestCase):
         self.assertNotIn("private",json.dumps(out))
         self.assertEqual(idea_queue_status({"idea_id":"wrong"},key,now),{"state":"unverified"})
 
+# The previous full dashboard-index read exceeded its fixed cap. This
+# alternative never fetches that object. Only existing route observations
+# are returned and must later be checked against the exact canonical row.
+def qualification_candidates(envelopes,now):
+    groups={}
+    coverage={}
+    for route in IDEA_ROUTES:
+        envelope=envelopes.get(route)
+        rows=envelope.get("rows") if isinstance(envelope,dict) else None
+        if (not isinstance(envelope,dict) or envelope.get("schema")!=1 or envelope.get("route")!=route
+                or not isinstance(rows,list) or len(rows)>64):
+            coverage[route]="unavailable"
+            continue
+        seen=set()
+        accepted=[]
+        try:
+            for row in rows:
+                if (not isinstance(row,dict) or row.get("route")!=route or not isinstance(row.get("ideaId"),str)
+                        or not IDEA_ID.fullmatch(row["ideaId"]) or row["ideaId"] in seen
+                        or row.get("profileId") not in PROFILES or idea_time(row.get("revision")) is None
+                        or not integer(row.get("observedAt")) or row["observedAt"]>now
+                        or row.get("outcome") not in IDEA_ROUTES[route]):
+                    raise ValueError("qualification_envelope_invalid")
+                seen.add(row["ideaId"])
+                if 0<=now-row["observedAt"]<600000:
+                    accepted.append(row)
+        except (ValueError,TypeError,KeyError):
+            coverage[route]="unavailable"
+            continue
+        coverage[route]="fresh_partial" if accepted else "no_fresh_observation"
+        for row in accepted:
+            item=groups.setdefault(row["ideaId"],{"id":row["ideaId"],"profileId":row["profileId"],"qualification":{}})
+            if item["profileId"]!=row["profileId"]:
+                raise ValueError("qualification_profile_conflict")
+            item["qualification"][route]={"outcome":row["outcome"],"observedAt":row["observedAt"],"revision":row["revision"]}
+    if len(groups)>IDEA_LIMIT:
+        raise ValueError("qualification_candidate_over_budget")
+    return {"coverage":"partial_route_receipt_candidates_not_home_membership",
+            "routeCoverage":coverage,"count":len(groups),"ideas":sorted(groups.values(),key=lambda row:row["id"])}
+
+class QualificationOnlyTests(unittest.TestCase):
+    def test_exact_recent_union_no_home_or_mutation_authority(self):
+        now,key,head,index,q=IdeaBlockerTests().fixture()
+        native={"schema":1,"route":"native","rows":[{**q["rows"][0],"route":"native","outcome":"waiting_assets"}]}
+        r=qualification_candidates({"narrated":q,"native":native},now+1)
+        self.assertEqual(r["count"],1)
+        self.assertEqual(r["coverage"],"partial_route_receipt_candidates_not_home_membership")
+        self.assertEqual(r["ideas"][0]["qualification"]["narrated"]["outcome"],"catalog_route_qualified")
+        self.assertEqual(r["ideas"][0]["qualification"]["native"]["outcome"],"waiting_assets")
+        self.assertNotIn("actionableCount",r)
+    def test_stale_duplicate_and_invalid_envelope_remain_unknown(self):
+        now,key,head,index,q=IdeaBlockerTests().fixture()
+        r=qualification_candidates({"narrated":{**q,"rows":[{**q["rows"][0],"observedAt":now-600000}]}},now)
+        self.assertEqual(r["count"],0)
+        self.assertEqual(r["routeCoverage"]["narrated"],"no_fresh_observation")
+        r=qualification_candidates({"narrated":{**q,"rows":q["rows"]*2}},now)
+        self.assertEqual(r["routeCoverage"]["narrated"],"unavailable")
+        self.assertEqual(r["count"],0)
+    def test_budget_and_cross_profile_conflict_fail_closed(self):
+        now,key,head,index,q=IdeaBlockerTests().fixture()
+        big={**q,"rows":[{**q["rows"][0],"ideaId":"rec"+str(i).zfill(14)} for i in range(26)]}
+        with self.assertRaises(ValueError): qualification_candidates({"narrated":big},now)
+        native={"schema":1,"route":"native","rows":[{**q["rows"][0],"route":"native","outcome":"waiting_assets","profileId":PROFILES[1]}]}
+        with self.assertRaises(ValueError): qualification_candidates({"narrated":q,"native":native},now)
+
 class HomeTests(unittest.TestCase):
     def test_scoped_generation(self):
         head=dict(schema=1,scope=HOME_SCOPE,base="pinned",observedAt=123,homePastDueCount=0)
@@ -623,6 +688,33 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_idea_qualification_only") is True:
+        # Explicit alternative after bounded full Home index response failed.
+        # No Home read, no retry/widen, no scanning: only the two pre-existing
+        # route receipts and queue keys derived from their fresh identities.
+        envelopes={}
+        def limited_object(name,cap):
+            return get(prefix+quote(name,safe=""),cap)
+        for route in IDEA_ROUTES:
+            try:
+                envelopes[route]=limited_object("studio/state/recovery-4874/idea-route-qualification-"+route+".json",65536)
+            except ValueError:
+                envelopes[route]=None
+        report=qualification_candidates(envelopes,now_ms())
+        for item in report["ideas"]:
+            try:
+                item["queue"]=idea_queue_status(limited_object("studio/state/ready-production/v1/jobs/"+item["id"]+".json",16384),item["id"],now_ms())
+            except ValueError as exc:
+                item["queue"]={"state":"missing" if str(exc)=="cloudflare_read_http_404" else "unverified"}
+        raw=limited_object(PREFIX+"asset_ready_ideas.json",16384)
+        report["ideasAgent"]=receipt(raw,LANES[0],phase,now_ms(),min_at) or safe_status(raw)
+        pins()
+        out={"schema":1,"operation":"idea_qualification_receipts_only","sourceVersion":expected_source,
+             "targetVersion":expected_target,"supabaseReads":0,"report":report}
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as f:
+            json.dump(out,f,indent=2)
+        print("IDEA_QUALIFICATIONS_4874="+json.dumps(out,separators=(",",":")),flush=True)
+        return
     if m.get("verify_idea_blockers") is True:
         # Exactly one bounded observation, no scheduled-cycle polling. The
         # active source contract, 4-profile scope, and pinned Home generation
