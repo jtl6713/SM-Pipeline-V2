@@ -18,8 +18,9 @@ CREATE TABLE public.platform_outputs(
  production_approved_at timestamptz,scheduled_post_date timestamptz,studio_scheduled_at timestamptz,youtube_scheduled_publish_at timestamptz,
  published_at timestamptz,platform_post_url text,platform_publish_response jsonb,platform_publish_response_text text,
  publish_asset_url text,selected_assets jsonb,render_clip_list jsonb,selected_clip_count integer,image_count integer,aspect_ratio text,
- error_messages jsonb,final_file_url text);
+ error_messages jsonb,final_file_url text,output_caption text,output_hashtags text);
 \ir ../migrations/20261221_meta_bulk_recovery_4630.sql
+\ir ../migrations/20261221_meta_bulk_story_metadata_4630.sql
 GRANT SELECT,UPDATE ON ALL TABLES IN SCHEMA public TO service_role;
 CREATE FUNCTION pg_temp.assert_true(ok boolean,msg text) RETURNS void LANGUAGE plpgsql AS $$BEGIN IF ok IS DISTINCT FROM true THEN RAISE EXCEPTION 'assert: %',msg;END IF;END$$;
 SELECT pg_temp.assert_true(NOT has_function_privilege('anon','public.studio_meta_bulk_recovery_4630(integer[],jsonb)','EXECUTE'),'anon denied');
@@ -67,5 +68,32 @@ DO $$BEGIN
   BEGIN PERFORM public.studio_meta_bulk_recovery_4630(ARRAY(SELECT generate_series(1,51))); RAISE EXCEPTION 'oversize accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
   BEGIN PERFORM public.studio_meta_bulk_recovery_4630(ARRAY[1,2,2]); RAISE EXCEPTION 'duplicate accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
   BEGIN PERFORM public.studio_meta_bulk_recovery_4630(ARRAY[1,2],'[[1,3]]'); RAISE EXCEPTION 'out of scope accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+END $$;
+-- Same existing isolated transaction, 25 explicit targets can be submitted.
+SELECT pg_temp.assert_true(NOT has_function_privilege('anon','public.studio_meta_bulk_story_metadata_4630(jsonb)','EXECUTE'),'caption anon denied');
+SELECT pg_temp.assert_true(NOT has_function_privilege('authenticated','public.studio_meta_bulk_story_metadata_4630(jsonb)','EXECUTE'),'caption auth denied');
+SELECT pg_temp.assert_true(has_function_privilege('service_role','public.studio_meta_bulk_story_metadata_4630(jsonb)','EXECUTE'),'caption service allowed');
+INSERT INTO platform_outputs(id,output_number,airtable_record_id,content_item_id,content_profile_id,platform,platform_output_type,output_title,studio_preview_url,output_status,render_status,publish_status,do_not_publish,auto_publish_enabled,aspect_ratio,error_messages,final_file_url)
+SELECT md5('story'||n)::uuid,n,'story'||n,md5('story_parent')::uuid,md5('profile')::uuid,
+'Instagram','Instagram Story','Story fixture','https://media.chicagoshining.com/studio/previews/fixture.mp4','In Production','Rendered','Not Ready',true,false,'9:16',
+'{"SM_False_Changes_Requested_Recovery_2563":{"issue":2563,"operation":"false_human_revision_reclassification","publishing_authorized":false,"publish_hold_preserved":true},"Studio_Future_Preflight_Repair_20261120":{"reason":"output_caption_missing","provider_mutations":0},"history":"preserve"}',
+'https://drive.google.com/file/d/fixture/view' FROM generate_series(101,125) n;
+UPDATE platform_outputs SET error_messages=error_messages||'{"Platform_Post_ID":"already"}'::jsonb WHERE output_number=102;
+UPDATE platform_outputs SET studio_preview_url='https://media.chicagoshining.com/studio/previews/wrong.mp4' WHERE output_number=103;
+UPDATE platform_outputs SET output_caption='existing' WHERE output_number=104;
+INSERT INTO platform_outputs(id,output_number,airtable_record_id,content_item_id,content_profile_id,platform,platform_output_type,output_title,studio_preview_url,output_status,render_status,publish_status,review_status,do_not_publish,auto_publish_enabled,aspect_ratio,error_messages,final_file_url,output_caption,output_hashtags)
+VALUES(md5('source')::uuid,200,'source',md5('story_parent')::uuid,md5('profile')::uuid,'Facebook','Facebook Story','Story fixture','https://media.chicagoshining.com/studio/previews/fixture.mp4','Published','Rendered','Published','Approved',false,true,'9:16','{}','https://drive.google.com/file/d/fixture/view','Prior approved text','#Fixture');
+SELECT pg_temp.assert_true(public.studio_meta_bulk_story_metadata_4630('[]')='[]','idle caption');
+SET LOCAL ROLE service_role;
+CREATE TEMP TABLE captions AS SELECT public.studio_meta_bulk_story_metadata_4630((SELECT jsonb_agg(jsonb_build_object('target',n,'source',200,'caption','Fresh proposed Story caption #Fixture','hashtags','#Fixture')) FROM generate_series(101,125) n)) value;
+RESET ROLE;
+SELECT pg_temp.assert_true((SELECT count(*) FROM jsonb_array_elements((SELECT value FROM captions)) x WHERE (x->>'changed')::boolean)=22,'22 of 25 independently eligible');
+SELECT pg_temp.assert_true((SELECT count(*) FROM platform_outputs WHERE output_number BETWEEN 101 AND 125 AND error_messages ? 'SM_4630_Bulk_Story_Caption_Proposal_v1' AND error_messages->>'history'='preserve' AND do_not_publish AND NOT auto_publish_enabled AND output_status='In Production' AND scheduled_post_date IS NULL)=22,'no hold or schedule change; preserved history');
+SELECT pg_temp.assert_true((SELECT output_caption FROM platform_outputs WHERE output_number=104)='existing','no overwrite');
+SELECT pg_temp.assert_true((SELECT output_caption FROM platform_outputs WHERE output_number=200)='Prior approved text','source unchanged');
+SELECT pg_temp.assert_true(public.studio_meta_bulk_story_metadata_4630('[{"target":101,"source":200,"caption":"Do not replay","hashtags":""}]')->0->>'changed'='false','idempotent');
+DO $$BEGIN
+  BEGIN PERFORM public.studio_meta_bulk_story_metadata_4630((SELECT jsonb_agg(jsonb_build_object('target',n,'source',200,'caption','test','hashtags','')) FROM generate_series(1,51) n)); RAISE EXCEPTION 'oversize accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  BEGIN PERFORM public.studio_meta_bulk_story_metadata_4630('[{"target":101,"source":200,"caption":"test","hashtags":""},{"target":101,"source":200,"caption":"test","hashtags":""}]'); RAISE EXCEPTION 'duplicate accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
 END $$;
 ROLLBACK;
