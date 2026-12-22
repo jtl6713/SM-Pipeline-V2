@@ -1,0 +1,20 @@
+{
+  "request_id": "issue4874-venice-creative-10799-20261222",
+  "creative_reviews": [
+    {
+      "record_id": "reczqX7ld3D9ahVrT",
+      "job_id": "job-20261222151021-b35bb75b-d011ef56cba0b587851332490255a606",
+      "revision_id": "a7b9c0e5-86dc-480c-9b74-8802d5be9ddc",
+      "sha256": "227fbc0381fba8d8fcce5892c4ab862a34ecd9822d69ba7b4b70f6fd338db6bf",
+      "technical_run_id": "51094855012",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Actual exact-hash media audio decoded independently and compared as an 8kHz mono waveform to exact owned hip_hop_beat.mp3 (SHA256 f90e7d4a27c4c185cb62a44a83461c6738d1bb04e8835f1abff7629b11fb1168). 25 spaced 1.5-second windows show source signal correlation at least 0.9805, median 0.9962 (long-video cohort conservative bounds); expected ~0.6 gain and source timeline verified. Signed full decoding and loudness passed. Objective audio signal review, not human listening; no voiceover expected.",
+      "visual_notes": "Actual TikTok draft contact sheet of 13 samples across full timeline confirms ten reviewed Venice canal scenes in correct sequence, opening title and LA watermark upper left, final rowboat canal. No unrelated scenes; source aspect retained with black mats.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51094855012"
+    }
+  ]
+}
