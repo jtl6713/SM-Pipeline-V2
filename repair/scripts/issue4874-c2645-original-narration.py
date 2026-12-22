@@ -5,6 +5,7 @@ One parent only; no TTS generation, no output creation, no hold/approval changes
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 import threading
@@ -104,10 +105,24 @@ def main():
     from audio.speech_activity import is_quiet_speech
     from render.fields import field_str
     mark("STAGE","imports")
-    settings=load_settings()
+    mark("STAGE","load_settings")
+    try:
+        settings=load_settings()
+    except ValueError:
+        # config.load_settings has exactly one numeric conversion, PORT. An
+        # Ops shell can inherit a malformed value even though Runner is live.
+        raw=os.environ.get("PORT","3350")
+        need(not re.fullmatch(r"[0-9]+",raw.strip()),"unexpected_settings_value_error")
+        health=requests.get("http://127.0.0.1:3350/health",timeout=(5,10),allow_redirects=False)
+        need(health.status_code==200 and health.json().get("ok") and health.json().get("studio_write_source")=="supabase","runner_health_gate")
+        os.environ["PORT"]="3350"  # isolated child only, never .env/service
+        settings=load_settings()
+        mark("LOCAL_PORT_BOOTSTRAP_CORRECTED")
+    mark("STAGE","governor_gate")
     need(supabase_configured(settings) and studio_write_source(settings)=="supabase" and settings["supabase_url"]==PROJECT
          and gov.enabled() and not gov.recovery_read_only_active() and not gov.admission_paused() and not gov.circuit_open(),"authority_gate")
-    client=AirtableClient()
+    mark("STAGE","canonical_client")
+    client=AirtableClient(settings)
     def read(path):
         result=_rest(settings,path,"GET")
         need(isinstance(result,list),"canonical_read_failed")
