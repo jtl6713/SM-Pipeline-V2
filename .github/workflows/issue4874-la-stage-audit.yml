@@ -24,6 +24,12 @@ jobs:
         run: |
           python3 -m py_compile repair/scripts/issue4874-la-stage-audit.py
           python3 repair/scripts/issue4874-la-stage-audit.py --self-test
+          python3 - <<'PY'
+          import pathlib,subprocess,yaml
+          w=yaml.safe_load(pathlib.Path('.github/workflows/issue4874-la-stage-audit.yml').read_text())
+          for step in w['jobs']['read-la-stage-audit']['steps']:
+              if 'run' in step: subprocess.run(['bash','-n'],input=step['run'],text=True,check=True)
+          PY
   read-la-stage-audit:
     if: github.event_name == 'push'
     needs: static-safety
@@ -106,6 +112,13 @@ jobs:
           assert j.get('id')==pathlib.Path('/tmp/prior-job').read_text() and 'issue4874-la-corrected-video-candidates.py' in j.get('command','')
           log=j.get('log','')
           codes=['canonical_project','canonical_runner','governor_unavailable','incident_scope_changed','source_catalog_changed','original_bytes_changed','source_geometry','candidate_size','preview_namespace','preview_authority','candidate_readback_http','candidate_readback_size','candidate_readback_hash','contact_sheet_budget','bounded_read_failed','exact_lookup_cardinality','db_call_budget','media_inspection_failed','immutable_source_mismatch']
-          found=[x for x in codes if re.search(r'(?m)^RuntimeError: '+re.escape(x)+r'\s*
+          found=[x for x in codes if re.search(r'(?m)^RuntimeError: '+re.escape(x)+r'\s*$',log)]
+          print('PRIOR_STAGE_DIAGNOSTIC='+json.dumps({'status':j.get('status'),'exit_code':j.get('exitCode'),'codes':found,'exception_types':re.findall(r'(?m)^([A-Za-z]+Error|Exception):',log)[-5:],'trace_lines':re.findall(r'issue4874-la-corrected-video-candidates.py", line ([0-9]+)',log)[-6:],'proof_present':'LA_STAGE_PROOF=' in log,'fixture_pass':'LA_STAGE_FIXTURE_PASS' in log,'timeout':'ERROR shell timed out' in log}))
+          PY
+              elif [[ "$result" != 404 ]];then exit 3
+              fi
+              exit 0
+            fi
+            sleep 3
           done
           echo 'Media status unknown; no replay';exit 4
