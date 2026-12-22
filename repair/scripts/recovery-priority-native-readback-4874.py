@@ -96,14 +96,40 @@ def receipt(raw, lane, phase, now, min_at):
             return None
     return {**({"quarantinedSlot":29964880 if lane == LANES[0] else 29959231} if restricted else {}), "owner": owner, "epoch": epoch, "slot": slot, "at": at, "native": {"status": n["status"], **{k:n[k] for k in ks}, **({"healthDeferred":False} if lane == LANES[1] and owner == "agent" else {})}}
 
+def past_due_agent_receipt(raw, now, min_at):
+    """Fresh settled epoch2 result, not an ownership-only transfer or old legacy receipt."""
+    if not isinstance(raw,dict) or raw.get("schema")!=1 or "quarantine" in raw or raw.get("owner")!="agent" or raw.get("epoch")!=2 or "inFlight" not in raw or raw["inFlight"] is not None:
+        return None
+    r=raw.get("lastReceipt")
+    if not isinstance(r,dict) or r.get("owner")!="agent" or r.get("epoch")!=2 or r.get("outcome")!="returned":
+        return None
+    slot,at=r.get("slot"),r.get("at")
+    if not integer(slot) or slot!=raw.get("lastSlot") or slot%5!=0 or not integer(at) or not min_at<=at<=now or now-at>=600000 or not 0<=at-slot*60000<180000:
+        return None
+    n=r.get("native")
+    if not isinstance(n,dict) or n.get("status") not in ("no_verified_repair","readiness_repaired"):
+        return None
+    if n["status"]=="readiness_repaired":
+        if not isinstance(n.get("id"),str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}",n["id"]):
+            return None
+        native={"status":n["status"],"id":n["id"]}
+    else:
+        if "id" in n:
+            return None
+        native={"status":n["status"]}
+    return {"owner":"agent","epoch":2,"slot":slot,"at":at,"native":native}
+
+
 def advance_cycle(cycles, good, at):
+    if "past_due" in good and (not good["past_due"] or good["past_due"]["slot"] != good[LANES[0]]["slot"] or good[LANES[1]]["slot"] != good[LANES[0]]["slot"]):
+        return False
     if "quarantinedSlot" in good[LANES[1]] and good[LANES[1]]["slot"] != good[LANES[0]]["slot"]+(0 if good[LANES[1]].get("owner")=="agent" else 1):
         return False
     if cycles:
         previous=cycles[-1]["receipts"]
-        if any(good[lane]["slot"] <= previous[lane]["slot"] for lane in LANES):
+        if set(previous)!=set(good) or any(good[lane]["slot"] <= previous[lane]["slot"] for lane in good):
             return False
-        if (any(good[lane]["slot"] != previous[lane]["slot"]+5 for lane in LANES)
+        if (any(good[lane]["slot"] != previous[lane]["slot"]+5 for lane in good)
                 or good[LANES[1]].get("quarantinedSlot") != previous[LANES[1]].get("quarantinedSlot")):
             cycles.clear()
     cycles.append({"observedAt":at,"receipts":good})
@@ -191,6 +217,31 @@ class Tests(unittest.TestCase):
                 obj=obj[k]
             del obj[key]
             self.assertIsNone(check(bad),path)
+
+    def test_fresh_past_due_only_after_transfer(self):
+        slot=29965650
+        at=slot*60000+15000
+        row={"schema":1,"owner":"agent","epoch":2,"lastSlot":slot,"inFlight":None,
+             "lastReceipt":{"owner":"agent","epoch":2,"slot":slot,"at":at,"outcome":"returned",
+                            "native":{"status":"no_verified_repair"},"token":"private"}}
+        valid=past_due_agent_receipt(row,at,at-1)
+        self.assertEqual(valid["native"]["status"],"no_verified_repair")
+        self.assertNotIn("private",json.dumps(valid))
+        for patch in ({"inFlight":{}},{"epoch":1},{"owner":"legacy"},{"lastSlot":slot+1},{"lastReceipt":None}):
+            self.assertIsNone(past_due_agent_receipt({**row,**patch},at,at-1))
+        for n in ({"status":"legacy_checked"},{"status":"busy"},{"status":"readiness_repaired","id":"wrong"},{"status":"no_verified_repair","id":"rec12345678901234"}):
+            self.assertIsNone(past_due_agent_receipt({**row,"lastReceipt":{**row["lastReceipt"],"native":n}},at,at-1))
+        self.assertIsNone(past_due_agent_receipt(row,at,at+1))
+        repaired={**row,"lastReceipt":{**row["lastReceipt"],"native":{"status":"readiness_repaired","id":"rec12345678901234"}}}
+        self.assertEqual(past_due_agent_receipt(repaired,at,at-1)["native"]["id"],"rec12345678901234")
+        cycles=[]
+        def add(a,b,c):
+            return advance_cycle(cycles,{LANES[0]:{"slot":a},LANES[1]:{"slot":b,"quarantinedSlot":29959231},"past_due":{"slot":c}},at)
+        self.assertFalse(add(slot,slot,slot-5))
+        self.assertTrue(add(slot,slot,slot))
+        self.assertFalse(add(slot+5,slot+5,slot))
+        self.assertTrue(add(slot+5,slot+5,slot+5))
+        self.assertEqual(len(cycles),2)
 
     def test_both_lanes_must_advance(self):
         cycles=[]
@@ -754,6 +805,9 @@ def main():
     if m.get("schema")!=1 or m.get("operation")!="verify_native_priority_receipts_only" or m.get("phase") not in ("ideas_active","both_active") or m.get("required_cycles") not in (1,2):
         raise ValueError("invalid_marker")
     phase=m["phase"]; expected_source=m["expected_source_version"]; expected_target=m["expected_worker_version"]
+    predue_proof=m.get("verify_past_due_agent_receipts") is True
+    if predue_proof and (phase!="both_active" or m["required_cycles"]!=2 or m.get("verify_exact_idea_queue_only") or m.get("verify_exact_priority_owners")):
+        raise ValueError("invalid_predue_proof_marker")
     if expected_source=="pinned_release_artifact":
         expected_source=os.environ.get("VERIFIED_SOURCE_VERSION","")
         if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}",expected_source):
@@ -934,12 +988,15 @@ def main():
         queue_snapshot(scope)
     end=now_ms()+720000
     observations=[];last_slot=min_slot;cycles=[]
+    watch_lanes=(*LANES,"past_due") if predue_proof else LANES
     while now_ms()<end:
         pins()
-        raw={lane:get(prefix+quote(PREFIX+lane+".json",safe="")) for lane in LANES}
+        raw={lane:get(prefix+quote(PREFIX+lane+".json",safe="")) for lane in watch_lanes}
         at=now_ms();pins()
         good={lane:receipt(raw[lane],lane,phase,at,min_at) for lane in LANES}
-        row={"observedAt":at,"lanes":{lane:safe_status(raw[lane]) for lane in LANES}}
+        if predue_proof:
+            good["past_due"]=past_due_agent_receipt(raw["past_due"],at,min_at)
+        row={"observedAt":at,"lanes":{lane:safe_status(raw[lane]) for lane in watch_lanes}}
         if all(good.values()) and good[LANES[0]]["slot"]>last_slot and (phase!="both_active" or good[LANES[1]]["slot"]==good[LANES[0]]["slot"]):
             if advance_cycle(cycles,good,at):
                 last_slot=good[LANES[0]]["slot"]
