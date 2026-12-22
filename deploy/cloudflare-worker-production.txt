@@ -49,3 +49,5 @@
 2026-12-22 ET — 0.10.1416-completion-intent-4874: Release merged #5478 fresh exact final R2 receipt completion-only retry, fixed one-key scope, preserve native governor and canonical six-output verification. No producer replay, publication, or Past Due activation.
 
 2026-12-22 ET — 0.10.1418-native-approval-retirement-4874: Release merged #5485 and #5486: exact interrupted Ideas scope quarantine with indexed new-candidate admission, and native authenticated approval receipt recognition for the final stale Production receipt. No producer replay, provider writes, schedule mutation or Past Due activation.
+
+2026-12-22 ET — 0.10.1419-predue-egress-failed-safety-4874: Release #5507 fixed internal Past Due telemetry attribution and #5500 generic Failed provider identity/independent QA protection in one guarded source release. Existing target already armed; fresh natural ownership receipts required. No forced tick, provider/schedule mutation or hold release.
