@@ -436,7 +436,7 @@ const ADMISSION_DEFERRAL_REASONS = new Set([
   "broker_http_unavailable", "broker_receipt_invalid", "broker_unavailable",
   "broker_timeout", "broker_transport_unavailable",
 ]);
-export async function readyProductionRecordAdmissionDeferral(bucket, snapshot, reason, nowMs = Date.now()) {
+export async function readyProductionRecordAdmissionDeferral(bucket, snapshot, reason, nowMs = Date.now(), completionReceiptGeneration = null) {
   assertBucket(bucket);
   if (!snapshot?.idea_id) return null;
   const key = readyProductionJobKey(snapshot.idea_id);
@@ -449,6 +449,8 @@ export async function readyProductionRecordAdmissionDeferral(bucket, snapshot, r
         value.profile_id !== snapshot.profile_id ||
         value.production_request_id !== snapshot.production_request_id ||
         value.selected_photo_revision !== snapshot.selected_photo_revision ||
+        value.completion_receipt_only_4874!==snapshot.completion_receipt_only_4874 ||
+        (completionReceiptGeneration&&JSON.stringify(value)!==JSON.stringify(snapshot)) ||
         value.owner !== snapshot.owner ||
         Number(value.lease_expires_ms || 0) !== Number(snapshot.lease_expires_ms || 0) ||
         (value.owner && Number(value.lease_expires_ms || 0) > nowMs) ||
@@ -456,6 +458,7 @@ export async function readyProductionRecordAdmissionDeferral(bucket, snapshot, r
         Number(value.next_attempt_ms || 0) > nowMs) return null;
     return {
       ...value,
+      ...(completionReceiptGeneration?{completion_receipt_only_4874:completionReceiptGeneration}:{}),
       last_admission_denial: safeReason,
       last_admission_denied_at: new Date(nowMs).toISOString(),
       consecutive_admission_deferrals: Number(value.consecutive_admission_deferrals || 0) + 1,
@@ -652,7 +655,7 @@ export function readyProductionSelectJobs(jobs, {
   return selected;
 }
 
-export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.now(), leaseMs = READY_PRODUCTION_LEASE_MS, expectedSnapshot = null) {
+export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.now(), leaseMs = READY_PRODUCTION_LEASE_MS, expectedSnapshot = null, completionReceiptGeneration = null) {
   assertBucket(bucket);
   const key = readyProductionJobKey(ideaId);
   for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -660,12 +663,15 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
     if (!old) return null;
     const value = old.value;
     if (expectedSnapshot && JSON.stringify(value)!==JSON.stringify(expectedSnapshot)) return null;
+    if (completionReceiptGeneration && !expectedSnapshot) return null;
+    if (value.completion_receipt_only_4874 && value.completion_receipt_only_4874!==completionReceiptGeneration) return null;
     if (!readyProductionClaimDue(value,nowMs)) return null;
     const next = {
       ...value,
       status: "running",
       stage: "claimed",
       prior_stage: value.stage || null,
+      ...(completionReceiptGeneration?{completion_receipt_only_4874:completionReceiptGeneration}:{}),
       ...(value.pressure_change_witness!==undefined ? {pressure_change_witness:null} : {}),
       ...(value.pressure_denial_witness!==undefined ? {pressure_denial_witness:null} : {}),
       attempts: Number(value.attempts || 0) + 1,
