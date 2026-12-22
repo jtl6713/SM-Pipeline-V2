@@ -10,11 +10,7 @@
   "source_artifact_id": "17565270805",
   "source_artifact_digest": "sha256:21e62d95a5e175d80ab0e7f656bd5498fe424cc8708abd0389cde9d0eee6d3a9",
   "source_min_observed_at": "2026-12-22T16:04:24Z",
-  "previous_idea_slot": 29965920,
-  "verify_exact_idea_queue_only": true,
-  "verify_exact_idea_queue_heartbeat": true,
-  "tracked_idea_ids": [
-    "recISFzyS4luhOLYO",
-    "recjO4PHCzDh6qtIC"
-  ]
+  "previous_idea_slot": 29965930,
+  "verify_idea_qualification_only": true,
+  "verify_home_counts": true
 }
