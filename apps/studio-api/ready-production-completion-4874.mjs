@@ -1,43 +1,55 @@
-// #4874 exact five receipt-only recovery turns. Fixed snapshots; no recurring
-// canonical query on unchanged/ineligible keys. Expire after a two-hour window
-// beginning at planned 0.10.1415 release; normal dispatcher remains authoritative.
-// Only the existing local/global admission and R2 claim/settlement may write.
+// #4874: exact last receipt readback 51034292422, at 10:29Z Dec 22.
+// One key, one initial turn and one exact transient canonical-read retry.
+// Expiry is not permission to revert to production. No historical scan.
 import {READY_PRODUCTION_SCHEMA,readyProductionClaimDue,readyProductionPlanCoverage,readyProductionOutputsAwaitingFinalApproval} from './ready-production-queue.mjs';
-const scope=Object.freeze({
- rec0JwTbQupVBbqYE:Object.freeze({request:'rect4GblXOw1gRmUv',updated:1797866781205,status:'queued',stage:'discovered',attempts:0,first:13644}),
- recdWzVvxfpa9ouaA:Object.freeze({request:'recXR1vaZNa6Mq3Am',updated:1797867079776,status:'awaiting_review',stage:'production_render_qa',attempts:1,first:13620}),
- reckspFJA3LPb7OWH:Object.freeze({request:'recBSIjQKHpOIYsMr',updated:1797866928661,status:'queued',stage:'discovered',attempts:0,first:13638}),
- recP4Q3Dwo8Th6AJ5:Object.freeze({request:'rec4TGxFtg2UCRBpr',updated:1797868011494,status:'awaiting_review',stage:'production_render_qa',attempts:1,first:13632}),
- recWVGyxJFTiB55FD:Object.freeze({request:'recKMzTBLAlwKfosB',updated:1797867789629,status:'awaiting_review',stage:'production_render_qa',attempts:1,first:13626}),
-});
-// No automatic renewal. If release misses this window, a new reviewed
-// snapshot is required rather than silently widening a historical repair.
-const NOT_AFTER=Date.parse('2026-12-22T04:00:00Z');
-export function eligibleSnapshot(job,now=Date.now()){
- const p=scope[job?.idea_id];
- return job?.schema===READY_PRODUCTION_SCHEMA&&!!p&&now<NOT_AFTER&&!job.owner&&job.lease_expires_ms===0&&
+const ID='reckspFJA3LPb7OWH';
+const p=Object.freeze({request:'recBSIjQKHpOIYsMr',updated:1797904043965,status:'retry_wait',stage:'retry',attempts:1,first:13638});
+const GENERATION=String(p.updated);
+const NOT_AFTER=Date.parse('2026-12-22T14:00:00Z');
+const CANONICAL_READ='Canonical Supabase read unavailable; no legacy archive fallback.';
+function initial(job){
+ return job?.schema===READY_PRODUCTION_SCHEMA&&job.idea_id===ID&&
   job.status===p.status&&job.stage===p.stage&&job.attempts===p.attempts&&
-  Date.parse(job.updated_at)===p.updated&&(!job.production_request_id||job.production_request_id===p.request)&&
-  readyProductionClaimDue(job,now);
+  Date.parse(job.updated_at)===p.updated&&(!job.production_request_id||job.production_request_id===p.request);
 }
+// Even after scope expiry or an interrupted claim, the durable intent cannot
+// become ordinary production. A reviewed changed scope is required to repair it.
+export function completionReceiptRestricted(job){
+ return !!job?.completion_receipt_only_4874||initial(job);
+}
+export function eligibleSnapshot(job,now=Date.now()){
+ if(now>=NOT_AFTER||job?.schema!==READY_PRODUCTION_SCHEMA||job.idea_id!==ID||job.owner||
+    job.lease_expires_ms!==0||job.status!=='retry_wait'||(job.production_request_id&&job.production_request_id!==p.request)||
+    !readyProductionClaimDue(job,now))return false;
+ if(!job.completion_receipt_only_4874)return initial(job);
+ // Existing governor-denial journals may move timestamps without consuming
+ // an attempt. Only a marker written under the exact original CAS is trusted.
+ return job.completion_receipt_only_4874===GENERATION&&
+  ((job.attempts===p.attempts&&job.stage===p.stage)||
+   (job.attempts===p.attempts+1&&job.stage==='completion_receipt_retry'&&job.last_error===CANONICAL_READ));
+}
+export const completionClaimGeneration=(job,now=Date.now())=>eligibleSnapshot(job,now)?GENERATION:null;
 export async function exactCompletionCandidate(read,now=Date.now()){
  if(now>=NOT_AFTER)return null;
- // At most five small R2 GETs, zero database calls. At most one extra
- // priority turn per minute, within existing concurrency/profile slots.
- for(const id of Object.keys(scope)){
-  const job=await read(id);if(job?.idea_id===id&&eligibleSnapshot(job,now))return job;
- }
- return null;
+ const job=await read(ID);
+ return eligibleSnapshot(job,now)?job:null;
+}
+export function completionReceiptFailure(lease,failure){
+ return {status:'retry_wait',stage:lease?.job?.attempts===p.attempts+1&&failure.message===CANONICAL_READ?
+  'completion_receipt_retry':'completion_receipt_reconciliation_required',
+  last_error:failure.message,retry_delay_ms:2*60_000};
 }
 export function prioritizeCompletionCandidate(selected,candidate,cap=2){
  if(!candidate||cap<1)return selected;
  return [candidate,...selected.filter(j=>j.idea_id!==candidate.idea_id&&String(j.profile_id||'unscoped')!==String(candidate.profile_id||'unscoped'))].slice(0,cap);
 }
 export async function reconcileExactCompletion(lease,{idea,delivery,outputs,f,revisionOpen,finish}){
- const p=scope[lease?.job?.idea_id];
+
  // Lease must be a newly acquired claim replacing the exact preflight
  // snapshot (normal CAS and owner fences are still enforced at settlement).
- if(!p||lease.job.prior_stage!==p.stage||lease.job.attempts!==p.attempts+1||lease.job.status!=='running'
+ if(lease?.job?.idea_id!==ID||lease.job.completion_receipt_only_4874!==GENERATION||lease.job.status!=='running'||
+    !((lease.job.prior_stage===p.stage&&lease.job.attempts===p.attempts+1)||
+      (lease.job.prior_stage==='completion_receipt_retry'&&lease.job.attempts===p.attempts+2&&lease.job.last_error===CANONICAL_READ))
     || (lease.job.production_request_id&&lease.job.production_request_id!==p.request))
    throw Error('exact_completion_claim_changed');
  const fresh=await idea(lease.job.idea_id);
