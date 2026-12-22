@@ -220,7 +220,7 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
     const events=[];
     let busy=false;
     const deps={
-      env:{},authorization:{},ctx:{},selected:jobs.map(idea_id=>({idea_id})),
+      env:{},authorization:{},ctx:{},selected:jobs.map(idea_id=>({idea_id})),exactCompletion:null,
       startedAt:new Date(Date.now()-(slow?46000:0)).toISOString(),
       createProductionPressureReadCoalescer:fn=>fn,
       runnerWorkerLease:async(_,op,id)=>{
@@ -233,7 +233,7 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
       readyProductionRecordAdmissionDeferral:async(_,job)=>events.push("denied"+job.idea_id),
       globalWorkloadEnabled:()=>true,globalWorkloadAdmission:async()=>({accepted:true}),
       globalWorkloadRpc:async()=>({accepted:globalRelease}),
-      readyProductionClaim:async(_,idea_id)=>({job:{idea_id}}),
+      readyProductionClaim:async(_,idea_id,owner,now,leaseMs,expectedSnapshot)=>{assert.equal(expectedSnapshot,null);return {job:{idea_id}};},
       startRunnerWorkerLeaseHeartbeat:()=>({assertOwned(){},stop(){}}),
       startGlobalWorkloadHeartbeat:()=>({assertOwned(){},stop(){}}),
       processReadyProductionClaim:async(_e,_a,_c,lease,options)=>{

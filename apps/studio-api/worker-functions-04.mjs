@@ -155,6 +155,7 @@ import {
   readyProductionAssetWaitOnSameSelection,
 } from "./ready-production-queue.mjs";
 import { factoryGlobalPolicy, factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
+import {exactCompletionCandidate,prioritizeCompletionCandidate,reconcileExactCompletion} from "./ready-production-completion-4874.mjs";
 import {
   factorySupabaseApprovalRows, factorySupabaseApprovalReceiptRows, factorySupabaseApprovalDisposition,
   factorySupabaseGroupPreflight, factorySupabaseApproveOutput,
@@ -12574,13 +12575,22 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     try { jobs[index]=await wakeCommittedStamp(env.STUDIO_MEDIA,job,path=>supabaseRest(env,path)); }
     catch { console.warn("Committed stamp receipt unavailable"); }
   }
-  const selected = readyProductionSelectJobs(jobs, {
+  let selected = readyProductionSelectJobs(jobs, {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
     selectedReadyIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
   });
+  // Exact one-time stale receipt-only turn. No new production dispatch and no
+  // new database query unless native shared admission and exact R2 claim succeed.
+  let exactCompletion=null;
+  if(studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)){
+    try{
+      exactCompletion=await exactCompletionCandidate(id=>readyProductionRead(env.STUDIO_MEDIA,id));
+      selected=prioritizeCompletionCandidate(selected,exactCompletion,Math.min(READY_PRODUCTION_MAX_CONCURRENCY,options.maxConcurrency||READY_PRODUCTION_MAX_CONCURRENCY));
+    }catch{console.warn("Exact completion receipt candidate unavailable");}
+  }
   stage = "claim";
   const claims = [];
   const claimConflicts = [];
@@ -12632,7 +12642,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           continue;
         }
       }
-      lease = await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner);
+      lease = await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, exactCompletion?.idea_id===job.idea_id?exactCompletion:null);
       if (lease) claims.push({ lease, owner, globalClaim });
       else claimConflicts.push(job.idea_id);
     } finally {
@@ -12657,9 +12667,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
     if (!lease) continue;
     stage = "process";
-    settled.push(await processClaim(lease, owner, globalClaim, settled.length));
+    settled.push(await processClaim(lease, owner, globalClaim, settled.length, exactCompletion?.idea_id===lease.job.idea_id));
   }
-  async function processClaim(lease, owner, globalClaim, index) {
+  async function processClaim(lease, owner, globalClaim, index, completionOnly = false) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
     try {
@@ -12670,7 +12680,18 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
-      const job = await processReadyProductionClaim(env, authorization, ctx, lease, {
+      const job = completionOnly
+        ? await reconcileExactCompletion(lease,{
+          idea:id=>airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,id),
+          delivery:(idea,lease)=>verifyReadyProductionDelivery(env,idea,lease,{f,firstLinkedRecordId,readyProductionRequestForIdea,timedScriptFromNotes,item4AssetManifest}),
+          outputs:id=>listStudioContinuationCandidates(env,{requestRecordId:id,limit:6,requireCompleteRead:true}),
+          f,revisionOpen:productionNotesRevisionOpen,
+          finish:(lease,outcome)=>{
+            heartbeat.assertOwned();globalHeartbeat?.assertOwned();
+            return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,outcome);
+          },
+        })
+        : await processReadyProductionClaim(env, authorization, ctx, lease, {
         // Keep one enqueue per pass. A confirmed wait before the producer
         // handoff did not use it. Unknown outcomes still consume the turn.
         deferProduce: index > 0 && settled.some(prior =>
