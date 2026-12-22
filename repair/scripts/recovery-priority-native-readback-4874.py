@@ -781,7 +781,25 @@ def head_counts(head,now):
         counts[metric]=values[0]
     if counts["attention.past_due"]!=head.get("homePastDueCount"):
         raise ValueError("home_count_mismatch")
-    return {"observedAt":head["observedAt"],"inventoryCounts":counts}
+    report={"observedAt":head["observedAt"],"inventoryCounts":counts}
+    if "priorityPostIncidentIdeas" in head:
+        hint=head["priorityPostIncidentIdeas"]
+        names={"manual_or_held","existing_handoff_reference","selected_intent_reference","native_selection_candidate",
+               "narrated_selection_candidate","unsupported_or_unqualified_route","unobserved"}
+        summary={"state":"unverified"}
+        if (isinstance(hint,dict) and hint.get("schema")==1 and hint.get("scope")==HOME_SCOPE
+                and hint.get("base")==head.get("base") and hint.get("observedAt")==head["observedAt"]
+                and hint.get("memberCount")==counts["ideas.total"]):
+            candidates=hint.get("candidates"); triage=hint.get("triageCounts")
+            if (isinstance(candidates,list) and len(candidates)<=min(1500,counts["ideas.total"])
+                    and all(isinstance(c,list) and len(c)==3 and isinstance(c[0],str) and IDEA_ID.fullmatch(c[0])
+                            and c[1] in PROFILES and isinstance(c[2],str) for c in candidates)
+                    and len({c[0] for c in candidates})==len(candidates)
+                    and isinstance(triage,dict) and set(triage)==names
+                    and all(integer(v) and v>=0 for v in triage.values()) and sum(triage.values())==len(candidates)):
+                summary={"state":"verified_hint_only","postIncidentCandidateHints":len(candidates),"localTriageCounts":triage}
+        report["ideasHeadSummary"]=summary
+    return report
 
 def readiness_evidence(snapshot,now):
     if (snapshot.get("status")!="structural_scan_only" or snapshot.get("publication_authorized") is not False
@@ -816,6 +834,22 @@ class ReadinessTests(unittest.TestCase):
         points.append(points[0])
         with self.assertRaises(ValueError):
             head_counts(head,1001)
+
+    def test_compact_ideas_summary_counts_only(self):
+        names=("manual_or_held","existing_handoff_reference","selected_intent_reference","native_selection_candidate",
+               "narrated_selection_candidate","unsupported_or_unqualified_route","unobserved")
+        points=[{"count":1,"drilldown":{"metricId":key}} for key in METRICS]
+        head=dict(schema=1,scope=HOME_SCOPE,base="pinned",observedAt=1000,homePastDueCount=1,aggregate={"panels":[{"points":points}]})
+        hint=dict(schema=1,scope=HOME_SCOPE,base="pinned",observedAt=1000,memberCount=1,
+                  candidates=[["rec00000000000001",PROFILES[0],"2026-12-22T12:00:00Z"]],
+                  triageCounts={k:int(k=="narrated_selection_candidate") for k in names})
+        head["priorityPostIncidentIdeas"]=hint
+        summary=head_counts(head,1001)["ideasHeadSummary"]
+        self.assertEqual(summary["state"],"verified_hint_only")
+        self.assertEqual(summary["postIncidentCandidateHints"],1)
+        self.assertNotIn("rec00000000000001",json.dumps(summary))
+        hint["triageCounts"]["unobserved"]=1
+        self.assertEqual(head_counts(head,1001)["ideasHeadSummary"],{"state":"unverified"})
 
     def test_readiness(self):
         now=1800000000000
