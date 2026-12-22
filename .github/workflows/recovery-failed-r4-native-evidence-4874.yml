@@ -1,0 +1,108 @@
+name: Failed Agent 4874 protected native R4 evidence
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/recovery-failed-r4-telemetry-4874.py','repair/scripts/recovery-failed-r4-local-observe-4874.py','.github/workflows/recovery-failed-r4-native-evidence-4874.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/recovery-failed-r4-native-evidence-4874.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python -m py_compile repair/scripts/recovery-failed-r4-telemetry-4874.py repair/scripts/recovery-failed-r4-local-observe-4874.py
+          python repair/scripts/recovery-failed-r4-telemetry-4874.py --self-test
+          python repair/scripts/recovery-failed-r4-local-observe-4874.py --self-test
+  evidence:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    concurrency:
+      group: chicagoshining-studio-api-production-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: One fixed four-minute scope, Cloudflare telemetry only
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python repair/scripts/recovery-failed-r4-telemetry-4874.py --observe
+      - name: Protected local Runner evidence, no stages or SQL
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          files=[Path('repair/scripts/recovery-failed-r4-admission-observe-4874.py'),Path('repair/scripts/recovery-failed-r4-local-observe-4874.py')]
+          sha=os.environ['GITHUB_SHA'];assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          command=("$ErrorActionPreference='Stop';$tmp=Join-Path $env:TEMP ('failed4874-r4-observe-'+[guid]::NewGuid().ToString('N'));"
+                   "New-Item -ItemType Directory -Path $tmp -ErrorAction Stop|Out-Null;try{")
+          for source in files:
+              digest=hashlib.sha256(source.read_bytes()).hexdigest()
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+              command+=(f"$p=Join-Path $tmp '{source.name}';Invoke-WebRequest -Uri '{url}' -OutFile $p -UseBasicParsing -TimeoutSec 55;"
+                        f"if((Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
+          command+=("& python (Join-Path $tmp 'recovery-failed-r4-local-observe-4874.py') --observe;"
+                   "if($LASTEXITCODE -ne 0){throw 'observation_failed'}}finally{Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          deadline=$((SECONDS + 120))
+          idle=false
+          while (( SECONDS < deadline )); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
+            jq -e '.ok==true and has("activeJobId")' /tmp/ops-idle.json >/dev/null
+            if jq -e '.activeJobId==null' /tmp/ops-idle.json >/dev/null; then idle=true; break; fi
+            sleep 10
+          done
+          test "$idle" == true
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          test "$code" = 202
+          job=$(jq -er '.job.id' /tmp/start.json)
+          echo "read_only_ops_job_id=$job"
+          for attempt in $(seq 1 30); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 4
+          done
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=[l.split('=',1)[1] for l in job.get('log','').splitlines() if l.startswith('FAILED4874_LOCAL_R4=') and len(l)<8192]
+          assert job['status']=='ok' and len(lines)==1,'local_receipt_unavailable'
+          o=json.loads(lines[0]);assert o['supabase_calls']==0 and o['render_requests']==0 and o['health_gets']==2
+          print("FAILED4874_LOCAL_R4="+json.dumps(o,separators=(',',':')))
+          Path('failed-r4-local-evidence-4874.json').write_text(json.dumps(o,separators=(',',':')))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: failed-r4-native-evidence-4874
+          path: |
+            failed-r4-native-telemetry-4874.json
+            failed-r4-local-evidence-4874.json
+          if-no-files-found: error
+          retention-days: 7
