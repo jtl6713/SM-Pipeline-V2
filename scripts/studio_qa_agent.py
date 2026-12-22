@@ -147,6 +147,13 @@ class CurlOpener:
                 raise urllib.error.HTTPError(req.full_url, code, "QA HTTPS status", headers, response)
             return response
 
+def is_unverified_get_404(error, request):
+    """Only retry a cold-route GET that never reached the signed bridge."""
+    return (isinstance(error, urllib.error.HTTPError)
+            and error.code == 404 and request.get_method() == "GET"
+            and error.headers.get("X-Studio-QA-Transport") != "v2")
+
+
 def wait_for_transport(opener, endpoint, *, attempts=20, sleep=time.sleep):
     # Retry only a read-only probe. Never log a URL, nonce, JWT, redirect
     # target, exception text, or response body. Diagnostics are bounded.
@@ -206,6 +213,11 @@ def main():
                     if result.get("ok") is not True: raise RuntimeError("QA response unverified")
                     return result
             except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError) as e:
+                if is_unverified_get_404(e, req) and attempt < 2:
+                    e.close()
+                    print("QA identity GET cold route unverified; bounded retry", flush=True)
+                    time.sleep(3*(attempt+1))
+                    continue
                 if isinstance(e,urllib.error.HTTPError) and e.code not in (429,500,502,503,504):
                     reason=" (transport="+("verified" if e.headers.get("X-Studio-QA-Transport")=="v2" else "unverified")+")"
                     if e.code==403:
@@ -223,38 +235,45 @@ def main():
         def download(path):
             req=urllib.request.Request(endpoint+"/api/internal/qa-agent/"+path,
                 headers={"X-Studio-QA-OIDC":token(),"Accept":"video/mp4"})
-            try:
-                with media_opener.open(req,timeout=90) as response:
-                    if response.headers.get("X-Studio-QA-Transport")!="v2" or response.headers.get("Content-Type")!="video/mp4":
-                        raise RuntimeError("Independent media transport unverified")
-                    digest=response.headers.get("X-Studio-QA-SHA256","")
-                    content=response.read(32*1024*1024+1)
-                    if response.headers.get("Content-Length")!=str(len(content)):
-                        raise RuntimeError("Independent media length conflict")
-                    return content,digest
-            except urllib.error.HTTPError as e:
-                # Only fixed protocol codes and known backend denial reasons
-                # are observable. Never log the URL, nonce, JWT or body.
-                detail = "unclassified"
-                allowed = {
-                    "qa_preview_identity_missing", "qa_preview_length_invalid",
-                    "qa_preview_body_missing", "qa_preview_read_failed",
-                    "qa_preview_digest_mismatch",
-                    "Exact preview size unverified", "Exact preview bytes unavailable",
-                    "Preview hash does not match render receipt",
-                    "Preview revision changed during verification",
-                }
+            for attempt in range(3):
                 try:
-                    candidate = json.loads(e.read(2048)).get("error")
-                    if isinstance(candidate,str) and candidate in allowed:
-                        detail = candidate.lower().replace(" ","_")
-                except (ValueError,AttributeError):
-                    pass
-                finally:
-                    e.close()
-                raise RuntimeError("Independent media preview HTTP "+str(e.code)+" "+detail) from None
-            except (urllib.error.URLError,TimeoutError):
-                raise RuntimeError("Independent media transport unavailable") from None
+                    with media_opener.open(req,timeout=90) as response:
+                        if response.headers.get("X-Studio-QA-Transport")!="v2" or response.headers.get("Content-Type")!="video/mp4":
+                            raise RuntimeError("Independent media transport unverified")
+                        digest=response.headers.get("X-Studio-QA-SHA256","")
+                        content=response.read(32*1024*1024+1)
+                        if response.headers.get("Content-Length")!=str(len(content)):
+                            raise RuntimeError("Independent media length conflict")
+                        return content,digest
+                except urllib.error.HTTPError as e:
+                    if is_unverified_get_404(e, req) and attempt < 2:
+                        e.close()
+                        print("QA preview GET cold route unverified; bounded retry", flush=True)
+                        time.sleep(3*(attempt+1))
+                        continue
+                    marker = "verified" if e.headers.get("X-Studio-QA-Transport") == "v2" else "unverified"
+                    # Only fixed protocol codes and known backend denial reasons
+                    # are observable. Never log the URL, nonce, JWT or body.
+                    detail = "unclassified"
+                    allowed = {
+                        "qa_preview_identity_missing", "qa_preview_length_invalid",
+                        "qa_preview_body_missing", "qa_preview_read_failed",
+                        "qa_preview_digest_mismatch",
+                        "Exact preview size unverified", "Exact preview bytes unavailable",
+                        "Preview hash does not match render receipt",
+                        "Preview revision changed during verification",
+                    }
+                    try:
+                        candidate = json.loads(e.read(2048)).get("error")
+                        if isinstance(candidate,str) and candidate in allowed:
+                            detail = candidate.lower().replace(" ","_")
+                    except (ValueError,AttributeError):
+                        pass
+                    finally:
+                        e.close()
+                    raise RuntimeError("Independent media preview HTTP "+str(e.code)+" "+detail+" (transport="+marker+")") from None
+                except (urllib.error.URLError,TimeoutError):
+                    raise RuntimeError("Independent media transport unavailable") from None
         if "narration_media" in data or "narration_creative_reviews" in data:
             run_narration_manifest(data,call,download)
         else:
