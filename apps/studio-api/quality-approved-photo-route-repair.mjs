@@ -60,26 +60,38 @@ export async function repairApprovedPhotoRoute(env,rid,{
  rest=(q,o)=>supabaseRest(env,q,o),read=async()=> (await factorySupabaseReservationRows(env,[rid],{rest})).get(rid),
  lock=fn=>withOutputApprovalLock(env.STUDIO_MEDIA,rid,fn),
  verify=entry=>verifyOrdinaryTikTokPhotoPackage(entry,{rest}),now=Date.now,preventive=false,
+ expectedRevision=null,expectedProfile=null,failedOnly=false,healthy=()=>true,
  fence=()=>env.STUDIO_MEDIA.get("studio/state/initial-publish-fence/v1/"+rid+".json")
 }={}){
  if(!rec(rid))return no("invalid_identity");
+ if(failedOnly&&(!expectedRevision||!rec(expectedProfile)))return no("cached_revision_changed");
+ if(!healthy())return no("scope_or_health_unverified");
  if(preventive&&env.STUDIO_3159_PREDUE_PHOTO_REPAIR_DISABLED==="true")return no("predue_repair_disabled");
  return lock(async()=>{
-  if(preventive&&await fence())return no("prior_first_send_fence");
-  const before=await read(),plan=planApprovedPhotoRouteRepair(before,now(),{preventive});
+  if((preventive||failedOnly)&&await fence())return no("prior_first_send_fence");
+  if(!healthy())return no("scope_or_health_unverified");
+  const before=await read();
+  if(expectedRevision!==null&&before?.row?.updated_at!==expectedRevision)return no("cached_revision_changed");
+  if(expectedProfile!==null&&before?.profileId!==expectedProfile)return no("cached_profile_changed");
+  if(failedOnly&&before?.row?.publish_status!=="Failed")return no("cached_revision_changed");
+  const plan=planApprovedPhotoRouteRepair(before,now(),{preventive});
   if(!plan)return no("no_exact_current_approval_or_missing_metadata");
+  if(!healthy())return no("scope_or_health_unverified");
   const r=before.row,ids=plan.clips.map(c=>c[1]);
   const assets=await rest("media_assets?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,google_drive_file_id,active,do_not_use,metadata&limit="+(ids.length+1));
   if(!Array.isArray(assets)||assets.length!==ids.length||!plan.clips.every(c=>{
     const a=one(assets.filter(x=>x.airtable_record_id===c[1]));
     return a?.active===true&&a.do_not_use===false&&a.google_drive_file_id===c[2]&&a.metadata?.rights_status==="Owned"&&a.metadata?.content_profile_airtable_id===before.profileId;
   }))return no("source_ownership_unverified");
+  if(!healthy())return no("scope_or_health_unverified");
   if(!await verify(plan.projected))return no("approved_photo_bytes_or_claim_unverified");
+  if(!healthy())return no("scope_or_health_unverified");
   const latest=await read(),next=planApprovedPhotoRouteRepair(latest,now(),{preventive});
   if(!next||!same(latest,before))return no("revision_changed");
+  if(!healthy())return no("scope_or_health_unverified");
   const claims=await rest("tiktok_handoff_claims?"+eq("output_record_id",rid)+"&select=output_record_id&limit=2");
   if(!Array.isArray(claims)||claims.length)return no("prior_handoff_claim");
-  if(preventive&&await fence())return no("prior_first_send_fence");
+  if((preventive||failedOnly)&&await fence())return no("prior_first_send_fence");
   const at=new Date(now()).toISOString();
   const receipt={version:"3466-approved-photo-route-v1",at,approval_request:r.error_messages[receiptKey].request_id,
     ...(preventive?{mode:"predue_metadata_only"}:{}),
@@ -89,7 +101,8 @@ export async function repairApprovedPhotoRoute(env,rid,{
   const mutation={...plan.fields,error_messages:{...plan.bag,[key]:receipt},updated_at:at};
   const path="platform_outputs?"+eq("id",r.id)+"&"+eq("airtable_record_id",rid)+"&"+eq("updated_at",r.updated_at)+
     "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&do_not_publish=eq.false&publish_hold_reason=is.null&published_at=is.null&platform_post_url=is.null&test_run_id=is.null&select=id";
-  const changed=await rest(path,{method:"PATCH",body:mutation,headers:{Prefer:"return=representation"}});
+  if(!healthy())return no("scope_or_health_unverified");
+  const changed=await rest(path+(failedOnly?"&publish_status=eq.Failed":""),{method:"PATCH",body:mutation,headers:{Prefer:"return=representation"}});
   if(one(changed)?.id!==r.id)return no("commit_not_confirmed");
   const after=await read();
   const stable=x=>Object.fromEntries(Object.entries(x).filter(([k])=>!Object.keys(mutation).includes(k)));

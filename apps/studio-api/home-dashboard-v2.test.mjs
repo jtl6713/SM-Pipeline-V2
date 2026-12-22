@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
-import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,MAX_AGE_MS} from './home-dashboard-cache.mjs';
+import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,readRecoveryFailedPhotoRouteHints,MAX_AGE_MS} from './home-dashboard-cache.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
 import {strictDashboardScan,dashboardOutputMode,dashboardRequestEvidence,readDashboardSource} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
@@ -332,4 +332,23 @@ test('section refresh projects one chart and never requests a rebuild or visibil
   assert.equal((await dashboardV2Request(env,new URL('https://example.test/api/profiles/overview/v2?'+bad),profiles,deps)).status,400);
  }
  assert.equal(queued,0);assert.equal(scans,0);assert.equal(fences,0);
+});
+
+test('Failed route hints reuse pinned Home membership, never leak to dashboard drilldown or refresh',async()=>{
+ const four=[...profiles,{id:id(92),name:'NY',theme:'nyc'},{id:id(93),name:'LA',theme:'la'}];
+ const rowId=id(820),notFailed=id(821),due=new Date(now+3600000).toISOString(),revision=new Date(now-60000).toISOString();
+ const hint={id:rowId,profileId:chicago,revision,due},unmatched={id:notFailed,profileId:chicago,revision,due};
+ const source={source:'supabase',ideas:[],outputs:[
+  output(820,{platform:'TikTok',platform_output_type:'TikTok Slideshow',output_status:'Approved for Publishing',review_status:'Approved',publish_status:'Failed',publish_error_message:'TTD0_ROUTE',scheduled_post_date:due}),
+  output(821,{output_status:'Approved for Publishing',review_status:'Approved',publish_status:'Ready to Publish',scheduled_post_date:due})],
+  failedPhotoRouteHints:{[rowId]:hint,[notFailed]:unmatched}};
+ const index=makeDashboardIndex(source,four,now,String(now)+'-00000000-0000-4000-8000-000000000001');
+ assert.deepEqual(index.priorityFailedPhotoRoutes,[hint]);
+ assert.equal(Object.hasOwn(index.records[rowId],'priorityFailedPhotoRoutes'),false);
+ assert.equal(Object.hasOwn(projectDashboardIndex(index,{profileId:'',platform:'',outputType:'',mode:'',days:7}),'priorityFailedPhotoRoutes'),false);
+ const env={STUDIO_MEDIA:bucketFixture()};let scans=0;
+ await refreshDashboardCache(env,four,{clock:()=>now,readSource:async()=>{scans++;return source}});
+ assert.deepEqual(await readRecoveryFailedPhotoRouteHints(env.STUDIO_MEDIA,four,()=>now),[hint]);
+ assert.equal(scans,1); // existing warm only, no extra query or refresh
+ await assert.rejects(readRecoveryFailedPhotoRouteHints(env.STUDIO_MEDIA,four,()=>now+600000),/stale|changed/);
 });

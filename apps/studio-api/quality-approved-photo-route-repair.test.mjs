@@ -38,3 +38,25 @@ test("exact source, CAS and durable readback correct metadata without schedule o
  assert.equal(out.status,"repaired_metadata");assert.equal(patches,1);assert.equal(reads,3);
  assert.equal(e.row.scheduled_post_date,original.scheduled_post_date);assert.equal(e.row.studio_scheduled_at,original.studio_scheduled_at);assert.equal(e.row.publish_status,original.publish_status);assert.equal(out.publish_actions,0);assert.equal(out.schedule_actions,0);
 });
+
+test("Failed route native admission validates cached revision and profile before other reads; no rearm or provider work",async()=>{
+ const e=fixture();e.row.publish_status="Failed";e.row.tiktok_draft_status="Needs Asset Repair";e.row.error_messages.Publish_Error_Stage="TTD0_ROUTE";
+ let reads=0;const deps={failedOnly:true,expectedRevision:e.row.updated_at,expectedProfile:profile,now:()=>now,lock:fn=>fn(),fence:async()=>null,
+    read:async()=>{reads++;return structuredClone(e)},rest:async()=>assert.fail("no further read")};
+ assert.equal((await repairApprovedPhotoRoute({},rid,{...deps,expectedRevision:"2026-12-01T11:00:00Z"})).reason,"cached_revision_changed");
+ assert.equal((await repairApprovedPhotoRoute({},rid,{...deps,expectedProfile:"recEEEEEEEEEEEEEE"})).reason,"cached_profile_changed");
+ assert.equal(reads,2);
+ assert.equal((await repairApprovedPhotoRoute({},rid,{...deps,fence:async()=>({})})).reason,"prior_first_send_fence");
+ assert.equal(reads,2);
+ let patches=0;
+ const result=await repairApprovedPhotoRoute({},rid,{...deps,verify:async()=>true,rest:async(q,opts)=>{
+  if(q.startsWith("media_assets?"))return [{airtable_record_id:asset,active:true,do_not_use:false,google_drive_file_id:drive,metadata:{rights_status:"Owned",content_profile_airtable_id:profile}}];
+  if(q.startsWith("tiktok_handoff_claims?"))return [];
+  assert.equal(opts.method,"PATCH");assert.match(q,/publish_status=eq.Failed/);assert.match(q,/updated_at=eq\./);patches++;
+  assert.equal(opts.body.error_messages.Studio_3466_Autonomous_Photo_Route_Repair_v1.rearm_authorized,false);
+  assert.equal(opts.body.publish_status,undefined);assert.equal(opts.body.scheduled_post_date,undefined);
+  Object.assign(e.row,opts.body);return [{id:e.row.id}];
+ }});
+ assert.equal(result.status,"repaired_metadata");assert.equal(patches,1);assert.equal(e.row.publish_status,"Failed");
+ assert.equal(result.publish_actions,0);assert.equal(result.schedule_actions,0);
+});

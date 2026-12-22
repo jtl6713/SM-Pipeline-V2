@@ -2,7 +2,9 @@ import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
 import {repairPreDue,runPreDueNativeRepair,preDueReadinessEntrySafe,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from './recovery-prevention.mjs';
 import {notifyStudioProfileSummary} from './profile-summary-controller.mjs';
-import {readRecoveryShadowInventory,readRecoveryPostIncidentIdeaIds} from './home-dashboard-cache.mjs';
+import {readRecoveryShadowInventory,readRecoveryPostIncidentIdeaIds,readRecoveryFailedPhotoRouteHints} from './home-dashboard-cache.mjs';
+import {runFailedPhotoRouteTick} from './recovery-failed-photo-route.mjs';
+import {repairApprovedPhotoRoute} from './quality-approved-photo-route-repair.mjs';
 import {validPredueObservation} from './recovery-shadow-predue.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {runPreDueWeedRepair} from './predue-weed.mjs';
@@ -181,4 +183,25 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
      }
    })
  });
+}
+
+// Source-only initialization: the dedicated Failed target remains shadow.
+// Own only Failed TikTok native-photo metadata, not generic retries or other
+// prevention/repair routes. The next release must separately transfer epoch.
+export async function runRecoveryPriorityFailedLegacy(env,scheduledAt){
+ env=withSupabaseEgressLane(effective(env),'failed_quality_due');
+ const healthy=()=>canonicalHealthy(env)&&env.STUDIO_FAILED_PHOTO_ROUTE_RECOVERY_DISABLED!=='true'&&
+   Number.isSafeInteger(scheduledAt)&&Math.floor(scheduledAt/60000)%5===4&&Date.now()>=scheduledAt&&Date.now()-scheduledAt<60000;
+ const bucket=env.STUDIO_MEDIA;
+ if(!healthy())return {status:'unavailable'};
+ const admission=await runPriorityAdmission(bucket,'failed','legacy',scheduledAt,async()=>{
+  let hints;
+  try{hints=await readRecoveryFailedPhotoRouteHints(bucket,PROFILES.split(',').map(id=>({id})));}
+  catch{return {status:'scope_or_health_unverified'};}
+  return runFailedPhotoRouteTick({bucket,hints,scheduledAt,healthy,
+   verifyScope:async()=>healthy()&&await exactAgentScope(env)&&healthy(),
+   repair:h=>repairApprovedPhotoRoute(env,h.id,{expectedRevision:h.revision,expectedProfile:h.profileId,failedOnly:true,healthy})});
+ },{healthy});
+ console.info('4874 Failed route admission',JSON.stringify({slot:Math.floor(scheduledAt/60000),status:admission.status}));
+ return admission;
 }

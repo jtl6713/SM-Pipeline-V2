@@ -13,7 +13,7 @@ import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_
 import { runSelectedVoPending, verifiedPreparedDraft } from "./selected-voiceover-pending.mjs";
 import { automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
 import {runLegacyReadiness} from "./recovery-priority-admission.mjs";
-import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction} from "./recovery-priority-adapters.mjs";
+import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction,runRecoveryPriorityFailedLegacy} from "./recovery-priority-adapters.mjs";
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
@@ -5024,6 +5024,12 @@ export default {
       ctx.waitUntil(recordStudioAirtableCollectorHeartbeat(env).catch(error =>
         console.warn("airtable_retirement_collector_heartbeat_unavailable",
           String(error?.message || error))));
+    }
+    // #4874: existing minute cron, R2-only idle discovery of one changed
+    // Failed native-photo route. No new provider or rendering work.
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 4) {
+      ctx.waitUntil(runRecoveryPriorityFailedLegacy(env,scheduledAt)
+        .catch(()=>console.warn("4874 Failed route admission unavailable")));
     }
     // #3289: read-only, bounded dashboard snapshot preparation. Existing
     // minute trigger only; no new cron, no production or provider admission.
