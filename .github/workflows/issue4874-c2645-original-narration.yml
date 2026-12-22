@@ -1,11 +1,11 @@
-name: Issue 4874 exact C2645 original narration restoration
+name: Issue 4874 C2645 measured narration staging
 on:
   pull_request:
     branches: [main]
-    paths: ['repair/scripts/issue4874-c2645-original-narration.py', '.github/workflows/issue4874-c2645-original-narration.yml']
+    paths: ['repair/scripts/issue4874-c2645-original-narration.py', '.github/workflows/issue4874-c2645-original-narration.yml','repair/sql/issue4874-c2645-measured-narration-commit.sql','repair/scripts/issue4874-c2645-measured-transaction-test.py']
   push:
     branches: [main]
-    paths: ['repair/scripts/issue4874-c2645-original-narration.py', '.github/workflows/issue4874-c2645-original-narration.yml']
+    paths: ['repair/scripts/issue4874-c2645-original-narration.py', '.github/workflows/issue4874-c2645-original-narration.yml','repair/sql/issue4874-c2645-measured-narration-commit.sql','repair/scripts/issue4874-c2645-measured-transaction-test.py']
 permissions:
   contents: read
 concurrency:
@@ -29,21 +29,60 @@ jobs:
           from pathlib import Path
           t=ast.parse(Path('repair/scripts/issue4874-c2645-original-narration.py').read_text())
           calls=[n for n in ast.walk(t) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='post']
-          assert len(calls)==1 and isinstance(calls[0].args[0],ast.Constant) and calls[0].args[0].value=='http://127.0.0.1:3350/jobs/studio-produce/resume'
+          assert not calls  # staging cannot resume or call paid TTS
           s=Path('repair/scripts/issue4874-c2645-original-narration.py').read_text()
           assert 'synthesize_voiceover_by_id' not in s and 'gov.enqueue(' not in s and 'gov.claim_worker_heavy(IDEA_REC,token)' in s
           assert 'extras->>Voiceover_Normalization_Details=eq.' in s
           PY
+  transaction_test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: narration_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d narration_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Atomic exact source, output and destination transaction contract
+        env:
+          PGPASSWORD: synthetic-ci-only
+        run: |
+          set -euo pipefail
+          python repair/scripts/issue4874-c2645-measured-transaction-test.py . /tmp/c2645-fixture
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2645-fixture/fixture.sql
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -c "update platform_outputs set production_approved_at=now() where output_number=13740"
+          if psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2645-fixture/commit.sql; then echo 'Unsafe approved output commit'; exit 1; fi
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2645-fixture/assert_unchanged.sql
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -c "update platform_outputs set production_approved_at=null where output_number=13740; insert into studio_render_claims_4403 values ('2d5c1454-4846-480e-b66d-b19621593d84','claimed')"
+          if psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2645-fixture/commit.sql; then echo 'Unsafe active claim commit'; exit 1; fi
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2645-fixture/assert_unchanged.sql
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -c "delete from studio_render_claims_4403"
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2645-fixture/commit.sql
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2645-fixture/assert_committed.sql
+          if psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2645-fixture/commit.sql; then echo 'Unsafe second commit'; exit 1; fi
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2645-fixture/assert_committed.sql
   recover:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
-    needs: validate
+    needs: [validate, transaction_test]
     runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Protected exact original narration recovery
+      - name: Protected exact measured narration staging
         env:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -111,6 +150,6 @@ jobs:
           for line in lines:
               if re.fullmatch(r'NARRATION2645_[A-Z_]+=[A-Za-z0-9_]+',line): print(line)
           assert job['status']=='ok','protected_restoration_incomplete'
-          assert 'NARRATION2645_NARRATION_RESTORED=PASS' in lines
-          assert 'NARRATION2645_GOVERNED_RESUME_ACCEPTED=PASS' in lines
+          assert 'NARRATION2645_MEASURED_TIMELINE_VERIFIED=PASS' in lines
+          assert 'NARRATION2645_MEASURED_NARRATION_STAGED=PASS' in lines
           PY
