@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "operation": "activate_exact_failed_photo_route_target_only",
+  "failed_owner_epoch": 2,
+  "transfer_protocol": "failed-photo-route-agent-epoch2-v1",
+  "expected_worker_version": "79a3b01b-09fb-46bb-8952-2471e736083e",
+  "expected_source_version": "020edb0c-2e8c-4cf4-9637-db0ccb8bec12",
+  "source_release_run": "51100109206",
+  "source_release_sha": "981856235c628cf4667f38b8d060f22874cef6b9",
+  "source_readback_run": "51100757468",
+  "source_readback_sha": "dcae9de8a9f1dc32a931c5622ef08e005de52670",
+  "source_readback_artifact_id": "17566207702",
+  "source_readback_artifact_digest": "sha256:2f57a100dc7b9cf691e4abc668f0a2df6d41c38cd13e85ae2caad92ebf78382f"
+}
