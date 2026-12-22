@@ -90,6 +90,14 @@ def main():
                 with g.resource_slot('supabase_read' if method=='GET' else 'supabase_write',limit=g.max_db_reads() if method=='GET' else g.max_db_writes(),wait_seconds=0):
                     with requests.request(method,PROJECT+'/rest/v1/'+path,headers=headers,timeout=(5,25),allow_redirects=False,**kwargs) as r:
                         size=len(r.content);metric['db_decoded_bytes']+=size
+                        if r.status_code!=200:
+                            # Only fixed SQLSTATE and tightly allowlisted incident failure text.
+                            try: err=r.json()
+                            except ValueError: err={}
+                            code=str(err.get('code',''))
+                            message=str(err.get('message',''))
+                            allowed=re.fullmatch(r'Venice (?:exact output identity changed|correction revision collision|exact owned source changed|prior shared artifact lineage changed|held scope or version changed for 1079[6789]|historical sources incomplete|shared legacy package changed|Meta historical media hold changed|exact creative package changed|ordered source/timing changed|timing mismatch|correction readback not verified)',message)
+                            print('VENICE_ADMISSION_DB_REJECTION='+json.dumps({'http':r.status_code,'sqlstate':code if re.fullmatch(r'[A-Z0-9]{5}',code) else 'unknown','reason':message if allowed else 'unclassified_no_replay'},separators=(',',':')),flush=True)
                         require(r.status_code==200 and size<=8192,'bounded_db_response_unconfirmed')
                         b=r.json();failed=False;return b
             finally:g.record_db_request(method,failed=failed,latency_ms=(time.monotonic()-start)*1000,decoded_bytes=size)

@@ -155,8 +155,8 @@ BEGIN
    UPDATE public.platform_outputs SET output_status='In Production',review_status='Changes Requested',render_status='Ready for Render',publish_status='Not Ready',
      do_not_publish=true,auto_publish_enabled=false,publish_retry_eligible=false,production_approved_at=NULL,
      publish_hold_source='factory-scoped-mix-4324',publish_hold_reason='Venice media correction requires independent creative QA and fresh human review',publish_hold_actor=actor,
-     final_file_url=NULL,publish_asset_url=NULL,studio_preview_url=NULL,remotion_job_id=NULL,remotion_props=NULL,remotion_props_text=NULL,final_file_storage_status=NULL,
-     output_filename=newname,render_total_frames=f,render_clip_list=clips,render_clip_list_text=clips::text,selected_assets=selected,selected_assets_text=selected::text,thumbnail_url=cover,
+     final_file_url=NULL,publish_asset_url=NULL,studio_preview_url=NULL,remotion_job_id=NULL,remotion_props=NULL,final_file_storage_status=NULL,
+     output_filename=newname,render_total_frames=f,render_clip_list=clips,selected_assets=selected,thumbnail_url=cover,
      studio_effective_voiceover_mode='No',studio_effective_background_music_mode='Yes',
      error_messages=bag||jsonb_build_object('Studio_Scoped_Mix_4324',marker,'SM_Creative_QA_Hold',jsonb_build_object('status','failed','render_job_id',prev_job,'correction_revision',revision),
       'Studio_4874_LA_Correction_Archive',jsonb_build_object('revision_id',revision,'incident',oldrow->'error_messages'->'Studio_LA_Media_Mismatch_Repair','prior_reclassification',oldrow->'error_messages'->'SM_False_Changes_Requested_Recovery_2563','publishing_authorized',false),
@@ -169,6 +169,7 @@ BEGIN
       OR o.publish_hold_source IS DISTINCT FROM 'factory-scoped-mix-4324' OR o.error_messages->'Studio_Scoped_Mix_4324' IS DISTINCT FROM marker
       OR o.remotion_job_id IS NOT NULL OR o.final_file_url IS NOT NULL OR o.studio_preview_url IS NOT NULL
       OR o.error_messages ? 'SM_Factory_Supabase_Approval_Receipt' OR o.selected_assets IS DISTINCT FROM selected
+      OR o.render_clip_list_text IS DISTINCT FROM clips::text OR o.selected_assets_text IS DISTINCT FROM selected::text OR o.remotion_props_text IS NOT NULL
    THEN RAISE EXCEPTION 'Venice correction readback not verified'; END IF;
    receipt:=receipt||jsonb_build_array(jsonb_build_object('output_number',o.output_number,'revision_id',revision,'state','accepted'));
  END LOOP;
