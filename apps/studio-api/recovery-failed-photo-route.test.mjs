@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {failedPhotoRouteHint,verifiedFailedPhotoRouteHints,runFailedPhotoRouteTick,sanitizeFailedPhotoRouteReceipt} from './recovery-failed-photo-route.mjs';
+import {failedPhotoRouteHint,verifiedFailedPhotoRouteHints,runFailedPhotoRouteTick,sanitizeFailedPhotoRouteReceipt,makeFailedPhotoRouteHead,readFailedPhotoRouteHead} from './recovery-failed-photo-route.mjs';
 const at=Date.parse('2026-12-22T15:04:00Z'),profileId='recBBBBBBBBBBBBBB',id='recAAAAAAAAAAAAAA';
 const hint=(over={})=>({id,profileId,revision:'2026-12-22T14:00:01.123456Z',due:'2026-12-22T17:00:00Z',...over});
 const row=()=>({airtable_record_id:id,updated_at:hint().revision,scheduled_post_date:hint().due,studio_scheduled_at:hint().due,
@@ -72,4 +72,20 @@ test('bounded R2 discovery and one native action per slot',async()=>{
  const result=await run(limited,many,()=>assert.fail('no unchanged work'),{verifyScope:()=>assert.fail('no scope read')});
  assert.equal(result.examined,8);assert.equal(result.attempted,0);assert.equal(reads,8);
  const next=await run(bucket(),many,async()=>repaired);assert.equal(next.attempted,1);assert.equal(next.metadataRepaired.length,1);
+});
+
+test('small pinned Home head proves membership at warm writer and rejects old or corrupt heads without index fallback',()=>{
+ const profiles=[{id:profileId}],scope=profileId,base=String(at)+'-00000000-0000-4000-8000-000000000001';
+ const aggregate={panels:[{segments:[{count:1,drilldown:{metricId:'attention.failed'}}]}]};
+ const index={schema:1,scope,base,observedAt:at,profiles,records:{[id]:{id,entity:'output',profileId}},members:{'attention.failed':[id]},priorityFailedPhotoRoutes:[hint()]};
+ const projected=makeFailedPhotoRouteHead(index,aggregate);
+ assert.deepEqual(projected.hints,[hint()]);
+ const head={schema:1,scope,base,observedAt:at,aggregate,priorityFailedPhotoRoutes:projected};
+ assert.deepEqual(readFailedPhotoRouteHead(head,profiles),[hint()]);
+ for(const bad of [{...head,priorityFailedPhotoRoutes:null},{...head,base:'changed'},{...head,observedAt:at+1},
+  {...head,priorityFailedPhotoRoutes:{...projected,memberCount:2}},{...head,priorityFailedPhotoRoutes:{...projected,hints:[hint({profileId:'recCCCCCCCCCCCCCC'})]}},
+  {...head,priorityFailedPhotoRoutes:{...projected,hints:[hint(),hint()]}}])assert.throws(()=>readFailedPhotoRouteHead(bad,profiles));
+ assert.equal(makeFailedPhotoRouteHead({...index,priorityFailedPhotoRoutes:[hint({id:'recCCCCCCCCCCCCCC'})]},aggregate),null);
+ assert.equal(makeFailedPhotoRouteHead({...index,priorityFailedPhotoRoutes:null},aggregate),null);
+ assert.deepEqual(makeFailedPhotoRouteHead({...index,priorityFailedPhotoRoutes:[]},aggregate).hints,[]);
 });
