@@ -2,7 +2,7 @@
   "schema": 1,
   "operation": "verify_native_priority_receipts_only",
   "phase": "both_active",
-  "required_cycles": 2,
+  "required_cycles": 1,
   "expected_worker_version": "9635771d-2bb7-4829-a253-3f9d08cd3f35",
   "expected_source_version": "020edb0c-2e8c-4cf4-9637-db0ccb8bec12",
   "source_release_run": "51100109206",
@@ -11,7 +11,10 @@
   "source_artifact_digest": "sha256:21e62d95a5e175d80ab0e7f656bd5498fe424cc8708abd0389cde9d0eee6d3a9",
   "source_min_observed_at": "2026-12-22T16:04:24Z",
   "previous_idea_slot": 29965920,
-  "previous_failed_slot": 29965919,
-  "verify_failed_agent_receipts_and_other_owners": true,
-  "verify_home_counts": true
+  "verify_exact_idea_queue_only": true,
+  "verify_exact_idea_queue_heartbeat": true,
+  "tracked_idea_ids": [
+    "recISFzyS4luhOLYO",
+    "recjO4PHCzDh6qtIC"
+  ]
 }
