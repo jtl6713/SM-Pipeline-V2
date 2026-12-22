@@ -1,0 +1,29 @@
+name: Issue 4874 Venice corrective admission candidate
+on:
+  pull_request:
+    paths:
+      - 'repair/sql/issue4874-venice-corrective-admission-candidate.sql'
+      - 'apps/studio-api/tests/venice-corrective-admission-4874.sql'
+      - '.github/workflows/issue4874-venice-corrective-admission-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-transaction:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -f apps/studio-api/tests/venice-corrective-admission-4874.sql
