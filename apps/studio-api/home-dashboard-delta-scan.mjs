@@ -135,7 +135,7 @@ function usableCache(cached, profileUuid, cacheKey, selectKey, now, ownerVersion
  *   pass "airtable_record_id" with profileUuid null
  * @returns {Promise<{rows:object[], mode:string, fetched:number}>}
  */
-export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, ownerVersionPart = "", profileUuid, cache, now = Date.now(), cacheKey = profileUuid, identity = "airtable_record_id,content_profile_id" }) {
+export async function scanDashboardOutputs({ get, scan, basePath, select, ownerPart, ownerVersionPart = "", profileUuid, cache, now = Date.now(), cacheKey = profileUuid, witnessEpoch = undefined, identity = "airtable_record_id,content_profile_id" }) {
   if (!/^airtable_record_id(,content_profile_id)?$/.test(identity) || (identity === "airtable_record_id" && profileUuid !== null)) throw new Error("Invalid delta identity");
   if (profileUuid !== null && typeof profileUuid !== "string") throw new Error("Invalid delta scan scope");
   if (typeof cacheKey !== "string" || !/^[A-Za-z0-9-]+$/.test(cacheKey)) throw new Error("Invalid delta cache key");
@@ -143,6 +143,9 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
   // discovery scanner keeps its existing result shape and performs no proof work.
   const homeWitness = profileUuid !== null && identity === "airtable_record_id,content_profile_id" && basePath.startsWith("platform_outputs?");
   const expectedFields = homeWitness ? topLevelFields(select) : [];
+  const epochRequired=homeWitness&&witnessEpoch!==undefined;
+  const validEpoch=typeof witnessEpoch==='string'&&/^[a-f0-9]{32}$/.test(witnessEpoch);
+  const fullEpochOk=!epochRequired||validEpoch;
   const ownerVersionFields = ownerVersionPart ? topLevelFields(ownerVersionPart) : [];
   if (ownerVersionPart && (ownerVersionFields.length !== 1 || !ownerPart || topLevelFields(select).includes(ownerVersionFields[0]))) throw new Error("Invalid owner version part");
   const OWNER_VERSION = ownerVersionFields[0] || "";
@@ -153,17 +156,19 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
       try {
         const rows = await scan(get, basePath + "&select=" + versionedSelect, { profileUuid });
         if (rows.every((row) => version(row[VERSION]) && (!OWNER_VERSION || Object.hasOwn(row, OWNER_VERSION)))) {
-          await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: now, rows });
-          return { rows: stripVersion(rows, OWNER_VERSION), mode, fetched: rows.length, ...(homeWitness ? {witnessComplete: mode === "full_refresh" && completeRows(rows, profileUuid, expectedFields)} : {}) };
+          await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: now, rows, ...(epochRequired&&validEpoch?{witnessEpoch}:{}) });
+          return { rows: stripVersion(rows, OWNER_VERSION), mode, fetched: rows.length, ...(homeWitness ? {witnessComplete: mode === "full_refresh" && fullEpochOk && completeRows(rows, profileUuid, expectedFields)} : {}) };
         }
       } catch { /* column missing or invalid: plain scan below */ }
     }
     const rows = await scan(get, basePath + "&select=" + select, { profileUuid });
-    return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length, ...(homeWitness ? {witnessComplete: !cache && completeRows(rows, profileUuid, expectedFields)} : {}) };
+    return { rows, mode: cache ? "full_unversioned" : "full_disabled", fetched: rows.length, ...(homeWitness ? {witnessComplete: !cache && fullEpochOk && completeRows(rows, profileUuid, expectedFields)} : {}) };
   };
   if (!cache) return full("full_disabled");
   const fullScanMs = versionsCoverSelect(select, ownerPart, OWNER_VERSION ? ownerVersionPart : "") ? DELTA_COVERED_FULL_SCAN_MS : DELTA_FULL_SCAN_MS;
-  const cached = usableCache(await cache.load(cacheKey), profileUuid, cacheKey, selectKey, now, OWNER_VERSION, fullScanMs);
+  const cachedRaw=await cache.load(cacheKey);
+  const cached = usableCache(cachedRaw, profileUuid, cacheKey, selectKey, now, OWNER_VERSION, fullScanMs);
+  const deltaEpochOk=!epochRequired||(validEpoch&&cachedRaw?.witnessEpoch===witnessEpoch);
   if (!cached) return full("full_refresh");
   const cachedById = cached.byId;
 
@@ -194,7 +199,7 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
     }
   }
 
-  let witnessComplete = homeWitness && completeRows(narrow, profileUuid, [...identity.split(","), VERSION, ...topLevelFields(OWNER_VERSION ? ownerVersionPart : ownerPart)]);
+  let witnessComplete = homeWitness && deltaEpochOk && completeRows(narrow, profileUuid, [...identity.split(","), VERSION, ...topLevelFields(OWNER_VERSION ? ownerVersionPart : ownerPart)]);
   const rows = [];
   for (const item of narrow) {
     const id = item.airtable_record_id;
@@ -214,6 +219,6 @@ export async function scanDashboardOutputs({ get, scan, basePath, select, ownerP
   }
   // Unchanged rows need no write: extra cached rows are ignored and the embed is
   // always overlaid. savedAt is kept so the periodic full rescan still happens.
-  if (fetched.size) await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: cached.savedAt, rows });
+  if (fetched.size) await cache.save(cacheKey, { schema: 1, profileUuid: cacheKey, selectKey, savedAt: cached.savedAt, rows, ...(epochRequired&&deltaEpochOk?{witnessEpoch}:{}) });
   return { rows: stripVersion(rows, OWNER_VERSION), mode: "delta", fetched: fetched.size, ...(homeWitness ? {witnessComplete} : {}) };
 }

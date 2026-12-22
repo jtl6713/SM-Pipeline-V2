@@ -1,4 +1,5 @@
-import {readHomeVisibilityFence,sealHomeVisibilityFence} from './home-visibility-fence-5098.mjs';
+import {readHomeVisibilityFence,sealHomeVisibilityFence,homeVisibilityFenceEnabled,classifyHomeVisibilityBuild} from './home-visibility-fence-5098.mjs';
+import {homeScopedRevisionMode,readHomeScopedRevision,scopedRevisionEpoch,sealHomeScopedRevision} from './home-scoped-revision-5098.mjs';
 import {supabaseRest} from './supabase-pipeline-reads.mjs';
 import {readPredueObservation} from './recovery-shadow-predue.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
@@ -118,7 +119,7 @@ export async function dashboardCachedRecords(bucket,profiles,generation,metric,o
 }
 // One global cross-isolate CAS lease throttles scans, even for differing
 // authorization scopes. Lease expires rather than risking deletion of a newer lease.
-export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSource=readDashboardSource,force=false,scheduledWarm=false,readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options))}={}){
+export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSource=readDashboardSource,force=false,scheduledWarm=false,readFence=()=>readHomeVisibilityFence(env,(path,options)=>supabaseRest(env,path,options)),readScopedFence=()=>readHomeScopedRevision(env,profiles,(path,options)=>supabaseRest(env,path,options))}={}){
  const bucket=env.STUDIO_MEDIA;if(!bucket?.get||!bucket?.put)return {skipped:'cache_binding_unavailable'};
  const {scope,key}=await dashboardScope(profiles),now=clock();
  const head=await readDashboardHead(bucket,profiles,now);
@@ -130,22 +131,28 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  const acquired=await bucket.put(leaseKey,JSON.stringify({owner,expiresAt:now+60000}),{...meta,onlyIf:lease?{etagMatches:lease.etag}:{etagDoesNotMatch:'*'}});
  if(!acquired)return {skipped:'refresh_contended'};
  const ids=profiles.map(p=>p.id);
- const before=await readFence();
- const readResult=scheduledWarm===true?await readScheduledDashboardSource(readSource,env,ids):{source:await readSource(env,ids)};
+ const scopedMode=homeScopedRevisionMode(env),scoped=scopedMode!=='off';
+ const witnessRead=scoped?readScopedFence:readFence;
+ const before=await witnessRead();
+ // Pass the epoch into only existing natural reads. Older delta caches stay
+ // usable for ordinary display but cannot certify until their ordinary full read.
+ const sourceRead=scoped?(e,ids,opts)=>readSource(e,ids,{...opts,witnessEpoch:scopedRevisionEpoch(before)}):readSource;
+ const readResult=scheduledWarm===true?await readScheduledDashboardSource(sourceRead,env,ids):{source:await sourceRead(env,ids)};
  if(readResult.skipped)return readResult; // preserve the last good generation
  const source=readResult.source;
- const after=before?await readFence():null;
+ const after=before?await witnessRead():null;
  const observedAt=clock(),base=String(observedAt)+'-'+crypto.randomUUID();
  const index=makeDashboardIndex(source,profiles,observedAt,base);
  const aggregate=projectDashboardIndex(index,defaultFilters);
- const visibilityFence=source.sourceVisibilityComplete===true?sealHomeVisibilityFence(before,after,scope,observedAt):null;
+ const visibilityFence=source.sourceVisibilityComplete===true?(scoped?sealHomeScopedRevision(before,after,scope,observedAt):sealHomeVisibilityFence(before,after,scope,observedAt)):null;
+ const visibilityFenceDiagnostic=classifyHomeVisibilityBuild({enabled:scoped||homeVisibilityFenceEnabled(env),sourceComplete:source.sourceVisibilityComplete,before,after,proof:visibilityFence});
  const current=await readJson(bucket,leaseKey);
  if(current?.data.owner!==owner||current.data.expiresAt<=clock())throw Error('Dashboard refresh lease expired');
  // Index first, pointer last. Failed refresh never replaces the last good head.
  await bucket.put(indexKey(key,base),JSON.stringify(index),meta);
  const previous=await readJson(bucket,key+'/head.json');
  if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
- const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
+ const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence,...(visibilityFenceDiagnostic?{visibilityFenceDiagnostic}:{})}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
  return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
 }
 

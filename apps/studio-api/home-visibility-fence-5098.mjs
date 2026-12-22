@@ -21,20 +21,42 @@ export function sealHomeVisibilityFence(before,after,scope,observedAt){
  return validHomeVisibilityFence(before)&&before===after&&typeof scope==='string'&&scope&&Number.isFinite(observedAt)
   ?{schema:2,token:before,scope,observedAt}:null;
 }
-export async function checkHomeVisibilityFence(proof,scope,observedAt,read,{clock=Date.now}={}){
- const unknown={sourceCurrentness:'unknown',sourceVerifiedAt:null};
- if(proof?.schema!==2||!validHomeVisibilityFence(proof.token)||proof.scope!==scope||proof.observedAt!==observedAt||!Number.isFinite(observedAt)||observedAt>clock())return unknown;
+// Persist only fixed classifications alongside the same immutable private head.
+// No additional read, token, timestamp, identifier or error text is emitted.
+export function classifyHomeVisibilityBuild({enabled,sourceComplete,before,after,proof}){
+ if(enabled!==true)return null;
+ return {
+  sourceComplete:sourceComplete===true,
+  before:validHomeVisibilityFence(before)?'valid':'unavailable',
+  after:!validHomeVisibilityFence(before)?'not_attempted':validHomeVisibilityFence(after)?'valid':'unavailable',
+  snapshot:validHomeVisibilityFence(before)&&validHomeVisibilityFence(after)?(before===after?'same':'different'):'not_comparable',
+  seal:sourceComplete!==true?'source_incomplete':!validHomeVisibilityFence(before)?'before_unavailable':!validHomeVisibilityFence(after)?'after_unavailable':before!==after?'snapshot_changed_during_build':proof?'sealed':'invalid_seal',
+ };
+}
+function sanitizeBuildDiagnostic(value){
+ if(!value||typeof value.sourceComplete!=='boolean'||!['valid','unavailable'].includes(value.before)||!['valid','unavailable','not_attempted'].includes(value.after)||!['same','different','not_comparable'].includes(value.snapshot)||!['source_incomplete','before_unavailable','after_unavailable','snapshot_changed_during_build','sealed','invalid_seal'].includes(value.seal))return null;
+ return {sourceComplete:value.sourceComplete,before:value.before,after:value.after,snapshot:value.snapshot,seal:value.seal};
+}
+async function checkHomeVisibilityFenceDetailed(proof,scope,observedAt,read,{clock=Date.now,proofSchema=2}={}){
+ const unknown=reason=>({sourceCurrentness:'unknown',sourceVerifiedAt:null,reason});
+ if(!proof)return unknown('sealed_proof_missing');
+ if(![2,3].includes(proofSchema)||proof.schema!==proofSchema||!validHomeVisibilityFence(proof.token)||proof.scope!==scope||proof.observedAt!==observedAt||!Number.isFinite(observedAt)||observedAt>clock())return unknown('sealed_proof_invalid');
  const checked=clock();
- let token;try{token=await read();}catch{return unknown;}
- if(!validHomeVisibilityFence(token))return unknown;
- if(token!==proof.token)return {sourceCurrentness:'changed_or_unverified',sourceVerifiedAt:null};
- return checked>=observedAt?{sourceCurrentness:'unchanged',sourceVerifiedAt:checked}:unknown;
+ let token;try{token=await read();}catch{return unknown('check_unavailable');}
+ if(!validHomeVisibilityFence(token))return unknown('check_unavailable');
+ if(token!==proof.token)return {sourceCurrentness:'changed_or_unverified',sourceVerifiedAt:null,reason:'snapshot_changed_since_build'};
+ return checked>=observedAt?{sourceCurrentness:'unchanged',sourceVerifiedAt:checked}:unknown('check_clock_invalid');
+}
+export async function checkHomeVisibilityFence(proof,scope,observedAt,read,options={}){
+ // The normal Home response contract is unchanged; detailed evidence is admin-only.
+ const {sourceCurrentness,sourceVerifiedAt}=await checkHomeVisibilityFenceDetailed(proof,scope,observedAt,read,options);
+ return {sourceCurrentness,sourceVerifiedAt};
 }
 
 // Protected canary: inspect only the existing authorized immutable Home head.
 // No inventory read, renewal, fallback, polling, or refresh admission. A missing
 // or stale head is a valid failure, not an instruction to build a new one.
-export async function readExistingHomeVisibilityReceipt({profiles,readHead,readFence,clock=Date.now,freshMs,enabled}){
+export async function readExistingHomeVisibilityReceipt({profiles,readHead,readFence,clock=Date.now,freshMs,enabled,proofSchema=2}){
  const receipt=(status,body)=>({status,body:{proofOnly:true,refreshRequested:false,...body}});
  const unknown={sourceCurrentness:'unknown',sourceVerifiedAt:null};
  if(enabled!==true)return receipt(503,{ok:false,...unknown,reason:'witness_disabled'});
@@ -48,9 +70,9 @@ export async function readExistingHomeVisibilityReceipt({profiles,readHead,readF
  const sameProfiles=Array.isArray(data?.profiles)&&JSON.stringify([...profiles].sort((a,b)=>a.id.localeCompare(b.id)))===JSON.stringify([...data.profiles].sort((a,b)=>a.id.localeCompare(b.id)));
  if(head.scope!==scope||!sameProfiles||!/^\d{13}-[0-9a-f-]{36}$/i.test(head.base)||typeof data?.generation!=='string'||!data.generation||data.generation.split('.')[0]!==head.base)
   return receipt(409,{ok:false,...unknown,reason:'generation_scope_mismatch'});
- const evidence=await checkHomeVisibilityFence(head.visibilityFence,scope,head.observedAt,readFence,{clock});
+ const evidence=await checkHomeVisibilityFenceDetailed(head.visibilityFence,scope,head.observedAt,readFence,{clock,proofSchema});
  const ok=evidence.sourceCurrentness==='unchanged'&&Number.isFinite(evidence.sourceVerifiedAt);
- return receipt(ok?200:409,{ok,...evidence,source:'supabase',generation:head.base,observedAt:head.observedAt,authorizedProfileCount:profiles.length,scopeMatched:true});
+ return receipt(ok?200:409,{ok,...evidence,source:'supabase',generation:head.base,observedAt:head.observedAt,authorizedProfileCount:profiles.length,scopeMatched:true,...(!ok?{buildDiagnostic:sanitizeBuildDiagnostic(head.visibilityFenceDiagnostic)}:{})});
 }
 
 // Compact exact projection for the protected proof-only actor scope. The
