@@ -1,0 +1,145 @@
+name: Issue 4874 Echo Park CDN source canary admission and native harvest
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue4874-echo-cdn-source-canary-render.py'
+      - 'repair/scripts/issue4874-echo-cdn-source-canary-admit.py'
+      - 'repair/sql/issue4874-echo-cdn-source-retry-candidate.sql'
+      - 'apps/studio-api/tests/echo-cdn-source-retry-4874.sql'
+      - '.github/workflows/issue4874-echo-cdn-source-canary-render.yml'
+      - 'deploy/recovery-echo-cdn-source-canary-4874.txt'
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/recovery-echo-cdn-source-canary-4874.txt'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('issue4874-echo-cdn-source-canary-review-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify fixed scope without production access
+        run: |
+          python3 -m py_compile repair/scripts/issue4874-echo-cdn-source-canary-render.py
+          python3 repair/scripts/issue4874-echo-cdn-source-canary-render.py --self-test
+          python3 -m py_compile repair/scripts/issue4874-echo-cdn-source-canary-admit.py
+          python3 repair/scripts/issue4874-echo-cdn-source-canary-admit.py --self-test
+      - name: PostgreSQL failed-source canary and held siblings fixture
+        run: |
+          sudo systemctl start postgresql
+          fixture=$(mktemp -d)
+          chmod 755 "$fixture"
+          mkdir -p "$fixture/apps/studio-api/tests" "$fixture/repair/sql"
+          cp apps/studio-api/tests/echo-corrective-admission-4874.sql apps/studio-api/tests/echo-loudness-retry-4874.sql apps/studio-api/tests/echo-cdn-source-retry-4874.sql "$fixture/apps/studio-api/tests/"
+          cp repair/sql/issue4874-echo-corrective-admission-candidate.sql repair/sql/issue4874-echo-loudness-retry-candidate.sql repair/sql/issue4874-echo-loudness-retry-constraint-candidate.sql repair/sql/issue4874-echo-cdn-source-retry-candidate.sql "$fixture/repair/sql/"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -f "$fixture/apps/studio-api/tests/echo-cdn-source-retry-4874.sql"
+          rm -rf "$fixture"
+  native-echo-cdn-source-canary:
+    if: github.event_name == 'push'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require verified exact CDN staging run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51115400680" | jq -e '.conclusion=="success" and .event=="push" and .head_sha=="10b5d29b55f23f64a2db4de4d6a9123d97bf2148"' >/dev/null
+          gh run view 51115400680 --log | grep -F ' ECHO_AUDIO_STAGE_VERIFIED=' | grep -F 'd3937d08d9745651cf51a48d7ddd87a05cbc366d31bae7485babd5ad61062bbe' >/dev/null
+      - name: Authenticate existing Ops runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/media-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/media-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "MEDIA_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Ops authentication unavailable';exit 1
+      - name: Pin fixed scope and reviewed sources
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
+          paths=['repair/scripts/issue4874-echo-cdn-source-canary-admit.py','repair/scripts/issue4874-echo-cdn-source-canary-render.py']
+          names=['$admitScript','$mediaScript']
+          cmd="$ErrorActionPreference='Stop';"
+          for path,name in zip(paths,names):
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              cmd+=f"{name}=Join-Path $env:TEMP '{pathlib.Path(path).name}';"
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
+              cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
+              cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+="try{& python $admitScript;if($LASTEXITCODE -ne 0){throw 'canary_admission_failed'};& python $mediaScript;if($LASTEXITCODE -ne 0){throw 'canary_render_failed'}}"
+          cmd+="finally{Remove-Item -LiteralPath $admitScript,$mediaScript -Force -ErrorAction SilentlyContinue}"
+          pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+      - name: Admit and render only the exact canary revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          admitted=false
+          for attempt in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/media-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $MEDIA_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/media-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]];then admitted=true;break;fi
+            if [[ "$code" != 409 ]];then echo "Media admission unconfirmed ($code); no replay";exit 2;fi
+            sleep 12
+          done
+          [[ "$admitted" == true ]] || exit 2
+          job=$(jq -er '.job.id // .jobId' /tmp/media-start.json)
+          echo "ECHO_NATIVE_JOB=$job"
+          for poll in $(seq 1 650); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json
+            state=$(jq -r '.job.status // empty' /tmp/media-status.json)
+            if [[ "$state" == ok || "$state" == failed ]];then
+              python3 - <<'PY'
+          import json,pathlib,re
+          obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
+          for line in log.splitlines():
+              if line.startswith(('ECHO_ADMISSION_PRECONDITIONS=','ECHO_ADMISSION_PROOF=','ECHO_ADMISSION_DB_REJECTION=','ECHO_ADMISSION_FAILURE=','ECHO_NATIVE_STAGE=','ECHO_NATIVE_ATTACHED=','ECHO_NATIVE_HARVESTED=','ECHO_NATIVE_BLOCKED=','ECHO_NATIVE_CAPACITY_GATE=')):
+                  print(line)
+          proof=re.findall(r'(?m)^ECHO_NATIVE_PROOF=(\{[^\r\n]+\})\s*$',log)
+          if not proof:
+              raise SystemExit('Terminal native stage evidence missing; inspect exact attached receipts, do not replay')
+          evidence=json.loads(proof[-1]);metrics=evidence['metrics']
+          all_ids=evidence['harvested']+[x['output_number'] for x in evidence['pending']]
+          assert len(all_ids)==1 and set(all_ids)=={10794}
+          admission=re.findall(r'(?m)^ECHO_ADMISSION_PROOF=(\{[^\r\n]+\})\s*$',log)
+          assert len(admission)==1
+          ar=json.loads(admission[0]); assert ar['receipt']['accepted'] is True and ar['receipt']['publishing_authorized'] is False and [x['output_number'] for x in ar['receipt']['outputs']]==[10794] and ar['metrics']['db_calls']==2 and ar['metrics']['cdn_reads']==1
+          assert evidence['publishing_authorized'] is False and metrics['db_calls']<=8 and metrics['db_decoded_bytes']<=32768
+          pathlib.Path('/tmp/echo-cdn-canary-render-evidence.json').write_text(json.dumps(evidence))
+          print('ECHO_NATIVE_VERIFIED='+json.dumps(evidence,separators=(',',':')))
+          PY
+              [[ "$state" == ok ]] || exit 3
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Media status unknown; no replay';exit 4
+      - name: Retain exact render and harvest evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue4874-echo-cdn-source-canary-render
+          path: |
+            /tmp/echo-cdn-canary-render-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
