@@ -40,7 +40,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51111346628" | jq -e '.conclusion=="success" and .event=="push" and .head_sha=="84cd38eb745e3cad9272e3406a35b5595880d94a"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51112786524" | jq -e '.conclusion=="success" and .event=="push" and .head_sha=="8a8c10b426b0bb93e893cd06fe75b694b867287a"' >/dev/null
       - name: Authenticate existing Ops runner
         shell: bash
         run: |
