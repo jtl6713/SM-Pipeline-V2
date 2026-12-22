@@ -84,10 +84,11 @@ def main():
                     size+=len(chunk);require(size<=x['bytes'],'candidate_size_changed');sha.update(chunk)
                 require(size==x['bytes'] and sha.hexdigest()==x['sha256'],'candidate_hash_changed')
         def db(method,path,**kwargs):
-            safe();metric['db_calls']+=1;require(metric['db_calls']<=2,'db_call_budget')
-            start=time.monotonic();failed=True;size=None
+            safe();require(metric['db_calls']<2,'db_call_budget')
+            start=None;failed=True;size=None
             try:
-                with g.resource_slot('supabase_read' if method=='GET' else 'supabase_write',limit=g.max_db_reads() if method=='GET' else g.max_db_writes(),wait_seconds=0):
+                with g.resource_slot('supabase_read' if method=='GET' else 'supabase_write',limit=g.max_db_reads() if method=='GET' else g.max_db_writes(),wait_seconds=60):
+                    safe();metric['db_calls']+=1;start=time.monotonic()
                     with requests.request(method,PROJECT+'/rest/v1/'+path,headers=headers,timeout=(5,25),allow_redirects=False,**kwargs) as r:
                         size=len(r.content);metric['db_decoded_bytes']+=size
                         if r.status_code!=200:
@@ -100,7 +101,8 @@ def main():
                             print('ECHO_ADMISSION_DB_REJECTION='+json.dumps({'http':r.status_code,'sqlstate':code if re.fullmatch(r'[A-Z0-9]{5}',code) else 'unknown','reason':message if allowed else 'unclassified_no_replay'},separators=(',',':')),flush=True)
                         require(r.status_code==200 and size<=8192,'bounded_db_response_unconfirmed')
                         b=r.json();failed=False;return b
-            finally:g.record_db_request(method,failed=failed,latency_ms=(time.monotonic()-start)*1000,decoded_bytes=size)
+            finally:
+                if start is not None:g.record_db_request(method,failed=failed,latency_ms=(time.monotonic()-start)*1000,decoded_bytes=size)
         PHASE='exact_output_versions'
         rows=db('GET','platform_outputs',params={'id':'in.('+','.join(x['id'] for x in MANIFEST['outputs'])+')','select':'id,output_number,airtable_record_id,updated_at,do_not_publish,auto_publish_enabled,render_status,output_status,incident_topic:error_messages->Studio_LA_Media_Mismatch_Repair->>correct_topic,revision:error_messages->Studio_Scoped_Mix_4324->>revision_id','limit':5})
         metric['db_rows']=len(rows)
