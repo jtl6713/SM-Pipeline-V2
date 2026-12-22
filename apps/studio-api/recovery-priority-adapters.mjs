@@ -3,6 +3,7 @@ import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
 import {repairPreDue,runPreDueNativeRepair,preDueReadinessEntrySafe,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from './recovery-prevention.mjs';
 import {notifyStudioProfileSummary} from './profile-summary-controller.mjs';
 import {readRecoveryShadowInventory,readRecoveryPostIncidentIdeaIds,readRecoveryFailedPhotoRouteHints} from './home-dashboard-cache.mjs';
+import {failedTransferProtocolAllowed,unarmedFailedDenial,failedLegacyTransferReady} from './recovery-priority-failed-contract.mjs';
 import {runFailedPhotoRouteTick} from './recovery-failed-photo-route.mjs';
 import {repairApprovedPhotoRoute} from './quality-approved-photo-route-repair.mjs';
 import {validPredueObservation} from './recovery-shadow-predue.mjs';
@@ -185,23 +186,38 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
  });
 }
 
-// Source-only initialization: the dedicated Failed target remains shadow.
-// Own only Failed TikTok native-photo metadata, not generic retries or other
-// prevention/repair routes. The next release must separately transfer epoch.
+// #4874 Native Failed photo-route action. Separate actor gate, same exact
+// operation receipt, approval lock and native metadata CAS. No rearm or
+// provider side effect; no canonical reads for idle/unchanged candidates.
 export async function runRecoveryPriorityFailedLegacy(env,scheduledAt){
- env=withSupabaseEgressLane(effective(env),'failed_quality_due');
+ return runRecoveryPriorityFailed(env,scheduledAt,{actor:'legacy'});
+}
+export async function runRecoveryPriorityFailed(env,scheduledAt,{actor='agent',transferProtocol=null}={}){
+ const bucket=env.STUDIO_MEDIA,policy=PRIORITY_OWNERS.failed;
+ if(actor==='agent'&&(policy.owner!=='agent'||!failedTransferProtocolAllowed(transferProtocol)))
+  return unarmedFailedDenial(await readPriorityOwnership(bucket,'failed'));
+ env=withSupabaseEgressLane(effective(env),actor==='agent'?'failed_agent':'failed_quality_due');
  const healthy=()=>canonicalHealthy(env)&&env.STUDIO_FAILED_PHOTO_ROUTE_RECOVERY_DISABLED!=='true'&&
-   Number.isSafeInteger(scheduledAt)&&Math.floor(scheduledAt/60000)%5===4&&Date.now()>=scheduledAt&&Date.now()-scheduledAt<60000;
- const bucket=env.STUDIO_MEDIA;
+   Number.isSafeInteger(scheduledAt)&&Date.now()>=scheduledAt&&Date.now()-scheduledAt<60000&&
+   (actor==='legacy'?Math.floor(scheduledAt/60000)%5===4:windowsOutageGuardedScheduler()&&agentTick(scheduledAt));
  if(!healthy())return {status:'unavailable'};
- const admission=await runPriorityAdmission(bucket,'failed','legacy',scheduledAt,async()=>{
+ if(actor==='agent')try{
+  const denial=await preflightPriorityAdmissionDenial(bucket,'failed',actor,scheduledAt,{guardedFailed:true});
+  if(denial)return denial;
+  const ownership=await readPriorityOwnership(bucket,'failed');
+  if(!ownership||ownership.inFlight)return {status:'unavailable'};
+  if(ownership.owner!==policy.owner||ownership.epoch!==policy.epoch){
+   if(!failedLegacyTransferReady(ownership,scheduledAt)||!await exactAgentScope(env)||!healthy())return {status:'unavailable'};
+  }
+ }catch{return {status:'unavailable'};}
+ const admission=await runPriorityAdmission(bucket,'failed',actor,scheduledAt,async()=>{
   let hints;
   try{hints=await readRecoveryFailedPhotoRouteHints(bucket,PROFILES.split(',').map(id=>({id})));}
   catch{return {status:'scope_or_health_unverified'};}
   return runFailedPhotoRouteTick({bucket,hints,scheduledAt,healthy,
    verifyScope:async()=>healthy()&&await exactAgentScope(env)&&healthy(),
    repair:h=>repairApprovedPhotoRoute(env,h.id,{expectedRevision:h.revision,expectedProfile:h.profileId,failedOnly:true,healthy})});
- },{healthy});
+ },{healthy,guardedFailed:actor==='agent'});
  console.info('4874 Failed route admission',JSON.stringify({slot:Math.floor(scheduledAt/60000),status:admission.status}));
  return admission;
 }
