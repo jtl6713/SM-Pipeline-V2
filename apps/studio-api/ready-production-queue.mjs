@@ -552,6 +552,7 @@ export function readyProductionSelectJobs(jobs, {
   maxPerProfile = READY_PRODUCTION_MAX_PER_PROFILE,
   priorityIdeaIds = [],
   selectedReadyIds = [],
+  exactFirstClaimIds = [],
   preparedLibraryIdeaIds = [],
 } = {}) {
   const selected = [];
@@ -562,6 +563,7 @@ export function readyProductionSelectJobs(jobs, {
   // the same lease, eligibility, media, revision and human-approval gates apply.
   const priority = new Set([...(priorityIdeaIds || []), ...(selectedReadyIds || [])]);
   const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
+  const exactFirst = new Set(exactFirstClaimIds || []);
   // A due I4 commitment has already consumed the intake reservation.
   // Drain it before admitting another draft; exact request/owner checks
   // still run when the job is claimed. Keep overdue owner-upload priority.
@@ -602,7 +604,15 @@ export function readyProductionSelectJobs(jobs, {
   // any fresh wait/denial it must age again, even on a very old Idea.
   const overdueVariants = job => continuingDraft(job) && job.stage==="waiting_variants" &&
     readyProductionDueSince(job)<=nowMs-5*60_000;
-  const rank = job => committed(job) ? 4 : overdueVariants(job) ? 3 : acceptedFirst(job) ?
+  // #4874: an independently verified, still-unclaimed incident key receives
+  // one first-admission turn, on par with accepted first narration. The
+  // caller supplies only the expiring exact cohort; original committed I4,
+  // overdue monitoring, global/profile caps and admission guards remain.
+  // A denied, previously attempted or leased key immediately loses this rank.
+  const exactFirstTurn = job => exactFirst.has(job.idea_id) && priority.has(job.idea_id) &&
+    job.status==="queued" && job.stage==="discovered" && job.attempts===0 && job.owner===null &&
+    job.lease_expires_ms===0 && job.next_attempt_ms===0 && !job.consecutive_admission_deferrals;
+  const rank = job => committed(job) ? 4 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
     (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedRetry(job) || continuingDraft(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
