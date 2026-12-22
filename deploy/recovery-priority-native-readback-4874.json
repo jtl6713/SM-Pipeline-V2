@@ -4,13 +4,13 @@
   "phase": "both_active",
   "required_cycles": 2,
   "expected_worker_version": "79a3b01b-09fb-46bb-8952-2471e736083e",
-  "expected_source_version": "b469039e-6ab6-466a-a705-d6abd50b7375",
-  "source_release_run": "51086236894",
-  "source_release_sha": "809c4ea6fe2b0ece82fb2f81887bb49336aa1ff4",
-  "source_artifact_id": "17558816866",
-  "source_artifact_digest": "sha256:1bcc0c37775e2dd41b87bdcfe02b3b7f45d980a962a9d1e9bf49278895644c91",
-  "source_min_observed_at": "2026-12-22T14:47:10Z",
-  "previous_idea_slot": 29965845,
-  "verify_readiness": true,
-  "verify_past_due_agent_receipts": true
+  "expected_source_version": "pinned_release_artifact",
+  "source_release_run": "51092521648",
+  "source_release_sha": "e93655be9c529cc88e4e76568d5fab530a013aa2",
+  "source_artifact_id": "17562615190",
+  "source_artifact_digest": "sha256:d71e1982c485efbf80dcda44db7ba62e7cd7c274c088093d998fa81e2cfa111c",
+  "source_min_observed_at": "2026-12-22T15:13:57Z",
+  "previous_idea_slot": 29965870,
+  "verify_failed_legacy_receipts_only": true,
+  "previous_failed_slot": 29965869
 }
