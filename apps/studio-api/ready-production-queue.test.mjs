@@ -1363,11 +1363,11 @@ test("operator-held-only monitoring retains the pending family with the longest 
 
 import {eligibleSnapshot,exactCompletionCandidate,prioritizeCompletionCandidate,reconcileExactCompletion,completionClaimGeneration,completionReceiptRestricted,completionReceiptFailure} from "./ready-production-completion-4874.mjs";
 test("#4874 exact stale receipt-only candidate respects scope, generation, lease, expiration and profile cap",async()=>{
- const now=1797935369700;
- const j={schema:"studio.ready-production.1",idea_id:"reckspFJA3LPb7OWH",profile_id:"recProfile",status:"retry_wait",stage:"retry",attempts:1,
-   updated_at:new Date(1797904043965).toISOString(),next_attempt_ms:1797904163965,lease_expires_ms:0};
+ const now=1797936800000;
+ const j={schema:"studio.ready-production.1",idea_id:"reckspFJA3LPb7OWH",profile_id:"recProfile",status:"retry_wait",stage:"completion_receipt_reconciliation_required",attempts:2,completion_receipt_only_4874:"1797904043965",last_error:"exact_completion_coverage_unverified",
+   updated_at:new Date(1797936177693).toISOString(),next_attempt_ms:1797936297693,lease_expires_ms:0};
  assert.equal(eligibleSnapshot(j,now),true);
- for(const patch of [{owner:"other"},{lease_expires_ms:now+1},{attempts:2},{next_attempt_ms:now+1},{updated_at:new Date(now).toISOString()},{idea_id:"recOther"}])
+ for(const patch of [{owner:"other"},{lease_expires_ms:now+1},{attempts:3},{next_attempt_ms:now+1},{updated_at:new Date(now).toISOString()},{idea_id:"recOther"}])
    assert.equal(eligibleSnapshot({...j,...patch},now),false);
  let reads=0;assert.equal(await exactCompletionCandidate(async()=>{reads++;return j},Date.parse("2026-12-22T14:01:00Z")),null);assert.equal(reads,0);
  assert.equal(await exactCompletionCandidate(async()=>{reads++;return j},now),j);assert.equal(reads,1);
@@ -1376,7 +1376,7 @@ test("#4874 exact stale receipt-only candidate respects scope, generation, lease
 });
 test("#4874 exact completion requires a fresh reciprocal promoted request and all six unique Factory-ready outputs",async()=>{
  const id="reckspFJA3LPb7OWH",rid="recBSIjQKHpOIYsMr";
- const lease={job:{idea_id:id,prior_stage:"retry",attempts:2,status:"running",completion_receipt_only_4874:"1797904043965"}};
+ const lease={job:{idea_id:id,prior_stage:"completion_receipt_reconciliation_required",attempts:3,status:"running",completion_receipt_only_4874:"1797936177693"}};
  const items=[["Instagram","Reel"],["Instagram","Story"],["Facebook","Reel"],["Facebook","Story"],["YouTube","Short"],["TikTok","Video"]].map(([platform,output_type])=>({platform,output_type}));
  const req={id:rid,fields:{Request_Status:"Promoted",Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:{schema_version:"item4.output-plan.1",production_request_record_id:rid,items}}};
  const rows=items.map((item,i)=>({id:"recOutput"+i,fields:{Output_ID:13638+i,Platform:item.platform,Studio_Output_Type:item.output_type,Output_Status:"Ready for Review",Review_Status:"Review Sent",Publish_Status:"Not Ready",Render_Status:"Rendered",Output_Caption:"Complete copy",Final_File_URL:"https://example.com/finished.mp4",Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg"}}));
@@ -1386,18 +1386,37 @@ test("#4874 exact completion requires a fresh reciprocal promoted request and al
  for(const patch of [{outputs:async()=>rows.slice(0,5)},{outputs:async()=>[rows[0],...rows.slice(0,5)]},{outputs:async()=>[{...rows[0],fields:{...rows[0].fields,Do_Not_Publish:true}},...rows.slice(1)]},{revisionOpen:()=>true},{delivery:async()=>({requestRecord:{...req,id:"wrong"}})},{idea:async()=>({id,fields:{Candidate_Status:"Generated"}})}])
   await assert.rejects(reconcileExactCompletion(lease,{...deps,...patch}),/exact_completion_/);
  assert.equal(writes,1);
+ const stamp="2026-12-22T10:43:00Z", profile="recProfile1234567";
+ const nativeRows=rows.map(row=>({...row,fields:{...row.fields,Content_Profile:[profile],
+  Output_Status:"Approved for Publishing",Review_Status:"Approved",Publish_Status:"Ready to Schedule",Review_Decision_At:stamp,
+  SM_Factory_Supabase_Approval_Receipt:{authority:"supabase",output_record_id:row.id,output_number:row.fields.Output_ID,
+   profile_record_id:profile,request_id:"batch_123456789",approval_actor_record_id:"recActor123456789",actor_provenance:"authenticated_factory_submission",approved_at:stamp,scheduled:true,scheduled_for:"2026-12-23T10:43:00Z"}}}));
+ assert.equal((await reconcileExactCompletion(lease,{...deps,outputs:async()=>nativeRows})).status,"completed");
+ assert.equal(writes,2);
+ const rec=nativeRows[0].fields.SM_Factory_Supabase_Approval_Receipt;
+ for(const patch of [{authority:"legacy"},{output_record_id:"recOther"},{output_number:13639},
+   {profile_record_id:"recOther"},{request_id:"bad"},{approval_actor_record_id:"anonymous"},{actor_provenance:"legacy_batch_actor_not_captured"},{approved_at:"2026-12-21T10:43:00Z"},
+   {scheduled:false},{scheduled_for:"unknown"}]){
+  const bad={...nativeRows[0],fields:{...nativeRows[0].fields,SM_Factory_Supabase_Approval_Receipt:{...rec,...patch}}};
+  await assert.rejects(reconcileExactCompletion(lease,{...deps,outputs:async()=>[bad,...nativeRows.slice(1)]}),/exact_completion_coverage_unverified/);
+ }
+ for(const patch of [{Content_Profile:[profile,"recOther"]},{Do_Not_Publish:true},{Render_Status:"Failed"},{Review_Status:"Rejected"},{SM_Factory_Supabase_Approval_Receipt:null}]){
+  const bad={...nativeRows[0],fields:{...nativeRows[0].fields,...patch}};
+  await assert.rejects(reconcileExactCompletion(lease,{...deps,outputs:async()=>[bad,...nativeRows.slice(1)]}),/exact_completion_coverage_unverified/);
+ }
+ assert.equal(writes,2);
 });
 
 test("#4874 exact completion intent survives admission denial, claim and canonical-read retry without reopening production",async()=>{
- const now=1797935369700, id="reckspFJA3LPb7OWH";
+ const now=1797936800000, id="reckspFJA3LPb7OWH";
  const bucket=new FakeR2();
  await readyProductionEnqueue(bucket,{ideaId:id,profileId:"recReadyProfile001"});
  const key=[...bucket.rows.keys()][0];
- const job={...(await readyProductionRead(bucket,id)),status:"retry_wait",stage:"retry",attempts:1,
-   updated_at:new Date(1797904043965).toISOString(),next_attempt_ms:1797904163965,owner:null,lease_expires_ms:0};
+ const job={...(await readyProductionRead(bucket,id)),status:"retry_wait",stage:"completion_receipt_reconciliation_required",attempts:2,completion_receipt_only_4874:"1797904043965",last_error:"exact_completion_coverage_unverified",
+   updated_at:new Date(1797936177693).toISOString(),next_attempt_ms:1797936297693,owner:null,lease_expires_ms:0};
  await bucket.put(key,JSON.stringify(job));
  const gen=completionClaimGeneration(job,now);
- assert.equal(gen,"1797904043965");
+ assert.equal(gen,"1797936177693");
  assert.equal(completionReceiptRestricted(job),true);
  await readyProductionRecordAdmissionDeferral(bucket,job,"worker_capacity",now,gen);
  const deferred=await readyProductionRead(bucket,id);
@@ -1407,7 +1426,7 @@ test("#4874 exact completion intent survives admission denial, claim and canonic
  assert.equal(eligibleSnapshot(deferred,now+90001),true);
  const lease=await readyProductionClaim(bucket,id,"exact",now+90001,undefined,deferred,gen);
  assert.equal(lease.job.completion_receipt_only_4874,gen);
- assert.equal(lease.job.attempts,2);
+ assert.equal(lease.job.attempts,3);
  const error={message:"Canonical Supabase read unavailable; no legacy archive fallback."};
  const result=await readyProductionFinishClaim(bucket,lease,completionReceiptFailure(lease,error),now+90002);
  assert.equal(result.stage,"completion_receipt_retry");
@@ -1415,7 +1434,7 @@ test("#4874 exact completion intent survives admission denial, claim and canonic
  assert.equal(eligibleSnapshot(result,now+210003),true);
  assert.equal(await readyProductionClaim(bucket,id,"ordinary",now+210003),null);
  const second=await readyProductionClaim(bucket,id,"second",now+210003,undefined,result,gen);
- assert.equal(second.job.attempts,3);
+ assert.equal(second.job.attempts,4);
  const stopped=await readyProductionFinishClaim(bucket,second,completionReceiptFailure(second,error),now+210004);
  assert.equal(stopped.stage,"completion_receipt_reconciliation_required");
  assert.equal(eligibleSnapshot(stopped,now+500000),false);
