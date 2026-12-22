@@ -11,6 +11,7 @@ import {
   describeFailedOutput,
   failedOutputRetryGate,
   ambiguousInstagramReelRetryGate,
+  genericFailedPublishRetryGate,
   facebookRateLimitResetReason,
   facebookSpamHeldRescheduleReason,
   failedRenderShouldFinalizeViaR5,
@@ -619,4 +620,30 @@ test("4874 both legacy ambiguous Reel healers preserve hold and existing contain
     assert.doesNotMatch(source, /Publish_Hold_Reason: null/);
     assert.doesNotMatch(source, /IG_REEL_AMBIGUOUS_REQUEUE:/);
   }
+});
+
+test("generic failed reset cannot erase saved provider evidence or infer corrupt media from a publish error",()=>{
+  const authority={Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Method:"Automated",
+    Auto_Publish_Enabled:true,Publish_Retry_Eligible:true,Publish_Status:"Failed"};
+  const check=extra=>genericFailedPublishRetryGate(record("recCase",{...authority,...extra}));
+  assert.equal(check({Publish_Error_Message:"temporary transport rejection"}),null);
+  for(const key of ["Platform_Media_ID","IG_Story_Container_ID","IG_Carousel_Parent_Container_ID",
+    "IG_Carousel_Child_IDs_JSON","FB_Photo_IDs_JSON","FB_Slideshow_Meta_Video_ID","YouTube_Upload_Job_ID","TikTok_Draft_Publish_ID"])
+    assert.equal(check({[key]:"saved"}),"saved_provider_identity_requires_reconciliation",key);
+  assert.equal(check({FB_Photo_IDs_JSON:"[]"}),null);
+  assert.equal(check({Publish_Error_Message:"media upload has failed 2207082",Publish_Attempt_Count:2}),"corrupt_upload_requires_independent_qa");
+  assert.equal(check({Publish_Error_Message:"2207076"}),"corrupt_upload_requires_independent_qa");
+  assert.equal(check({Do_Not_Publish:true}),"publication_held");
+  assert.equal(check({Publish_Retry_Eligible:false}),"publish_authority_unverified");
+  assert.equal(check({Review_Status:"Review Sent"}),"publish_authority_unverified");
+  assert.equal(check({Publish_Locked_By:"prior"}),"publish_locked");
+});
+test("legacy generic failed updater does not re-render or clear an existing media ID",()=>{
+  const method=healing.split("export async function studioHealFailedStatuses(")[1].split("/*__STUDIO_WORKER_END:studioHealFailedStatuses__*/")[0];
+  const generic=method.split("Generic retries cannot re-render")[1];
+  assert.match(generic,/genericFailedPublishRetryGate\(row\)/);
+  assert.doesNotMatch(generic,/Platform_Media_ID\s*:/);
+  assert.doesNotMatch(method,/R4_CORRUPT_PUBLISH_MP4|item4PulseR4Python/);
+  assert.match(method,/IG_REEL_AMBIGUOUS_RECONCILE/);
+  assert.match(method,/FB2_ALREADY_POSTED_RECONCILE/);
 });

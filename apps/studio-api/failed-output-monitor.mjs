@@ -149,6 +149,30 @@ export function ambiguousInstagramReelRetryGate(record, { nowMs = Date.now(), ma
   return null;
 }
 
+/** The generic failure reset has no authority to destroy an existing provider
+ * operation or infer corrupt media from a rejected upload alone. Explicit
+ * provider-native reconciliations (for example FB2R and saved IG polling) own
+ * such evidence. This is a denial gate, never new publication authority. */
+export function genericFailedPublishRetryGate(record, options = {}) {
+  const denied=failedOutputRetryGate(record,options);
+  if(denied)return denied;
+  const err=["Publish_Error_Message","FB_Slideshow_Error_Message","Publish_Error_Stage"].map(k=>text(record,k)).join(" ");
+  if(/2207082|2207076|media upload has failed/i.test(err))return "corrupt_upload_requires_independent_qa";
+  const saved=["Platform_Media_ID","IG_Story_Container_ID","IG_Story_Post_ID",
+    "IG_Carousel_Parent_Container_ID","IG_Carousel_Child_IDs_JSON","FB_Photo_IDs_JSON",
+    "FB_Slideshow_Meta_Video_ID","FB_Video_ID","FB_Story_Media_ID",
+    "YouTube_Video_ID","YouTube_Upload_ID","YouTube_Upload_Job_ID",
+    "TikTok_Draft_Publish_ID","TikTok_Publish_ID"];
+  if(saved.some(k=>!["","null","[]","{}"].includes(text(record,k))))return "saved_provider_identity_requires_reconciliation";
+  if(text(record,"Publish_Locked_By")||text(record,"Publish_Locked_At"))return "publish_locked";
+  if(text(record,"Review_Status")!=="Approved"||text(record,"Output_Status")!=="Approved for Publishing"
+    ||text(record,"Publish_Method")!=="Automated"||!truthy(record,"Auto_Publish_Enabled")
+    ||record?.fields?.Publish_Retry_Eligible===false||record?.Publish_Retry_Eligible===false
+    ||truthy(record,"Manual_Fallback_Required")||text(record,"Test_Run_ID"))
+    return "publish_authority_unverified";
+  return null;
+}
+
 /** Operator-driven Facebook rate-limit reset: never bypass publishing safety guards. */
 export function facebookRateLimitResetReason(record, { nowMs = Date.now(), maxAttempts = 3 } = {}) {
   if (text(record, "Platform").toLowerCase() !== "facebook") return "not_facebook";
