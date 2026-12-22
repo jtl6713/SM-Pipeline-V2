@@ -41,7 +41,7 @@ export async function reconcileExactCompletion(lease,{idea,delivery,outputs,f,re
     || (lease.job.production_request_id&&lease.job.production_request_id!==p.request))
    throw Error('exact_completion_claim_changed');
  const fresh=await idea(lease.job.idea_id);
- if(fresh?.id!==lease.job.idea_id||f(fresh,'Idea_Status')!=='Promoted')
+ if(fresh?.id!==lease.job.idea_id||f(fresh,'Candidate_Status')!=='Promoted')
    throw Error('exact_completion_idea_unverified');
  const linked=await delivery(fresh,lease);
  if(linked.blocked)return linked.result;
