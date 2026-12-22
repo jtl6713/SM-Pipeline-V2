@@ -14,6 +14,7 @@ import { runSelectedVoPending, verifiedPreparedDraft } from "./selected-voiceove
 import { automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
 import {runLegacyReadiness} from "./recovery-priority-admission.mjs";
 import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction,runRecoveryPriorityFailedLegacy} from "./recovery-priority-adapters.mjs";
+import {guardedReadyDispatchOptions} from "./ready-production-dispatch-budget.mjs";
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
@@ -5308,10 +5309,10 @@ export default {
           // older, already-owned request for the single shared Worker slot.
           ctx.waitUntil(runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor:'legacy',guarded:true,limit:4})
             .catch(error => console.warn("4090 guarded selected-photo fanout recovery deferred", String(error?.message || error)))
-            .then(() => studioReadyProductionCronResume(env, ctx))
+            .then(() => studioReadyProductionCronResume(env, ctx, guardedReadyDispatchOptions(collectorMinute)))
             .catch(error => console.warn("3159 staged production recovery deferred", String(error?.message || error))));
-        } else {
-          ctx.waitUntil(studioReadyProductionCronResume(env, ctx)
+        } else if (!recoverySupabaseCircuitOpen()) {
+          ctx.waitUntil(studioReadyProductionCronResume(env, ctx, guardedReadyDispatchOptions(collectorMinute))
             .catch(error => console.warn("3159 staged production recovery deferred", String(error?.message || error))));
         }
         // Scan fresh due slots on the minute trigger instead of only once per
