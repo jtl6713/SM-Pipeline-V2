@@ -1,0 +1,124 @@
+name: Issue 4874 exact private-video receipt reconciliation
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue4874-13618-private-receipt.py'
+      - '.github/workflows/issue4874-13618-private-receipt.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4874-13618-private-receipt.py'
+      - '.github/workflows/issue4874-13618-private-receipt.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue3159-p0-meta-provider-history-getonly
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hermetic exact receipt boundary
+        run: |
+          python3 -m py_compile repair/scripts/issue4874-13618-private-receipt.py
+          python3 repair/scripts/issue4874-13618-private-receipt.py --self-test
+          python3 - <<'PY'
+          import ast,pathlib
+          p=pathlib.Path('repair/scripts/issue4874-13618-private-receipt.py')
+          s=p.read_text();t=ast.parse(s)
+          methods=[k.value for n in ast.walk(t) if isinstance(n,ast.Call) for k in n.keywords if k.arg=='method']
+          assert len(methods)==2 and sorted(k.value for k in methods if isinstance(k,ast.Constant))==['GET','PATCH']
+          assert 'data=payload,headers=h,method="PATCH"' in s and 'json.dumps({"error_messages":bag}' in s
+          for forbidden in ('/youtube/upload"', '/youtube/privacy"', '/youtube/delete"', 'subprocess', 'requests.post', 'requests.patch', 'requests.put', 'requests.delete'):
+              assert forbidden not in s
+          PY
+  reconcile-original-held-job:
+    if: github.event_name == 'push'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate existing Ops runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/yt-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/yt-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "YT_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Ops authentication unavailable';exit 1
+      - name: Pin the exact reviewed single-source repair
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
+          path='repair/scripts/issue4874-13618-private-receipt.py'
+          digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+          cmd="$ErrorActionPreference='Stop';$p=Join-Path $env:TEMP ('issue4874-13618-'+[guid]::NewGuid().ToString()+'.py');"
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
+          cmd+=f"try{{Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $p -UseBasicParsing -TimeoutSec 55;"
+          cmd+=f"if((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+="& python $p;if($LASTEXITCODE -ne 0){throw 'diagnostic_failed'}}finally{Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue}"
+          pathlib.Path('/tmp/yt-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+      - name: Reconcile exact existing receipt; no provider mutation or hold release
+        shell: bash
+        run: |
+          set -euo pipefail
+          admitted=false
+          for attempt in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/yt-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $YT_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/yt-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then admitted=true;break;fi
+            if [[ "$code" != 409 ]]; then echo "Ops admission unconfirmed ($code); no replay";exit 2;fi
+            sleep 12
+          done
+          [[ "$admitted" == true ]] || exit 2
+          job=$(jq -er '.job.id // .jobId' /tmp/yt-start.json)
+          for poll in $(seq 1 300); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $YT_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/yt-status.json
+            state=$(jq -r '.job.status // empty' /tmp/yt-status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then
+              python3 - <<'PY'
+          import json,pathlib,re
+          log=json.loads(pathlib.Path('/tmp/yt-status.json').read_text()).get('job',{}).get('log','')
+          frames=re.findall(r'(?m)^ISSUE4874_13618_RECEIPT_RESULT=(\{[^\r\n]+\})\s*$',log)
+          assert len(frames)==1, 'Exact evidence missing; do not replay'
+          evidence=json.loads(frames[0])
+          assert evidence['output']==13618 and evidence['read_only'] is False
+          assert evidence['provider_writes']==evidence['publish_calls']==evidence['approval_actions']==0
+          assert evidence['receipt_patch_attempts']<=1 and evidence['output_writes']<=1
+          assert evidence['retry_authorized'] is evidence['hold_release_authorized'] is False
+          assert evidence['db_calls']<=4 and evidence['db_rows']<=7 and evidence['db_bytes']<=262144 and evidence['provider_gets']<=2 and evidence['local_health_gets']<=1
+          pathlib.Path('/tmp/yt-evidence.json').write_text(json.dumps(evidence))
+          print('ISSUE4874_13618_RECEIPT_VERIFIED='+json.dumps(evidence,separators=(',',':')))
+          assert evidence.get('receipt_verified') is True, 'Receipt not reconciled; do not replay'
+          PY
+              [[ "$state" == ok ]] || exit 3
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Ops job status unknown; no replay';exit 4
+      - name: Retain bounded sanitized exact evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue4874-13618-private-receipt
+          path: /tmp/yt-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
+
