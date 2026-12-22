@@ -1,4 +1,5 @@
 import {sanitizeProductionAgentEvaluation} from './recovery-priority-production-contract.mjs';
+import {IDEAS_CANCEL_EVENT,IDEAS_CANCEL_SLOT,IDEAS_CANCEL_STARTED} from './recovery-ideas-incident-4874.mjs';
 // #4874: private control-plane ownership for two existing recovery admissions.
 // R2 conditional writes fence invocations. Supabase domain state and existing
 // per-Idea revision CAS / Runner native family claim remain authoritative.
@@ -28,6 +29,13 @@ const interruptedProduction = s=>s?.schema===1&&s.owner==='legacy'&&s.epoch===1&
  s.lastReceipt.outcome==='returned'&&s.lastReceipt.native?.status==='adapter_returned'&&
  !Object.hasOwn(s,'quarantine')&&validState(s);
 const incidentEvent='01MA390B5Q000000000000009K';
+const interruptedIdeas=s=>s?.schema===1&&s.owner==='agent'&&s.epoch===2&&
+ s.lastSlot===IDEAS_CANCEL_SLOT&&s.inFlight?.startedAt===IDEAS_CANCEL_STARTED&&
+ s.lastReceipt?.slot===29964875&&s.lastReceipt.owner==='agent'&&s.lastReceipt.epoch===2&&
+ s.lastReceipt.outcome==='returned'&&!Object.hasOwn(s,'quarantine')&&validState(s);
+const validRestrictedIdeas=(state,lane)=>lane==='asset_ready_ideas'&&state?.schema===2&&
+ state.owner==='agent'&&state.epoch===2&&state.quarantine?.event===IDEAS_CANCEL_EVENT&&
+ interruptedIdeas(state.quarantine.original)&&state.lastSlot>IDEAS_CANCEL_SLOT&&validState({...state,schema:1});
 const validRestrictedState=(state,lane)=>lane==='stuck_production'&&state?.schema===2&&
  ((state.owner==='legacy'&&state.epoch===1)||(state.owner==='agent'&&state.epoch===2))&&state.quarantine?.event===incidentEvent&&
  interruptedProduction(state.quarantine.original)&&state.lastSlot>29959231&&
@@ -49,11 +57,18 @@ function eligibleRestrictedOwner(state,actor,slot,policy,guarded){
    r.slot%5===1&&r.owner==='legacy'&&r.epoch===1&&r.outcome==='returned'&&
    r.native?.status==='adapter_returned'&&r.at>=r.slot*60000&&r.at<slot*60000;
 }
+function guardedIdeasCaller(lane,actor,slot,policy,guarded){
+ return guarded===true&&lane==='asset_ready_ideas'&&actor==='agent'&&slot%5===0&&policy.owner==='agent'&&policy.epoch===2;
+}
+function eligibleRestrictedLane(state,lane,actor,slot,policy,guardedProduction,guardedIdeas){
+ return lane==='asset_ready_ideas'?validRestrictedIdeas(state,lane)&&guardedIdeasCaller(lane,actor,slot,policy,guardedIdeas):
+  lane==='stuck_production'&&eligibleRestrictedOwner(state,actor,slot,policy,guardedProduction);
+}
 async function read(bucket,lane){
  const object=await bucket.get(key(lane));
  if(!object)return {state:null,etag:null};
  const state=await object.json();
- if(!object.etag||(!validState(state)&&!validRestrictedState(state,lane)))throw Error('priority_ownership_state_invalid');
+ if(!object.etag||(!validState(state)&&!validRestrictedState(state,lane)&&!validRestrictedIdeas(state,lane)))throw Error('priority_ownership_state_invalid');
  return {state,etag:object.etag};
 }
 async function write(bucket,lane,state,etag){
@@ -74,6 +89,7 @@ export function nativePriorityReceipt(lane,actor,result){
    ?{status:'readiness_repaired',id:result.id}:{status:'no_verified_repair'};
  if(lane==='stuck_production')return actor==='agent'?sanitizeProductionAgentEvaluation(result):{status:result?.status==='adapter_returned'?'adapter_returned':'unverified'};
  const counters=actor==='agent'?(result?.status==='returned'?result.result:null):result;
+ if(actor==='agent'&&safe.includes(counters?.status))return {status:counters.status};
  if(!counters||!['examined','queued','errors'].every(k=>Number.isSafeInteger(counters[k])&&counters[k]>=0)||
     counters.examined>500||counters.queued>3||counters.queued+counters.errors>counters.examined)return {status:'unverified'};
  return {status:'returned',examined:counters.examined,queued:counters.queued,errors:counters.errors};
@@ -147,14 +163,14 @@ export async function runIdeasNativeBusyRetry(scheduledAt,acquire,{
  * next natural slot. The admitted path still rereads and CASes after auth.
  * No expiry, no cached authorization, no domain-state no-op claim. */
 export async function preflightPriorityAdmissionDenial(bucket,lane,actor,scheduledAt,{
- policy=PRIORITY_OWNERS[lane],now=Date.now,guardedProduction=false
+ policy=PRIORITY_OWNERS[lane],now=Date.now,guardedProduction=false,guardedIdeas=false
 }={}){
  if(!PRIORITY_LANES.includes(lane)||!owners.includes(actor)||!validPolicy(policy)||!bucket?.get||
     !fresh(scheduledAt,now()))return status('unavailable');
  const slot=minute(scheduledAt);
  try{
   const {state}=await read(bucket,lane);
-  if(state?.schema===2&&actor!=='legacy'&&!eligibleRestrictedOwner(state,actor,slot,policy,guardedProduction))return status('draining',{owner:state.owner,epoch:state.epoch});
+  if(state?.schema===2&&actor!=='legacy'&&!eligibleRestrictedLane(state,lane,actor,slot,policy,guardedProduction,guardedIdeas))return status('draining',{owner:state.owner,epoch:state.epoch});
   if(!state)return actor==='legacy'&&policy.epoch===1&&policy.owner==='legacy'?null:status('ownership_uninitialized');
   if(policy.epoch<state.epoch)return status('stale_release');
   if(policy.epoch===state.epoch&&policy.owner!==state.owner)return status('policy_conflict');
@@ -168,13 +184,14 @@ export async function preflightPriorityAdmissionDenial(bucket,lane,actor,schedul
    }
   }
   if(state.owner!==actor)return status('not_owner',{owner:state.owner,epoch:state.epoch});
+  if(guardedIdeasCaller(lane,actor,slot,policy,guardedIdeas)&&interruptedIdeas(state)&&slot>state.lastSlot)return null;
   if(state.inFlight)return status('unsettled',{owner:state.owner,epoch:state.epoch});
   if(slot<=state.lastSlot)return status('duplicate_or_stale_slot');
   return null;
  }catch{return status('claim_unavailable');}
 }
 export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute,{
- guardedProduction=false,policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
+ guardedProduction=false,guardedIdeas=false,policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
 }={}){
  if(!PRIORITY_LANES.includes(lane)||!owners.includes(actor)||!validPolicy(policy)||!bucket?.get||!bucket?.put
  ||typeof execute!=='function'||!fresh(scheduledAt,now())||!healthy())return status('unavailable');
@@ -184,7 +201,15 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
   let {state,etag}=await read(bucket,lane);
   const restrictedCaller=guardedProduction===true&&lane==='stuck_production'&&actor==='legacy'&&
     policy.owner==='agent'&&policy.epoch===2&&slot%5===1;
-  if(state?.schema===2&&!restrictedCaller&&!eligibleRestrictedOwner(state,actor,slot,policy,guardedProduction))return status('draining',{owner:state.owner,epoch:state.epoch});
+  if(state?.schema===2&&!restrictedCaller&&!eligibleRestrictedLane(state,lane,actor,slot,policy,guardedProduction,guardedIdeas))return status('draining',{owner:state.owner,epoch:state.epoch});
+  if(guardedIdeasCaller(lane,actor,slot,policy,guardedIdeas)&&interruptedIdeas(state)&&slot>state.lastSlot&&healthy()){
+    // Same epoch, exact original canceled invocation preserved; no callback
+    // on the quarantine tick. Older releases reject this schema.
+    const restricted={schema:2,owner:'agent',epoch:2,lastSlot:slot,
+      quarantine:{event:IDEAS_CANCEL_EVENT,original:state},lastReceipt:null,inFlight:null};
+    if(!await write(bucket,lane,restricted,etag))return status('contended');
+    return status('interrupted_scope_quarantined');
+  }
   if(restrictedCaller&&interruptedProduction(state)&&slot>state.lastSlot&&healthy()){
     // Schema 2 makes prior deployments fail closed. Never execute on the
     // rollover tick. A fresh tick must read back the exact archived fence.
