@@ -2,7 +2,7 @@
 // canonical query on unchanged/ineligible keys. Expire after a two-hour window
 // beginning at planned 0.10.1415 release; normal dispatcher remains authoritative.
 // Only the existing local/global admission and R2 claim/settlement may write.
-import {readyProductionClaimDue,readyProductionPlanCoverage,readyProductionOutputsAwaitingFinalApproval} from './ready-production-queue.mjs';
+import {READY_PRODUCTION_SCHEMA,readyProductionClaimDue,readyProductionPlanCoverage,readyProductionOutputsAwaitingFinalApproval} from './ready-production-queue.mjs';
 const scope=Object.freeze({
  rec0JwTbQupVBbqYE:Object.freeze({request:'rect4GblXOw1gRmUv',updated:1797866781205,status:'queued',stage:'discovered',attempts:0,first:13644}),
  recdWzVvxfpa9ouaA:Object.freeze({request:'recXR1vaZNa6Mq3Am',updated:1797867079776,status:'awaiting_review',stage:'production_render_qa',attempts:1,first:13620}),
@@ -15,7 +15,7 @@ const scope=Object.freeze({
 const NOT_AFTER=Date.parse('2026-12-22T04:00:00Z');
 export function eligibleSnapshot(job,now=Date.now()){
  const p=scope[job?.idea_id];
- return !!p&&now<NOT_AFTER&&!job.owner&&job.lease_expires_ms===0&&
+ return job?.schema===READY_PRODUCTION_SCHEMA&&!!p&&now<NOT_AFTER&&!job.owner&&job.lease_expires_ms===0&&
   job.status===p.status&&job.stage===p.stage&&job.attempts===p.attempts&&
   Date.parse(job.updated_at)===p.updated&&(!job.production_request_id||job.production_request_id===p.request)&&
   readyProductionClaimDue(job,now);
@@ -25,7 +25,7 @@ export async function exactCompletionCandidate(read,now=Date.now()){
  // At most five small R2 GETs, zero database calls. At most one extra
  // priority turn per minute, within existing concurrency/profile slots.
  for(const id of Object.keys(scope)){
-  const job=await read(id);if(eligibleSnapshot(job,now))return job;
+  const job=await read(id);if(job?.idea_id===id&&eligibleSnapshot(job,now))return job;
  }
  return null;
 }
