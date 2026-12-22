@@ -2,7 +2,7 @@ name: Failed Agent 4874 duration correction candidate
 on:
   pull_request:
     branches: [main]
-    paths: ['repair/sql/issue4874-duration-correction-candidate.sql','apps/studio-api/migrations/20261222_failed_duration_correction_4874.sql','apps/studio-api/tests/duration-correction-4874.sql','.github/workflows/recovery-failed-duration-candidate-4874.yml']
+    paths: ['repair/sql/issue4874-duration-correction-candidate.sql','apps/studio-api/migrations/20261222_failed_duration_correction_4874.sql','apps/studio-api/migrations/20261222_failed_duration_native_guard_4874.sql','apps/studio-api/tests/duration-correction-4874.sql','.github/workflows/recovery-failed-duration-candidate-4874.yml']
 permissions:
   contents: read
 jobs:

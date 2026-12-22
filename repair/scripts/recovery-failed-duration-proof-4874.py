@@ -51,7 +51,7 @@ def fixture():
         except RuntimeError: pass
         else: raise AssertionError("unsafe credential config")
     print("FAILED4874_DURATION_PROOF_FIXTURE_PASS")
-def main():
+def live_proof():
     import requests
     from dotenv import dotenv_values
     root=(ROOT/"Remotion_Renderer").resolve()
@@ -75,13 +75,19 @@ def main():
                 return json.loads(raw)
         def health():
             c=renderer(get("http://127.0.0.1:3333/internal/render-capacity","renderer_capacity",{"Authorization":"Bearer "+token}))
-            w=workload(get("http://127.0.0.1:3350/admin/workload","runner_workload",{"X-Pipeline-Secret":secret}))
-            return c,w
+            raw=get("http://127.0.0.1:3350/admin/workload","runner_workload",{"X-Pipeline-Secret":secret})
+            w=workload(raw)
+            store_id=raw.get("coordination_store_id")
+            need(isinstance(store_id,str) and re.fullmatch(r"[a-f0-9]{64}",store_id),"runner_coordination_identity_unavailable")
+            return c,w,store_id
         health()
         result=subprocess.run(["node","--test","--test-reporter=tap","photo-sequence-frame-contract.test.mjs"],cwd=root,capture_output=True,text=True,timeout=30)
         need(result.returncode==0 and re.search(r"(?m)^# pass 4\s*$",result.stdout) and re.search(r"(?m)^# fail 0\s*$",result.stdout),"installed_frame_contract_failed")
-        source(root); c,w=health()
-    print("FAILED4874_DURATION_PROOF="+json.dumps({"renderer_commit":COMMIT,"observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"source_files_verified":4,"installed_contract_tests":4,"capacity":c,"workload":w,"publication_authorized":False,"render_requests":0,"direct_supabase_queries":0},separators=(",",":")),flush=True)
+        source(root); c,w,store_id=health()
+    return {"renderer_commit":COMMIT,"observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"source_files_verified":4,"installed_contract_tests":4,"capacity":c,"workload":w,"publication_authorized":False,"render_requests":0,"direct_supabase_queries":0},store_id
+def main():
+    result,_=live_proof()
+    print("FAILED4874_DURATION_PROOF="+json.dumps(result,separators=(",",":")),flush=True)
 if __name__=="__main__":
     try:
         if sys.argv[1:]==["--self-test"]:fixture()
