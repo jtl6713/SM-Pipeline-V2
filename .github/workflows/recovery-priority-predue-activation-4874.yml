@@ -84,15 +84,27 @@ jobs:
           const release=JSON.parse(fs.readFileSync(root+'source.json'));
           assert.equal(p.source_release_run,m.source_release_run);assert.equal(p.source_release_sha,m.source_release_sha);
           assert.equal(p.expected_source_version,m.expected_source_version);assert.equal(p.expected_worker_version,m.expected_worker_version);
-          assert.equal(p.phase,'both_active');assert.equal(p.verify_readiness,true);assert.equal(p.required_cycles,1);
+          assert.equal(p.phase,'both_active');assert.equal(p.verify_readiness,true);assert.equal(p.required_cycles,2);assert.equal(p.previous_idea_slot,29964880);
           assert.equal(e.status,'verified');assert.equal(e.phase,'both_active');
           assert.equal(e.sourceVersion,m.expected_source_version);assert.equal(e.targetVersion,m.expected_worker_version);
-          assert.ok(e.cycles.length>=1);
-          const c=e.cycles.at(-1);const i=c.receipts.asset_ready_ideas,q=c.receipts.stuck_production;
-          assert.equal(i.owner,'agent');assert.equal(i.epoch,2);assert.equal(i.native.status,'returned');assert.equal(i.native.errors,0);
-          assert.equal(q.owner,'agent');assert.equal(q.epoch,2);assert.equal(q.native.status,'adapter_evaluated');
-          assert.ok(i.at>=Date.parse(release.updated_at));assert.ok(q.at>=Date.parse(release.updated_at));
-          const age=Date.now()-i.at;assert.ok(age>=0&&age<900000,'native post-source evidence must remain fresh');
+          assert.equal(e.cycles.length,2);
+          let previous=null;
+          for(const c of e.cycles){
+            const i=c.receipts.asset_ready_ideas,q=c.receipts.stuck_production;
+            assert.equal(i.owner,'agent');assert.equal(i.epoch,2);assert.equal(i.native.status,'returned');assert.equal(i.native.errors,0);
+            assert.equal(i.quarantinedSlot,29964880);assert.ok(Number.isInteger(i.native.examined)&&i.native.examined>=0&&i.native.examined<=1);
+            assert.ok(Number.isInteger(i.native.queued)&&i.native.queued>=0&&i.native.queued<=i.native.examined);
+            assert.equal(q.owner,'agent');assert.equal(q.epoch,2);assert.equal(q.native.status,'adapter_evaluated');
+            assert.equal(q.quarantinedSlot,29959231);assert.equal(q.native.healthDeferred,false);
+            assert.ok(Number.isInteger(i.slot)&&i.slot%5===0&&i.slot===q.slot);
+            assert.ok(i.at>=Date.parse(release.updated_at));assert.ok(q.at>=Date.parse(release.updated_at));
+            if(previous!==null)assert.equal(i.slot,previous+5);
+            previous=i.slot;
+          }
+          const c=e.cycles.at(-1);
+          for(const row of [c.receipts.asset_ready_ideas,c.receipts.stuck_production]){
+            const age=Date.now()-row.at;assert.ok(age>=0&&age<900000,'native post-source evidence must remain fresh');
+          }
           NODE
           # Confirm the exact successful source commit has staged policy and
           # requires the transfer protocol; the earlier epoch1 source is not eligible.
