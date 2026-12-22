@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "operation": "activate_exact_predue_readiness_target_only",
+  "past_due_owner_epoch": 2,
+  "transfer_protocol": "past-due-readiness-agent-epoch2-v1",
+  "expected_worker_version": "db3af469-3604-4bd5-ad97-6a9dc12557e5",
+  "expected_source_version": "7f423c11-5d2f-4c70-9514-be583ab61c99",
+  "source_release_run": "51041378347",
+  "source_release_sha": "27456ae47e0fded16a44b4dc2f6bb819f2378025",
+  "source_readback_run": "51042319920",
+  "source_readback_sha": "c082227cf94b01c08d80a96c5dfbfa9550447cee",
+  "source_readback_artifact_id": "17540966420",
+  "source_readback_artifact_digest": "sha256:2e0bffd2897a473b6f6015f954e22a815ad8a7407d9462d567106aa12eead120"
+}
