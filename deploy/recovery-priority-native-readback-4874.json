@@ -11,6 +11,11 @@
   "source_artifact_digest": "sha256:aed79e8e96fda68584901b9a7d34a4c62ab1ec529c0ab24c734a7ed23d5e111b",
   "source_min_observed_at": "2026-12-22T16:33:34Z",
   "previous_idea_slot": 29965960,
-  "verify_home_counts": true,
-  "verify_idea_qualification_only": true
+  "verify_exact_idea_queue_only": true,
+  "verify_exact_idea_queue_heartbeat": true,
+  "tracked_idea_ids": [
+    "recISFzyS4luhOLYO",
+    "recjO4PHCzDh6qtIC",
+    "recLYofpytX4VkH3X"
+  ]
 }
