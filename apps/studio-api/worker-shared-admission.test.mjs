@@ -222,6 +222,11 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
     const deps={
       env:{},authorization:{},ctx:{},selected:jobs.map(idea_id=>({idea_id})),exactCompletion:null,
       startedAt:new Date(Date.now()-(slow?46000:0)).toISOString(),
+      recordRun:async(status,detail)=>{
+        assert.equal(status,"running");
+        assert.deepEqual(detail.selected,jobs);
+        if(detail.claimed!==undefined)assert.ok(detail.claimed>=1&&detail.claimed<=jobs.length);
+      },
       createProductionPressureReadCoalescer:fn=>fn,
       runnerWorkerLease:async(_,op,id)=>{
         events.push(op+id);
