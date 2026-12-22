@@ -93,7 +93,7 @@ def verify_scope(n, p, r):
     need(r.get("id")==pin["request"] and r.get("airtable_record_id")==pin["request_key"]
          and r.get("promoted_content_item_id")==pin["parent"] and r.get("request_status")=="Promoted"
          and r.get("job_id")==pin["job"] and r.get("job_step") in ("blocked","escalated") and r.get("job_error")==REASON
-         and not r.get("producer_lease") and not r.get("test"),"request_scope_changed")
+         and not r.get("producer_lease"),"request_scope_changed")
     notes=r.get("production_notes")
     need(isinstance(notes,str) and hashlib.md5(notes.encode()).hexdigest()==pin["notes_md5"],"notes_revision_changed")
     script=p.get("script")
@@ -174,15 +174,16 @@ def main():
         nonlocal db_calls,db_bytes
         need(table in ("content_items","production_requests") and len(keys)==5 and db_calls<2,"db_scope")
         db_calls+=1
+        print("PRESSURE_NARRATION_4874_STAGE="+table,flush=True)
         value,size=limited_get(PROJECT+"/rest/v1/"+table,{"id":"in.("+",".join(keys)+")","select":select,"limit":5},
                                {"apikey":sbkey,"Authorization":"Bearer "+sbkey,"Accept":"application/json"},MAX_DB_BYTES-db_bytes)
         db_bytes+=size
         need(isinstance(value,list) and len(value)==5 and set(x["id"] for x in value)==set(keys),"canonical_identity_unverified")
         return {x["id"]:x for x in value}
     parents=db("content_items",[p["parent"] for p in PINS.values()],
-        "id,airtable_record_id,content_number,content_profile_id,production_request_id,content_status,voiceover_status,updated_at,details:extras->>Voiceover_Normalization_Details,script:extras->>Voiceover_Script,voice:extras->>Voice_ID,url:extras->>Voiceover_URL,drive:extras->>Voiceover_Google_Drive_File_ID,test:extras->>Test_Run_ID,profile:content_profiles!content_profile_id(id,voice:platform_setup->>Default_Narration_Voice_ID)")
+        "id,airtable_record_id,content_number,content_profile_id,production_request_id,content_status,voiceover_status,updated_at,details:extras->>Voiceover_Normalization_Details,script:extras->>Voiceover_Script,voice:extras->>Voice_ID,url:extras->>Voiceover_URL,drive:extras->>Voiceover_Google_Drive_File_ID,test:extras->>Test_Run_ID,profile:content_profiles!content_items_content_profile_id_fkey(id,voice:platform_setup->>Default_Narration_Voice_ID)")
     requests_by_id=db("production_requests",[p["request"] for p in PINS.values()],
-        "id,airtable_record_id,promoted_content_item_id,request_status,production_notes,updated_at,job_id:production_job->>job_id,job_step:production_job->>step,job_error:production_job->>error,producer_lease:production_job->>lease_token,test:test_run_id")
+        "id,airtable_record_id,promoted_content_item_id,request_status,production_notes,updated_at,job_id:production_job->>job_id,job_step:production_job->>step,job_error:production_job->>error,producer_lease:production_job->>lease_token")
     for n,pin in PINS.items():
         out={"content":int(n),"status":"unverified","provider_writes":0,"production_writes":0}
         try:
