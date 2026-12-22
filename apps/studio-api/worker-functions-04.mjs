@@ -12667,9 +12667,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
     if (!lease) continue;
     stage = "process";
-    settled.push(await processClaim(lease, owner, globalClaim, settled.length));
+    settled.push(await processClaim(lease, owner, globalClaim, settled.length, exactCompletion?.idea_id===lease.job.idea_id));
   }
-  async function processClaim(lease, owner, globalClaim, index) {
+  async function processClaim(lease, owner, globalClaim, index, completionOnly = false) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
     try {
@@ -12680,7 +12680,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
-      const job = exactCompletion?.idea_id===lease.job.idea_id
+      const job = completionOnly
         ? await reconcileExactCompletion(lease,{
           idea:id=>airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,id),
           delivery:(idea,lease)=>verifyReadyProductionDelivery(env,idea,lease,{f,firstLinkedRecordId,readyProductionRequestForIdea,timedScriptFromNotes,item4AssetManifest}),
