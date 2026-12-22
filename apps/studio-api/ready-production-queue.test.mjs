@@ -1444,3 +1444,25 @@ test("#4874 exact completion intent survives admission denial, claim and canonic
  assert.equal(completionReceiptRestricted(result),true);
  assert.equal(completionReceiptFailure(lease,{message:"unknown mutation outcome"}).stage,"completion_receipt_reconciliation_required");
 });
+
+test("#4874 exact zero-attempt incident key gets one fair first turn without displacing commitment or extending capacity",()=>{
+  const nowMs=Date.parse("2026-12-22T17:45:00Z");
+  const first={idea_id:"first",profile_id:"ny",status:"queued",stage:"discovered",attempts:0,owner:null,
+    lease_expires_ms:0,next_attempt_ms:0,created_at:new Date(nowMs-2*3600000).toISOString()};
+  const old={idea_id:"old",profile_id:"ny",status:"retry_wait",stage:"retry",attempts:1,owner:null,
+    lease_expires_ms:0,next_attempt_ms:nowMs-4*3600000};
+  const monitor={idea_id:"monitor",profile_id:"la",status:"awaiting_review"};
+  const opts={nowMs,maxConcurrency:2,maxPerProfile:1,selectedReadyIds:["first"],priorityIdeaIds:["old"],exactFirstClaimIds:["first"]};
+  const pick=(patch={},extra=[],options={})=>readyProductionSelectJobs([old,{...first,...patch},monitor,...extra],{...opts,...options}).map(x=>x.idea_id);
+  assert.deepEqual(pick(),["first","monitor"]);
+  assert.deepEqual(pick({},[],{exactFirstClaimIds:[]}),["old","monitor"]);
+  assert.deepEqual(pick({},[],{selectedReadyIds:[]}),["old","monitor"]);
+  for(const patch of [{next_attempt_ms:nowMs-1,consecutive_admission_deferrals:1},{consecutive_admission_deferrals:1},
+      {next_attempt_ms:nowMs+1},{lease_expires_ms:nowMs+1,owner:"live"},{attempts:1},{status:"blocked"},{stage:"rediscovered"}])
+    assert.deepEqual(pick(patch),["old","monitor"]);
+  const committed={...old,idea_id:"bound",stage:"awaiting_i4",production_request_id:"recBound",next_attempt_ms:nowMs-1};
+  assert.deepEqual(pick({},[committed]),["bound","monitor"]);
+  const dueMonitor={...monitor,idea_id:"same-profile-review",profile_id:"ny",next_attempt_ms:nowMs-20*60000};
+  assert.deepEqual(pick({},[dueMonitor]),["same-profile-review","monitor"]);
+  assert.deepEqual(pick({},[],{maxConcurrency:1}),["first"]);
+});
