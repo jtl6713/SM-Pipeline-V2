@@ -99,9 +99,18 @@ def main(preflight_only=False):
     phase("native_render_import")
     from render.concurrent_claim import trial_enabled
     phase("canonical_settings_projection")
-    settings=canonical_settings(os.environ,dotenv_values(root/".env"))
+    local=dotenv_values(root/".env")
+    settings=canonical_settings(os.environ,local)
     phase("native_recovery_flags")
-    need(studio_write_source(settings)=="supabase" and settings.get("supabase_url")==TARGET and governor.enabled() and not governor.admission_paused() and trial_enabled() and os.getenv("STUDIO_CONCURRENT_RENDER_RECOVERY","").lower()=="true","canonical_native_recovery_unavailable")
+    flags={"canonical_target":studio_write_source(settings)=="supabase" and settings.get("supabase_url")==TARGET,
+       "governor_enabled":governor.enabled(),"admission_paused":governor.admission_paused(),
+       "render_trial_enabled":trial_enabled(),"ordinary_failed_rearm_enabled":os.getenv("STUDIO_CONCURRENT_RENDER_RECOVERY","").lower()=="true",
+       "file_failed_rearm_declared_true":str(local.get("STUDIO_CONCURRENT_RENDER_RECOVERY") or "").lower()=="true",
+       "process_trial_override_present":"STUDIO_CONCURRENT_RENDER_TRIAL" in os.environ,
+       "file_trial_override_present":"STUDIO_CONCURRENT_RENDER_TRIAL" in local}
+    if preflight_only:
+        print("FAILED4874_POLICY="+json.dumps(flags,separators=(",",":")),flush=True)
+    need(flags["canonical_target"] and flags["governor_enabled"] and not flags["admission_paused"] and flags["render_trial_enabled"] and flags["ordinary_failed_rearm_enabled"],"canonical_native_recovery_unavailable")
     phase("governor_path")
     need(governor.database_path().is_file(),"governor_store_unavailable")
     # The native resource_slot yields only after acquiring its lease; this
