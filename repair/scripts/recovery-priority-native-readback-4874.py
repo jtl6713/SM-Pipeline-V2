@@ -768,13 +768,20 @@ def readiness_evidence(snapshot,now):
         or len({i["id"] for i in items})!=len(items)):
         raise ValueError("readiness_snapshot_unverified")
     due=set()
+    by_platform={"Facebook":set(),"YouTube":set()}
     for item in items:
-        if item.get("platform")!="Facebook" or item.get("window")!="2h" or item.get("reasons")!=["ready_to_schedule_unarmed"]:
+        platform=item.get("platform")
+        in_scope=(platform=="Facebook" or (platform=="YouTube"
+            and item.get("first_readiness_candidate") is True
+            and re.fullmatch(r"YouTube Shorts?",str(item.get("output_type","")),re.I)))
+        if not in_scope or item.get("window")!="2h" or item.get("reasons")!=["ready_to_schedule_unarmed"]:
             continue
         clock=int(datetime.fromisoformat(item["due"].replace("Z","+00:00")).timestamp()*1000)
         if now<clock<=at+3600000 and integer(item["output"]) and item["output"]>0:
             due.add(item["output"])
-    return {"observedAt":at,"matchingRiskCount":len(due),"firstOutputIds":sorted(due)[:6]}
+            by_platform[platform].add(item["output"])
+    return {"observedAt":at,"matchingRiskCount":len(due),"firstOutputIds":sorted(due)[:6],
+        "matchingRiskCountByPlatform":{platform:len(ids) for platform,ids in by_platform.items()}}
 
 class ReadinessTests(unittest.TestCase):
     def test_inventory(self):
@@ -792,6 +799,13 @@ class ReadinessTests(unittest.TestCase):
         snapshot=dict(status="structural_scan_only",publication_authorized=False,output_writes=0,provider_writes=0,
             checked_at="2027-01-15T08:00:00Z",scanned=1,items=[row])
         self.assertEqual(readiness_evidence(snapshot,now)["firstOutputIds"],[111])
+        yt=dict(row,id="rec00000000000002",output=222,platform="YouTube",
+            output_type="YouTube Short",first_readiness_candidate=True)
+        unsafe=dict(yt,id="rec00000000000003",output=333,first_readiness_candidate=False)
+        mixed=dict(snapshot,scanned=3,items=[row,yt,unsafe])
+        result=readiness_evidence(mixed,now)
+        self.assertEqual(result["firstOutputIds"],[111,222])
+        self.assertEqual(result["matchingRiskCountByPlatform"],{"Facebook":1,"YouTube":1})
         for change in (dict(scanned=2),dict(publication_authorized=True),dict(scanned=2,items=[row,row])):
             with self.assertRaises(ValueError):
                 readiness_evidence({**snapshot,**change},now)
