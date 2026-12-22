@@ -69,7 +69,7 @@ def plan(r,ss,at):
     return patches,out
 def selftest():
     need(O['output_number']==9883 and S['output_number']==9882 and len(O['slides'])==8 and len(S['slides'])==4 and len(KEEP)==4,'scope')
-    r={**EXPECT,**{k:O[k] for k in ('id','airtable_record_id','output_number','content_item_id','content_profile_id','output_title','output_caption','studio_preview_url','thumbnail_url','updated_at')},'output_hashtags':O['hashtags'],'error_messages':{**O['relevant'],'Studio_Overdue_Preflight_Repair_20261120':O['preflight'],'Studio_Overdue_Evidence_Audit_20261120':O['audit'],'SM_False_Changes_Requested_Recovery_2563':O['marker'],'untouched':'keep'}}
+    r={**EXPECT,**{k:O[k] for k in ('id','airtable_record_id','output_number','content_item_id','content_profile_id','output_title','output_caption','studio_preview_url','thumbnail_url','updated_at')},'output_hashtags':O['hashtags'],'assets_ready_count':None,'error_messages':{**O['relevant'],'Studio_Overdue_Preflight_Repair_20261120':O['preflight'],'Studio_Overdue_Evidence_Audit_20261120':O['audit'],'SM_False_Changes_Requested_Recovery_2563':O['marker'],'untouched':'keep'}}
     identity(r)
     ss={}
     for owner in (O,S):
