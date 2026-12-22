@@ -1,0 +1,50 @@
+{
+  "request_id": "issue4874-venice-creative-first-three-20261222",
+  "creative_reviews": [
+    {
+      "record_id": "recTVyRzJFB9ZzJzK",
+      "job_id": "job-20261222145922-f7d9ea58-1e131a5f65977ebf39171d395b45e28e",
+      "revision_id": "1cd5db42-e78c-419b-8d2b-18eaca1845f9",
+      "sha256": "57948682534817db695fb5d74ab87d0e8f1fb9eb3599b4f87b7247bbd599c06c",
+      "technical_run_id": "51094530424",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Actual exact-hash media audio decoded independently and compared as an 8kHz mono waveform to exact owned hip_hop_beat.mp3 (SHA256 f90e7d4a27c4c185cb62a44a83461c6738d1bb04e8835f1abff7629b11fb1168). 5 spaced 1.5-second windows show source signal correlation at least 0.9843, median 0.9892 (long-video cohort conservative bounds); expected ~0.6 gain and source timeline verified. Signed full decoding and loudness passed. Objective audio signal review, not human listening; no voiceover expected.",
+      "visual_notes": "Actual Story playback sampled at six points: intended foggy Venice canal only, LA watermark upper left, title after 1.67 seconds, source aspect preserved with black mats; no incorrect imagery.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51094530424"
+    },
+    {
+      "record_id": "recvhqYrMfAFBIntZ",
+      "job_id": "job-20261222150743-7a4e8279-9b4c34f27c1dd2967f900f163c8d918e",
+      "revision_id": "3dc4b343-c8d7-4935-beeb-3a05b04d7b9a",
+      "sha256": "f001515f4c26e467982ec4ea02d2302eda51e2a3c82136bcedd5dac9f3aebfcc",
+      "technical_run_id": "51094530424",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Actual exact-hash media audio decoded independently and compared as an 8kHz mono waveform to exact owned hip_hop_beat.mp3 (SHA256 f90e7d4a27c4c185cb62a44a83461c6738d1bb04e8835f1abff7629b11fb1168). 25 spaced 1.5-second windows show source signal correlation at least 0.9805, median 0.9962 (long-video cohort conservative bounds); expected ~0.6 gain and source timeline verified. Signed full decoding and loudness passed. Objective audio signal review, not human listening; no voiceover expected.",
+      "visual_notes": "Actual 13 samples across full YouTube Short confirm ten intended scenes in sequence: foggy canal, white arched bridge, palms/homes/kayaks, blue canal, white bridge, canal seen through blurred bridge, wide canal, home with rowboat, aerial canal, canal rowboats. Correct intro title and LA watermark upper left; black mats preserve source aspect.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51094530424"
+    },
+    {
+      "record_id": "recXR2YH9OgDc74gO",
+      "job_id": "job-20261222150902-b6d5888c-2c2baf6ea6f7b2a91ec1de25aa0f2986",
+      "revision_id": "3ce66090-9cd9-4aa0-b56f-d5512ec9265c",
+      "sha256": "43ac226b1695a2fddc7cbee52bac5aa8948ed4260f284976d0508385ad370a6c",
+      "technical_run_id": "51094530424",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Actual exact-hash media audio decoded independently and compared as an 8kHz mono waveform to exact owned hip_hop_beat.mp3 (SHA256 f90e7d4a27c4c185cb62a44a83461c6738d1bb04e8835f1abff7629b11fb1168). 25 spaced 1.5-second windows show source signal correlation at least 0.9805, median 0.9962 (long-video cohort conservative bounds); expected ~0.6 gain and source timeline verified. Signed full decoding and loudness passed. Objective audio signal review, not human listening; no voiceover expected.",
+      "visual_notes": "Actual Instagram Reel sampled across full timeline including final scene; ten reviewed Venice canal scenes in correct order, title on opening foggy canal, LA watermark upper left, no wrong scenes. Black mats preserve source aspect.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51094530424"
+    }
+  ]
+}
