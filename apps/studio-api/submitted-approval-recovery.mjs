@@ -404,6 +404,29 @@ const requestRevisionPath = id => "production_requests?id=eq."+encodeURIComponen
   +"&select=updated_at,request_status,promoted_content_item_id,production_job&limit=2";
 const destinationProof = "&select=id,airtable_record_id,production_request_id,enabled,platform,output_type,content_item_id,platform_output_id,updated_at&limit=7";
 
+// A guarded recovery only needs route ownership, existing review evidence and
+// dispatch fences. Do not retrieve output creative payloads or the entire
+// error_messages bag for these two exact-parent, at-most-seven-row reads.
+const destinationOutputFields=Object.freeze([
+  "id","airtable_record_id","content_item_id","content_profile_id","platform","studio_output_type",
+  "test_run_id","production_request_output_text","output_status","review_status","auto_publish_enabled",
+  "published_at","platform_post_url","platform_publish_response","platform_publish_response_text",
+  "final_file_url","studio_preview_url","publish_status"
+]);
+const reverseRouteAlias="recovery_plan_refs";
+export async function readGuardedRecoveryOutputProof(rest,parentId) {
+  if(typeof parentId!=="string"||!parentId)throw new Error("Automatic library destination identity unverified");
+  const select=[...destinationOutputFields,reverseRouteAlias+":error_messages->Production_Request_Output"].join(",");
+  const rows=await rest("platform_outputs?content_item_id=eq."+encodeURIComponent(parentId)+"&select="+select+"&limit=7");
+  if(!Array.isArray(rows)||rows.length>7||rows.some(row=>!row||typeof row!=="object"||
+      !destinationOutputFields.every(k=>Object.hasOwn(row,k))||!Object.hasOwn(row,reverseRouteAlias)))
+    throw new Error("Automatic library destination projection unverified");
+  // Restore only the original exact reverse-route value consumed by the
+  // unchanged planner. Missing/null values are denied by that same planner.
+  return rows.map(({recovery_plan_refs,...row})=>({...row,error_messages:{Production_Request_Output:recovery_plan_refs}}));
+}
+
+
 export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
   const deny=()=>({ok:false,links:[],missing:[]});
   const permitted=expectedRecoveryDestinations(request);
@@ -453,7 +476,7 @@ export async function linkAutonomousLibraryFanout({request,parent,rest,assertOwn
   const base="production_request_outputs?production_request_id=eq."+encodeURIComponent(request.id)+"&enabled=eq.true";
   const [plans,outputs]=await Promise.all([
     rest(base+destinationProof),
-    rest("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&select=*&limit=7")
+    readGuardedRecoveryOutputProof(rest,parent.id)
   ]);
   const decision=planAutonomousLibraryFanout({request,parent,plans,outputs});
   if(!decision.ok||decision.links.some(({plan})=>!plan.updated_at))throw new Error("Automatic library destination ownership unverified");
@@ -564,7 +587,7 @@ export async function repairPhotoWaitRequestBacklink({request,idea,parent,rest,a
     rest("production_requests?promoted_content_item_id=eq."+eq(cc.id)+"&select=id&limit=2"),
     rest("production_requests?idea_candidate_id=eq."+eq(ci.id)+"&request_status=in.(Draft,Ready,Submitted,Promoted)&select=id&limit=2"),
     rest("production_request_outputs?production_request_id=eq."+eq(fresh.id)+"&enabled=eq.true"+destinationProof),
-    rest("platform_outputs?content_item_id=eq."+eq(cc.id)+"&select=*&limit=7")
+    readGuardedRecoveryOutputProof(rest,cc.id)
   ]);
   if(parents?.length!==1||parents[0].id!==cc.id||sourceParents?.length!==1||sourceParents[0].id!==cc.id||
       !Array.isArray(owners)||owners.length!==0||requests?.length!==1||requests[0].id!==fresh.id||
