@@ -61,7 +61,13 @@ def fixture():
     except RuntimeError:pass
     else:raise AssertionError("hold removal accepted")
     print("FAILED4874_RESERVATION_FIXTURE_PASS")
-def main():
+PHASE="startup"
+def phase(value):
+    global PHASE
+    PHASE=value
+
+def main(preflight_only=False):
+    phase("proof_import")
     # Ops installs both reviewed exact files under the same checksum-pinned
     # temporary directory. No user-controlled import or output selection.
     p=Path(__file__).with_name("recovery-failed-duration-proof-4874.py")
@@ -71,19 +77,33 @@ def main():
     root=(proof.ROOT/"pipeline-runner"/"service").resolve()
     need(root.is_dir() and (root/"config.py").is_file(),"canonical_runner_unavailable")
     sys.path.insert(0,str(root))
+    phase("runner_config_import")
     from config import load_settings
+    phase("native_governor_import")
     from studio_produce import workload_governor as governor
+    phase("native_supabase_import")
     from supabase_pipeline import _rest,studio_write_source
+    phase("native_render_import")
     from render.concurrent_claim import trial_enabled
+    phase("runner_settings")
     settings=load_settings()
+    phase("native_recovery_flags")
     need(studio_write_source(settings)=="supabase" and settings.get("supabase_url")==TARGET and governor.enabled() and not governor.admission_paused() and trial_enabled() and os.getenv("STUDIO_CONCURRENT_RENDER_RECOVERY","").lower()=="true","canonical_native_recovery_unavailable")
+    phase("governor_path")
     need(governor.database_path().is_file(),"governor_store_unavailable")
     # The native resource_slot yields only after acquiring its lease; this
     # non-exact-preparation scope intentionally does not expose the token.
+    phase("governor_lease")
     with governor.resource_slot("render_failed_rearm_4403",limit=1,wait_seconds=0):
         need(governor.enabled(),"governor_lease_unverified")
+        phase("live_renderer_and_runner")
         live,store=proof.live_proof()
+        phase("governor_identity")
         need(governor.coordination_store_id()==store and not governor.admission_paused(),"shared_governor_unverified")
+        if preflight_only:
+            print("FAILED4874_PREFLIGHT="+json.dumps({"status":"governed_preflight_verified","available":live["capacity"]["available"],"source_files":live["source_files_verified"],"frame_tests":live["installed_contract_tests"],"supabase_calls":0,"render_requests":0,"publishing_authorized":False},separators=(",",":")),flush=True)
+            return
+        phase("reservation_and_readback")
         def rest(path,method,body):
             return _rest(settings,path,method,body,prefer="return=representation")
         result=reservation(rest,live)
@@ -91,9 +111,10 @@ def main():
 if __name__=="__main__":
     try:
         if sys.argv[1:]==["--self-test"]:fixture()
+        elif sys.argv[1:]==["--preflight"]:main(preflight_only=True)
         elif not sys.argv[1:]:main()
         else:raise RuntimeError("invalid_arguments")
     except Exception as exc:
         msg=str(exc)
-        print("FAILED4874_RESERVATION_BLOCKED="+(msg if isinstance(exc,RuntimeError) and re.fullmatch(r"[a-z_]+",msg) else type(exc).__name__),flush=True)
+        print("FAILED4874_RESERVATION_BLOCKED="+PHASE+"__"+(msg if isinstance(exc,RuntimeError) and re.fullmatch(r"[a-z_]+",msg) else type(exc).__name__),flush=True)
         sys.exit(1)
