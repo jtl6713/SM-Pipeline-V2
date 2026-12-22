@@ -4,7 +4,7 @@
 -- Expand isolated fixture only to mirror the canonical claim fields used by
 -- the reservation procedure. No production source/claim is edited by tests.
 ALTER TABLE public.platform_outputs ADD COLUMN output_filename text, ADD COLUMN final_file_storage_status text;
-ALTER TABLE public.studio_render_claims_4403 ADD COLUMN retry_of uuid UNIQUE REFERENCES public.studio_render_claims_4403(claim_id), ADD COLUMN group_key text;
+ALTER TABLE public.studio_render_claims_4403 ADD COLUMN retry_of uuid UNIQUE REFERENCES public.studio_render_claims_4403(claim_id), ADD COLUMN group_key text, ADD COLUMN qa_checked_at timestamptz;
 CREATE UNIQUE INDEX test_one_open_output ON public.studio_render_claims_4403(output_id) WHERE state IN ('claimed','attached');
 CREATE UNIQUE INDEX test_one_open_group ON public.studio_render_claims_4403(group_key) WHERE state IN ('claimed','attached') AND group_key IS NOT NULL;
 UPDATE public.platform_outputs SET output_filename='studio-fixture-'||output_number||'.mp4';
@@ -13,6 +13,11 @@ UPDATE public.studio_render_claims_4403 c SET payload=c.payload||jsonb_build_obj
 \ir ../migrations/20261222_failed_duration_correction_4874.sql
 \ir ../migrations/20261212_r4_claim_allow_recovery_fanout_hold.sql
 \ir ../migrations/20261222_failed_duration_native_guard_4874.sql
+\ir ../migrations/20261222_failed_duration_qa_receipt_4874.sql
+UPDATE public.studio_render_claims_4403 c SET qa_checked_at='2026-12-19T06:22:53.200188+00:00'::timestamptz,
+ qa_receipt=jsonb_build_object('schema','studio.render-qa.1','status','needs_review','reason','terminal_receipt_conflict',
+ 'claim_id',c.claim_id,'job_id',c.job_id,'output_id',c.output_id,'publishing_authorized',false,'creative_approval',false,'preview_bytes_verified',false)
+ FROM public.platform_outputs o WHERE o.id=c.output_id AND o.output_number=13010;
 -- Real historical stricter native function must deny *atomically*; no
 -- corrective claim or output update may survive its rejection.
 BEGIN;
@@ -45,6 +50,23 @@ BEGIN
  SELECT * INTO o FROM public.platform_outputs WHERE output_number=13010;
  SELECT * INTO c FROM public.studio_render_claims_4403 WHERE output_id=o.id;
  old_rejection:=o.error_messages->'Studio_4891_Rejected_Completed_Attempt'; old_payload:=c.payload;
+ -- Positive, missing, changed or mismatched older QA cannot authorize repair.
+ UPDATE public.studio_render_claims_4403 SET qa_receipt=NULL,qa_checked_at=NULL WHERE claim_id=c.claim_id;
+ saved:=public.studio_4874_reserve_duration_correction_guarded(o.id,c.claim_id,new_id,o.updated_at,commit_id,clock_timestamp());
+ IF saved->>'reason'<>'original_claim_or_source_unverified' THEN RAISE EXCEPTION 'missing verified QA accepted'; END IF;
+ UPDATE public.studio_render_claims_4403 SET qa_receipt=c.qa_receipt||'{"status":"technical_verified"}'::jsonb,qa_checked_at=c.qa_checked_at WHERE claim_id=c.claim_id;
+ saved:=public.studio_4874_reserve_duration_correction_guarded(o.id,c.claim_id,new_id,o.updated_at,commit_id,clock_timestamp());
+ IF saved->>'reason'<>'original_claim_or_source_unverified' THEN RAISE EXCEPTION 'positive QA accepted'; END IF;
+ UPDATE public.studio_render_claims_4403 SET qa_receipt=c.qa_receipt||'{"job_id":"changed"}'::jsonb WHERE claim_id=c.claim_id;
+ saved:=public.studio_4874_reserve_duration_correction_guarded(o.id,c.claim_id,new_id,o.updated_at,commit_id,clock_timestamp());
+ IF saved->>'reason'<>'original_claim_or_source_unverified' THEN RAISE EXCEPTION 'wrong QA identity accepted'; END IF;
+ UPDATE public.studio_render_claims_4403 SET qa_receipt=c.qa_receipt||'{"publishing_authorized":true}'::jsonb WHERE claim_id=c.claim_id;
+ saved:=public.studio_4874_reserve_duration_correction_guarded(o.id,c.claim_id,new_id,o.updated_at,commit_id,clock_timestamp());
+ IF saved->>'reason'<>'original_claim_or_source_unverified' THEN RAISE EXCEPTION 'publishing-authorized QA accepted'; END IF;
+ UPDATE public.studio_render_claims_4403 SET qa_receipt=c.qa_receipt||'{"preview_bytes_verified":true}'::jsonb WHERE claim_id=c.claim_id;
+ saved:=public.studio_4874_reserve_duration_correction_guarded(o.id,c.claim_id,new_id,o.updated_at,commit_id,clock_timestamp());
+ IF saved->>'reason'<>'original_claim_or_source_unverified' THEN RAISE EXCEPTION 'contradictory QA accepted'; END IF;
+ UPDATE public.studio_render_claims_4403 SET qa_receipt=c.qa_receipt,qa_checked_at=c.qa_checked_at WHERE claim_id=c.claim_id;
  saved:=public.studio_4874_reserve_duration_correction_guarded(o.id,c.claim_id,new_id,o.updated_at,'wrong',clock_timestamp());
  IF saved->>'reason'<>'correction_evidence_unverified' THEN RAISE EXCEPTION 'bad renderer accepted'; END IF;
  saved:=public.studio_4874_reserve_duration_correction_guarded(o.id,c.claim_id,new_id,o.updated_at,commit_id,clock_timestamp()-interval '6 minutes');
@@ -66,7 +88,7 @@ BEGIN
  IF saved->>'accepted' IS DISTINCT FROM 'true' OR saved->>'claim_id' IS DISTINCT FROM new_id::text OR saved->>'publishing_authorized' IS DISTINCT FROM 'false' OR saved->>'native_claim_revalidated' IS DISTINCT FROM 'true'
  THEN RAISE EXCEPTION 'valid correction rejected: %',saved; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.studio_render_claims_4403 x WHERE x.claim_id=new_id AND x.retry_of=c.claim_id AND x.state='claimed' AND x.payload=old_payload AND x.source_snapshot=c.source_snapshot)
- OR NOT EXISTS(SELECT 1 FROM public.studio_render_claims_4403 x WHERE x.claim_id=c.claim_id AND x.state='settled' AND x.terminal_proof=c.terminal_proof AND x.payload=old_payload)
+ OR NOT EXISTS(SELECT 1 FROM public.studio_render_claims_4403 x WHERE x.claim_id=c.claim_id AND x.state='settled' AND x.terminal_proof=c.terminal_proof AND x.payload=old_payload AND x.qa_receipt=c.qa_receipt AND x.qa_checked_at=c.qa_checked_at)
  OR NOT EXISTS(SELECT 1 FROM public.platform_outputs x WHERE x.id=o.id AND x.do_not_publish AND NOT x.auto_publish_enabled AND x.render_status='Ready for Render' AND x.error_messages->'Studio_4891_Rejected_Completed_Attempt'=old_rejection AND x.error_messages->'Studio_R4_Render_Claim_4403'->>'claim_id'=new_id::text)
  THEN RAISE EXCEPTION 'original or corrective claim violated'; END IF;
  SELECT * INTO o FROM public.platform_outputs WHERE output_number=13010;
