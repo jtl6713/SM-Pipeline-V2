@@ -355,3 +355,44 @@ test('guarded agent only takes a fresh settled restricted cycle, retains exclusi
  assert.equal((await invoke(t+900000)).status,'unsettled');
  assert.equal(calls,1);
 });
+
+import {IDEAS_CANCEL_EVENT,IDEAS_CANCEL_SLOT,IDEAS_CANCEL_STARTED,postIncidentIdeaCreatedAt,postIncidentIdeaIds} from './recovery-ideas-incident-4874.mjs';
+test('#4874 exact canceled Ideas claim is archived once without replay, subsequent owner scope stays restricted',async()=>{
+ const b=bucket(),key='studio/state/recovery-4874/priority-admission-v1/asset_ready_ideas.json';
+ const original={schema:1,owner:'agent',epoch:2,lastSlot:IDEAS_CANCEL_SLOT,
+  inFlight:{owner:'agent',epoch:2,slot:IDEAS_CANCEL_SLOT,startedAt:IDEAS_CANCEL_STARTED,token:'private'},
+  lastReceipt:{owner:'agent',epoch:2,slot:29964875,at:29964875*60000+18000,outcome:'returned',native:{status:'returned',examined:0,queued:0,errors:0}}};
+ await b.put(key,JSON.stringify(original),{onlyIf:{etagDoesNotMatch:'*'}});
+ const time=Date.parse('2026-12-22T11:00:00Z'),policy=PRIORITY_OWNERS[IDEAS];
+ let work=0;const execute=async scope=>{assert.deepEqual(scope,{postIncidentOnly:true});work++;return {status:'returned',result:{examined:0,queued:0,errors:0}}};
+ const guarded=(t,fn=execute)=>run(b,IDEAS,'agent',t,fn,policy,{guardedIdeas:true});
+ assert.equal((await run(b,IDEAS,'agent',time,execute,policy)).status,'unsettled');
+ assert.equal(await preflightPriorityAdmissionDenial(b,IDEAS,'agent',time,{now:()=>time,guardedIdeas:true}),null);
+ const outcomes=await Promise.all([guarded(time),guarded(time)]);
+ assert.equal(outcomes.filter(r=>r.status==='interrupted_scope_quarantined').length,1);assert.equal(work,0);
+ const saved=await (await b.get(key)).json();
+ assert.equal(saved.schema,2);assert.equal(saved.quarantine.event,IDEAS_CANCEL_EVENT);assert.deepEqual(saved.quarantine.original,original);
+ assert.equal(saved.owner,'agent');assert.equal(saved.epoch,2);assert.equal(saved.lastReceipt,null);
+ assert.equal((await guarded(time)).status,'duplicate_or_stale_slot');
+ assert.equal((await run(b,IDEAS,'agent',time+300000,execute,policy)).status,'draining');
+ assert.equal((await guarded(time+300000)).status,'returned');assert.equal(work,1);
+ const receipt=await readPriorityOwnership(b,IDEAS);assert.equal(receipt.quarantinedSlot,IDEAS_CANCEL_SLOT);
+ assert.equal(receipt.inFlight,false);assert.equal(receipt.lastReceipt.native.status,'returned');
+ assert.equal((await guarded(time+600000,async()=>{throw Error('new unknown callback');})).status,'execution_unconfirmed');
+ assert.equal((await guarded(time+900000)).status,'unsettled');
+ for(const patch of [{startedAt:IDEAS_CANCEL_STARTED+1},{slot:IDEAS_CANCEL_SLOT+1}]){
+  const bad=bucket();await bad.put(key,JSON.stringify({...original,inFlight:{...original.inFlight,...patch}}),{onlyIf:{etagDoesNotMatch:'*'}});
+  const result=await run(bad,IDEAS,'agent',time,execute,policy,{guardedIdeas:true});assert.notEqual(result.status,'interrupted_scope_quarantined');}
+});
+test('#4874 post-cancel Ideas uses only rotating eligible cached hints and server creation cutoff',()=>{
+ const time=Date.parse('2026-12-22T11:00:00Z'),profileId='rec00000000000009';
+ for(const v of [null,undefined,'2026-12-21T22:40:59.999Z','2026-12-22','2027-01-01T00:00:00Z'])assert.equal(postIncidentIdeaCreatedAt(v,time),false);
+ assert.equal(postIncidentIdeaCreatedAt('2026-12-21T22:41:00+00:00',time),true);
+ const ids=['rec00000000000001','rec00000000000002','rec00000000000003','rec00000000000004'];
+ const rows=ids.map(id=>({id,profileId}));
+ const snapshot={buckets:{asset_ready_ideas:{rows}}};
+ const index={records:Object.fromEntries(rows.map((r,i)=>[r.id,{...r,status:'Generated',createdAt:i===0?'2026-12-21T22:40:00Z':i===3?'2027-01-01T00:00:00Z':'2026-12-21T22:41:00Z'}]))};
+ assert.deepEqual(new Set([...postIncidentIdeaIds(snapshot,index,time,time),...postIncidentIdeaIds(snapshot,index,time+300000,time+300000)]),new Set(ids.slice(1,3)));
+ assert.deepEqual(postIncidentIdeaIds({buckets:{asset_ready_ideas:{rows:[]}}},index,time,time),[]);
+ assert.throws(()=>postIncidentIdeaIds(snapshot,index,time,time+60000),/slot_unverified/);
+});
