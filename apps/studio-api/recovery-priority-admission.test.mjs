@@ -1,3 +1,5 @@
+import './recovery-failed-photo-route.test.mjs';
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {postIncidentProductionRequest,reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
@@ -71,7 +73,7 @@ test('legacy retains committed epoch until a fresh new-owner request initiates c
  assert.equal((await run(b,IDEAS,'legacy',at+180000,()=>ran++,next)).status,'not_owner');assert.equal(ran,1);
 });
 test('staged policy desires both agent epochs, while native lease outcome is not recovery proof',async()=>{
- assert.deepEqual(PRIORITY_OWNERS,{past_due:{epoch:2,owner:'agent'},asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:2,owner:'agent'}});
+ assert.deepEqual(PRIORITY_OWNERS,{past_due:{epoch:2,owner:'agent'},failed:{epoch:1,owner:'legacy'},asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:2,owner:'agent'}});
  const b=bucket();await run(b,IDEAS,'legacy',at,()=>({examined:7,queued:1,errors:0}));
  assert.equal((await run(b,IDEAS,'agent',at+60000,()=>assert.fail('transition cannot execute'),PRIORITY_OWNERS[IDEAS])).status,'ownership_transferred');
  assert.equal((await run(b,IDEAS,'agent',at+120000,()=>({status:'busy'}),PRIORITY_OWNERS[IDEAS])).status,'returned');
@@ -410,4 +412,25 @@ test('4874 YouTube first readiness joins only the exactly typed shared scope; un
  assert.equal((await runPriorityAdmission(b,'past_due','agent',at+60000,()=>assert.fail(),{policy:{owner:'agent',epoch:2},now:()=>at+60000})).status,'ownership_transferred');
  await runLegacyReadiness(b,at+120000,ready,()=>true,exec,{now:()=>at+120000});
  assert.deepEqual(seen,[[a.id,other.id,saved.id,old.id],[other.id,saved.id,old.id]]);
+});
+
+test('Failed source is legacy epoch one; agent cannot initialize or execute, receipt is not downstream proof',async()=>{
+ const b=bucket(),policy=PRIORITY_OWNERS.failed,checked={status:'checked',eligible:0,examined:0,attempted:0,metadataRepaired:[]};
+ assert.deepEqual(policy,{epoch:1,owner:'legacy'});
+ assert.equal((await run(b,'failed','agent',at,()=>assert.fail('not initialized'),policy)).status,'ownership_uninitialized');
+ assert.equal((await run(b,'failed','legacy',at,()=>checked,policy)).status,'returned');
+ assert.equal((await run(b,'failed','agent',at+60000,()=>assert.fail('not owner'),policy)).status,'not_owner');
+ assert.deepEqual((await readPriorityOwnership(b,'failed')).lastReceipt.native,{...checked,downstreamCompletionVerified:false});
+});
+
+test('Failed source schedule is one natural slot; competing generic route query excludes Failed and retains preventive path',()=>{
+ const worker=readFileSync(new URL('./worker.js',import.meta.url),'utf8');
+ const healing=readFileSync(new URL('./worker-functions-01.mjs',import.meta.url),'utf8');
+ const target=readFileSync(new URL('../studio-recovery-worker/recovery-priority-target.mjs',import.meta.url),'utf8');
+ assert.equal((worker.match(/runRecoveryPriorityFailedLegacy\(env,scheduledAt\)/g)||[]).length,1);
+ assert.match(worker,/collectorCron === "\* \* \* \* \*" && collectorMinute % 5 === 4\) \{\s*ctx.waitUntil\(runRecoveryPriorityFailedLegacy/);
+ const old=healing.split('export async function studioHealTtd0RouteBlankDraft(')[1].split('/*__STUDIO_WORKER_END:studioHealTtd0RouteBlankDraft__*/')[0];
+ assert.match(old,/publish_status=neq.Failed&error_messages->>Publish_Error_Stage=in.\(TTD0_ROUTE,TTD0_ASSETS\)/);
+ assert.match(old,/preventive:true/);
+ assert.doesNotMatch(target,/runFailedPhotoRoute/); // target remains action-disabled
 });

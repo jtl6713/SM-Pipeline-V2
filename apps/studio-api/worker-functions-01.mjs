@@ -14614,7 +14614,9 @@ export async function studioHealTtd0RouteBlankDraft(env, options = {}) {
   // Keep expired rows out of the future-only repair worklist.
   const at=Date.now(),lower=encodeURIComponent(new Date(at+15*60000).toISOString()),upper=encodeURIComponent(new Date(at+48*3600000).toISOString());
   const common="platform=eq.TikTok&platform_output_type=eq.TikTok%20Slideshow&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&do_not_publish=eq.false&auto_publish_enabled=eq.true&test_run_id=is.null&published_at=is.null&platform_post_url=is.null&scheduled_post_date=gt."+lower+"&error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package=not.is.null&error_messages->Studio_3466_Autonomous_Photo_Route_Repair_v1=is.null";
-  const rows = await supabaseRest(env, "platform_outputs?"+common+"&error_messages->>Publish_Error_Stage=in.(TTD0_ROUTE,TTD0_ASSETS)&order=scheduled_post_date.asc&select=airtable_record_id&limit="+limit);
+  // Failed status is owned exclusively by the natural #4874 source lane.
+  // Preserve non-Failed route repairs and the existing preventive lane.
+  const rows = await supabaseRest(env, "platform_outputs?"+common+"&publish_status=neq.Failed&error_messages->>Publish_Error_Stage=in.(TTD0_ROUTE,TTD0_ASSETS)&order=scheduled_post_date.asc&select=airtable_record_id&limit="+limit);
   if (!Array.isArray(rows)) throw Error("approved_photo_route_inventory_unavailable");
   const results = [];
   for (const row of rows) {

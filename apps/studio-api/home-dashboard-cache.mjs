@@ -6,6 +6,7 @@ import {readIdeaQualificationObservations} from './recovery-shadow-idea-qualific
 import {readCommittedFamilyObservation} from './recovery-shadow-family-observation.mjs';
 import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shadow-inventory.mjs';
 import {postIncidentIdeaIds} from './recovery-ideas-incident-4874.mjs';
+import {FAILED_ROUTE_HINT_MAX,verifiedFailedPhotoRouteHints} from './recovery-failed-photo-route.mjs';
 import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS,readScheduledDashboardSource} from './home-dashboard-refresh-policy.mjs';
 // #3289: durable private dashboard cache. No operational record writes.
 import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
@@ -74,8 +75,13 @@ export function makeDashboardIndex(source,profiles,observedAt,base){
  // authenticated dashboard drilldown records. Restrict to exact Ideas metric.
  const priorityIdeas=Object.create(null),priorityIdeaRevisions=Object.create(null);
  for(const id of members['ideas.total']||[]){if(Object.hasOwn(source.priorityIdeas||{},id))priorityIdeas[id]=source.priorityIdeas[id];if(Object.hasOwn(source.priorityIdeaRevisions||{},id))priorityIdeaRevisions[id]=source.priorityIdeaRevisions[id];}
+ // Private exact Failed route hints only. Do not change dashboard drilldown
+ // or read a new DB field. Absence/oversize is unavailable, not an empty scan.
+ const failedPhotoRouteHints=source.failedPhotoRouteHints&&typeof source.failedPhotoRouteHints==='object'?
+  (members['attention.failed']||[]).filter(id=>Object.hasOwn(source.failedPhotoRouteHints,id)).map(id=>source.failedPhotoRouteHints[id]):null;
+ const priorityFailedPhotoRoutes=failedPhotoRouteHints&&failedPhotoRouteHints.length<=FAILED_ROUTE_HINT_MAX?failedPhotoRouteHints:null;
  const homePastDueCount=homeApprovedCalendarCounts(source.outputs,observedAt).past_due;
- return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,priorityIdeaRevisions,recoveryProfileMap:source.recoveryProfileMap??null};
+ return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,priorityIdeaRevisions,priorityFailedPhotoRoutes,recoveryProfileMap:source.recoveryProfileMap??null};
 }
 export function projectDashboardIndex(index,f,panelId=''){
  if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
@@ -177,4 +183,16 @@ export async function readRecoveryPostIncidentIdeaIds(bucket,profiles,scheduledA
  const current=await readDashboardHead(bucket,profiles,clock());
  if(!current||current.base!==head.base||current.observedAt!==head.observedAt)throw Error('restricted_ideas_home_changed');
  return postIncidentIdeaIds(snapshot,index,scheduledAt,clock());
+}
+
+// #4874: no database read or refresh; the native repair rechecks one exact ID.
+export async function readRecoveryFailedPhotoRouteHints(bucket,profiles,clock=Date.now){
+ const at=clock(),head=await readDashboardHead(bucket,profiles,at);
+ if(!head)throw Error('failed_route_home_unavailable');
+ const index=await loadIndex(bucket,profiles,head.base,at);
+ const snapshot=projectRecoveryShadowInventory(head,index,profiles.map(p=>p.id),at);
+ const current=await readDashboardHead(bucket,profiles,clock());
+ if(!current||current.base!==head.base||current.observedAt!==head.observedAt||clock()-head.observedAt>=SHADOW_MAX_AGE_MS)
+  throw Error('failed_route_home_changed');
+ return verifiedFailedPhotoRouteHints(index.priorityFailedPhotoRoutes,snapshot.buckets.failed.rows);
 }

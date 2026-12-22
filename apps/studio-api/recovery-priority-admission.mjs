@@ -1,3 +1,4 @@
+import {sanitizeFailedPhotoRouteReceipt} from './recovery-failed-photo-route.mjs';
 import {priorityReadinessScope} from './recovery-prevention.mjs';
 import {sanitizeProductionAgentEvaluation} from './recovery-priority-production-contract.mjs';
 import {IDEAS_CANCEL_EVENT,IDEAS_CANCEL_SLOT,IDEAS_CANCEL_STARTED} from './recovery-ideas-incident-4874.mjs';
@@ -5,9 +6,10 @@ import {IDEAS_CANCEL_EVENT,IDEAS_CANCEL_SLOT,IDEAS_CANCEL_STARTED} from './recov
 // R2 conditional writes fence invocations. Supabase domain state and existing
 // per-Idea revision CAS / Runner native family claim remain authoritative.
 // No expiry takeover: an ambiguous invocation requires reconciliation.
-export const PRIORITY_LANES=Object.freeze(['asset_ready_ideas','stuck_production','past_due']);
+export const PRIORITY_LANES=Object.freeze(['asset_ready_ideas','stuck_production','past_due','failed']);
 export const PRIORITY_OWNERS=Object.freeze({
  past_due:Object.freeze({epoch:2,owner:'agent'}),
+ failed:Object.freeze({epoch:1,owner:'legacy'}),
  asset_ready_ideas:Object.freeze({epoch:2,owner:'agent'}),
  stuck_production:Object.freeze({epoch:2,owner:'agent'}),
 });
@@ -88,6 +90,7 @@ export function nativePriorityReceipt(lane,actor,result){
    return {status:'legacy_checked',eligible:result.eligible,committed:result.committed};
  if(lane==='past_due')return result?.status==='readiness_repaired'&&/^rec[A-Za-z0-9]{14}$/.test(result.id)
    ?{status:'readiness_repaired',id:result.id}:{status:'no_verified_repair'};
+ if(lane==='failed')return sanitizeFailedPhotoRouteReceipt(result);
  if(lane==='stuck_production')return actor==='agent'?sanitizeProductionAgentEvaluation(result):{status:result?.status==='adapter_returned'?'adapter_returned':'unverified'};
  const counters=actor==='agent'?(result?.status==='returned'?result.result:null):result;
  if(actor==='agent'&&safe.includes(counters?.status))return {status:counters.status};
