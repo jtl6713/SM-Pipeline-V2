@@ -1,0 +1,51 @@
+name: Failed Agent 4874 native R4 admission observation
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/recovery-failed-r4-admission-observe-4874.py','.github/workflows/recovery-failed-r4-admission-observe-4874.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/recovery-failed-r4-admission-observe-4874.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python -m py_compile repair/scripts/recovery-failed-r4-admission-observe-4874.py
+          python repair/scripts/recovery-failed-r4-admission-observe-4874.py --self-test
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: chicagoshining-studio-api-production-deploy
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Observe natural minute receipt only, bounded and redacted
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'rm -f /tmp/failed4874-r4-tail.json' EXIT
+          # No invocation, no raw tail output or raw artifact. One bounded
+          # natural observation of the already deployed exact version.
+          (ulimit -f 8192; timeout 100s npx --yes wrangler@4 tail chicagoshining-studio-api --format json --search '4403 minute render refill' --version-id c08b4b71-ddac-4446-963c-23d0086d3243 > /tmp/failed4874-r4-tail.json 2>&1) || true
+          python repair/scripts/recovery-failed-r4-admission-observe-4874.py --observe /tmp/failed4874-r4-tail.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: failed-r4-admission-observation-4874
+          path: failed-r4-admission-observation-4874.json
+          if-no-files-found: error
+          retention-days: 7
