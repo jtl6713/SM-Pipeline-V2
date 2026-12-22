@@ -84,6 +84,8 @@ def plans(t,r,choices,pictures,raw_hashes,at,delta):
     b[PREF]={'version':1,'status':'verified','checked_at':at,'signature':compact([t['airtable_record_id'],'Instagram','Carousel','Native Photo Route',None,clips[0]['url'],t['thumbnail_url'],len(clips),t['output_caption']]),'evidence':'public_media_full_bytes_and_geometry_verified','native_source_count':len(clips),'scope':'technical_media_only','requires_human_approval':True,'scheduling_authorized':False,'publishing_authorized':False}
     p={'selected_assets':{'authority':'legacy_approved_slide_reconstruction','selected_clips':clips,'aspect_ratio':'4:5','target_total_frames':len(clips)},'render_clip_list':clips,'image_output_selected':True,'asset_aspect_family':'4:5','image_count':len(clips),'studio_preview_url':clips[0]['url'],'ig_carousel_status':None,'ig_carousel_next_retry_at':None,'ig_carousel_child_count':len(clips),'ig_carousel_children_ready_count':0,'output_status':'Ready for Review','review_status':'Review Sent','publish_status':'Not Ready','do_not_publish':False,'auto_publish_enabled':False,'publish_retry_eligible':False,'publish_hold_release_actor':'pipeline-exact-current-visibility-recovery-4630','publish_hold_release_note':'Existing original approved Drive images and exact visible owner media reconciliation; historical nonpublication not proved. Fresh authenticated Factory review required.','error_messages':b,'updated_at':at}
     return patches,p
+def profile_scope(ready,prof):
+    return [n for n,(t,r,c) in ready.items() if t['content_profile_id']==prof]
 def selftest():
     need([x['output_number'] for x in T]==IDS and sum(len(x['slides']) for x in T)==22 and sum(x['selected_clip_count'] for x in T)==14,'fixed_scope')
     need({p['n'] for p in D['proof']}==set(IDS) and all(p['matches_total']==0 and p['all_owner_visible_complete'] and p['source_rows_verified']==p['active_slides'] for p in D['proof']),'exact_prior_proof')
@@ -97,6 +99,11 @@ def selftest():
         try:choose(groups,pic,bad)
         except RuntimeError:pass
         else:raise RuntimeError('missing_source_fixture')
+    # Multiple profiles must retain stable preflight tuples while delta evidence is collected.
+    ready={t['output_number']:(t,{},[]) for t in T};delta_by_n={}
+    for prof in PROFILE:
+        for n in profile_scope(ready,prof):delta_by_n[n]={'complete':True}
+    need(set(delta_by_n)==set(IDS) and all(len(x)==3 for x in ready.values()),'multi_profile_delta_fixture')
     print('IG4_ORIGINAL_FIXTURE_PASS')
 def main():
     import requests
@@ -173,8 +180,9 @@ def main():
                 if reason.startswith(('governor','budget','read_or_mutation','exact_cardinality')):raise
                 blocked[t['output_number']]=reason
         # Current-visible delta since the prior complete account proof, no provider write.
+        delta_by_n={}
         for prof,(_,prefix) in PROFILE.items():
-            cohort=[n for n,(t,r,c) in ready.items() if t['content_profile_id']==prof]
+            cohort=profile_scope(ready,prof)
             if not cohort:continue
             own=cfg[prefix+'INSTAGRAM_BUSINESS_ACCOUNT_ID'];tok=cfg[prefix+'META_GRAPH_API_ACCESS_TOKEN'];need(re.fullmatch(r'\d{6,30}',own),'owner_id')
             root='https://graph.facebook.com/'+cfg['META_GRAPH_API_VERSION']+'/'+own;need(str(graph(root,tok,{'fields':'id'}).get('id'))==own,'owner_mismatch')
@@ -209,11 +217,11 @@ def main():
                     if any(a.candidate(a.scores(pictures[u2]['fp'],fr)) for _,_,_,u2 in ready[n][2]):blocked[n]='new_visual_candidate'
             for n in cohort:
                 if n not in blocked:
-                    t,r,c=ready[n];ready[n]=(t,r,c,{'since':D['delta_since'],'posts':len(posts),'images':len(set(remote)),'complete':True,'candidate_count':0})
+                    delta_by_n[n]={'since':D['delta_since'],'posts':len(posts),'images':len(set(remote)),'complete':True,'candidate_count':0}
         at=dt.datetime.now(dt.timezone.utc).isoformat();outcomes=[];maps={}
         for n,x in ready.items():
             if n in blocked:continue
-            t,r,c,delta=x;maps[n]=(t,r,*plans(t,r,c,pictures,rawhash,at,delta))
+            t,r,c=x;maps[n]=(t,r,*plans(t,r,c,pictures,rawhash,at,delta_by_n[n]))
         # All image/rights/provider proof complete before any write. CAS all
         # slide rows while outputs are held; independent readback, then handoff.
         for n,(t,r,patch,p) in maps.items():
