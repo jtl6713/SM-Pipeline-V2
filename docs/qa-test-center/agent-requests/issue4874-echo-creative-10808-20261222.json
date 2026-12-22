@@ -1,0 +1,20 @@
+{
+  "request_id": "issue4874-echo-creative-10808-20261222",
+  "creative_reviews": [
+    {
+      "record_id": "recijHHakl6aez5b6",
+      "job_id": "job-20261222161010-fed1a433-a8e1964cafdf374f1b00dc7d7d0577e5",
+      "revision_id": "b30f3591-520a-43e3-83d2-3f7dfb88299b",
+      "sha256": "d509353657b7206d32306ed25e55e0010a8f69aaefc0d6086dce7a477b9ec321",
+      "technical_run_id": "51108192738",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Exact SHA-verified actual Story audio decoded at 8 kHz mono and compared to the original Calm Down.mp3 source SHA256 6f7ec975072e0f7e8ab0b1714b831fa045a9f62f2f7c6802509eff691b66697c. 5 windows, min correlation 0.9396, median 0.9933; gain 0.4969-0.5937 with final fade; constant -42.375ms decoder alignment; no unintended narration; original music-only settings preserved. Objective signal comparison, not human listening.",
+      "visual_notes": "Actual four frames at 0.5,2,5,8.5s show correct glowing night swan boats and downtown skyline, Echo Park Swan Glow title, single LA watermark upper left. Landscape photo intentionally preserved with pronounced black mats; no unrelated imagery.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51108192738"
+    }
+  ]
+}
