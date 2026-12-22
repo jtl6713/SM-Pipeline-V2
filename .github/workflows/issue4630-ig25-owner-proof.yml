@@ -1,0 +1,129 @@
+name: Issue 4630 exact 25 Instagram carousel current-visible provider evidence
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue4630-ig25-owner-proof.py'
+      - 'repair/scripts/issue4630-ig25-scope.json'
+      - '.github/workflows/issue4630-ig25-owner-proof.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4630-ig25-owner-proof.py'
+      - 'repair/scripts/issue4630-ig25-scope.json'
+      - '.github/workflows/issue4630-ig25-owner-proof.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'issue3159-p0-meta-provider-history-getonly' || format('issue4630-ig25-pr-{0}', github.ref) }}
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify fixed scope without production access
+        run: |
+          python3 -m py_compile repair/scripts/issue4630-ig25-owner-proof.py
+          python3 repair/scripts/issue4630-ig25-owner-proof.py --self-test
+          python3 - <<'PY'
+          import ast,pathlib
+          s=pathlib.Path('repair/scripts/issue4630-ig25-owner-proof.py').read_text()
+          ast.parse(s)
+          for forbidden in ('media_publish','rpc/','put_object','upload_file','requests.delete','requests.post','requests.patch','requests.put'):
+              assert forbidden not in s
+          for required in ('output_drift','active_slide_membership','provider_owner_config','historical_nonpublication_proved','governor_unavailable'):
+              assert required in s
+          PY
+  read-exact-owner-evidence:
+    if: github.event_name == 'push'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate existing Ops runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/media-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/media-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "MEDIA_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Ops authentication unavailable';exit 1
+      - name: Pin fixed scope and reviewed sources
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
+          paths=['repair/scripts/issue4630-ig25-owner-proof.py','repair/scripts/issue4630-album13-exact-reconciliation.py','repair/scripts/issue4630-ig25-scope.json']
+          names=['$mediaScript','$auditScript','$scopeFile']
+          cmd="$ErrorActionPreference='Stop';"
+          for path,name in zip(paths,names):
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              cmd+=f"{name}=Join-Path $env:TEMP '{pathlib.Path(path).name}';"
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
+              cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
+              cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+="try{& python $mediaScript;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
+          cmd+="finally{Remove-Item -LiteralPath $mediaScript,$auditScript,$scopeFile -Force -ErrorAction SilentlyContinue}"
+          pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+      - name: Read exact owner media and linked original stills without mutation
+        shell: bash
+        run: |
+          set -euo pipefail
+          admitted=false
+          for attempt in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/media-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $MEDIA_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/media-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]];then admitted=true;break;fi
+            if [[ "$code" != 409 ]];then echo "Media admission unconfirmed ($code); no replay";exit 2;fi
+            sleep 12
+          done
+          [[ "$admitted" == true ]] || exit 2
+          job=$(jq -er '.job.id // .jobId' /tmp/media-start.json)
+          for poll in $(seq 1 650); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json
+            state=$(jq -r '.job.status // empty' /tmp/media-status.json)
+            if [[ "$state" == ok || "$state" == failed ]];then
+              python3 - <<'PY'
+          import json,pathlib,re
+          obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
+          frames=re.findall(r'(?m)^IG25_OWNER_PROOF=(\{[^\r\n]+\})\s*$',log)
+          if frames:
+              evidence=json.loads(frames[-1]);assert evidence['read_only'] is True and len(evidence['scope'])==25 and evidence['scope']==[8277,8502,8525,9037,9051,9171,9261,9269,9275,9318,9340,9352,9400,9671,9765,9788,9790,9802,9807,9811,9821,9875,9908,9912,9919]
+              assert evidence['output_writes']==evidence['provider_writes']==evidence['approval_writes']==evidence['schedule_writes']==evidence['video_renders']==0
+              assert not evidence['retry_authorized'] and not evidence['historical_nonpublication_proved']
+              b=evidence['db_provider_budgets'];assert b['db_calls']==3 and b['db_rows']==220 and b['db_bytes']<=256*1024 and b['graph_gets']<=15 and b['source_gets']<=188 and b['provider_gets']<=1500
+              pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
+              print('IG25_OWNER_PROOF_VERIFIED='+json.dumps(evidence,separators=(',',':')))
+          else:
+              for line in log.splitlines()[-15:]:
+                  if not re.search(r'Bearer |TOKEN|SECRET|Authorization',line,re.I):print(re.sub(r'[A-Za-z0-9_./+=-]{40,}','[redacted]',line))
+              raise SystemExit('Terminal media evidence missing; do not replay')
+          PY
+              [[ "$state" == ok ]] || exit 3
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Media status unknown; no replay';exit 4
+      - name: Retain measured read-only proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue4630-ig25-owner-proof
+          path: /tmp/media-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
