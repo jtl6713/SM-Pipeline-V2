@@ -1,0 +1,109 @@
+name: Failed Agent 4874 read-only governed reservation preflight
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/recovery-failed-duration-proof-4874.py','repair/scripts/recovery-failed-duration-reservation-4874.py','.github/workflows/recovery-failed-duration-reservation-preflight-4874.yml','deploy/recovery-failed-duration-reservation-preflight-4874.txt']
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-failed-duration-reservation-preflight-4874.txt']
+permissions:
+  contents: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python -m py_compile repair/scripts/recovery-failed-duration-proof-4874.py
+          python repair/scripts/recovery-failed-duration-proof-4874.py --self-test
+          python -m py_compile repair/scripts/recovery-failed-duration-reservation-4874.py
+          python repair/scripts/recovery-failed-duration-reservation-4874.py --self-test
+  readback:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Protected preflight only, no canonical RPC or dispatch
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(cat deploy/recovery-failed-duration-reservation-preflight-4874.txt)" = 'preflight-only-13010-755f3e3934e5b594562b51319e1cb0529a8c68df'
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          paths=[Path('repair/scripts/recovery-failed-duration-proof-4874.py'),Path('repair/scripts/recovery-failed-duration-reservation-4874.py')]
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('failed4874-reservation-'+[guid]::NewGuid().ToString('N'));"
+            "New-Item -ItemType Directory -Path $tmp -ErrorAction Stop|Out-Null;try{")
+          for source in paths:
+              expected=hashlib.sha256(source.read_bytes()).hexdigest()
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+              command+=(f"$p=Join-Path $tmp '{source.name}';"
+                f"Invoke-WebRequest -Uri '{url}' -OutFile $p -UseBasicParsing -TimeoutSec 55;"
+                f"if((Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'reservation_source_hash_mismatch'}};")
+          command+=("& python (Join-Path $tmp 'recovery-failed-duration-reservation-4874.py') --preflight;"
+            "if($LASTEXITCODE -ne 0){throw 'reservation_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          deadline=$((SECONDS + 180))
+          idle=false
+          while (( SECONDS < deadline )); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-idle.json
+            jq -e '.ok==true and has("activeJobId")' /tmp/ops-idle.json >/dev/null
+            if jq -e '.activeJobId==null' /tmp/ops-idle.json >/dev/null; then idle=true; break; fi
+            sleep 10
+          done
+          test "$idle" == true
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json)
+          [[ "$code" == 202 ]] || { echo "reservation_ops_http=$code"; exit 1; }
+          job=$(jq -er '.job.id' /tmp/start.json)
+          echo "reservation_ops_job_id=$job"
+          for attempt in $(seq 1 60); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 4
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          for line in lines:
+              if (line.startswith('FAILED4874_PREFLIGHT=') and len(line)<1000) or re.fullmatch(r'FAILED4874_RESERVATION_BLOCKED=[A-Za-z0-9_]+',line):
+                  print(line)
+          matching=[l.split('=',1)[1] for l in lines if l.startswith('FAILED4874_PREFLIGHT=')]
+          assert job['status']=='ok' and len(matching)==1, 'protected_preflight_not_complete'
+          proof=json.loads(matching[0])
+          assert proof['status']=='governed_preflight_verified' and proof['source_files']==4 and proof['frame_tests']==4 and proof['supabase_calls']==0 and proof['render_requests']==0 and proof['publishing_authorized'] is False
+          Path('failed-duration-reservation-preflight-4874.json').write_text(json.dumps(proof,separators=(',',':')))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: failed-duration-reservation-preflight-4874
+          path: failed-duration-reservation-preflight-4874.json
+          if-no-files-found: error
+          retention-days: 7
