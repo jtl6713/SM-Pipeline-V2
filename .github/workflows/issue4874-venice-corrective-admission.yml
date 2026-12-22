@@ -91,7 +91,7 @@ jobs:
           import json,pathlib,re
           obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
           for line in log.splitlines():
-              if line.startswith(('VENICE_ADMISSION_PRECONDITIONS=','VENICE_ADMISSION_FAILURE=')):
+              if line.startswith(('VENICE_ADMISSION_PRECONDITIONS=','VENICE_ADMISSION_FAILURE=','VENICE_ADMISSION_DB_REJECTION=')):
                   print(line)
           proof=re.findall(r'(?m)^VENICE_ADMISSION_PROOF=(\{[^\r\n]+\})\s*$',log)
           if not proof:
