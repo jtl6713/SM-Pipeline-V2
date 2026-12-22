@@ -664,7 +664,10 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
     const value = old.value;
     if (expectedSnapshot && JSON.stringify(value)!==JSON.stringify(expectedSnapshot)) return null;
     if (completionReceiptGeneration && !expectedSnapshot) return null;
-    if (value.completion_receipt_only_4874 && value.completion_receipt_only_4874!==completionReceiptGeneration) return null;
+    if (value.completion_receipt_only_4874 && value.completion_receipt_only_4874!==completionReceiptGeneration &&
+        !(completionReceiptGeneration && expectedSnapshot?.completion_receipt_only_4874===value.completion_receipt_only_4874 &&
+          expectedSnapshot.stage==="completion_receipt_reconciliation_required" &&
+          expectedSnapshot.last_error==="exact_completion_coverage_unverified")) return null;
     if (!readyProductionClaimDue(value,nowMs)) return null;
     const next = {
       ...value,
@@ -954,6 +957,23 @@ function readyProductionPriorApproval(row) {
   if(!row?.id||!Number.isFinite(stamp)||read("Review_Status")!=="Approved"||
       !["Approved for Publishing","Published"].includes(read("Output_Status"))||
       read("Do_Not_Publish")===true||read("Studio_Render_Review_Hold_Active")===true||read("Test_Run_ID"))return false;
+  // Native canonical approvals have an authenticated structured receipt rather
+  // than the historical free-text note. This is retirement evidence only.
+  const profile=read("Content_Profile");
+  const profileId=Array.isArray(profile)&&profile.length===1?profile[0]:
+    (profile==null?read("content_profile_airtable_id"):null);
+  const receipt=read("SM_Factory_Supabase_Approval_Receipt");
+  const n=Number(read("Output_ID"));
+  if(receipt&&typeof receipt==="object"&&!Array.isArray(receipt)&&receipt.authority==="supabase"&&
+      !read("Publish_Hold_Reason")&&
+      Number.isSafeInteger(n)&&n>0&&receipt.output_number===n&&receipt.output_record_id===row.id&&
+      typeof profileId==="string"&&/^rec[A-Za-z0-9]{14}$/.test(profileId)&&receipt.profile_record_id===profileId&&
+      typeof receipt.request_id==="string"&&/^[A-Za-z0-9_-]{12,128}$/.test(receipt.request_id)&&
+      receipt.actor_provenance==="authenticated_factory_submission"&&
+      typeof receipt.approval_actor_record_id==="string"&&/^rec[A-Za-z0-9]{14}$/.test(receipt.approval_actor_record_id)&&
+      Date.parse(receipt.approved_at||"")===stamp&&receipt.scheduled===true&&
+      Number.isFinite(Date.parse(receipt.scheduled_for||""))&&
+      ["Rendered","Native Photo Route"].includes(read("Render_Status")))return true;
   return String(read("Review_Notes")||"").split(/\r?\n/).some(line=>{
     const found=/^Studio Pipeline approved for publishing at (.+)\.$/.exec(line.trim());
     return found&&Date.parse(found[1])===stamp;

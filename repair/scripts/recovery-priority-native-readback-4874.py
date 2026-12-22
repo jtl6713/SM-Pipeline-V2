@@ -39,9 +39,32 @@ def restricted_production(raw):
             and integer(raw.get("lastSlot")) and raw["lastSlot"] > 29959231)
 
 
+def restricted_ideas(raw):
+    """Only the exact canceled #4874 Ideas execution may remain quarantined."""
+    if not isinstance(raw,dict) or raw.get("schema") != 2:
+        return False
+    q = raw.get("quarantine")
+    if not isinstance(q,dict) or q.get("event") != "01MADC754P000000000000001A":
+        return False
+    original = q.get("original")
+    if not isinstance(original,dict) or "quarantine" in original or original.get("schema") != 1:
+        return False
+    flight, prior = original.get("inFlight"), original.get("lastReceipt")
+    return (isinstance(flight,dict) and isinstance(prior,dict)
+            and all(x.get("owner") == "agent" and integer(x.get("epoch")) and x["epoch"] == 2
+                    for x in (raw,original,flight,prior))
+            and original.get("lastSlot") == flight.get("slot") == 29964880
+            and flight.get("startedAt") == 1797892836736
+            and isinstance(flight.get("token"),str) and bool(flight["token"])
+            and prior.get("slot") == 29964875 and integer(prior.get("at"))
+            and prior.get("outcome") == "returned" and isinstance(prior.get("native"),dict)
+            and prior["native"].get("status") == "returned"
+            and integer(raw.get("lastSlot")) and raw["lastSlot"] > 29964880)
+
+
 def receipt(raw, lane, phase, now, min_at):
     owner, epoch = ("agent", 2) if lane == LANES[0] or phase == "both_active" else ("legacy", 1)
-    restricted = lane == LANES[1] and restricted_production(raw)
+    restricted = (lane == LANES[1] and restricted_production(raw)) or (lane == LANES[0] and restricted_ideas(raw))
     if not restricted and (not isinstance(raw,dict) or raw.get("schema") != 1 or "quarantine" in raw):
         return None
     if raw.get("owner") != owner or raw.get("epoch") != epoch or "inFlight" not in raw or raw["inFlight"] is not None:
@@ -59,7 +82,7 @@ def receipt(raw, lane, phase, now, min_at):
         return None
     if lane == LANES[0]:
         ks = ("examined", "queued", "errors")
-        if n.get("status") != "returned" or not all(integer(n.get(k)) for k in ks) or n["examined"] > 500 or n["queued"] > 3 or n["errors"] != 0 or n["queued"] > n["examined"]:
+        if n.get("status") != "returned" or not all(integer(n.get(k)) for k in ks) or n["examined"] > (1 if restricted else 500) or n["queued"] > (1 if restricted else 3) or n["errors"] != 0 or n["queued"] > n["examined"]:
             return None
     elif owner == "legacy":
         ks = ()
@@ -71,7 +94,7 @@ def receipt(raw, lane, phase, now, min_at):
             return None
         if not (n["scanned"] <= 24 and n["examined"] <= n["scanned"] and n["attempted"] <= min(1,n["examined"]) and n["confirmedPromoted"] <= n["attempted"] and n["confirmedPromoted"]+n["deferred"]+n["scopeWithheld"] <= n["examined"]):
             return None
-    return {**({"quarantinedSlot":29959231} if restricted else {}), "owner": owner, "epoch": epoch, "slot": slot, "at": at, "native": {"status": n["status"], **{k:n[k] for k in ks}, **({"healthDeferred":False} if lane == LANES[1] and owner == "agent" else {})}}
+    return {**({"quarantinedSlot":29964880 if lane == LANES[0] else 29959231} if restricted else {}), "owner": owner, "epoch": epoch, "slot": slot, "at": at, "native": {"status": n["status"], **{k:n[k] for k in ks}, **({"healthDeferred":False} if lane == LANES[1] and owner == "agent" else {})}}
 
 def advance_cycle(cycles, good, at):
     if "quarantinedSlot" in good[LANES[1]] and good[LANES[1]]["slot"] != good[LANES[0]]["slot"]+(0 if good[LANES[1]].get("owner")=="agent" else 1):
@@ -98,7 +121,7 @@ def safe_status(raw):
                all(integer(r.get(k)) and integer(raw.get(field)) and r[k] == raw[field]
                    for k,field in (("slot","lastSlot"),("epoch","epoch"))))
     status = n.get("status") if current else None
-    return {"owner":raw.get("owner") if raw.get("owner") in ("agent","legacy") else None,
+    return {**({"quarantinedSlot":29964880} if restricted_ideas(raw) else {}), "owner":raw.get("owner") if raw.get("owner") in ("agent","legacy") else None,
             "epoch":raw.get("epoch") if integer(raw.get("epoch")) else None,
             "inFlight":raw.get("inFlight") is not None,
             "lastSlot":raw.get("lastSlot") if integer(raw.get("lastSlot")) else None,
@@ -116,6 +139,25 @@ class Tests(unittest.TestCase):
         owner, epoch = ("agent",2) if lane == LANES[0] or phase=="both_active" else ("legacy",1)
         native = {"status":"returned","examined":2,"queued":0,"errors":0} if lane==LANES[0] else {"status":"adapter_returned"} if owner=="legacy" else {"status":"adapter_evaluated","scanned":3,"examined":3,"attempted":1,"confirmedPromoted":0,"deferred":1,"scopeWithheld":0,"healthDeferred":False}
         return {"schema":1,"owner":owner,"epoch":epoch,"lastSlot":slot,"inFlight":None,"lastReceipt":{"owner":owner,"epoch":epoch,"slot":slot,"at":slot*60000+15000,"outcome":"returned","native":native,"token":"private"}}
+    def test_exact_restricted_ideas_receipt(self):
+        original = self.row(LANES[0],29964875,phase="both_active")
+        original.update(lastSlot=29964880,inFlight=dict(slot=29964880,owner="agent",epoch=2,
+                        token="sensitive",startedAt=1797892836736))
+        raw = self.row(LANES[0],29965610,phase="both_active")
+        raw["lastReceipt"]["native"]["examined"]=1
+        raw.update(schema=2,quarantine=dict(event="01MADC754P000000000000001A",original=original))
+        now=raw["lastReceipt"]["at"]
+        def check(row,lane=LANES[0]):
+            return receipt(row,lane,"both_active",now,now-1)
+        self.assertEqual(check(raw)["quarantinedSlot"],29964880)
+        self.assertNotIn("sensitive",json.dumps(check(raw)))
+        self.assertIsNone(check(raw,LANES[1]))
+        raw["lastReceipt"]["native"]["examined"]=2
+        self.assertIsNone(check(raw))
+        raw["lastReceipt"]["native"]["examined"]=1
+        original["inFlight"]["startedAt"]+=1
+        self.assertIsNone(check(raw))
+
     def test_restricted_legacy_cycles_only(self):
         original = self.row(LANES[1],29959226)
         original.update(lastSlot=29959231,inFlight=dict(slot=29959231,owner="legacy",epoch=1,

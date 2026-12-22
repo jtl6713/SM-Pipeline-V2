@@ -1,16 +1,17 @@
-// #4874: exact last receipt readback 51034292422, at 10:29Z Dec 22.
+// #4874: exact last receipt readback 51038350343 and native approval verification, Dec 22.
 // One key, one initial turn and one exact transient canonical-read retry.
 // Expiry is not permission to revert to production. No historical scan.
 import {READY_PRODUCTION_SCHEMA,readyProductionClaimDue,readyProductionPlanCoverage,readyProductionOutputsAwaitingFinalApproval} from './ready-production-queue.mjs';
 const ID='reckspFJA3LPb7OWH';
-const p=Object.freeze({request:'recBSIjQKHpOIYsMr',updated:1797904043965,status:'retry_wait',stage:'retry',attempts:1,first:13638});
+const p=Object.freeze({request:'recBSIjQKHpOIYsMr',updated:1797936177693,status:'retry_wait',stage:'completion_receipt_reconciliation_required',attempts:2,first:13638});
 const GENERATION=String(p.updated);
+const PREVIOUS_GENERATION="1797904043965";
 const NOT_AFTER=Date.parse('2026-12-22T14:00:00Z');
 const CANONICAL_READ='Canonical Supabase read unavailable; no legacy archive fallback.';
 function initial(job){
  return job?.schema===READY_PRODUCTION_SCHEMA&&job.idea_id===ID&&
   job.status===p.status&&job.stage===p.stage&&job.attempts===p.attempts&&
-  Date.parse(job.updated_at)===p.updated&&(!job.production_request_id||job.production_request_id===p.request);
+  job.completion_receipt_only_4874===PREVIOUS_GENERATION&&job.last_error==="exact_completion_coverage_unverified"&&Date.parse(job.updated_at)===p.updated&&(!job.production_request_id||job.production_request_id===p.request);
 }
 // Even after scope expiry or an interrupted claim, the durable intent cannot
 // become ordinary production. A reviewed changed scope is required to repair it.
@@ -21,11 +22,11 @@ export function eligibleSnapshot(job,now=Date.now()){
  if(now>=NOT_AFTER||job?.schema!==READY_PRODUCTION_SCHEMA||job.idea_id!==ID||job.owner||
     job.lease_expires_ms!==0||job.status!=='retry_wait'||(job.production_request_id&&job.production_request_id!==p.request)||
     !readyProductionClaimDue(job,now))return false;
- if(!job.completion_receipt_only_4874)return initial(job);
+ if(initial(job))return true;
  // Existing governor-denial journals may move timestamps without consuming
  // an attempt. Only a marker written under the exact original CAS is trusted.
  return job.completion_receipt_only_4874===GENERATION&&
-  ((job.attempts===p.attempts&&job.stage===p.stage)||
+  ((job.attempts===p.attempts&&job.stage===p.stage&&job.last_error==="exact_completion_coverage_unverified")||
    (job.attempts===p.attempts+1&&job.stage==='completion_receipt_retry'&&job.last_error===CANONICAL_READ));
 }
 export const completionClaimGeneration=(job,now=Date.now())=>eligibleSnapshot(job,now)?GENERATION:null;
