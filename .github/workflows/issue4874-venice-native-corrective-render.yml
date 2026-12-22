@@ -41,6 +41,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/51088073653" | jq -e '.conclusion=="success" and .event=="push" and .head_sha=="b5b9de061cf5b48a995bcd273fbf74349d4dff5f"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51090208177" | jq -e '.conclusion=="success" and .event=="push" and .head_sha=="6e6fcd375895afde73223fad9ccc9decd1723c2b"' >/dev/null
       - name: Authenticate existing Ops runner
         shell: bash
         run: |
@@ -97,7 +98,7 @@ jobs:
           import json,pathlib,re
           obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
           for line in log.splitlines():
-              if line.startswith(('VENICE_NATIVE_STAGE=','VENICE_NATIVE_ATTACHED=','VENICE_NATIVE_HARVESTED=','VENICE_NATIVE_BLOCKED=')):
+              if line.startswith(('VENICE_NATIVE_STAGE=','VENICE_NATIVE_ATTACHED=','VENICE_NATIVE_HARVESTED=','VENICE_NATIVE_BLOCKED=','VENICE_NATIVE_CAPACITY_GATE=')):
                   print(line)
           proof=re.findall(r'(?m)^VENICE_NATIVE_PROOF=(\{[^\r\n]+\})\s*$',log)
           if not proof:
