@@ -1,0 +1,39 @@
+name: Recovery 4874 Protected Exact Ideas Invocation Evidence
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-ideas-invocation-evidence-4874.yml'
+      - 'repair/scripts/recovery-ideas-invocation-evidence-4874.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/recovery-ideas-invocation-evidence-4874.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 repair/scripts/recovery-ideas-invocation-evidence-4874.py --self-test
+  readback:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+      - name: Read only exact Cloudflare invocation logs
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 repair/scripts/recovery-ideas-invocation-evidence-4874.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ideas-invocation-evidence-4874
+          path: ideas-invocation-evidence-4874.json
+          if-no-files-found: warn
