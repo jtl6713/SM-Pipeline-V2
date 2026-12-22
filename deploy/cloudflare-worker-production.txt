@@ -43,3 +43,5 @@
 2026-12-21 CT — 0.10.1413-legacy-owned-gallery-4630: Enable verified legacy-owned native gallery fresh Factory approval when typed production-request lineage is genuinely absent; preserve independent source, provider, approval and scheduling guards.
 
 2026-12-21 ET — 0.10.1414-predue-owner-protocol-4874: Release #5429 staged Past Due epoch-2 source protocol; legacy remains owner until fresh protected target activation, old qualification run now fenced. Never activate publishing or the broad legacy qualifier by this release.
+
+2026-12-21 ET — 0.10.1415-production-receipts-4874: Release merged #5471 fixed-snapshot completion-only native turns for five already-rendered families; preserve shared governor and all Factory/provider gates. #5470 natural owner readback ended, no target activation. No duplicate production.
