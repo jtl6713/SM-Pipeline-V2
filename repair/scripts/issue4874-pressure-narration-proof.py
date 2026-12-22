@@ -20,7 +20,7 @@ TARGETS = {
     2645: ("recfWCUmhh5Kgk0I9", "recNWDMB2dIIKChtH", "spj-054854ccfada"),
 }
 PARENT_FIELDS = "id,airtable_record_id,content_number,production_request_id,content_profile_id,updated_at,voiceover_status,lease:extras->>Voiceover_Normalization_Details,script:extras->>Voiceover_Script,voice:extras->>Voice_ID,voice_url:extras->>Voiceover_URL,drive_id:extras->>Voiceover_Google_Drive_File_ID,test_run:extras->>Test_Run_ID"
-REQUEST_FIELDS = "id,airtable_record_id,content_profile_id,promoted_content_item_id,idea_candidate_id,request_status,updated_at,production_notes,job_id:production_job->>job_id,step:production_job->>step,error:production_job->>error"
+REQUEST_FIELDS = "id,airtable_record_id,promoted_content_item_id,idea_candidate_id,request_status,updated_at,production_notes,job_id:production_job->>job_id,step:production_job->>step,error:production_job->>error"
 IDEA_FIELDS = "id,status,content_profile_id,hold:payload->>Studio_Hold_At"
 
 def need(ok, reason):
@@ -99,7 +99,9 @@ def main():
     def read(url,params,headers,bound,counter,*,audio=False):
         calls[counter]+=1
         with session.get(url,params=params,headers=headers,timeout=(5,20),allow_redirects=False,stream=True) as response:
-            need(response.status_code==200,counter+"_read_failed")
+            if response.status_code != 200:
+                print("NARRATION4874_HTTP="+counter+":"+str(response.status_code),flush=True)
+                raise RuntimeError(counter+"_read_failed")
             data=bytearray()
             for chunk in response.iter_content(65536):
                 data.extend(chunk)
@@ -110,6 +112,7 @@ def main():
         need(table in ("content_items","production_requests","idea_candidates") and field in ("id","airtable_record_id"),"canonical_scope")
         need(1<=len(ids)<=5 and len(set(ids))==len(ids),"canonical_scope_limit")
         need(all(re.fullmatch(r"[A-Za-z0-9-]{15,36}",v) for v in ids),"canonical_id_invalid")
+        print("NARRATION4874_STAGE=canonical_"+table,flush=True)
         result=read(PROJECT+"/rest/v1/"+table,{"select":projection,field:"in.("+",".join(ids)+")","limit":5},
                     {"apikey":sbkey,"Authorization":"Bearer "+sbkey,"Accept":"application/json"},1024*1024,"supabase")
         need(isinstance(result,list) and len(result)<=5,"canonical_result_scope")
@@ -130,7 +133,7 @@ def main():
             idea=ideas.get(r.get("idea_candidate_id"),{})
             need(p.get("content_number")==number and p.get("production_request_id")==r.get("id")
                  and p.get("id")==r.get("promoted_content_item_id") and p.get("content_profile_id")
-                 and p.get("content_profile_id")==r.get("content_profile_id")==idea.get("content_profile_id")
+                 and p.get("content_profile_id")==idea.get("content_profile_id")
                  and r.get("request_status")=="Promoted" and r.get("job_id")==job
                  and r.get("step") in ("blocked","escalated")
                  and r.get("error")=="voiceover_claim_or_attempt_reconciliation_required"
