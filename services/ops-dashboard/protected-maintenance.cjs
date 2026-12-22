@@ -15,7 +15,7 @@ const MODES=Object.freeze({
   'adaptive-two-owner': {flags:' -OwnerAssistedStop -AdaptiveTwoTrial',prior:'107ad3bae4af918f1269f2888d2233cb25f1da63',priorCap:1,targetCap:2,priorEnabled:false,targetEnabled:true},
   'adaptive-two-ops': {flags:' -AdaptiveTwoTrial',prior:'107ad3bae4af918f1269f2888d2233cb25f1da63',priorCap:1,targetCap:2,priorEnabled:false,targetEnabled:true},
   'adaptive-three': {flags:' -AdaptiveThreeTrial',prior:'92089794a6a2d6d9dfdf43a984c3e991e185ed59',priorCap:2,targetCap:3,priorEnabled:true,targetEnabled:true},
-  'same-cap-three': {flags:' -SameCapThreeRelease',prior:'48b8bd76e8410c8e1cc1fe490e811c8e17cb4020',priorCap:3,targetCap:3,priorEnabled:true,targetEnabled:true}
+  'same-cap-three': {flags:' -SameCapThreeRelease',prior:'755f3e3934e5b594562b51319e1cb0529a8c68df',priorCap:3,targetCap:3,priorEnabled:true,targetEnabled:true}
 });
 const SOURCES=[
   'repair/scripts/issue2846-remotion-retry-cutover.ps1',

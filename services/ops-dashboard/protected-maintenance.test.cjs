@@ -107,3 +107,12 @@ test('Windows PowerShell UTF-8 BOM receipt preserves exact validation',()=>{
   fs.writeFileSync(manifest,'\uFEFF{malformed','utf8');assert.equal(M.installedCommit(root),null);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('same-cap release rollback expects the independently verified installed renderer',()=>{
+ const mode=M.MODES['same-cap-three'];
+ assert.equal(mode.prior,'755f3e3934e5b594562b51319e1cb0529a8c68df');
+ assert.equal(mode.priorCap,3);
+ assert.equal(mode.targetCap,3);
+ assert.equal(mode.priorEnabled,true);
+ assert.equal(mode.targetEnabled,true);
+});
