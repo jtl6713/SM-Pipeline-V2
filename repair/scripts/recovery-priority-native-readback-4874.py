@@ -812,6 +812,58 @@ class ReadinessTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             readiness_evidence(snapshot,now+600000)
 
+def failed_legacy_receipt(raw, now, min_at):
+    """Exact source-owned narrow Failed route receipt, never downstream proof."""
+    if (not isinstance(raw,dict) or raw.get("schema")!=1 or raw.get("owner")!="legacy" or raw.get("epoch")!=1
+            or raw.get("inFlight") is not None or "quarantine" in raw):
+        return None
+    r=raw.get("lastReceipt")
+    if not isinstance(r,dict) or r.get("outcome")!="returned" or r.get("owner")!="legacy" or r.get("epoch")!=1:
+        return None
+    slot,at,n=r.get("slot"),r.get("at"),r.get("native")
+    if (not integer(slot) or raw.get("lastSlot")!=slot or slot%5!=4 or not integer(at) or not min_at<=at<=now
+            or now-at>=600000 or not 0<=at-slot*60000<180000 or not isinstance(n,dict) or n.get("status")!="checked"
+            or n.get("downstreamCompletionVerified") is not False):
+        return None
+    count,examined,attempted,ids=(n.get(k) for k in ("eligible","examined","attempted","metadataRepaired"))
+    if (not all(integer(v) for v in (count,examined,attempted)) or count>128 or examined>min(8,count)
+            or attempted>min(1,examined) or not isinstance(ids,list) or len(ids)>attempted
+            or any(not isinstance(x,str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}",x) for x in ids) or len(set(ids))!=len(ids)):
+        return None
+    return {"owner":"legacy","epoch":1,"slot":slot,"at":at,"native":{"status":"checked","eligible":count,
+            "examined":examined,"attempted":attempted,"metadataRepaired":ids,"downstreamCompletionVerified":False}}
+
+def failed_route_operation_receipt(raw, rid, observed):
+    if (not isinstance(raw,dict) or raw.get("schema")!=1 or raw.get("id")!=rid or raw.get("state")!="settled"
+            or raw.get("outcome")!="metadata_repaired" or not integer(raw.get("output")) or raw["output"]<=0
+            or not isinstance(raw.get("profileId"),str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}",raw["profileId"])
+            or not isinstance(raw.get("revision"),str)
+            or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)",raw["revision"])
+            or not integer(raw.get("startedAt")) or not integer(raw.get("settledAt"))
+            or not observed["slot"]*60000<=raw["startedAt"]<=raw["settledAt"]<=observed["at"]):
+        return None
+    return {"id":rid,"output":raw["output"],"metadataRepaired":True,"downstreamCompletionVerified":False}
+
+class FailedLegacyReceiptTests(unittest.TestCase):
+    def test_legacy_receipt_is_not_a_completion(self):
+        slot=29965854; at=slot*60000+1000; rid="recAAAAAAAAAAAAAA"
+        native={"status":"checked","eligible":1,"examined":1,"attempted":1,"metadataRepaired":[rid],"downstreamCompletionVerified":False}
+        state={"schema":1,"owner":"legacy","epoch":1,"lastSlot":slot,"inFlight":None,
+               "lastReceipt":{"slot":slot,"at":at,"owner":"legacy","epoch":1,"outcome":"returned","native":native}}
+        good=failed_legacy_receipt(state,at+1,at-1)
+        self.assertIsNotNone(good);self.assertFalse(good["native"]["downstreamCompletionVerified"])
+        for key,value in [("owner","agent"),("epoch",2),("inFlight",{"token":"unknown"}),("lastSlot",slot+1),("schema",2)]:
+            self.assertIsNone(failed_legacy_receipt({**state,key:value},at+1,at-1))
+        for key,value in [("status","scope_or_health_unverified"),("eligible",129),("examined",9),("attempted",2),("metadataRepaired",["invalid"]),("downstreamCompletionVerified",True)]:
+            bad={**state,"lastReceipt":{**state["lastReceipt"],"native":{**native,key:value}}}
+            self.assertIsNone(failed_legacy_receipt(bad,at+1,at-1))
+        self.assertIsNone(failed_legacy_receipt(state,at+600000,at-1))
+        op={"schema":1,"id":rid,"profileId":"recBBBBBBBBBBBBBB","revision":"2026-12-22T14:00:01.123456Z","state":"settled",
+            "outcome":"metadata_repaired","output":13300,"startedAt":slot*60000+100,"settledAt":at}
+        self.assertEqual(failed_route_operation_receipt(op,rid,good),{"id":rid,"output":13300,"metadataRepaired":True,"downstreamCompletionVerified":False})
+        for key,value in [("state","in_flight"),("id","recCCCCCCCCCCCCCC"),("settledAt",at+1),("output",0)]:
+            self.assertIsNone(failed_route_operation_receipt({**op,key:value},rid,good))
+
 def main():
     if os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME")!="push":
         raise ValueError("protected_context_required")
@@ -820,6 +872,9 @@ def main():
         raise ValueError("invalid_marker")
     phase=m["phase"]; expected_source=m["expected_source_version"]; expected_target=m["expected_worker_version"]
     predue_proof=m.get("verify_past_due_agent_receipts") is True
+    failed_legacy_proof=m.get("verify_failed_legacy_receipts_only") is True
+    if failed_legacy_proof and (phase!="both_active" or m["required_cycles"]!=2 or predue_proof or not integer(m.get("previous_failed_slot")) or any(k.startswith("verify_") and k!="verify_failed_legacy_receipts_only" and v is True for k,v in m.items())):
+        raise ValueError("invalid_failed_proof_marker")
     if predue_proof and (phase!="both_active" or m["required_cycles"]!=2 or m.get("verify_exact_idea_queue_only") or m.get("verify_exact_priority_owners")):
         raise ValueError("invalid_predue_proof_marker")
     if expected_source=="pinned_release_artifact":
@@ -857,6 +912,46 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if failed_legacy_proof:
+        # Existing source/target release pins, fixed R2 ownership key only.
+        # Do not invoke the private Worker or refresh Home. Target Failed
+        # intervention is absent/false on this source-initialization release.
+        target=get("/workers/scripts/"+TARGET+"/versions/"+expected_target,1048576)
+        bindings=target.get("result",{}).get("resources",{}).get("bindings",[])
+        fm=[b for b in bindings if b.get("name")=="RECOVERY_FAILED_MODE"]
+        fi=[b for b in bindings if b.get("name")=="RECOVERY_FAILED_INTERVENTION"]
+        if (len(fm)!=1 or fm[0].get("type")!="plain_text" or fm[0].get("text") not in ("shadow","paused")
+                or len(fi)>1 or (fi and (fi[0].get("type")!="plain_text" or fi[0].get("text")!="false"))):
+            raise ValueError("failed_target_not_dormant")
+        deadline=now_ms()+720000
+        cycles=[]; previous=m["previous_failed_slot"]
+        while now_ms()<deadline:
+            pins()
+            try: raw=get(prefix+quote(PREFIX+"failed.json",safe=""),16384)
+            except ValueError as exc:
+                if str(exc)!="cloudflare_read_http_404":raise
+                raw=None
+            at=now_ms();pins()
+            good=failed_legacy_receipt(raw,at,min_at)
+            if good and good["slot"]>previous:
+                ids=good["native"]["metadataRepaired"]; operations=[]
+                for rid in ids:
+                    op=get(prefix+quote("studio/state/recovery-4874/failed-photo-route-v1/"+rid+".json",safe=""),16384)
+                    verified=failed_route_operation_receipt(op,rid,good)
+                    if not verified:raise ValueError("failed_route_operation_unverified")
+                    operations.append(verified)
+                pins()
+                if cycles and cycles[-1]["slot"]+5!=good["slot"]:cycles=[]
+                good["operations"]=operations
+                cycles.append(good);previous=good["slot"]
+                print("FAILED_LEGACY_4874="+json.dumps(good,separators=(",",":")),flush=True)
+                status="verified" if len(cycles)==2 else "awaiting_native_receipts"
+                with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:
+                    json.dump({"schema":1,"status":status,"operation":"failed_legacy_receipts_only",
+                               "sourceVersion":expected_source,"targetVersion":expected_target,"supabaseReads":0,"cycles":cycles},out,indent=2)
+                if len(cycles)==2:return
+            time.sleep(30)
+        raise ValueError("failed_legacy_receipts_unverified")
     if m.get("verify_ready_queue_heartbeat_only") is True:
         raw=get(prefix+quote("studio/state/ready-production/v1/last-run.json",safe=""),32768)
         report=ready_queue_heartbeat(raw,now_ms())
