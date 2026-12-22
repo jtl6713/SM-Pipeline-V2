@@ -6,6 +6,7 @@ import {readIdeaQualificationObservations} from './recovery-shadow-idea-qualific
 import {readCommittedFamilyObservation} from './recovery-shadow-family-observation.mjs';
 import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shadow-inventory.mjs';
 import {postIncidentIdeaIds} from './recovery-ideas-incident-4874.mjs';
+import {makePreDueMembershipHead,readPreDueMembershipHead} from './recovery-predue-head.mjs';
 import {FAILED_ROUTE_HINT_MAX,makeFailedPhotoRouteHead,readFailedPhotoRouteHead} from './recovery-failed-photo-route.mjs';
 import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS,readScheduledDashboardSource} from './home-dashboard-refresh-policy.mjs';
 // #3289: durable private dashboard cache. No operational record writes.
@@ -152,7 +153,7 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  await bucket.put(indexKey(key,base),JSON.stringify(index),meta);
  const previous=await readJson(bucket,key+'/head.json');
  if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
- const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence,priorityFailedPhotoRoutes:makeFailedPhotoRouteHead(index,aggregate)}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
+ const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence,priorityFailedPhotoRoutes:makeFailedPhotoRouteHead(index,aggregate),priorityPreDueMembership:makePreDueMembershipHead(index,aggregate)}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
  return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
 }
 
@@ -194,4 +195,17 @@ export async function readRecoveryFailedPhotoRouteHints(bucket,profiles,clock=Da
  if(!current||current.base!==head.base||current.observedAt!==head.observedAt||clock()-head.observedAt>=SHADOW_MAX_AGE_MS)
   throw Error('failed_route_home_changed');
  return hints;
+}
+
+// Exact private head plus the existing structural receipt. No full Home index,
+// family/Ideas evidence, new refresh or database read on the Past Due tick.
+export async function readRecoveryPreDueInventory(bucket,profiles,clock=Date.now){
+ const at=clock(),head=await readDashboardHead(bucket,profiles,at);
+ if(!head)throw Error('predue_home_unavailable');
+ const scoped=readPreDueMembershipHead(head,profiles,at);
+ const predueObservation=await readPredueObservation(bucket,PRE_DUE_KEY,scoped.profiles,scoped.profileMap,at);
+ const current=await readDashboardHead(bucket,profiles,clock());
+ if(!current||current.base!==head.base||current.observedAt!==head.observedAt||clock()-head.observedAt>=SHADOW_MAX_AGE_MS)
+  throw Error('predue_home_changed');
+ return {...scoped,predueObservation};
 }
