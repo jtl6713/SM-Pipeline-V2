@@ -1,0 +1,5 @@
+Issue 4874 exact Echo Park corrected media admission.
+Stage run 51092319494, source proof 4 owned images.
+Candidate PR 5554, isolated PostgreSQL + eight CI passes, merge 452d40c56e3d4326ae6a7aac76b675c88b347935.
+Approved exact function body md5 d4ecf3902f68a4304ecea35aa795fc86, security invoker, service_role only verified.
+Outputs 10794,10806,10807,10808 only. No dispatch, approval, scheduling, or publishing authorized.
