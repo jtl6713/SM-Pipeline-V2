@@ -7,6 +7,8 @@ import json
 import math
 import os
 import re
+import sqlite3
+import time
 import sys
 import threading
 import uuid
@@ -144,7 +146,19 @@ def main():
     output_path="platform_outputs?content_item_id=eq."+PARENT+"&select=id,output_number,content_profile_id,platform,studio_output_type,output_status,render_status,review_status,auto_publish_enabled,do_not_publish,test_run_id,remotion_job_id,scheduled_post_date,studio_scheduled_at,published_at,platform_post_url,production_approved_at,final_file_url,studio_preview_url&limit=7"
     dest_path="production_request_outputs?production_request_id=eq."+REQUEST+"&enabled=eq.true&select=platform_output_id,content_item_id,enabled,scheduled_at&limit=7"
     claims_path="studio_render_claims_4403?output_id=in.("+",".join(OUTPUTS)+")&state=in.(claimed,attached)&select=output_id&limit=1"
-    def preflight():
+    def ownerless(owned=None):
+        # Isolated local read-only check: protected run 51198723500 proved both
+        # representations absent with zero leases and prior admissions.
+        path=gov.database_path().resolve(strict=True)
+        with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=3) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            existing=db.execute("SELECT COUNT(*) FROM producer_jobs WHERE request_id IN (?,?)",(REQUEST_REC,REQUEST)).fetchone()[0]
+            leases=db.execute("SELECT COUNT(*) FROM resource_leases WHERE lease_key IN (?,?,?) AND lease_until>? AND (token IS NULL OR token<>?)",(REQUEST_REC,REQUEST,IDEA_REC,time.time(),owned or "no_recovery_token")).fetchone()[0]
+            receipts=db.execute("SELECT COUNT(*) FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",(REQUEST_REC,JOB)).fetchone()[0]
+            db.rollback()
+        need(existing==leases==receipts==0,"exact_local_owner_or_receipt_changed")
+    def preflight(owned=None):
         r,p,i=one(request_path),one(parent_path),one(idea_path)
         job=r.get("production_job") or {}
         e=p.get("extras") or {}
@@ -164,7 +178,7 @@ def main():
         need(len(scenes)==7 and all(not s.get("silent") and s.get("voiceover_text") and s.get("asset_id") for s in scenes)
              and " ".join(" ".join(s["voiceover_text"] for s in scenes).split())==" ".join(script.split()),"normalized_timeline_changed")
         destinations_ok(read(dest_path),read(output_path),read(claims_path))
-        need(gov.producer_queue_state(REQUEST_REC)=="paused","local_producer_not_parked")
+        ownerless(owned)
         return r,p,t,script,lease
     mark("STAGE","canonical_preflight")
     baseline=preflight()
@@ -248,7 +262,7 @@ def main():
         quality(measured,seconds,t["segments"],levels)
         mark("AUDIO_QUALITY")
         guard()
-        current=preflight()
+        current=preflight(token)
         need(current==baseline,"canonical_revision_changed")
         drive=GoogleDriveClient()
         digest=sha(audio)
@@ -272,7 +286,8 @@ def main():
         url=drive_voiceover_url(drive.get_file(fid),fid)
         need(bool(url),"drive_url_missing")
         guard()
-        need(one(parent_path)==p and one(request_path)==r and gov.producer_queue_state(REQUEST_REC)=="paused","precommit_revision_changed")
+        need(one(parent_path)==p and one(request_path)==r,"precommit_revision_changed")
+        ownerless(token)
         destinations_ok(read(dest_path),read(output_path),read(claims_path))
         moment=stamp()
         identity=narration_identity(PARENT_REC,PROFILE,VOICE,script,t)
@@ -293,7 +308,8 @@ def main():
     finally:
         stop.set();thread.join(timeout=2);gov.release_worker_heavy(IDEA_REC,token)
     if committed:
-        need(gov.producer_queue_state(REQUEST_REC)=="paused" and not gov.circuit_open() and not gov.admission_paused(),"resume_fence_changed")
+        ownerless()
+        need(not gov.circuit_open() and not gov.admission_paused(),"resume_fence_changed")
         secret=str(settings.get("pipeline_runner_shared_secret") or "").strip()
         need(bool(secret),"resume_credential_missing")
         response=requests.post("http://127.0.0.1:3350/jobs/studio-produce/resume",
