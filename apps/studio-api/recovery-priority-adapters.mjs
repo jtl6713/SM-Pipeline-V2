@@ -2,7 +2,7 @@ import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
 import {repairPreDue,runPreDueNativeRepair,preDueReadinessEntrySafe,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from './recovery-prevention.mjs';
 import {notifyStudioProfileSummary} from './profile-summary-controller.mjs';
-import {readRecoveryShadowInventory,readRecoveryPostIncidentIdeaIds,readRecoveryFailedPhotoRouteHints} from './home-dashboard-cache.mjs';
+import {readRecoveryPreDueInventory,readRecoveryPostIncidentIdeaIds,readRecoveryFailedPhotoRouteHints} from './home-dashboard-cache.mjs';
 import {failedTransferProtocolAllowed,unarmedFailedDenial,failedLegacyTransferReady} from './recovery-priority-failed-contract.mjs';
 import {runFailedPhotoRouteTick} from './recovery-failed-photo-route.mjs';
 import {repairApprovedPhotoRoute} from './quality-approved-photo-route-repair.mjs';
@@ -154,8 +154,8 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
    healthy,
    admit:execute=>runPriorityAdmission(bucket,'past_due','agent',scheduledAt,execute,{healthy}),
    readSnapshot:async()=>{
-     // readRecoveryShadowInventory checks the complete pinned Home membership.
-     const snapshot=await readRecoveryShadowInventory(bucket,PROFILES.split(',').map(id=>({id})));
+     // Existing Home writer seals complete membership; read only its exclusions.
+     const snapshot=await readRecoveryPreDueInventory(bucket,PROFILES.split(',').map(id=>({id})));
      if(!validPredueObservation(snapshot.predueObservation,snapshot.profiles,Date.now()))
        return {...snapshot,predueObservation:null};
      return snapshot;

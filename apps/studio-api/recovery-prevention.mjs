@@ -1,7 +1,7 @@
 // #4874. A proposal requests canonical verification, never permission to publish.
 // Only a previously validated Home snapshot may enter this selector.
-export function preventionPlan(snapshot, now) {
-  const {failed, past_due, asset_ready_ideas, stuck_production} = snapshot.buckets;
+export function preDueRiskPlan(snapshot, now) {
+  const {failed, past_due} = snapshot.buckets;
   const failedIds = new Set(failed.rows.map(r => r.id));
   const overdue = new Set(past_due.rows.map(r => r.id));
   const receipt = snapshot.predueObservation;
@@ -10,14 +10,18 @@ export function preventionPlan(snapshot, now) {
         r.dueAt > now && r.dueAt <= now + 3600000 &&
         r.reasons.length === 1 && r.reasons[0] === 'ready_to_schedule_unarmed')
       .sort((a,b) => a.dueAt - b.dueAt || a.id.localeCompare(b.id)) : [];
+  return {checkReadiness: risks.length,reconcileDelivery:past_due.rows.filter(r=>!failedIds.has(r.id)).length,risks};
+}
+export function preventionPlan(snapshot, now) {
+  const {failed,asset_ready_ideas,stuck_production}=snapshot.buckets;
+  const failedIds=new Set(failed.rows.map(r=>r.id));
   const qualified = new Set((snapshot.ideaQualifications?.rows ?? [])
     .filter(q => q.outcome === 'catalog_route_qualified' && q.observedAt <= now &&
       now - q.observedAt < 600000).map(q => q.ideaId));
   const excluded = new Set((snapshot.ideaQualifications?.rows ?? [])
     .filter(q => q.outcome === 'existing_request').map(q => q.ideaId));
   return {
-    past_due: {checkReadiness: risks.length, reconcileDelivery: past_due.rows.filter(r => !failedIds.has(r.id)).length,
-      risks},
+    past_due: preDueRiskPlan(snapshot,now),
     failed: {verifySignature: failedIds.size},
     asset_ready_ideas: {verifyHandoff: asset_ready_ideas.rows.filter(r =>
       qualified.has(r.id) && !excluded.has(r.id) &&
@@ -54,7 +58,7 @@ export async function repairPreDue({admit, readSnapshot, readReadiness, repair, 
     let snapshot,risks;
     try{
       snapshot = await readSnapshot();
-      ({risks} = preventionPlan(snapshot,now()).past_due);
+      ({risks} = preDueRiskPlan(snapshot,now()));
     }catch{return {status:'unavailable'};} // known pre-execution read failure
     if (!risks.length) return {status:'idle'};
     let receipt;
