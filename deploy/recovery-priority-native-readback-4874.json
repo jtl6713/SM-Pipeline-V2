@@ -5,16 +5,24 @@
   "required_cycles": 1,
   "expected_worker_version": "9635771d-2bb7-4829-a253-3f9d08cd3f35",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "51124829865",
-  "source_release_sha": "398d45af71be3fea8a970de6201dce603d6ac483",
-  "source_artifact_id": "17575222000",
-  "source_artifact_digest": "sha256:1c4202e1c09085f8000a1572a2440e82757b5161bb1c8bc910bd88d6665ba4b0",
-  "source_min_observed_at": "2026-12-22T17:42:16Z",
+  "source_release_run": "51180837197",
+  "source_release_sha": "06063668ca2cfb48c534f9fda1f8a4f9d45e6bd6",
+  "source_artifact_id": "17597254873",
+  "source_artifact_digest": "sha256:3ba6ee0602cc75ccccde82a8d9e039a763e131ac45221f3a16100ff5cff9c063",
+  "source_min_observed_at": "2026-12-22T22:01:41Z",
   "previous_idea_slot": 29966022,
   "verify_exact_idea_queue_only": true,
   "verify_exact_idea_queue_heartbeat": true,
   "tracked_idea_ids": [
-    "recISFzyS4luhOLYO",
-    "recjO4PHCzDh6qtIC"
+    "recxgcarcv56eGqUG",
+    "rectFuWcydeik2Lde",
+    "recPnA2AFV82EvpNK",
+    "reciedcrGlBKpQDfg",
+    "recj2oxXJRGKy4lkV",
+    "recaMlvBq17dH59Xu",
+    "recWyWrxrzwCbAsmJ",
+    "recQFGkvTledz6YD3",
+    "rec4rBoZDZOherZ4B",
+    "recMHEXfe1TUHO1ms"
   ]
 }
