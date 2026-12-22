@@ -574,12 +574,81 @@ def ready_queue_heartbeat(raw,now):
         out["error_class"]=next((code for marker,code in mapping if marker in error.lower()),"other")
     return out
 
-def exact_queue_heartbeat_status(read,now):
+def bounded_dispatcher_outcomes(raw):
+    """Expose only valid IDs and status/stage from a finished two-slot receipt."""
+    if raw.get("status")!="completed" or raw.get("stage")!="finished":
+        return {"state":"not_finished"}
+    selected=raw.get("selected")
+    results=raw.get("results")
+    claimed=raw.get("claimed")
+    if (not isinstance(selected,list) or len(selected)>2
+            or any(not isinstance(v,str) or not IDEA_ID.fullmatch(v) for v in selected)
+            or len(set(selected))!=len(selected) or not integer(claimed)
+            or not 0<=claimed<=len(selected) or not isinstance(results,list)
+            or len(results)!=claimed):
+        return {"state":"unverified"}
+    safe=[]
+    for row in results:
+        if not isinstance(row,dict) or row.get("idea_id") not in selected:
+            return {"state":"unverified"}
+        status=row.get("status"); stage=row.get("stage")
+        if (not isinstance(status,str) or not re.fullmatch(r"[a-z_]{1,64}",status)
+                or (stage is not None and (not isinstance(stage,str) or not re.fullmatch(r"[a-z_]{1,64}",stage)))):
+            return {"state":"unverified"}
+        safe.append({"id":row["idea_id"],"status":status,"stage":stage})
+    if len({row["id"] for row in safe})!=len(safe):
+        return {"state":"unverified"}
+    out={"state":"verified","selectedIds":selected,"results":safe}
+    if isinstance(raw.get("queue_only"),bool): out["queueOnly"]=raw["queue_only"]
+    return out
+
+def exact_queue_heartbeat_status(read,now,include_outcomes=False):
     """One fixed-key receipt; unavailable is not proof of zero work."""
     try:
-        return ready_queue_heartbeat(read(),now())
+        raw=read()
+        out=ready_queue_heartbeat(raw,now())
+        if include_outcomes: out["boundedOutcomes"]=bounded_dispatcher_outcomes(raw)
+        return out
     except (ValueError,KeyError,TypeError,AttributeError) as exc:
         return {"state":"missing" if str(exc)=="cloudflare_read_http_404" else "unverified"}
+
+class BoundedDispatcherOutcomesTests(unittest.TestCase):
+    def test_two_finished_results_only_no_private_fields(self):
+        a="rec00000000000001"; b="rec00000000000002"
+        raw={"schema":"studio.ready-production.cron.1","status":"completed","stage":"finished",
+             "started_at":"2026-12-21T23:00:00Z","updated_at":"2026-12-21T23:00:01Z",
+             "selected":[a,b],"claimed":2,"queue_only":True,
+             "results":[{"idea_id":a,"status":"retry_wait","stage":"production_backpressure","error":"private"},
+                        {"idea_id":b,"status":"awaiting_review","stage":"awaiting_output_review","owner":"private"}]}
+        calls=[]
+        def read():
+            calls.append(True); return raw
+        out=exact_queue_heartbeat_status(read,lambda:1797894002000,include_outcomes=True)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(out["boundedOutcomes"],{"state":"verified","selectedIds":[a,b],"queueOnly":True,
+            "results":[{"id":a,"status":"retry_wait","stage":"production_backpressure"},
+                       {"id":b,"status":"awaiting_review","stage":"awaiting_output_review"}]})
+        self.assertNotIn("private",json.dumps(out))
+        self.assertNotIn("boundedOutcomes",exact_queue_heartbeat_status(lambda:raw,lambda:1797894002000))
+        for patch in ({"selected":[a,a]},{"selected":[a,b,"rec00000000000003"]},
+                      {"claimed":1},{"results":[raw["results"][0],raw["results"][0]]},
+                      {"results":[{"idea_id":"private","status":"completed","stage":"finished"},raw["results"][1]]},
+                      {"results":[{"idea_id":a,"status":"bad private","stage":"finished"},raw["results"][1]]}):
+            self.assertEqual(bounded_dispatcher_outcomes({**raw,**patch}),{"state":"unverified"})
+        self.assertEqual(bounded_dispatcher_outcomes({**raw,"status":"running","stage":"claim"}),{"state":"not_finished"})
+
+    def test_due_shape_never_exposes_profile_or_owner(self):
+        key="rec00000000000001"; now=100000
+        raw={"schema":"studio.ready-production.1","idea_id":key,"profile_id":"rec00000000000002",
+             "status":"queued","stage":"discovered","attempts":0,"owner":None,"lease_expires_ms":0,"next_attempt_ms":0}
+        self.assertEqual(exact_first_claim_shape(raw,key,now),{"dueShape":True,"zeroAttemptRankShape":True})
+        for patch in ({"profile_id":"invalid"},{"owner":"private"},{"attempts":1},{"lease_expires_ms":1},
+                      {"next_attempt_ms":now+1},{"stage":"retry"},{"schema":"invalid"}):
+            self.assertEqual(exact_first_claim_shape({**raw,**patch},key,now),
+                {"dueShape":False,"zeroAttemptRankShape":False})
+        self.assertEqual(exact_first_claim_shape({**raw,"next_attempt_ms":1,"consecutive_admission_deferrals":1},key,now),
+                {"dueShape":True,"zeroAttemptRankShape":False})
+
 
 class ReadyQueueHeartbeatTests(unittest.TestCase):
     def test_exact_queue_heartbeat_one_read_and_fail_closed(self):
@@ -617,6 +686,18 @@ def validate_tracked_ideas(value):
             or len(set(value))!=len(value)):
         raise ValueError("exact_idea_scope_invalid")
     return value
+
+def exact_first_claim_shape(raw,expected,now):
+    # Mirror the existing temporary cohort selector without exposing profile,
+    # owner token, private payload, or granting authorization.
+    due=(isinstance(raw,dict) and raw.get("schema")=="studio.ready-production.1"
+         and raw.get("idea_id")==expected and isinstance(raw.get("profile_id"),str)
+         and bool(IDEA_ID.fullmatch(raw["profile_id"])) and raw.get("status")=="queued"
+         and raw.get("stage")=="discovered" and raw.get("attempts")==0
+         and "owner" in raw and raw["owner"] is None and raw.get("lease_expires_ms")==0
+         and integer(raw.get("next_attempt_ms")) and 0<=raw["next_attempt_ms"]<=now)
+    return {"dueShape":bool(due),"zeroAttemptRankShape":bool(due and raw["next_attempt_ms"]==0
+                and not raw.get("consecutive_admission_deferrals"))}
 
 def idea_queue_status(raw,expected,now):
     report=batch_status(raw,expected)
@@ -945,6 +1026,10 @@ def main():
     predue_proof=m.get("verify_past_due_agent_receipts") is True
     if m.get("verify_exact_idea_queue_heartbeat") is True and (m.get("verify_exact_idea_queue_only") is not True or m["required_cycles"]!=1):
         raise ValueError("exact_idea_heartbeat_mode_invalid")
+    include_dispatcher_outcomes=m.get("verify_bounded_dispatcher_outcomes") is True
+    if include_dispatcher_outcomes and (m.get("verify_exact_idea_queue_only") is not True
+            or m.get("verify_exact_idea_queue_heartbeat") is not True or m["required_cycles"]!=1):
+        raise ValueError("bounded_dispatcher_outcomes_scope_invalid")
     failed_legacy_proof=m.get("verify_failed_legacy_receipts_only") is True
     failed_agent_proof=m.get("verify_failed_agent_receipts_and_other_owners") is True
     if (failed_legacy_proof or failed_agent_proof) and (phase!="both_active" or m["required_cycles"]!=2 or predue_proof or (failed_legacy_proof and failed_agent_proof) or not integer(m.get("previous_failed_slot")) or any(k.startswith("verify_") and k not in ("verify_failed_legacy_receipts_only","verify_failed_agent_receipts_and_other_owners","verify_home_counts") and v is True for k,v in m.items())):
@@ -1094,6 +1179,8 @@ def main():
             try:
                 raw=get(prefix+quote("studio/state/ready-production/v1/jobs/"+idea+".json",safe=""),16384)
                 state=idea_queue_status(raw,idea,now_ms())
+                if include_dispatcher_outcomes and state.get("state")!="unverified":
+                    state["firstClaimShape"]=exact_first_claim_shape(raw,idea,now_ms())
             except ValueError as exc:
                 state={"state":"missing" if str(exc)=="cloudflare_read_http_404" else "unverified"}
             results.append({"id":idea,"queue":state})
@@ -1115,7 +1202,8 @@ def main():
             # Only an explicit exact-ID diagnostic asks for the existing
             # dispatcher receipt. Never call the Worker or refresh Home.
             out["heartbeat"]=exact_queue_heartbeat_status(
-                lambda:get(prefix+quote("studio/state/ready-production/v1/last-run.json",safe=""),32768),now_ms)
+                lambda:get(prefix+quote("studio/state/ready-production/v1/last-run.json",safe=""),32768),
+                now_ms,include_outcomes=include_dispatcher_outcomes)
             pins()
         with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as f:
             json.dump(out,f,indent=2)
