@@ -10,19 +10,11 @@
   "source_artifact_id": "17597254873",
   "source_artifact_digest": "sha256:3ba6ee0602cc75ccccde82a8d9e039a763e131ac45221f3a16100ff5cff9c063",
   "source_min_observed_at": "2026-12-22T22:01:41Z",
-  "previous_idea_slot": 29966022,
+  "previous_idea_slot": 29966283,
   "verify_exact_idea_queue_only": true,
   "verify_exact_idea_queue_heartbeat": true,
   "tracked_idea_ids": [
-    "recxgcarcv56eGqUG",
-    "rectFuWcydeik2Lde",
-    "recPnA2AFV82EvpNK",
-    "reciedcrGlBKpQDfg",
-    "recj2oxXJRGKy4lkV",
-    "recaMlvBq17dH59Xu",
-    "recWyWrxrzwCbAsmJ",
-    "recQFGkvTledz6YD3",
-    "rec4rBoZDZOherZ4B",
-    "recMHEXfe1TUHO1ms"
+    "recISFzyS4luhOLYO",
+    "recjO4PHCzDh6qtIC"
   ]
 }
