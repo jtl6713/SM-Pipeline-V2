@@ -1,3 +1,4 @@
+import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof, photoReadyCommittedContinuation } from "./photo-ready-auto-route.mjs";
@@ -12357,25 +12358,29 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   if (!env?.STUDIO_MEDIA) throw new HttpError(503, "Ready-to-produce durable queue storage is unavailable");
   // #907: bounded run trace on the existing Worker R2 binding.
   const startedAt = new Date().toISOString();
-  let stage = "authorization";
+  const queueOnly = options.queueOnly === true;
+  let stage = queueOnly ? "list" : "authorization";
   const recordRun = async (status, detail = {}) => {
     try {
-      await env.STUDIO_MEDIA.put("studio/state/ready-production/v1/last-run.json", JSON.stringify({
+      const key="studio/state/ready-production/v1/last-run.json";
+      const prior=await env.STUDIO_MEDIA.get(key);
+      // Never let an older overlapping minute overwrite the newer run.
+      if(prior&&(!prior.etag||String(JSON.parse(await prior.text())?.started_at||"")>startedAt))return;
+      await env.STUDIO_MEDIA.put(key, JSON.stringify({
         schema: "studio.ready-production.cron.1", started_at: startedAt,
-        updated_at: new Date().toISOString(), status, stage, ...detail,
-      }), { httpMetadata: { contentType: "application/json" } });
+        updated_at: new Date().toISOString(), status, stage, queue_only:queueOnly, ...detail,
+      }), { httpMetadata: { contentType: "application/json" }, onlyIf:prior?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"} });
     } catch (error) {
       console.warn("Ready-to-produce cron journal unavailable", String(error?.message || error).slice(0, 120));
     }
   };
   await recordRun("running");
   try {
-  const authorization = options.authorization?.user?.record_id
-    ? options.authorization
-    : await resolveStudioCronAuthorization(env);
-  stage = "discovery";
-  const discovered = await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
-  stage = "enqueue";
+  let authorization = options.authorization?.user?.record_id ? options.authorization : null;
+  if(!queueOnly&&!authorization)authorization=await resolveStudioCronAuthorization(env);
+  if(!queueOnly){stage = "discovery";await recordRun("running");}
+  const discovered = queueOnly ? [] : await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
+  if(!queueOnly){stage = "enqueue";await recordRun("running");}
   const enqueued = [];
   const selectedReadyIds = new Set();
   let correctedMatchReads=0;
@@ -12425,6 +12430,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
   }
   stage = "list";
+  await recordRun("running");
   // Rotate the bounded R2 scan to avoid starving later keys.
   const scanKey = "studio/state/ready-production/v1/scan-cursor.json";
   let scanCursor = null;
@@ -12461,17 +12467,24 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     jobs.push(entry.job);
     seenJobs.add(entry.idea_id);
   }
-  // Backfill at most eight new reciprocal drafts per minute.
-  stage = "draft_backfill";
+  // Exact incident-scoped first claims stay inside ordinary ranking and admission.
+  // No canonical read or mutation until normal authorization and claim.
+  if(queueOnly)for(const job of await boundedFirstClaimRecovery(id=>readyProductionRead(env.STUDIO_MEDIA,id))){
+    const index=jobs.findIndex(row=>row.idea_id===job.idea_id);
+    if(index>=0)jobs[index]=job;else jobs.push(job);
+    selectedReadyIds.add(job.idea_id);
+  }
+  // Backfill at most eight new reciprocal drafts on discovery turns.
+  if(!queueOnly){stage = "draft_backfill";await recordRun("running");}
   const known = new Map(jobs.map((job) => [job.idea_id, job]));
   let backfilled = 0;
   // #2574: optional draft read failures cannot abort existing R2 claims.
-  const draftDiscovered = await Promise.allSettled([
+  const draftDiscovered = queueOnly ? [] : await Promise.allSettled([
     discoverReadyVibeProductionDrafts(env, { limit: options.vibeDiscoveryLimit || 25 }),
     discoverAssetReadyProductionDrafts(env, { limit: options.draftDiscoveryLimit || 120 }),
   ]);
   const draftReadErrors = [];
-  const [recentVibes, ordinaryDrafts] = draftDiscovered.map((entry, index) => {
+  const [recentVibes = [], ordinaryDrafts = []] = draftDiscovered.map((entry, index) => {
     if (entry.status === "fulfilled" && Array.isArray(entry.value)) return entry.value;
     const reason = entry.status === "rejected"
       ? String(entry.reason?.message || entry.reason).slice(0, 220)
@@ -12568,7 +12581,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const overdueReadyIds = enqueued
     .filter(entry=>overduePhotoReadyClaim(entry?.job,priorityNow))
     .map(entry=>entry.idea_id);
-  for(const [index,job] of jobs.entries()){
+  // Committed-stamp repair can perform canonical reads; preserve it on the
+  // two authenticated discovery turns, not on an idle queue-only turn.
+  for(const [index,job] of (queueOnly?[]:jobs).entries()){
     if(job.last_error!=="stamp_4874_handoff_unconfirmed" &&
        !(job.stage==="selected_vo_delivery_identity_unverified" && !job.committed_selection_rechecked) &&
        !(job.stage==="selected_vo_acceptance_unverified" && !job.committed_acceptance_rechecked))continue;
@@ -12591,7 +12606,14 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       selected=prioritizeCompletionCandidate(selected,exactCompletion,Math.min(READY_PRODUCTION_MAX_CONCURRENCY,options.maxConcurrency||READY_PRODUCTION_MAX_CONCURRENCY));
     }catch{console.warn("Exact completion receipt candidate unavailable");}
   }
+  // No Supabase authorization round trip on an empty R2-only turn. The
+  // same current authorization must be resolved before any Runner/R2 claim.
+  if(selected.length&&!authorization){
+    stage="authorization";await recordRun("running");
+    authorization=await resolveStudioCronAuthorization(env);
+  }
   stage = "claim";
+  await recordRun("running",{selected:selected.map(job=>job.idea_id)});
   const claims = [];
   const claimConflicts = [];
   const deferredByGovernor = [];
@@ -12671,6 +12693,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
     if (!lease) continue;
     stage = "process";
+    await recordRun("running",{selected:selected.map(job=>job.idea_id),claimed:claims.length});
     settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874));
   }
   async function processClaim(lease, owner, globalClaim, index, completionOnly = false) {
