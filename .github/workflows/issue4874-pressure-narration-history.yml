@@ -99,7 +99,7 @@ jobs:
                   proof=json.loads(line.split('=',1)[1])
                   assert proof['db_calls']==2 and proof['db_rows']==10 and proof['db_decoded_bytes']<=512*1024 and proof['history_calls']<=60 and proof['audio_downloads']==0 and proof['production_writes']==0
                   budget.append(proof);print(line)
-              elif re.fullmatch(r'PRESSURE_NARRATION_4874_STOP=[a-zA-Z_0-9]+',line):
+              elif re.fullmatch(r'PRESSURE_NARRATION_4874_(?:STOP|STAGE)=[a-zA-Z_0-9]+',line):
                   print(line)
           assert job['status']=='ok' and sorted(x['content'] for x in rows)==[2588,2633,2634,2635,2645] and len(budget)==1
           PY
