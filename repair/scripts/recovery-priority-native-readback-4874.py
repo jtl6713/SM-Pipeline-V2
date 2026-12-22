@@ -758,9 +758,20 @@ def main():
             except ValueError as exc:
                 state={"state":"missing" if str(exc)=="cloudflare_read_http_404" else "unverified"}
             results.append({"id":idea,"queue":state})
+        owners={}
+        if m.get("verify_exact_priority_owners") is True:
+            # One current observation per exact ownership key, not natural
+            # acceptance, no enumeration or database/provider calls.
+            for lane in ("asset_ready_ideas","stuck_production","past_due"):
+                try:
+                    owners[lane]=safe_status(get(prefix+quote(PREFIX+lane+".json",safe=""),16384))
+                except ValueError as exc:
+                    owners[lane]={"state":"missing" if str(exc)=="cloudflare_read_http_404" else "unverified"}
         pins()
         out={"schema":1,"operation":"exact_idea_queue_receipts_only","sourceVersion":expected_source,
              "targetVersion":expected_target,"supabaseReads":0,"observedAt":now_ms(),"count":len(ids),"ideas":results}
+        if owners:
+            out["exactOwners"]=owners
         with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as f:
             json.dump(out,f,indent=2)
         print("IDEA_EXACT_QUEUE_4874="+json.dumps(out,separators=(",",":")),flush=True)
