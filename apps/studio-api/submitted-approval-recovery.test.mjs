@@ -1,8 +1,46 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, selectedPhotoOrphanPlanEligible, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, selectedPhotoOrphanPlanEligible, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink, readGuardedRecoveryOutputProof } from "./submitted-approval-recovery.mjs";
 import { CHICAGO_PROFILE_ID, REVIEW_PILOT, reviewEligibility } from "./rendering-review-policy.mjs";
+
+
+// Simulate PostgREST's explicit projection, including null values. A wide read
+// or omission of any identity, review or dispatch field must fail this fixture.
+const recoveryOutputProjectionFields=[
+ "id","airtable_record_id","content_item_id","content_profile_id","platform","studio_output_type","test_run_id",
+ "production_request_output_text","output_status","review_status","auto_publish_enabled","published_at",
+ "platform_post_url","platform_publish_response","platform_publish_response_text","final_file_url","studio_preview_url","publish_status"
+];
+function projectedRecoveryOutputs(path,rows){
+ const params=new URLSearchParams(path.split("?")[1]);
+ assert.equal(params.get("limit"),"7");
+ assert.deepEqual(new Set(params.get("select").split(",")),new Set([...recoveryOutputProjectionFields,"recovery_plan_refs:error_messages->Production_Request_Output"]));
+ return rows.map(row=>({...Object.fromEntries(recoveryOutputProjectionFields.map(k=>[k,row[k]??null])),
+   recovery_plan_refs:row.error_messages?.Production_Request_Output??null}));
+}
+test("guarded output ownership proof is projected and missing dispatch evidence denies",async()=>{
+ const source={id:"o",airtable_record_id:"rec00000000000001",content_item_id:"parent",content_profile_id:"profile",
+   platform:"Instagram",studio_output_type:"Reel",output_status:"In Production",review_status:"Pending Review",
+   auto_publish_enabled:false,error_messages:{Production_Request_Output:["rec00000000000002"],private:"large payload"},
+   output_caption:"large caption",platform_publish_response:{existing:"provider"}};
+ let reads=0;
+ const proof=await readGuardedRecoveryOutputProof(async path=>{
+   reads++;assert.match(path,/^platform_outputs\?content_item_id=eq\.parent&/);
+   return projectedRecoveryOutputs(path,[source]);
+ },"parent");
+ assert.equal(reads,1);
+ assert.deepEqual(proof[0].error_messages,{Production_Request_Output:["rec00000000000002"]});
+ assert.deepEqual(proof[0].platform_publish_response,{existing:"provider"});
+ assert.equal(proof[0].review_status,"Pending Review");
+ assert.ok(!("output_caption" in proof[0]));
+ for(const field of ["recovery_plan_refs","platform_publish_response","review_status","published_at"]){
+   await assert.rejects(()=>readGuardedRecoveryOutputProof(async path=>{
+      const result=projectedRecoveryOutputs(path,[source]);delete result[0][field];return result;
+   },"parent"),/projection unverified/);
+ }
+ await assert.rejects(()=>readGuardedRecoveryOutputProof(async path=>projectedRecoveryOutputs(path,Array(8).fill(source)),"parent"),/projection unverified/);
+});
 
 const requestId = "rec9xNB230bZy3I6K";
 const ideaId = "recT6KYjDwCVTsP51";
@@ -343,7 +381,7 @@ test("automatic library stamp recovery preserves reverse-owned held Shorts and c
    assert.deepEqual(Object.keys(opts.body).sort(),["content_item_id","platform_output_id","updated_at"]);
    assert.equal(opts.body.platform_output_id,"out3");return [{id:"plan3",content_item_id:parent.id,platform_output_id:"out3"}];}
   if(path.includes("platform_output_id=eq."))return [];
-  if(path.startsWith("platform_outputs?"))return outputs;
+  if(path.startsWith("platform_outputs?"))return projectedRecoveryOutputs(path,outputs);
   return plans;
  };
  assert.deepEqual(await linkAutonomousLibraryFanout({request,parent,rest,assertOwned:()=>{}}),{linked:1,missing:2});
@@ -427,7 +465,7 @@ test("ordinary photo-wait recovery proves exact accepted video and preserves adv
  const rest=async(path,opts)=>{
   if(opts){writes++;throw Error("existing sibling must not be written");}
   if(path.includes("platform_output_id=in."))return plans.slice(0,4).map(p=>({id:p.id,platform_output_id:p.platform_output_id}));
-  if(path.startsWith("platform_outputs?"))return outputs;
+  if(path.startsWith("platform_outputs?"))return projectedRecoveryOutputs(path,outputs);
   return plans;
  };
  assert.deepEqual(await linkAutonomousLibraryFanout({request,parent,rest,assertOwned:()=>{}}),{linked:0,missing:2});
@@ -456,7 +494,7 @@ test("ordinary photo-wait recovery proves exact accepted video and preserves adv
     if(path.startsWith("production_requests?idea_candidate_id="))return [{id:request.id}];
     if(path.startsWith("production_request_outputs?platform_output_id=in."))return plans.slice(0,4).map(p=>({id:p.id,platform_output_id:p.platform_output_id}));
     if(path.startsWith("production_request_outputs?"))return plans;
-    if(path.startsWith("platform_outputs?"))return oo;
+    if(path.startsWith("platform_outputs?"))return projectedRecoveryOutputs(path,oo);
     throw Error("unexpected query");
   };
   const run=()=>repairPhotoWaitRequestBacklink({request:missing,idea,parent,rest:read,assertOwned:()=>{if(defect==="lost_lease")throw Error("lease lost");}});
@@ -537,7 +575,7 @@ test("photo-wait carousel resumes its exact partially committed native-photo fam
    if(path.startsWith("production_requests?idea_candidate_id="))return [{id:request.id}];
    if(path.startsWith("production_request_outputs?platform_output_id=in."))return [{id:plans[0].id,platform_output_id:output.id}];
    if(path.startsWith("production_request_outputs?"))return plans;
-   if(path.startsWith("platform_outputs?"))return rows;
+   if(path.startsWith("platform_outputs?"))return projectedRecoveryOutputs(path,rows);
    throw Error("unexpected path "+path);
   };
   const run=()=>repairPhotoWaitRequestBacklink({request:missing,idea,parent,rest,assertOwned:()=>{if(defect==="lost_lease")throw Error("lease lost");}});
@@ -828,7 +866,7 @@ test("native manually-selected photo review recovers only the missing committed 
     assert.equal(opts.body.platform_output_id,"out1");writes++;
     Object.assign(plans[1],opts.body);return [plans[1]];
    }
-   if(path.startsWith("platform_outputs?"))return outputs;
+   if(path.startsWith("platform_outputs?"))return projectedRecoveryOutputs(path,outputs);
    if(path.includes("platform_output_id=in."))return plans.filter(p=>p.platform_output_id);
    if(path.includes("platform_output_id=eq."))return competing?[{id:"foreign"}]:[];
    const fields=new URLSearchParams(path.split("?")[1]).get("select").split(",");
