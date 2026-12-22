@@ -1,0 +1,20 @@
+{
+  "request_id": "issue4874-venice-technical-qa-v2-20261222",
+  "media": [
+    {
+      "record_id": "recTVyRzJFB9ZzJzK",
+      "job_id": "job-20261222145922-f7d9ea58-1e131a5f65977ebf39171d395b45e28e",
+      "revision_id": "1cd5db42-e78c-419b-8d2b-18eaca1845f9"
+    },
+    {
+      "record_id": "recvhqYrMfAFBIntZ",
+      "job_id": "job-20261222150743-7a4e8279-9b4c34f27c1dd2967f900f163c8d918e",
+      "revision_id": "3dc4b343-c8d7-4935-beeb-3a05b04d7b9a"
+    },
+    {
+      "record_id": "recXR2YH9OgDc74gO",
+      "job_id": "job-20261222150902-b6d5888c-2c2baf6ea6f7b2a91ec1de25aa0f2986",
+      "revision_id": "3ce66090-9cd9-4aa0-b56f-d5512ec9265c"
+    }
+  ]
+}
