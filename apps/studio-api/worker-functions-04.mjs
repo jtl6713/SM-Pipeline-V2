@@ -12383,6 +12383,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   if(!queueOnly){stage = "enqueue";await recordRun("running");}
   const enqueued = [];
   const selectedReadyIds = new Set();
+  const exactFirstClaimIds = new Set();
   let correctedMatchReads=0;
   for (const idea of discovered) {
     try {
@@ -12473,6 +12474,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     const index=jobs.findIndex(row=>row.idea_id===job.idea_id);
     if(index>=0)jobs[index]=job;else jobs.push(job);
     selectedReadyIds.add(job.idea_id);
+    exactFirstClaimIds.add(job.idea_id);
   }
   // Backfill at most eight new reciprocal drafts on discovery turns.
   if(!queueOnly){stage = "draft_backfill";await recordRun("running");}
@@ -12595,6 +12597,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
     selectedReadyIds,
+    exactFirstClaimIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
   });
   // Exact one-time stale receipt-only turn. No new production dispatch and no
