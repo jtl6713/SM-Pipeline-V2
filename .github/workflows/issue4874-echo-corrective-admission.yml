@@ -29,7 +29,13 @@ jobs:
       - name: PostgreSQL generated-column and held-admission fixture
         run: |
           sudo systemctl start postgresql
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -f "$PWD/apps/studio-api/tests/echo-corrective-admission-4874.sql"
+          fixture=$(mktemp -d)
+          chmod 755 "$fixture"
+          mkdir -p "$fixture/apps/studio-api/tests" "$fixture/repair/sql"
+          cp apps/studio-api/tests/echo-corrective-admission-4874.sql "$fixture/apps/studio-api/tests/"
+          cp repair/sql/issue4874-echo-corrective-admission-candidate.sql "$fixture/repair/sql/"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -f "$fixture/apps/studio-api/tests/echo-corrective-admission-4874.sql"
+          rm -rf "$fixture"
   admit-echo-corrective-renders:
     if: github.event_name == 'push'
     needs: static-safety
