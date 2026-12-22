@@ -20,7 +20,8 @@ import {
   failedRenderRequeueFields,
   failedRenderRemotionTerminalFailed,
 } from "./failed-output-monitor.mjs";
-import { deskFailedNeedsHeal, errorClassFromText, deskTransientRenderError } from "./desk-inventory.mjs";
+import { fbPhotoRequiresReconciliation } from "./fb-photo-reconciliation.mjs";
+import { deskFailedNeedsHeal, errorClassFromText, deskTransientRenderError, deskTransientPublishError, classifyPublishFailed } from "./desk-inventory.mjs";
 import {maeScheduleNextSlot,maeScheduleConflicts,maeIsBlackoutLocalTime} from "./mae-schedule.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -687,4 +688,33 @@ test("all failed rearm dispatches use a verified reread rather than falling back
     assert.equal(fences?.length,count);
     assert.equal(method.match(/studioDispatchApprovedPublishNow\(env, refreshed\)/g)?.length,count);
   }
+});
+
+test("terminal FB2R never becomes a generic retry after its reconciliation budget is exhausted", () => {
+  const err = "FB2R found no exact recent Page post after the maximum reconciliation attempts. Do not replay FB2 automatically.";
+  const fields = {Platform:"Facebook",Platform_Output_Type:"Facebook Photo Set",Publish_Status:"Failed",
+    Publish_Error_Stage:"FB2R_RECONCILE",FB_Publish_Status:"Manual Fallback Required",Publish_Error_Message:err,
+    Publish_Attempt_Count:0,Studio_Publish_Dispatch_Count:0,Review_Status:"Approved",Output_Status:"Approved for Publishing",
+    Publish_Method:"Automated",Auto_Publish_Enabled:true,Publish_Retry_Eligible:true};
+  const row = record("recFB2R", fields);
+  assert.equal(failedOutputRetryGate(row),"fb2r_reconciliation_exhausted");
+  assert.equal(genericFailedPublishRetryGate(row),"fb2r_reconciliation_exhausted");
+  assert.equal(describeFailedOutput(row).recovery,"verification_pending");
+  assert.equal(describeFailedOutput(row).signature,"QA-FB2R-RECONCILIATION-EXHAUSTED");
+  assert.equal(describeFailedOutput(record("recFB2R",{...fields,Do_Not_Publish:true})).recovery,"held");
+  assert.equal(describeFailedOutput(record("recFB2R",{...fields,Platform_Post_URL:"https://example.invalid/post"})).recovery,"reconcile");
+  assert.equal(failedOutputRetryGate(record("recFB2R",{...fields,Publish_Error_Message:""})),"fb2r_reconciliation_exhausted");
+  assert.equal(deskFailedNeedsHeal({publish_error:err,last_modified:"2020-01-01T00:00:00Z"}),false);
+  assert.equal(deskTransientPublishError(err),false);
+  const incident = classifyPublishFailed({id:"recFB2R",platform:"Facebook",publish_status:"Failed",output_status:"Approved for Publishing",publish_error:err});
+  assert.equal(incident.actor,"desk_agent");
+  assert.equal(incident.class,"data_repair");
+  assert.equal(classifyPublishFailed({id:"recFB2R",platform:"Facebook",publish_status:"Published",published_at:"2026-12-22T12:00:00Z",publish_error:err}),null);
+  assert.equal(fbPhotoRequiresReconciliation({platform:"Facebook",platform_output_type:"Facebook Photo Set",publish_error_stage:"FB2R",fb_publish_status:"Manual Fallback Required"}),true);
+  assert.match(incident.fingerprint,/fb2r_reconciliation_exhausted/);
+  const pending = record("recPending",{...fields,FB_Publish_Status:"Reconcile Pending",Publish_Error_Message:"FB2R retry pending"});
+  assert.equal(failedOutputRetryGate(pending),null);
+  const ordinary = record("recOrdinary",{...fields,Publish_Error_Stage:"FB0_ASSETS",Publish_Error_Message:"transient timeout"});
+  assert.equal(failedOutputRetryGate(ordinary),null);
+  assert.equal(deskFailedNeedsHeal({publish_error:"transient timeout"}),true);
 });

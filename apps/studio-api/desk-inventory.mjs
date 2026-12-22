@@ -3,6 +3,7 @@
 import { attachQualityChecks, assertQualityCatalog, QUALITY_CHECKS } from "./quality-checks.mjs";
 import { buildQualityRecap } from "./quality-recap.mjs";
 import { youtubeLooksLikeQuotaOrWrapped403 } from "./youtube-manual-publish.mjs";
+import { fb2rExhaustedError, fb2rTerminalReconciliation } from "./fb-photo-reconciliation.mjs";
 
 export const DESK_SCHEMA = "studio.desk-inventory.1";
 export const DESK_SETTING_NAME = "STUDIO_DESK_MODE";
@@ -114,7 +115,7 @@ export function isFacebookPublishRateLimitError(text) {
 
 export function deskTransientPublishError(text) {
   const value = String(text || "");
-  if (!value.trim()) return false;
+  if (!value.trim() || fb2rExhaustedError(value)) return false;
   if (/copyright|permission denied|invalid video|unsupported format|video too long|duplicate/i.test(value)) {
     return false;
   }
@@ -126,7 +127,7 @@ export function deskTransientPublishError(text) {
 }
 
 export function deskPermanentFailedError(text) {
-  return /copyright|permission denied|invalid video|unsupported format|video too long|duplicate/i.test(String(text || ""));
+  return fb2rExhaustedError(text) || /copyright|permission denied|invalid video|unsupported format|video too long|duplicate/i.test(String(text || ""));
 }
 
 export function failedAgeMs(row, nowMs = Date.now()) {
@@ -1100,6 +1101,17 @@ export function classifyFacebookPublishRateLimit(row) {
 
 export function classifyPublishFailed(row, nowMs = Date.now()) {
   if (classifyPublishLiveFailedStatus(row)) return null;
+  if (fb2rTerminalReconciliation(row) && !row?.published_at && !row?.platform_post_id && !row?.platform_post_url && row?.publish_status !== "Published") {
+    const recordId = String(row?.id || row?.record_id || "").trim();
+    return withDeskIdentity({
+      kind: "publish_failed_transient",
+      class: "data_repair",
+      record_id: recordId || null,
+      fingerprint: fingerprint("publish_failed_transient", recordId, "fb2r_reconciliation_exhausted"),
+      actor: "desk_agent",
+      diagnosis: "FB2R exhausted exact Page-post reconciliation. Verify provider evidence read-only; never replay FB2, reset attempts or remove a hold on the basis of local stale status.",
+    }, row);
+  }
   if (classifyTtd0RouteBlankDraft(row)) return null;
   if (classifyFacebookStoryRateLimit(row, nowMs)) return null;
   if (classifyFacebookPublishRateLimit(row)) return null;
