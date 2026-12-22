@@ -230,3 +230,22 @@ test("narrated ranges still require two eligible photos and a compatible upper b
   assert.equal(candidate(1,4).required,2);
   for(const args of [[1,1],[0,4],[1,4,1],[1,4,2,"Exact"],[1,11]])assert.equal(candidate(...args),null);
 });
+
+test('#4874 restricted post-cancel Ideas performs only exact indexed lookup and excludes old or wrong identity before native qualification',async()=>{
+ const now=Date.parse('2026-12-22T11:00:00Z'),profile=rec(200),profileUuid='fixture-profile';
+ let reads=0,shapes=0,commits=0;
+ const row={airtable_record_id:ideas,content_profile_id:profileUuid,updated_at:'2026-12-22T10:00:00Z',created_at:'2026-12-21T22:40:59Z'};
+ const deps={authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>now,uuid:()=>intent,
+  rest:async(_e,path)=>{reads++;assert.match(path,new RegExp('airtable_record_id=eq.'+ideas+'&limit=1$'));assert.doesNotMatch(path,/limit=100/);return [row];},
+  shape:()=>{shapes++;return {id:ideas,fields:fields(profile)};},resolveProfile:async()=>profileUuid,
+  readProfile:async()=>({id:profile,fields:profileFields}),openRequests:async()=>[],readAsset:async(_e,id)=>asset(id,profile),
+  commit:async()=>{commits++;return {fields:{Studio_Selected_VO_Pending:{status:'queued'}}};}};
+ assert.deepEqual(await reconcileAutomaticNarratedIdeas(env,{...deps,exactIdeaIds:[]}),{examined:0,queued:0,errors:0});assert.equal(reads,0);
+ assert.deepEqual(await reconcileAutomaticNarratedIdeas(env,{...deps,exactIdeaIds:[ideas]}),{examined:0,queued:0,errors:0});assert.equal(shapes,0);assert.equal(commits,0);
+ row.created_at='2026-12-21T22:41:00Z';
+ const success=await reconcileAutomaticNarratedIdeas(env,{...deps,exactIdeaIds:[ideas]});
+ assert.equal(success.queued,1);assert.equal(shapes,1);assert.equal(commits,1);
+ row.airtable_record_id=rec(999);
+ assert.deepEqual(await reconcileAutomaticNarratedIdeas(env,{...deps,exactIdeaIds:[ideas]}),{status:'scope_or_health_unverified'});assert.equal(commits,1);
+ assert.deepEqual(await reconcileAutomaticNarratedIdeas(env,{...deps,exactIdeaIds:[ideas],rest:async()=>{throw Error('unavailable');}}),{status:'scope_or_health_unverified'});
+});
