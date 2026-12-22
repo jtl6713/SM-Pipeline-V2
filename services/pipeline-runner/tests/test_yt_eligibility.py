@@ -237,3 +237,22 @@ def test_empty_videos_list_does_not_invent_success_without_prior_confirmation():
     )
     assert status == ""
     assert recovered is False
+
+
+def test_protected_youtube_receipt_cannot_advance_while_held():
+    # A premature private upload may have a valid video and job receipt.
+    # That is not publication authorization, even if processing succeeded.
+    for stage, gate in (("YT2", yts2_eligibility_reason), ("YT4", yts3_eligibility_reason)):
+        fields = dict(Platform="YouTube", YouTube_Stage=stage,
+                      YouTube_Video_ID="abc123", YouTube_Upload_Job_ID="job-1",
+                      YouTube_Processing_Status="Succeeded", Auto_Publish_Enabled=False,
+                      Review_Status="", Output_Status="Ready for Review",
+                      Publish_Status="Publishing")
+        reason = "Premature YouTube upload in this family. Require final approval before publishing."
+        assert gate(_record(**fields, Do_Not_Publish=True, Publish_Hold_Reason=reason)) == "do_not_publish"
+        assert gate(_record(**fields, Do_Not_Publish=False, Publish_Hold_Reason=reason)) == "publishing_hold_unresolved"
+        assert gate(_record(**fields, Do_Not_Publish=True)) == "do_not_publish"
+        # Existing approved, unheld jobs do not inherit the incident fence.
+        fields.update(Auto_Publish_Enabled=True, Review_Status="Approved",
+                      Output_Status="Approved for Publishing")
+        assert gate(_record(**fields, Do_Not_Publish=False)) is None
