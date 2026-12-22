@@ -218,3 +218,5 @@ test('Existing target cannot transfer Past Due ownership; only exact independent
   assert.equal(await invokePriorityIntervention(env,'past_due',now,()=>now),null);
   assert.equal(calls.length,2);
 });
+
+import '../studio-api/recovery-youtube-first-readiness-4874.test.mjs';
