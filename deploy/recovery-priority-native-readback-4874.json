@@ -4,19 +4,12 @@
   "phase": "both_active",
   "required_cycles": 1,
   "expected_worker_version": "db3af469-3604-4bd5-ad97-6a9dc12557e5",
-  "expected_source_version": "a65b6355-89a9-4c8a-85cb-e92881f7fe3e",
-  "source_release_run": "50929928944",
-  "source_release_sha": "02962adffd21f5ec5254b06a233b23cd47cc8497",
-  "source_artifact_id": "17493527348",
-  "source_artifact_digest": "sha256:8652acc9d15b88b0e9b665fc3644c7cea319c1df8666775126bfb2d1cda1ad85",
-  "source_min_observed_at": "2026-12-21T23:56:00Z",
+  "expected_source_version": "24483eb5-970a-4887-9daf-4b8ef1b07450",
+  "source_release_run": "50943920752",
+  "source_release_sha": "e44573c767d65c4478f330027fb3f6c38f130c46",
+  "source_artifact_id": "17498308066",
+  "source_artifact_digest": "sha256:b8596b8a46c41a9284f89cb3755f536ac7a6979961f879f1c295701ccb00e207",
+  "source_min_observed_at": "2026-12-22T01:24:03Z",
   "previous_idea_slot": 29964445,
-  "verify_exact_idea_queue_only": true,
-  "tracked_idea_ids": [
-    "rec0JwTbQupVBbqYE",
-    "recdWzVvxfpa9ouaA",
-    "reckspFJA3LPb7OWH",
-    "recP4Q3Dwo8Th6AJ5",
-    "recWVGyxJFTiB55FD"
-  ]
+  "verify_readiness": true
 }
