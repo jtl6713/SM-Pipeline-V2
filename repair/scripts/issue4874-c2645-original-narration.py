@@ -26,6 +26,7 @@ JOB="spj-054854ccfada"
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
 MODEL="eleven_multilingual_v2"
 OUTPUTS = json.loads(r'{"48354779-3d94-405e-b1d2-9525ec7c05e3":[13744,"Instagram","Story"],"fd7d12a9-4411-484f-be91-fef524c740a5":[13743,"YouTube","Short"],"8be4fbf0-1dac-484f-bad3-79b9b3daeb4b":[13742,"TikTok","Video Draft"],"e56c8992-a087-409c-a7b2-69757c5bfc23":[13741,"Facebook","Reel"],"2d5c1454-4846-480e-b66d-b19621593d84":[13740,"Instagram","Reel"],"1977dfa2-467c-4a03-bfa8-9da0979752dc":[13745,"Facebook","Story"]}')
+SLOTS=json.loads(r'{"2d5c1454-4846-480e-b66d-b19621593d84":"2027-01-08T16:35:00.000Z","e56c8992-a087-409c-a7b2-69757c5bfc23":"2026-12-31T16:35:00.000Z","8be4fbf0-1dac-484f-bad3-79b9b3daeb4b":"2027-01-21T06:15:00.000Z","fd7d12a9-4411-484f-be91-fef524c740a5":"2026-12-23T16:30:00.000Z","48354779-3d94-405e-b1d2-9525ec7c05e3":"2027-01-08T16:45:00.000Z","1977dfa2-467c-4a03-bfa8-9da0979752dc":"2026-12-31T16:45:00.000Z"}')
 START,END=EVIDENCE["claim_window"]
 
 def need(condition,reason):
@@ -74,10 +75,16 @@ def quality(measured,seconds,scenes,levels):
     scale=measured/sum(seconds)
     need(all(abs(a*scale-float(b["duration_seconds"]))<0.15 for a,b in zip(seconds,scenes)),"scene_duration_mismatch")
 
-def destinations_ok(rows,outputs,claims):
+def destinations_ok(rows,outputs,claims,*,now=None):
+    now=now or datetime.now(timezone.utc)
     need(len(rows)==len(outputs)==6 and not claims,"fanout_or_claim_changed")
     need({x["id"] for x in outputs}==set(OUTPUTS) and {x["platform_output_id"] for x in rows}==set(OUTPUTS),"output_identity_changed")
-    need(all(x.get("enabled") is True and x.get("content_item_id")==PARENT and not x.get("scheduled_at") for x in rows),"destination_scope_changed")
+    for x in rows:
+        planned=x.get("scheduled_at")
+        need(x.get("enabled") is True and x.get("content_item_id")==PARENT and isinstance(planned,str),"destination_scope_changed")
+        planned_time=datetime.fromisoformat(planned.replace("Z","+00:00"))
+        expected_time=datetime.fromisoformat(SLOTS[x["platform_output_id"]].replace("Z","+00:00"))
+        need(planned_time==expected_time and planned_time>now,"destination_plan_slot_changed")
     for x in outputs:
         expected=OUTPUTS[x["id"]]
         need(x.get("output_number")==expected[0] and x.get("platform")==expected[1] and x.get("studio_output_type")==expected[2]
@@ -266,6 +273,7 @@ def main():
         need(bool(url),"drive_url_missing")
         guard()
         need(one(parent_path)==p and one(request_path)==r and gov.producer_queue_state(REQUEST_REC)=="paused","precommit_revision_changed")
+        destinations_ok(read(dest_path),read(output_path),read(claims_path))
         moment=stamp()
         identity=narration_identity(PARENT_REC,PROFILE,VOICE,script,t)
         details=encode_receipt(normalization_details(payload)+" | recovered original 7 paid scenes #4874",identity,file_id=fid,url=url,audio=audio,
@@ -308,6 +316,18 @@ def selftest():
         try: invalid()
         except RuntimeError: pass
         else: raise AssertionError("unsafe restoration accepted")
+    out=[{"id":ident,"output_number":v[0],"platform":v[1],"studio_output_type":v[2],"content_profile_id":PROFILE,
+          "output_status":"In Production","review_status":"Pending Review","auto_publish_enabled":False,"do_not_publish":False,"render_status":None}
+         for ident,v in OUTPUTS.items()]
+    dest=[{"platform_output_id":ident,"enabled":True,"content_item_id":PARENT,"scheduled_at":slot} for ident,slot in SLOTS.items()]
+    fixture_now=datetime(2026,12,22,tzinfo=timezone.utc)
+    destinations_ok(dest,out,[],now=fixture_now)
+    for invalid in (lambda:destinations_ok([{**dest[0],"scheduled_at":"2026-12-25T00:00:00Z"},*dest[1:]],out,[],now=fixture_now),
+                    lambda:destinations_ok(dest,[{**out[0],"do_not_publish":True},*out[1:]],[],now=fixture_now),
+                    lambda:destinations_ok(dest,out,[{"output_id":out[0]["id"]}],now=fixture_now)):
+        try: invalid()
+        except RuntimeError: pass
+        else: raise AssertionError("unsafe destination mutation accepted")
     mark("SELFTEST")
 
 if __name__=="__main__":
