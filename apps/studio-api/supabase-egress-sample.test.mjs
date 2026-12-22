@@ -151,3 +151,18 @@ test("#5098 summary reports field count and largest page size as numbers only",(
  assert.equal(implicit.max_limit,null);
  for(const value of ["secret_col","inner_x","error_messages","Some_Key","private.example"])assert.ok(!JSON.stringify(summaries).includes(value));
 });
+
+
+test("#4874 native Past Due agent and legacy attribution are accepted, isolated and non-mutating",()=>{
+ let clock=0;const summaries=[],sampled=[];
+ const observe=makeSupabaseEgressSampler({random:()=>0,now:()=>clock,log:x=>sampled.push(x),laneLog:x=>summaries.push(x)});
+ const shared={};
+ const native=withSupabaseEgressLane(shared,"past_due_agent"),legacy=withSupabaseEgressLane(shared,"past_due_legacy");
+ observe(native,input);observe(legacy,input);observe(native,input);
+ assert.deepEqual(sampled.map(x=>x.lane),["past_due_agent","past_due_legacy","past_due_agent"]);
+ clock=60000;observe(shared,input);
+ assert.deepEqual(summaries.map(x=>[x.lane,x.completed_responses]),[["past_due_agent",2],["past_due_legacy",1]]);
+ assert.ok(summaries.every(x=>x.provider_billed_bytes===null));
+ assert.equal(Object.getOwnPropertySymbols(shared).length,0);
+ assert.throws(()=>withSupabaseEgressLane(shared,"past_due_unreviewed"),/unknown internal egress lane/);
+});
