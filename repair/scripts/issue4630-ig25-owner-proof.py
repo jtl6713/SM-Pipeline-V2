@@ -5,7 +5,7 @@ import argparse,datetime as dt,hashlib,io,json,os,re,threading,unicodedata,impor
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
-SCOPE=json.loads(Path(__file__).with_name('issue4630-ig25-scope.json').read_text())
+SCOPE=json.loads(Path(__file__).with_name('issue4630-ig25-scope.json').read_text(encoding='utf-8'))
 IDS=[8277,8502,8525,9037,9051,9171,9261,9269,9275,9318,9340,9352,9400,9671,9765,9788,9790,9802,9807,9811,9821,9875,9908,9912,9919]
 PROJECT='https://vkwvscgisqsbuwagdvtb.supabase.co'
 PROFILES={'3d0d5221-9e53-4513-972c-67b70963a97d':'','63c2e81b-0cd1-423d-a033-11366e69bdee':'NYC_','65e9071a-d2fd-4898-88a4-111bf8a3bfb5':'MIAMI_'}
@@ -34,7 +34,17 @@ def album(p):
         return [x['media_url'] for x in rows if x['media_type']=='IMAGE'],True
     if typ=='IMAGE':return ([p['media_url']],True) if accepted_provider(p.get('media_url')) else ([],False)
     return [],typ=='VIDEO'
+def governor_guard(governor):
+    need(governor.enabled(),'governor_unavailable:disabled')
+    need(not governor.recovery_read_only_active(),'governor_unavailable:recovery_read_only')
+    need(not governor.circuit_open(),'governor_unavailable:circuit_open')
 def test():
+    from types import SimpleNamespace
+    for flags,expected in [((True,False,False),None),((False,False,False),'disabled'),((True,True,False),'recovery_read_only'),((True,False,True),'circuit_open')]:
+        g=SimpleNamespace(enabled=lambda:flags[0],recovery_read_only_active=lambda:flags[1],circuit_open=lambda:flags[2])
+        try:governor_guard(g)
+        except RuntimeError as e:need(expected is not None and str(e)=='governor_unavailable:'+expected,'governor_negative_fixture')
+        else:need(expected is None,'governor_positive_fixture')
     need([x['n'] for x in SCOPE]==IDS and len({x['id'] for x in SCOPE})==25 and sum(x['slide_count'] for x in SCOPE)==188 and {x['profile'] for x in SCOPE}==set(PROFILES),'fixed_scope')
     need(accepted_source('https://media.chicagoshining.com/studio/previews/lettered/rec12345678901234/0.jpg') and not accepted_source('https://other.test/studio/previews/lettered/rec12345678901234/0.jpg') and not accepted_provider('https://cdninstagram.com.other.test/a') and accepted_provider('https://scontent.cdninstagram.com/a'),'hosts')
     p={'media_type':'CAROUSEL_ALBUM','children':{'data':[{'media_type':'IMAGE','media_url':'https://scontent.cdninstagram.com/a'},{'media_type':'VIDEO'}]}}
@@ -44,19 +54,24 @@ def test():
     print('IG25_SCOPE_FIXTURE_PASS')
 def main():
     import requests
-    from dotenv import dotenv_values
+    from dotenv import load_dotenv
     from PIL import Image
     import sys
     runner=Path.cwd()/'Services'/'pipeline-runner'/'service'
+    # Load the existing service environment BEFORE importing the governor,
+    # exactly as the previously successful #4630 FB2 protected repair does.
+    # Do not override existing process variables or change live governor policy.
+    load_dotenv(runner/'.env',override=False)
+    if not os.environ.get('PORT','').strip():os.environ['PORT']='3350'
     sys.path.insert(0,str(runner))
     from studio_produce import workload_governor as governor
-    env=dotenv_values(runner/'.env');need(str(env.get('SUPABASE_URL') or '').rstrip('/')==PROJECT and env.get('SUPABASE_SERVICE_ROLE_KEY'),'canonical_project')
-    key=env['SUPABASE_SERVICE_ROLE_KEY'];headers={'apikey':key,'Authorization':'Bearer '+key}
+    need(str(os.environ.get('SUPABASE_URL') or '').rstrip('/')==PROJECT and os.environ.get('SUPABASE_SERVICE_ROLE_KEY'),'canonical_project')
+    key=os.environ['SUPABASE_SERVICE_ROLE_KEY'];headers={'apikey':key,'Authorization':'Bearer '+key}
     spec=importlib.util.spec_from_file_location('proofhash',Path(__file__).with_name('issue4630-album13-exact-reconciliation.py'));hashing=importlib.util.module_from_spec(spec);spec.loader.exec_module(hashing)
     m={k:0 for k in LIMIT};lock=threading.Lock()
     def tick(k,n=1):
         with lock:m[k]+=n;need(m[k]<=LIMIT[k],'budget_'+k)
-    def guarded():need(governor.enabled() and not governor.recovery_read_only_active() and not governor.circuit_open(),'governor_unavailable')
+    def guarded():governor_guard(governor)
     def db(table,params,n):
         guarded();tick('db_calls')
         with requests.get(PROJECT+'/rest/v1/'+table,headers=headers,params=params,timeout=25,allow_redirects=False) as r:
@@ -88,6 +103,7 @@ def main():
                 return r.json()
         except (requests.RequestException,ValueError):return None
     h=requests.get('http://127.0.0.1:3350/health',timeout=15).json();need(h.get('ok') is True and h.get('studio_write_source')==h.get('studio_runner_output_read_source')=='supabase','canonical_runner')
+    guarded()
     with governor.resource_slot('recovery_media_stage',key='issue4630-ig25-owner-proof',limit=1,wait_seconds=0):
         fields='id,output_number,airtable_record_id,content_profile_id,output_title,updated_at,platform,platform_output_type,output_status,do_not_publish,auto_publish_enabled,published_at,platform_post_url,output_caption,selected_clip_count'
         outputs=db('platform_outputs',{'id':'in.('+','.join(x['id'] for x in SCOPE)+')','select':fields,'limit':26},25)
