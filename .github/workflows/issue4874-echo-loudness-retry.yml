@@ -1,0 +1,148 @@
+name: Issue 4874 exact Echo Park loudness retry admission
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue4874-echo-loudness-retry.py'
+      - 'repair/sql/issue4874-echo-loudness-retry-candidate.sql'
+      - 'apps/studio-api/tests/echo-loudness-retry-4874.sql'
+      - '.github/workflows/issue4874-echo-loudness-retry.yml'
+      - 'deploy/recovery-echo-loudness-retry-4874.txt'
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/recovery-echo-loudness-retry-4874.txt'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('issue4874-echo-loudness-review-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify fixed scope without production access
+        run: |
+          python3 -m py_compile repair/scripts/issue4874-echo-loudness-retry.py
+          python3 repair/scripts/issue4874-echo-loudness-retry.py --self-test
+      - name: PostgreSQL generated-column and held-admission fixture
+        run: |
+          sudo systemctl start postgresql
+          fixture=$(mktemp -d)
+          chmod 755 "$fixture"
+          mkdir -p "$fixture/apps/studio-api/tests" "$fixture/repair/sql"
+          cp apps/studio-api/tests/echo-corrective-admission-4874.sql apps/studio-api/tests/echo-loudness-retry-4874.sql "$fixture/apps/studio-api/tests/"
+          cp repair/sql/issue4874-echo-corrective-admission-candidate.sql repair/sql/issue4874-echo-loudness-retry-candidate.sql "$fixture/repair/sql/"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -f "$fixture/apps/studio-api/tests/echo-loudness-retry-4874.sql"
+          rm -rf "$fixture"
+  admit-echo-loudness-retry:
+    if: github.event_name == 'push'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require exact prior independent loudness failure evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51108162260" | jq -e '.conclusion=="failure" and .event=="push" and .head_sha=="292a4137976c076405bd2524f640002a85b95440"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51108192738" | jq -e '.conclusion=="failure" and .event=="push" and .head_sha=="8ff4b6869eaadf2237c09e119b084e975c47a365"' >/dev/null
+          gh run view 51108162260 --log > /tmp/echo-earlier-qa.log
+          gh run view 51108192738 --log > /tmp/echo-last-qa.log
+          for record in recgUcGLy1Ep3CpGH recsnaD0cpxlyGMZS recT4GaFiBYbJHcyT; do
+            grep -F "Independent technical screen $record FAIL" /tmp/echo-earlier-qa.log >/dev/null
+          done
+          grep -F 'Independent technical screen recijHHakl6aez5b6 FAIL' /tmp/echo-last-qa.log >/dev/null
+          rm -f /tmp/echo-earlier-qa.log /tmp/echo-last-qa.log
+      - name: Authenticate existing Ops runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/media-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/media-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "MEDIA_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Ops authentication unavailable';exit 1
+      - name: Pin fixed scope and reviewed sources
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
+          paths=['repair/scripts/issue4874-echo-loudness-retry.py']
+          names=['$mediaScript']
+          cmd="$ErrorActionPreference='Stop';"
+          for path,name in zip(paths,names):
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              cmd+=f"{name}=Join-Path $env:TEMP '{pathlib.Path(path).name}';"
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
+              cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
+              cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+="try{& python $mediaScript ;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
+          cmd+="finally{Remove-Item -LiteralPath $mediaScript -Force -ErrorAction SilentlyContinue}"
+          pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+      - name: Admit exact four protected outputs after storage verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          admitted=false
+          for attempt in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/media-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $MEDIA_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/media-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]];then admitted=true;break;fi
+            if [[ "$code" != 409 ]];then echo "Media admission unconfirmed ($code); no replay";exit 2;fi
+            sleep 12
+          done
+          [[ "$admitted" == true ]] || exit 2
+          job=$(jq -er '.job.id // .jobId' /tmp/media-start.json)
+          echo "ECHO_ADMISSION_JOB=$job"
+          for poll in $(seq 1 650); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json
+            state=$(jq -r '.job.status // empty' /tmp/media-status.json)
+            if [[ "$state" == ok || "$state" == failed ]];then
+              python3 - <<'PY'
+          import json,pathlib,re
+          obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
+          for line in log.splitlines():
+              if line.startswith(('ECHO_ADMISSION_PRECONDITIONS=','ECHO_ADMISSION_FAILURE=','ECHO_ADMISSION_DB_REJECTION=')):
+                  print(line)
+          proof=re.findall(r'(?m)^ECHO_ADMISSION_PROOF=(\{[^\r\n]+\})\s*$',log)
+          if not proof:
+              raise SystemExit('Terminal admission evidence missing; do not replay')
+          evidence=json.loads(proof[-1]);receipt=evidence['receipt'];metrics=evidence['metrics']
+          assert receipt['accepted'] is True and receipt['publishing_authorized'] is False
+          assert {x['output_number'] for x in receipt['outputs']}=={10794,10806,10807,10808}
+          assert len(receipt['outputs'])==4 and all(x['state']=='accepted' for x in receipt['outputs'])
+          assert metrics['db_calls']==2 and metrics['db_rows']==4 and metrics['drive_reads']==1 and metrics['render_dispatches']==metrics['provider_writes']==metrics['approval_actions']==metrics['schedule_actions']==0
+          pathlib.Path('/tmp/echo-admission-evidence.json').write_text(json.dumps(evidence))
+          print('ECHO_ADMISSION_VERIFIED='+json.dumps(evidence,separators=(',',':')))
+          PY
+              [[ "$state" == ok ]] || exit 3
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Media status unknown; no replay';exit 4
+      - name: Retain exact admission evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue4874-echo-loudness-retry
+          path: |
+            /tmp/echo-admission-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
