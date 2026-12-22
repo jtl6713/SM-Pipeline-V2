@@ -267,7 +267,12 @@ def batch_status(raw, expected):
         return {"state":"unverified"}
     out = {}
     error = raw.get("last_error")
-    if isinstance(error, str) and error and raw.get("stage") == "retry":
+    if isinstance(error, str) and error and raw.get("stage") in ("retry","completion_receipt_retry","completion_receipt_reconciliation_required"):
+        exact_codes = ("exact_completion_claim_changed","exact_completion_idea_unverified","exact_completion_request_unverified","exact_completion_coverage_unverified")
+        if error in exact_codes:
+            out["completion_exception"] = error
+        elif raw.get("stage").startswith("completion_receipt_"):
+            out["completion_exception"] = "other_non_exact_error"
         # Never expose messages, private media or provider data.
         classes = (("canonical supabase read","canonical_read"), ("supabase","database"),
                    ("timed out","timeout"), ("timeout","timeout"), ("bridge not ready","bridge"),
@@ -291,6 +296,13 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(batch_status(row,"x"),dict(stage="retry",retry_class="canonical_read"))
         row["last_error"]="secret"
         self.assertEqual(batch_status(row,"x"),dict(stage="retry",retry_class="other"))
+
+    def test_completion_exception_allowlist(self):
+        row=dict(idea_id="x",stage="completion_receipt_reconciliation_required",last_error="exact_completion_coverage_unverified")
+        self.assertEqual(batch_status(row,"x")["completion_exception"],"exact_completion_coverage_unverified")
+        row["last_error"]="private credential detail"
+        self.assertEqual(batch_status(row,"x")["completion_exception"],"other_non_exact_error")
+        self.assertNotIn("private",json.dumps(batch_status(row,"x")))
 
     def test_denials_do_not_count_as_attempts(self):
         row=dict(idea_id="x",attempts=1,consecutive_admission_deferrals=4,owner="private")
