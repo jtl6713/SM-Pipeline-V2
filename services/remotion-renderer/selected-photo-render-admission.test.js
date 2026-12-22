@@ -64,3 +64,19 @@ test('existing hardlinked receipt is rejected, never overwritten',t=>{
  assert.throws(()=>ledger.reserve(claim,{},job),/render_claim_receipt_unverified/);
  assert.deepEqual(fs.readFileSync(alias),before);
 });
+
+test('deterministic v5 corrective claim preserves exact keyed receipt on replay',t=>{
+ const id='31f5d878-0ac0-5896-9a92-78d4ac4b227b';
+ const dir=root(t),body={fps:30,durationInFrames:178};
+ const ledger=createAdmissionLedger(dir);
+ assert.equal(ledger.reserve(id,body,job).created,true);
+ const restarted=createAdmissionLedger(dir);
+ assert.equal(restarted.reserve(id,body,job).created,false);
+ assert.equal(restarted.replay(id,body,new Map([[jobId,job]])).jobId,jobId);
+ assert.equal(restarted.replay(id,{...body,durationInFrames:240},new Map([[jobId,job]])).reason,'render_claim_payload_changed');
+ assert.equal(restarted.replay(id,body,new Map()).reason,'render_claim_reconciliation_required');
+ for(const bad of [id.replace('-5896-','-6896-'),id.replace('-9a92-','-0a92-'),id+'\n',id.toUpperCase()]){
+  assert.throws(()=>restarted.reserve(bad,body,job),/invalid_render_claim/);
+ }
+ assert.equal(fs.readdirSync(path.join(dir,'selected-photo-render-admission-v1')).length,1);
+});

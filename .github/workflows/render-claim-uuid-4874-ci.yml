@@ -1,0 +1,28 @@
+name: Deterministic render claim interoperability CI
+on:
+  pull_request:
+    paths:
+      - 'services/pipeline-runner/render/remotion_client.py'
+      - 'services/pipeline-runner/render/selected_photo_harvest.py'
+      - 'services/pipeline-runner/tests/test_render_claim_uuid_4874.py'
+      - 'services/remotion-renderer/selected-photo-render-admission*'
+      - 'services/remotion-renderer/selected-photo-terminal-journal*'
+      - '.github/workflows/render-claim-uuid-4874-ci.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -q -r services/pipeline-runner/requirements.txt pytest
+      - run: |
+          cd services/pipeline-runner
+          python -m pytest -q tests/test_render_claim_uuid_4874.py tests/test_concurrent_claim.py tests/test_concurrent_harvest.py tests/test_selected_photo_keyed_harvest.py
+      - run: node --test services/remotion-renderer/selected-photo-render-admission.test.js services/remotion-renderer/selected-photo-terminal-journal.test.js services/remotion-renderer/keyed-terminal-lifecycle.test.js services/remotion-renderer/selected-photo-terminal-proof.test.js services/remotion-renderer/selected-photo-execution.test.js

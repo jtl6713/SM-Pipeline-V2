@@ -5,7 +5,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const CLAIM = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+// Random v4 and deterministic v5 canonical claim identities share the same
+// authenticated, payload-bound durable ledger. No other UUID versions/variants.
+const CLAIM = /^[0-9a-f]{8}-[0-9a-f]{4}-[45][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const JOB = /^job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}$/;
 const FILE = /^managed-v1-job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}-[a-f0-9]{32}\.mp4$/;
 const equalPath = (a,b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;

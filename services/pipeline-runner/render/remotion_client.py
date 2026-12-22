@@ -107,7 +107,8 @@ class RemotionClient:
         if not ready:
             raise RuntimeError("selected-photo durable renderer admission unavailable")
         import re
-        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", claim_id):
+        from render.selected_photo_harvest import CLAIM
+        if not isinstance(claim_id, str) or not re.fullmatch(CLAIM, claim_id):
             raise RuntimeError("invalid selected-photo renderer claim")
         if expected_job_id is not None and not re.fullmatch(r"job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}", expected_job_id):
             raise RuntimeError("Invalid expected keyed render job")
