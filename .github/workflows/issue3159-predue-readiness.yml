@@ -5,6 +5,8 @@ on:
       - 'apps/studio-api/predue-readiness*'
       - 'apps/studio-api/migrations/20261202_predue_heartbeat_3159.sql'
       - 'apps/studio-api/tests/predue-heartbeat-3159.sql'
+      - 'apps/studio-api/migrations/20261221_predue_stalled_run_fence_4874.sql'
+      - 'apps/studio-api/tests/predue-stalled-fence-4874.sql'
       - 'apps/studio-api/normal-capacity-maintenance*'
       - 'apps/studio-api/worker.js'
       - '.github/workflows/issue3159-predue-readiness.yml'
@@ -37,4 +39,6 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: fixture-only
           PGDATABASE: heartbeat_fixture
-        run: psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/predue-heartbeat-3159.sql
+        run: |
+          psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/predue-heartbeat-3159.sql
+          psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/predue-stalled-fence-4874.sql
