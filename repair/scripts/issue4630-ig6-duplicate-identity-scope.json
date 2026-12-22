@@ -1,0 +1,206 @@
+[
+  {
+    "n": 8525,
+    "held": {
+      "n": 8525,
+      "id": "f00f53b1-eb8b-41f4-9eac-7a5332183066",
+      "profile": "65e9071a-d2fd-4898-88a4-111bf8a3bfb5",
+      "title": "Calle Ocho Cafecito Crawl",
+      "revision": "2026-11-21 23:56:09.751117+00",
+      "slide_count": 12,
+      "expected": 4
+    },
+    "provider_id": "17988582996116591",
+    "provider_timestamp": "2026-11-01 11:38:10+00",
+    "counterpart": {
+      "id": "21eef0f7-45d3-4764-87f3-90c6512b6b3c",
+      "updated_at": "2026-10-22T07:43:46.248433+00:00",
+      "output_title": "Order Cuban Coffee",
+      "published_at": "2026-11-01T11:38:10+00:00",
+      "output_number": 8687,
+      "content_item_id": "ec2aca50-77a4-41d1-b834-2a4c1190e1bd",
+      "platform_post_url": "https://www.instagram.com/p/DfMlc80n2XG/",
+      "content_profile_id": "65e9071a-d2fd-4898-88a4-111bf8a3bfb5"
+    },
+    "visual_proof": {
+      "id": "17988582996116591",
+      "at": "2026-11-01T11:38:10+0000",
+      "type": "CAROUSEL_ALBUM",
+      "caption_exact": false,
+      "matched_distinct": 4,
+      "remote_stills": 4,
+      "ordered_full_candidate": true,
+      "album_complete": true
+    }
+  },
+  {
+    "n": 9261,
+    "held": {
+      "n": 9261,
+      "id": "722dc8f2-7109-4886-9b60-1406cdbe3c63",
+      "profile": "3d0d5221-9e53-4513-972c-67b70963a97d",
+      "title": "Buckingham Blue Hour",
+      "revision": "2026-11-21 23:56:09.782374+00",
+      "slide_count": 8,
+      "expected": 4
+    },
+    "provider_id": "18154830226480506",
+    "provider_timestamp": "2026-12-06 09:24:02+00",
+    "counterpart": {
+      "id": "be912e0c-6bf7-46ef-8ecf-42bad416b1b6",
+      "updated_at": "2026-12-08T22:00:36.284+00:00",
+      "output_title": "Buckingham Fountain First Spray",
+      "published_at": "2026-12-06T09:24:02+00:00",
+      "output_number": 8926,
+      "content_item_id": "99fe7c67-a32e-4f24-baae-279c3d5d9350",
+      "platform_post_url": "https://www.instagram.com/p/DgmhjrRFfr_/",
+      "content_profile_id": "3d0d5221-9e53-4513-972c-67b70963a97d"
+    },
+    "visual_proof": {
+      "id": "18154830226480506",
+      "at": "2026-12-06T09:24:02+0000",
+      "type": "CAROUSEL_ALBUM",
+      "caption_exact": false,
+      "matched_distinct": 4,
+      "remote_stills": 4,
+      "ordered_full_candidate": true,
+      "album_complete": true
+    }
+  },
+  {
+    "n": 9788,
+    "held": {
+      "n": 9788,
+      "id": "0e5669f0-e8d0-4a94-ad4b-e7db793aaf3e",
+      "profile": "63c2e81b-0cd1-423d-a033-11366e69bdee",
+      "title": "Flatiron Texture Closeups",
+      "revision": "2026-11-21 23:56:09.836325+00",
+      "slide_count": 4,
+      "expected": 4
+    },
+    "provider_id": "18158374690543835",
+    "provider_timestamp": "2026-12-21 08:33:57+00",
+    "counterpart": {
+      "id": "48e264a5-f3b1-4284-9aed-cd9c0da33121",
+      "updated_at": "2026-12-21T09:00:44.02+00:00",
+      "output_title": "Flatiron Details",
+      "published_at": "2026-12-21T08:33:57+00:00",
+      "output_number": 9899,
+      "content_item_id": "a220dc4b-ecaa-45f3-aa53-2cfef6a3af15",
+      "platform_post_url": "https://www.instagram.com/p/DhNDqpICZaD/",
+      "content_profile_id": "63c2e81b-0cd1-423d-a033-11366e69bdee"
+    },
+    "visual_proof": {
+      "id": "18158374690543835",
+      "at": "2026-12-21T08:33:57+0000",
+      "type": "CAROUSEL_ALBUM",
+      "caption_exact": false,
+      "matched_distinct": 4,
+      "remote_stills": 4,
+      "ordered_full_candidate": true,
+      "album_complete": true
+    }
+  },
+  {
+    "n": 9811,
+    "held": {
+      "n": 9811,
+      "id": "6cbdb952-0cbf-41cf-9203-ce05e7a94a7d",
+      "profile": "63c2e81b-0cd1-423d-a033-11366e69bdee",
+      "title": "Free Ferry View Plan",
+      "revision": "2026-11-21 23:56:09.851982+00",
+      "slide_count": 4,
+      "expected": 4
+    },
+    "provider_id": "17907624456375155",
+    "provider_timestamp": "2026-12-21 13:40:58+00",
+    "counterpart": {
+      "id": "85355109-9fab-46b4-baa0-084f747a9860",
+      "updated_at": "2026-12-22T14:00:48.616+00:00",
+      "output_title": "Ferry Sunset Playbook",
+      "published_at": "2026-12-21T13:40:58+00:00",
+      "output_number": 9943,
+      "content_item_id": "15a1307d-3f08-4e92-ab16-a1d846dc5d93",
+      "platform_post_url": "https://www.instagram.com/p/DhNmtk9DsId/",
+      "content_profile_id": "63c2e81b-0cd1-423d-a033-11366e69bdee"
+    },
+    "visual_proof": {
+      "id": "17907624456375155",
+      "at": "2026-12-21T13:40:58+0000",
+      "type": "CAROUSEL_ALBUM",
+      "caption_exact": false,
+      "matched_distinct": 4,
+      "remote_stills": 4,
+      "ordered_full_candidate": true,
+      "album_complete": true
+    }
+  },
+  {
+    "n": 9821,
+    "held": {
+      "n": 9821,
+      "id": "0d6064d0-dad6-402f-b238-688ea0dd0734",
+      "profile": "63c2e81b-0cd1-423d-a033-11366e69bdee",
+      "title": "Chinatown Dumpling Hop",
+      "revision": "2026-11-21 23:56:09.857277+00",
+      "slide_count": 8,
+      "expected": 8
+    },
+    "provider_id": "17954891835314346",
+    "provider_timestamp": "2026-11-02 22:31:23+00",
+    "counterpart": {
+      "id": "b1298f5e-a8b8-4620-b16f-51ad46e0523b",
+      "updated_at": "2026-10-22T06:09:48.62701+00:00",
+      "output_title": "Chinatown Dumpling Map",
+      "published_at": "2026-11-02T22:31:23+00:00",
+      "output_number": 8504,
+      "content_item_id": "f655b9fa-cae9-4c99-88a8-882f01326e37",
+      "platform_post_url": "https://www.instagram.com/p/DfQV715Fd7B/",
+      "content_profile_id": "63c2e81b-0cd1-423d-a033-11366e69bdee"
+    },
+    "visual_proof": {
+      "id": "17954891835314346",
+      "at": "2026-11-02T22:31:23+0000",
+      "type": "CAROUSEL_ALBUM",
+      "caption_exact": false,
+      "matched_distinct": 8,
+      "remote_stills": 8,
+      "ordered_full_candidate": true,
+      "album_complete": true
+    }
+  },
+  {
+    "n": 9912,
+    "held": {
+      "n": 9912,
+      "id": "5d0b8a83-c0ac-4527-9985-1ce6a9c3db6c",
+      "profile": "63c2e81b-0cd1-423d-a033-11366e69bdee",
+      "title": "Central Park Fall Title",
+      "revision": "2026-11-21 23:56:09.878562+00",
+      "slide_count": 4,
+      "expected": 4
+    },
+    "provider_id": "18124957969940735",
+    "provider_timestamp": "2026-11-21 04:51:34+00",
+    "counterpart": {
+      "id": "c83b7089-0c72-4fed-9356-502d5c6a7985",
+      "updated_at": "2026-12-03T17:00:40.671+00:00",
+      "output_title": "Arch Then/Now",
+      "published_at": "2026-11-21T04:51:34+00:00",
+      "output_number": 10065,
+      "content_item_id": "5fbb0bdc-6d23-47f4-9585-5dbf96d20302",
+      "platform_post_url": "https://www.instagram.com/p/Df_VkMfG5gO/",
+      "content_profile_id": "63c2e81b-0cd1-423d-a033-11366e69bdee"
+    },
+    "visual_proof": {
+      "id": "18124957969940735",
+      "at": "2026-11-21T04:51:34+0000",
+      "type": "CAROUSEL_ALBUM",
+      "caption_exact": false,
+      "matched_distinct": 4,
+      "remote_stills": 4,
+      "ordered_full_candidate": true,
+      "album_complete": true
+    }
+  }
+]
