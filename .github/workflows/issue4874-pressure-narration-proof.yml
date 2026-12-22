@@ -113,7 +113,7 @@ jobs:
               if re.fullmatch(r'NARRATION4874_(?:TRANSPORT|STOP|STAGE)=[A-Za-z_]+',line):
                   print(line)
           for line in lines:
-              if re.fullmatch(r'NARRATION4874_CALLS=\{.*\}',line): print(line)
+              if re.fullmatch(r'NARRATION4874_CALLS=\{.*\}',line) or re.fullmatch(r'NARRATION4874_HTTP=(supabase|history|audio):[0-9]{3}',line): print(line)
           print('narration4874_probe_rows='+str(len(rows)))
           assert job['status']=='ok', 'protected_observation_failed'
           assert sorted(x['content'] for x in rows)==[2588,2633,2634,2635,2645], 'exact_scope_incomplete'
