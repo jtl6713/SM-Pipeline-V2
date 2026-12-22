@@ -1,0 +1,54 @@
+name: Issue 4874 locate failed LA preview staging receipt
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue4874-la-stage-receipt-diagnostic.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4874-la-stage-receipt-diagnostic.yml'
+permissions:
+  contents: read
+jobs:
+  review-scope:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Read-only, bounded Ops receipt lookup; no shell submission.'
+  read-exact-terminal-receipt:
+    if: github.event_name == 'push'
+    needs: review-scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+    steps:
+      - name: Find only the failed preview staging job
+        run: |
+          set -euo pipefail
+          test -n "$OPS_TOKEN"
+          curl -fsS --max-time 20 --max-filesize 1048576 -H "Authorization: Bearer $OPS_TOKEN" 'https://ops.chicagoshining.com/api/jobs?limit=20' -o /tmp/recent-jobs.json
+          python3 - <<'PY'
+          import json,pathlib,re
+          data=json.loads(pathlib.Path('/tmp/recent-jobs.json').read_text())
+          jobs=data.get('jobs',[]) if isinstance(data,dict) else data
+          assert isinstance(jobs,list) and len(jobs)<=50, 'unbounded_jobs_list'
+          marker='issue4874-la-corrected-video-candidates.py'
+          found=[j for j in jobs if marker in json.dumps(j)]
+          assert len(found)==1,'exact_staging_job_not_identified'
+          job=found[0]
+          id=job.get('id') or job.get('jobId')
+          assert re.fullmatch(r'[A-Za-z0-9_-]{10,100}',str(id))
+          pathlib.Path('/tmp/job-id').write_text(id)
+          PY
+          job=$(cat /tmp/job-id)
+          curl -fsS --max-time 20 --max-filesize 1048576 -H "Authorization: Bearer $OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/job.json
+          python3 - <<'PY'
+          import pathlib,json,re
+          data=json.loads(pathlib.Path('/tmp/job.json').read_text()).get('job',{})
+          log=str(data.get('log',''))
+          assert 'issue4874-la-corrected-video-candidates.py' in json.dumps(data)
+          codes=['canonical_project','canonical_runner','governor_unavailable','incident_scope_changed','source_catalog_changed','original_bytes_changed','source_geometry','candidate_size','preview_namespace','preview_authority','candidate_readback_http','candidate_readback_size','candidate_readback_hash','contact_sheet_budget','bounded_read_failed','exact_lookup_cardinality','db_call_budget','media_inspection_failed']
+          errors=[x for x in codes if re.search(r'(?m)^RuntimeError: '+re.escape(x)+r'\s*$',log)]
+          lines=re.findall(r'(?m)^(?:[A-Za-z]+Error|Exception): ([^\r\n]+)$',log)
+          print('LA_STAGE_TERMINAL_DIAGNOSTIC='+json.dumps({'job_id':pathlib.Path('/tmp/job-id').read_text(),'status':data.get('status'),'bounded_error_codes':errors,'exception_types':re.findall(r'(?m)^([A-Za-z]+Error|Exception):',log)[-4:],'proof_present':'LA_STAGE_PROOF=' in log,'fixture_pass':'LA_STAGE_FIXTURE_PASS' in log,'unknown_error_message':bool(lines and not errors),'no_replay':True}))
+          PY
