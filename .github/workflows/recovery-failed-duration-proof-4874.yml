@@ -38,7 +38,7 @@ jobs:
           OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
         run: |
           set -euo pipefail
-          test "$(cat deploy/recovery-failed-duration-proof-4874.txt)" = 'read-only-compact-755f3e3934e5b594562b51319e1cb0529a8c68df'
+          test "$(cat deploy/recovery-failed-duration-proof-4874.txt)" = 'read-only-compact-protected-housekeeping-755f3e3934e5b594562b51319e1cb0529a8c68df'
           BASE=https://ops.chicagoshining.com
           selected=''
           for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do

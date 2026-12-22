@@ -1,1 +1,1 @@
-read-only-compact-755f3e3934e5b594562b51319e1cb0529a8c68df
+read-only-compact-protected-housekeeping-755f3e3934e5b594562b51319e1cb0529a8c68df
