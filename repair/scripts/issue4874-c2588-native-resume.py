@@ -32,7 +32,7 @@ def need(ok,reason):
 def mark(key,value="PASS"):
     print("NATIVE2588_"+key+"="+str(value),flush=True)
 
-def scope(r,rows,pending):
+def scope(r,rows,pending,stale):
     job=r.get("production_job") or {}
     need(r.get("id")==REQUEST and r.get("airtable_record_id")==REQUEST_REC
          and r.get("promoted_content_item_id")==PARENT and r.get("request_status")=="Promoted"
@@ -48,23 +48,27 @@ def scope(r,rows,pending):
         need((x.get("output_number"),x.get("platform"),x.get("studio_output_type"),x.get("platform_output_type"))==expected
              and x.get("content_item_id")==PARENT and x.get("content_profile_id")==PROFILE
              and x.get("output_status")=="In Production" and x.get("render_status")=="Native Photo Route"
-             and x.get("review_status")=="Pending Review" and x.get("publish_status") in (None,"","Not Ready")
+             and x.get("review_status")=="Pending Review" and x.get("publish_status")=="Ready to Publish" and x.get("publish_retry_eligible") is True
              and x.get("do_not_publish") is False and x.get("auto_publish_enabled") is False
              and not any(x.get(k) for k in ("test_run_id","remotion_job_id","scheduled_post_date","studio_scheduled_at",
                                           "published_at","platform_post_url","platform_publish_response",
                                           "publish_hold_reason","publish_hold_set_at","production_approved_at",
-                                          "final_file_url","studio_preview_url")),
+                                          "final_file_url","studio_preview_url","youtube_scheduled_publish_at",
+                                          "platform_publish_response_text","publish_asset_url","publish_hold_source")),
              "output_scope_changed")
         sel=x.get("selected_assets") or {}
         need(sel.get("authority")==AUTH and sel.get("production_request_record_id")==REQUEST_REC
              and isinstance(sel.get("selected_clips"),list) and 1<=len(sel["selected_clips"])<=10
              and not (sel.get(KEY) or {}).get("complete"),"original_native_manifest_unverified")
         need(bool(x.get("output_caption")),"gallery_caption_missing")
+        need(stale(x),"installed_stale_preapproval_fence_refused")
         shaped={"id":x.get("airtable_record_id"),"fields":{
              "Platform":x["platform"],"Studio_Output_Type":x["studio_output_type"],
              "Platform_Output_Type":x["platform_output_type"],"Output_Status":x["output_status"],
              "Review_Status":x["review_status"],"Render_Status":x["render_status"],
              "Publish_Status":x.get("publish_status"),"Do_Not_Publish":x["do_not_publish"],
+             "Publish_Retry_Eligible":x["publish_retry_eligible"],"Auto_Publish_Enabled":x["auto_publish_enabled"],
+             "Error_Messages":x.get("error_messages") or {},
              "Selected_Assets_JSON":json.dumps(sel)}}
         need(pending(shaped),"installed_native_path_not_pending")
     return True
@@ -88,7 +92,7 @@ def main():
     from config import load_settings
     from supabase_pipeline import supabase_configured,studio_write_source
     from studio_produce import workload_governor as gov
-    from studio_produce.native_gallery import pending_gallery
+    from studio_produce.native_gallery import pending_gallery,_stale_native_preapproval
     from studio_produce.job import job_is_terminal
     # Child-only PORT normalization after observed healthy local Runner.
     try: settings=load_settings()
@@ -123,9 +127,9 @@ def main():
     r=read("production_requests",{"id":"eq."+REQUEST,"select":"id,airtable_record_id,promoted_content_item_id,request_status,master_asset_status,output_plan_status,variant_status,production_notes,production_job","limit":1})
     need(len(r)==1,"request_missing")
     rows=read("platform_outputs",{"content_item_id":"eq."+PARENT,"limit":3,
-        "select":"id,airtable_record_id,output_number,platform,studio_output_type,platform_output_type,content_item_id,content_profile_id,output_status,review_status,render_status,publish_status,do_not_publish,auto_publish_enabled,test_run_id,remotion_job_id,scheduled_post_date,studio_scheduled_at,published_at,platform_post_url,platform_publish_response,publish_hold_reason,publish_hold_set_at,production_approved_at,final_file_url,studio_preview_url,selected_assets,output_caption"})
+        "select":"id,airtable_record_id,output_number,platform,studio_output_type,platform_output_type,content_item_id,content_profile_id,output_status,review_status,render_status,publish_status,do_not_publish,auto_publish_enabled,test_run_id,remotion_job_id,scheduled_post_date,studio_scheduled_at,published_at,platform_post_url,platform_publish_response,publish_hold_reason,publish_hold_set_at,production_approved_at,final_file_url,studio_preview_url,selected_assets,output_caption,publish_retry_eligible,youtube_scheduled_publish_at,platform_publish_response_text,publish_asset_url,publish_hold_source,error_messages"})
     mark("READS",2);mark("ROWS",len(r)+len(rows));mark("DECODED_BYTES",used)
-    scope(r[0],rows,pending_gallery)
+    scope(r[0],rows,pending_gallery,_stale_native_preapproval)
     need(job_is_terminal(r[0]["production_job"]),"job_not_terminal")
     mark("BOTH_NATIVE_PENDING")
     local_idle(gov)
@@ -154,17 +158,18 @@ def selftest():
         rows.append({"id":ident,"output_number":number,"platform":platform,"studio_output_type":kind,
           "platform_output_type":mapping,"content_item_id":PARENT,"content_profile_id":PROFILE,
           "output_status":"In Production","review_status":"Pending Review","render_status":"Native Photo Route",
-          "publish_status":"Not Ready","do_not_publish":False,"auto_publish_enabled":False,
+          "publish_status":"Ready to Publish","publish_retry_eligible":True,"do_not_publish":False,"auto_publish_enabled":False,
           "selected_assets":{"authority":AUTH,"production_request_record_id":REQUEST_REC,"selected_clips":[{"source_asset_id":"one"}]},
           "output_caption":"fixture"})
     global NOTES_MD5
     NOTES_MD5=hashlib.md5(b"fixture").hexdigest()
-    assert scope(r,rows,lambda x:True)
-    for fn in (lambda:scope(r,rows[:1],lambda x:True),
-               lambda:scope(r,[dict(rows[0],do_not_publish=True),rows[1]],lambda x:True),
-               lambda:scope(r,[dict(rows[0],selected_assets={}),rows[1]],lambda x:True),
-               lambda:scope(r,rows,lambda x:False),
-               lambda:scope(dict(r,production_job={"job_id":"new"}),rows,lambda x:True)):
+    assert scope(r,rows,lambda x:True,lambda x:True)
+    for fn in (lambda:scope(r,rows[:1],lambda x:True,lambda x:True),
+               lambda:scope(r,[dict(rows[0],do_not_publish=True),rows[1]],lambda x:True,lambda x:True),
+               lambda:scope(r,[dict(rows[0],selected_assets={}),rows[1]],lambda x:True,lambda x:True),
+               lambda:scope(r,rows,lambda x:False,lambda x:True),
+               lambda:scope(dict(r,production_job={"job_id":"new"}),rows,lambda x:True,lambda x:True),
+               lambda:scope(r,rows,lambda x:True,lambda x:False)):
         try: fn()
         except RuntimeError: pass
         else: raise AssertionError("unsafe_scope_accepted")
