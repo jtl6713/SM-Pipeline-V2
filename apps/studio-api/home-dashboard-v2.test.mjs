@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
-import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,readRecoveryFailedPhotoRouteHints,readRecoveryPreDueInventory,MAX_AGE_MS} from './home-dashboard-cache.mjs';
+import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,readRecoveryFailedPhotoRouteHints,readRecoveryPreDueInventory,readRecoveryPostIncidentIdeaIds,MAX_AGE_MS} from './home-dashboard-cache.mjs';
 import {preDueRiskPlan,preventionPlan} from './recovery-prevention.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
+import {postIncidentIdeaIds,makePostIncidentIdeaHead,readPostIncidentIdeaHead} from './recovery-ideas-incident-4874.mjs';
+import {projectRecoveryShadowInventory} from './recovery-shadow-inventory.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
 import {strictDashboardScan,dashboardOutputMode,dashboardRequestEvidence,readDashboardSource} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
@@ -399,4 +401,45 @@ test('Past Due prevention reuses the sealed exact Home membership and structural
  await env.STUDIO_MEDIA.put(PRE_DUE_KEY,JSON.stringify({checked_at:new Date(now).toISOString(),status:'structural_scan_only',publication_authorized:false,output_writes:0,provider_writes:0,scanned:0,risk_count:0,items:[]}));
  assert.equal(preDueRiskPlan(await readRecoveryPreDueInventory(env.STUDIO_MEDIA,four,()=>now),now).risks.length,0);
  assert.equal(scans,1);
+});
+
+test('post-incident Ideas compact head preserves prior rotation and cutoff without index reads',async()=>{
+ const four=[...profiles,{id:id(92),name:'NY',theme:'nyc'},{id:id(93),name:'LA',theme:'la'}];
+ const at=Date.parse('2026-12-22T12:00:00Z'),later=at+300000;
+ const source={source:'supabase',outputs:[],ideas:[
+  idea(900,{created_at:'2026-12-21T22:40:59.999Z'}),
+  idea(901,{created_at:'2026-12-21T22:41:00Z'}),
+  idea(902,{profileId:miami,created_at:'2026-12-22T11:55:00Z'}),
+  idea(903,{status:'Promoted',created_at:'2026-12-22T11:56:00Z'}),
+  idea(904,{created_at:'2026-12-22T12:03:00Z'}),
+  idea(905,{created_at:'invalid'})]};
+ source.priorityIdeas={[id(901)]:'narrated_selection_candidate',[id(902)]:'native_selection_candidate'};
+ const index=makeDashboardIndex(source,four,at,String(at)+'-00000000-0000-4000-8000-000000000001');
+ const head={schema:1,scope:index.scope,base:index.base,observedAt:at,aggregate:index.aggregate,homePastDueCount:index.homePastDueCount};
+ const old=projectRecoveryShadowInventory(head,index,four.map(p=>p.id),at);
+ head.priorityPostIncidentIdeas=makePostIncidentIdeaHead(index,index.aggregate);
+ assert.deepEqual(new Set(head.priorityPostIncidentIdeas.candidates.map(x=>x[0])),new Set([id(901),id(902),id(904)]));
+ assert.equal(head.priorityPostIncidentIdeas.triageCounts.narrated_selection_candidate,1);
+ assert.equal(head.priorityPostIncidentIdeas.triageCounts.native_selection_candidate,1);
+ assert.equal(head.priorityPostIncidentIdeas.triageCounts.unobserved,1);
+ for(const slot of [at,later])assert.deepEqual(readPostIncidentIdeaHead(head,four,slot,slot),postIncidentIdeaIds(old,index,slot,slot));
+ for(const change of [
+  h=>delete h.priorityPostIncidentIdeas,h=>h.priorityPostIncidentIdeas.base='other',
+  h=>h.priorityPostIncidentIdeas.memberCount++,h=>h.priorityPostIncidentIdeas.candidates.push([id(900),chicago,'2026-12-21T22:40:59.999Z']),
+  h=>h.priorityPostIncidentIdeas.candidates.push(h.priorityPostIncidentIdeas.candidates[0]),
+  h=>h.priorityPostIncidentIdeas.candidates[0][1]=id(999)
+ ]){const bad=structuredClone(head);change(bad);assert.throws(()=>readPostIncidentIdeaHead(bad,four,at,at),/head_unverified/);}
+ assert.throws(()=>readPostIncidentIdeaHead(head,four,at+600000,at+600000),/head_unverified/);
+ const broken=structuredClone(index);broken.members['ideas.total'].pop();
+ assert.equal(makePostIncidentIdeaHead(broken,broken.aggregate),null);
+ assert.equal(Object.hasOwn(projectDashboardIndex(index,{profileId:'',platform:'',outputType:'',mode:'',days:7}),'priorityPostIncidentIdeas'),false);
+ const env={STUDIO_MEDIA:bucketFixture()};let scans=0;
+ await refreshDashboardCache(env,four,{clock:()=>at,readSource:async()=>{scans++;return source}});
+ const get=env.STUDIO_MEDIA.get.bind(env.STUDIO_MEDIA);let headReads=0;
+ env.STUDIO_MEDIA.get=async key=>{
+  assert.ok(key.endsWith('/head.json'),'Ideas lane must not load the full Home index');
+  headReads++;return get(key);
+ };
+ assert.deepEqual(await readRecoveryPostIncidentIdeaIds(env.STUDIO_MEDIA,four,at,()=>at),postIncidentIdeaIds(old,index,at,at));
+ assert.equal(headReads,2);assert.equal(scans,1);
 });
