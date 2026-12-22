@@ -9,12 +9,10 @@
   "source_release_sha": "086937bd4c5255a1792d7770dae4cc9fbe345917",
   "source_artifact_id": "17500861459",
   "source_artifact_digest": "sha256:f8c451195f1332d7de84399ae6c1ef2c4fe3fb51883e78c50d7e72885bc76f6c",
-  "source_min_observed_at": "2026-12-22T01:47:47Z",
+  "source_min_observed_at": "2026-12-22T01:49:40Z",
   "previous_idea_slot": 29964445,
   "verify_exact_idea_queue_only": true,
   "tracked_idea_ids": [
-    "reckspFJA3LPb7OWH",
-    "recP4Q3Dwo8Th6AJ5",
-    "recWVGyxJFTiB55FD"
+    "reckspFJA3LPb7OWH"
   ]
 }
