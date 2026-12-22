@@ -1,0 +1,20 @@
+{
+  "request_id": "issue4874-echo-cdn-remaining-three-technical-20261222",
+  "media": [
+    {
+      "record_id": "recsnaD0cpxlyGMZS",
+      "job_id": "job-20261222171513-fbacaf5f-ca7dbe336a5c08f4a58d1f77d0712e65",
+      "revision_id": "eed6d9b6-4798-42b9-92e7-0f29e4d255e3"
+    },
+    {
+      "record_id": "recT4GaFiBYbJHcyT",
+      "job_id": "job-20261222171543-7a0fa7e1-1ba5126c5d5b7b0d82df6f7d09e75a73",
+      "revision_id": "54bde565-926e-43f7-bfcd-fd8db85da392"
+    },
+    {
+      "record_id": "recijHHakl6aez5b6",
+      "job_id": "job-20261222171638-daddef3d-3f4c625f77bff4283ae4ec38d7883ac9",
+      "revision_id": "c0d151ad-a1a7-4281-bc82-68994cef5e8c"
+    }
+  ]
+}
