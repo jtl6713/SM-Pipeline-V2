@@ -14,7 +14,9 @@ import requests
 
 BASE = "http://127.0.0.1:3333"
 JOB = r"job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}"
-CLAIM = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+# Share the keyed admission contract: v4 ordinary claims and v5 deterministic
+# corrective claims. Binding/proof equality remains mandatory.
+CLAIM = r"[0-9a-f]{8}-[0-9a-f]{4}-[45][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 MAX_BYTES = 1024 * 1024 * 1024
 
 

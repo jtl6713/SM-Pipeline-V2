@@ -12,7 +12,7 @@ const jobId='job-20261206060000-12345678-'+'a'.repeat(32);
 const filename='managed-v1-'+jobId+'-'+'b'.repeat(32)+'.mp4';
 const now='2026-12-06T06:00:00.000Z';
 const data=Buffer.alloc(2048,42);
-function fixture(t){
+function fixture(t,claimId=claim){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'render-terminal-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  fs.mkdirSync(path.join(root,'out'));
@@ -21,7 +21,7 @@ function fixture(t){
  const job={jobId,filename,artifactLifecycle:1,status:'completed',createdAt:now,updatedAt:now,completedAt:now,
   childPid:null,holdsRemotionSlot:false,privateTempChildExited:true,privateTemp:{owner:'not persisted'},logs:['private log']};
  const admission=createAdmissionLedger(root);
- admission.reserve(claim,{fps:30},job);
+ admission.reserve(claimId,{fps:30},job);
  const journal=createTerminalJournal(root);
  const receipt=path.join(root,'selected-photo-terminal-journal-v1',crypto.createHash('sha256').update(jobId).digest('hex')+'.json');
  return {root,file,job,journal,receipt};
@@ -91,4 +91,16 @@ test('corrupt or hardlinked journal and invalid job identities fail closed',asyn
  fs.writeFileSync(receipt,'{');
  await assert.rejects(journal.restore(jobId));
  for(const id of [jobId+'\n','../escape',null,{}])await assert.rejects(journal.restore(id),/terminal_journal_unverified/);
+});
+
+test('deterministic v5 claim survives terminal journal restart with same identity',async t=>{
+ const id='31f5d878-0ac0-5896-9a92-78d4ac4b227b';
+ const {root,job,journal}=fixture(t,id);
+ const saved=await journal.record(id,job);
+ assert.equal(saved.claim,id);
+ assert.deepEqual(await journal.record(id,job),saved);
+ const restored=await createTerminalJournal(root).restore(jobId);
+ assert.equal(restored.jobId,jobId);
+ assert.equal(restored.status,'completed');
+ await assert.rejects(journal.record(claim,job),/terminal_journal_unverified/);
 });
