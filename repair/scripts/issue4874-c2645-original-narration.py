@@ -1,4 +1,4 @@
-"""Exact C2645 original paid narration restore, #4874.
+"""Exact C2645 original paid narration and measured-timeline staging, #4874.
 The immutable history receipt is from protected run 51196071743.
 One parent only; no TTS generation, no output creation, no hold/approval changes.
 """
@@ -68,14 +68,42 @@ def verify_history(rows,texts):
         results.append(expected)
     return results
 
-def quality(measured,seconds,scenes,levels):
-    need(math.isfinite(measured) and measured>0 and len(seconds)==len(scenes)==len(levels)==7
+STAGE_KEY="studio_c2645_measured_narration_recovery_v1"
+
+def measured_windows(measured,seconds,scenes,levels):
+    # Independent raw-scene decode total was 33.112s. Allow normalizer/container
+    # differences but never silently attach unrelated or implausibly long audio.
+    need(math.isfinite(measured) and abs(measured-33.112)<=2.0 and len(seconds)==len(scenes)==len(levels)==7
          and all(math.isfinite(x) for x in levels) and max(levels)-min(levels)<=6
          and all(math.isfinite(x) and x>0 for x in seconds),"audio_quality_invalid")
-    total=sum(float(s["duration_seconds"]) for s in scenes)
-    need(abs(measured-total)<0.15,"timeline_duration_mismatch")
+    need(abs(measured-sum(seconds))<=1.0,"concat_duration_drift")
     scale=measured/sum(seconds)
-    need(all(abs(a*scale-float(b["duration_seconds"]))<0.15 for a,b in zip(seconds,scenes)),"scene_duration_mismatch")
+    scaled=[max(1.0,x*scale) for x in seconds]
+    scaled[-1]=max(1.0,scaled[-1]+measured-sum(scaled))
+    need(abs(sum(scaled)-measured)<0.15,"measured_window_drift")
+    return scaled
+
+def scene_identity(timeline):
+    scenes=timeline.get("segments") or []
+    return [(s.get("index"),s.get("asset_id"),s.get("voiceover_text"),s.get("suggested_visual"),bool(s.get("silent"))) for s in scenes]
+
+def replace_timed_notes(notes,new_timeline):
+    # Replace only the JSON value; preserve prefix, suffix, other directives and
+    # any whitespace verbatim. Plain and fully URI-encoded JSON are supported.
+    matches=list(re.finditer(r"(?mi)^\[timed-script\][ \t]+([^\r\n]+)",notes))
+    need(len(matches)==1,"timeline_directive_changed")
+    m=matches[0]; raw=m.group(1); stripped=raw.lstrip()
+    replacement=json.dumps(new_timeline,separators=(",",":"),ensure_ascii=False)
+    try:
+        old,end=json.JSONDecoder().raw_decode(stripped)
+        new_raw=raw[:len(raw)-len(stripped)]+replacement+stripped[end:]
+    except json.JSONDecodeError:
+        decoded=unquote(stripped)
+        old,end=json.JSONDecoder().raw_decode(decoded)
+        need(not decoded[end:].strip(),"encoded_directive_suffix_ambiguous")
+        new_raw=raw[:len(raw)-len(stripped)]+replacement
+    need(isinstance(old,dict),"timeline_source_invalid")
+    return notes[:m.start(1)]+new_raw+notes[m.end(1):]
 
 def destinations_ok(rows,outputs,claims,*,now=None):
     now=now or datetime.now(timezone.utc)
@@ -92,7 +120,8 @@ def destinations_ok(rows,outputs,claims,*,now=None):
         need(x.get("output_number")==expected[0] and x.get("platform")==expected[1] and x.get("studio_output_type")==expected[2]
              and x.get("content_profile_id")==PROFILE and x.get("output_status")=="In Production"
              and x.get("review_status")=="Pending Review" and x.get("auto_publish_enabled") is False and x.get("do_not_publish") is False
-             and x.get("render_status") is None and not any(x.get(k) for k in ("test_run_id","remotion_job_id","scheduled_post_date","studio_scheduled_at","published_at","platform_post_url","production_approved_at","final_file_url","studio_preview_url")),"output_scope_changed")
+             and (not x.get("publish_hold_set_at") or (x.get("publish_hold_released_at") and x["publish_hold_released_at"]>=x["publish_hold_set_at"]))
+             and x.get("render_status") is None and not any(x.get(k) for k in ("test_run_id","remotion_job_id","scheduled_post_date","studio_scheduled_at","published_at","platform_post_url","production_approved_at","final_file_url","studio_preview_url","youtube_scheduled_publish_at")),"output_scope_changed")
 
 def main():
     import requests
@@ -101,7 +130,7 @@ def main():
     from airtable.constants import CONTENT_ITEMS_TABLE
     from supabase_pipeline import _rest, supabase_configured, studio_write_source
     from studio_produce import workload_governor as gov
-    from studio_produce.timed_script import timed_script_from_request
+    from studio_produce.timed_script import timed_script_from_request,apply_measured_durations
     from p2.voiceover_claim import script_fingerprint, drive_voiceover_url
     from p2.narration_provenance import encode_receipt,narration_identity,receipt_matches,read_receipt
     from p2.elevenlabs_client import resolve_content_voice_identity
@@ -142,9 +171,9 @@ def main():
         return result[0]
     parent_path="content_items?id=eq."+PARENT+"&select=id,airtable_record_id,content_number,content_profile_id,production_request_id,voiceover_status,updated_at,extras&limit=2"
     request_path="production_requests?id=eq."+REQUEST+"&select=id,airtable_record_id,idea_candidate_id,promoted_content_item_id,request_status,master_asset_status,output_plan_status,variant_status,production_notes,production_job,updated_at&limit=2"
-    idea_path="idea_candidates?id=eq."+IDEA+"&select=id,airtable_record_id,status,content_profile_id,hold:payload->>Studio_Hold_At&limit=2"
-    output_path="platform_outputs?content_item_id=eq."+PARENT+"&select=id,output_number,content_profile_id,platform,studio_output_type,output_status,render_status,review_status,auto_publish_enabled,do_not_publish,test_run_id,remotion_job_id,scheduled_post_date,studio_scheduled_at,published_at,platform_post_url,production_approved_at,final_file_url,studio_preview_url&limit=7"
-    dest_path="production_request_outputs?production_request_id=eq."+REQUEST+"&enabled=eq.true&select=platform_output_id,content_item_id,enabled,scheduled_at&limit=7"
+    idea_path="idea_candidates?id=eq."+IDEA+"&select=id,airtable_record_id,status,content_profile_id,updated_at,hold:payload->>Studio_Hold_At&limit=2"
+    output_path="platform_outputs?content_item_id=eq."+PARENT+"&select=id,output_number,content_profile_id,platform,studio_output_type,output_status,render_status,review_status,auto_publish_enabled,do_not_publish,test_run_id,remotion_job_id,scheduled_post_date,studio_scheduled_at,published_at,platform_post_url,production_approved_at,final_file_url,studio_preview_url,youtube_scheduled_publish_at,publish_hold_set_at,publish_hold_released_at,updated_at&limit=7"
+    dest_path="production_request_outputs?production_request_id=eq."+REQUEST+"&enabled=eq.true&select=id,platform_output_id,content_item_id,enabled,scheduled_at,updated_at&limit=7"
     claims_path="studio_render_claims_4403?output_id=in.("+",".join(OUTPUTS)+")&state=in.(claimed,attached)&select=output_id&limit=1"
     def ownerless(owned=None):
         # Isolated local read-only check: protected run 51198723500 proved both
@@ -168,7 +197,7 @@ def main():
              and p["airtable_record_id"]==PARENT_REC and p["production_request_id"]==REQUEST and p["content_number"]==2645 and p["content_profile_id"]==PROFILE
              and i["airtable_record_id"]==IDEA_REC and i["status"]=="Promoted" and i["content_profile_id"]==PROFILE and not i["hold"],"owner_changed")
         need(p["voiceover_status"]=="Ready" and not any(e.get(k) for k in ("Voiceover_URL","Voiceover_Google_Drive_File_ID","Test_Run_ID","Studio_Hold_At","Do_Not_Publish"))
-             and e.get("Voice_ID")==VOICE,"audio_scope_changed")
+             and e.get("Voice_ID")==VOICE and not e.get(STAGE_KEY),"audio_scope_changed")
         script=e.get("Voiceover_Script") or ""
         lease=e.get("Voiceover_Normalization_Details") or ""
         source_identity(r["production_notes"],script,lease)
@@ -177,9 +206,10 @@ def main():
         scenes=t.get("segments") if t else []
         need(len(scenes)==7 and all(not s.get("silent") and s.get("voiceover_text") and s.get("asset_id") for s in scenes)
              and " ".join(" ".join(s["voiceover_text"] for s in scenes).split())==" ".join(script.split()),"normalized_timeline_changed")
-        destinations_ok(read(dest_path),read(output_path),read(claims_path))
+        destinations,outputs=read(dest_path),read(output_path)
+        destinations_ok(destinations,outputs,read(claims_path))
         ownerless(owned)
-        return r,p,t,script,lease
+        return r,p,t,script,lease,i,sorted(destinations,key=lambda x:x["platform_output_id"]),sorted(outputs,key=lambda x:x["id"])
     mark("STAGE","canonical_preflight")
     baseline=preflight()
     shaped=client.get_record(CONTENT_ITEMS_TABLE,PARENT_REC)
@@ -200,9 +230,8 @@ def main():
         need(not lost.is_set() and gov.renew_worker_heavy(IDEA_REC,token)
              and not gov.admission_paused() and not gov.circuit_open(),"lease_lost")
         return True
-    committed=False
     try:
-        r,p,t,script,lease=baseline
+        r,p,t,script,lease,i,destinations,outputs=baseline
         key=str(settings.get("elevenlabs_api_key") or "").strip().strip('"').strip("'")
         need(bool(key),"history_key_missing")
         def get(path,params=None,audio=False):
@@ -259,8 +288,17 @@ def main():
         payload,audio=normalize_voiceover(raw,filename=f"{content_id}_voice.mp3",normalizer_base_url=normalizer)
         measured=probe_audio_duration_bytes(audio)
         need(measured>=MIN_VOICEOVER_SECONDS,"voice_duration_below_floor")
-        quality(measured,seconds,t["segments"],levels)
+        scaled=measured_windows(measured,seconds,t["segments"],levels)
+        rebuilt=apply_measured_durations(t,scaled)
+        need(rebuilt and scene_identity(rebuilt)==scene_identity(t),"scene_identity_changed")
+        new_notes=replace_timed_notes(r["production_notes"],rebuilt)
+        final_timeline=timed_script_from_request({"fields":{"Production_Notes":new_notes}})
+        need(final_timeline and scene_identity(final_timeline)==scene_identity(t) and abs(float(final_timeline["duration_seconds"])-measured)<0.15,"measured_scene_identity_or_total")
+        need(all(abs(float(scene["duration_seconds"])-duration)<0.15 for scene,duration in zip(final_timeline["segments"],scaled)),"measured_scene_window_drift")
         mark("AUDIO_QUALITY")
+        mark("MEASURED_TIMELINE_VERIFIED")
+        mark("MEASURED_MILLISECONDS",round(measured*1000))
+        mark("OLD_PLAN_MILLISECONDS",round(float(t["duration_seconds"])*1000))
         guard()
         current=preflight(token)
         need(current==baseline,"canonical_revision_changed")
@@ -286,49 +324,53 @@ def main():
         url=drive_voiceover_url(drive.get_file(fid),fid)
         need(bool(url),"drive_url_missing")
         guard()
-        need(one(parent_path)==p and one(request_path)==r,"precommit_revision_changed")
-        ownerless(token)
-        destinations_ok(read(dest_path),read(output_path),read(claims_path))
+        need(preflight(token)==baseline,"prestage_revision_changed")
         moment=stamp()
-        identity=narration_identity(PARENT_REC,PROFILE,VOICE,script,t)
-        details=encode_receipt(normalization_details(payload)+" | recovered original 7 paid scenes #4874",identity,file_id=fid,url=url,audio=audio,
+        identity=narration_identity(PARENT_REC,PROFILE,VOICE,script,final_timeline)
+        details=encode_receipt(normalization_details(payload)+" | recovered original 7 paid scenes, measured timeline #4874",identity,file_id=fid,url=url,audio=audio,
                                generated_at=moment,attempt=lease,provider_receipts=receipts)
         need(receipt_matches(read_receipt(details),identity,file_id=fid,url=url,audio=actual),"receipt_unverified")
-        extra={**p["extras"],"Voiceover_URL":url,"Voiceover_Google_Drive_File_ID":fid,
-               "Voiceover_Normalization_Details":details,"Voiceover_Normalized_At":moment,"Voiceover_Render_Volume":"1",
-               "Voiceover_Normalization_Status":"Normalized","Voiceover_Duration_Seconds":round(measured,3),"Voiceover_Status":"Generated"}
+        stage={
+            "schema":1,"state":"staged","producer_job":JOB,"parent_id":PARENT,"request_id":REQUEST,"idea_id":IDEA,"profile_id":PROFILE,
+            "original_lease":lease,"original_notes_sha256":text_sha(r["production_notes"]),"source_script_sha256":text_sha(script),
+            "request_revision":r["updated_at"],"parent_revision":p["updated_at"],"idea_revision":i["updated_at"],
+            "stage_revision":moment,"new_notes":new_notes,"new_notes_sha256":text_sha(new_notes),
+            "new_timeline_sha256":identity["timeline_sha256"],"audio_sha256":digest,"audio_bytes":len(audio),
+            "original_provider_receipts":receipts,"duration_seconds":round(measured,3),"timeline_seconds":round(float(final_timeline["duration_seconds"]),3),
+            "scene_count":7,"scene_identity_sha256":text_sha(json.dumps(scene_identity(t),separators=(",",":"),ensure_ascii=False)),
+            "scene_durations":[round(float(x["duration_seconds"]),3) for x in final_timeline["segments"]],
+            "output_revisions":[{"id":x["id"],"updated_at":x["updated_at"],"num":x["output_number"],"platform":x["platform"],"route":x["studio_output_type"]} for x in outputs],
+            "destination_revisions":[{"id":x["id"],"updated_at":x["updated_at"],"output_id":x["platform_output_id"],"scheduled_at":x["scheduled_at"]} for x in destinations],
+            "final_parent_fields":{"Voiceover_URL":url,"Voiceover_Google_Drive_File_ID":fid,"Voiceover_Normalization_Details":details,
+                "Voiceover_Normalized_At":moment,"Voiceover_Render_Volume":"1","Voiceover_Normalization_Status":"Normalized",
+                "Voiceover_Duration_Seconds":round(measured,3),"Voiceover_Status":"Generated",
+                "Content_Duration":round(float(final_timeline["duration_seconds"]),3)}
+        }
+        # Preserve the original lease and Ready status until the separate exact
+        # transaction atomically commits request timeline, parent and outputs.
+        extra={**p["extras"],STAGE_KEY:stage}
         path="content_items?id=eq."+PARENT+"&updated_at=eq."+quote(p["updated_at"],safe="")+"&voiceover_status=eq.Ready&extras->>Voiceover_Normalization_Details=eq."+quote(lease,safe="")+"&select=id,voiceover_status"
-        saved=_rest(settings,path,"PATCH",{"extras":extra,"voiceover_status":"Generated","updated_at":moment},prefer="return=representation")
-        need(isinstance(saved,list) and len(saved)==1 and saved[0].get("id")==PARENT,"canonical_commit_unconfirmed")
+        saved=_rest(settings,path,"PATCH",{"extras":extra,"updated_at":moment},prefer="return=representation")
+        need(isinstance(saved,list) and len(saved)==1 and saved[0].get("id")==PARENT and saved[0].get("voiceover_status")=="Ready","canonical_stage_unconfirmed")
         check=one(parent_path)
-        need(check["voiceover_status"]=="Generated" and check["extras"].get("Voiceover_Google_Drive_File_ID")==fid
-             and receipt_matches(read_receipt(check["extras"]["Voiceover_Normalization_Details"]),identity,file_id=fid,url=url,audio=actual),"canonical_receipt_readback_failed")
-        committed=True
-        mark("NARRATION_RESTORED")
+        need(check["voiceover_status"]=="Ready" and check["extras"].get("Voiceover_Normalization_Details")==lease
+             and check["extras"].get(STAGE_KEY)==stage and not check["extras"].get("Voiceover_URL"),"stage_readback_failed")
+        mark("MEASURED_NARRATION_STAGED")
     finally:
         stop.set();thread.join(timeout=2);gov.release_worker_heavy(IDEA_REC,token)
-    if committed:
-        ownerless()
-        need(not gov.circuit_open() and not gov.admission_paused(),"resume_fence_changed")
-        secret=str(settings.get("pipeline_runner_shared_secret") or "").strip()
-        need(bool(secret),"resume_credential_missing")
-        response=requests.post("http://127.0.0.1:3350/jobs/studio-produce/resume",
-                               headers={"X-Pipeline-Secret":secret},json={"production_request_record_id":REQUEST_REC},timeout=(5,30),allow_redirects=False)
-        need(response.status_code==202,"normal_resume_not_accepted")
-        result=response.json()
-        need(result.get("accepted") is True and result.get("queued") is True and result.get("production_request_record_id")==REQUEST_REC,"resume_receipt_invalid")
-        mark("GOVERNED_RESUME_ACCEPTED")
-        mark("QUEUE_STATE",gov.producer_queue_state(REQUEST_REC))
+
 
 def selftest():
     texts=["scene "+str(i) for i in range(7)]
     rows=[{**r,"text":text,"voice_id":VOICE,"model_id":MODEL,"source":"TTS","content_type":"audio/mpeg"}
           for r,text in zip(EVIDENCE["receipts"],texts)]
     assert verify_history(rows,texts)==EVIDENCE["receipts"]
-    quality(35,[5]*7,[{"duration_seconds":5}]*7,[-16]*7)
+    assert abs(sum(measured_windows(33.2,[33.2/7]*7,[{"duration_seconds":4}]*7,[-16]*7))-33.2)<0.01
+    old="prefix\n[timed-script] {\"mode\":\"timed_script\"}; keep=yes\nother"
+    assert replace_timed_notes(old,{"mode":"timed_script","x":1})=="prefix\n[timed-script] {\"mode\":\"timed_script\",\"x\":1}; keep=yes\nother"
     for invalid in (lambda:verify_history(rows[:-1],texts),lambda:verify_history([*rows,{**rows[0],"history_item_id":"duplicate000"}],texts),
-                    lambda:quality(35,[5]*7,[{"duration_seconds":4}]*7,[-16]*7),
-                    lambda:quality(35,[5]*7,[{"duration_seconds":5}]*7,[-16]*6+[-30]),lambda:destinations_ok([],[],[])):
+                    lambda:measured_windows(40,[5]*7,[{"duration_seconds":4}]*7,[-16]*7),
+                    lambda:measured_windows(33.2,[33.2/7]*7,[{"duration_seconds":5}]*7,[-16]*6+[-30]),lambda:destinations_ok([],[],[])):
         try: invalid()
         except RuntimeError: pass
         else: raise AssertionError("unsafe restoration accepted")
