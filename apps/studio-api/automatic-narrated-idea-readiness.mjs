@@ -4,6 +4,7 @@ import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candi
 import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,existingNarratedPhotoLocationMatches} from "./idea-photo-wait.mjs";
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
 import {buildSelectedVoIntent,PENDING_SELECT} from "./selected-voiceover-pending.mjs";
+import {postIncidentIdeaCreatedAt} from "./recovery-ideas-incident-4874.mjs";
 import {autonomousItem4Platforms} from "./autonomous-produce.mjs";
 import {supabaseRest,airtableShapedIdeaFromSupabase,readSupabaseContentProfile,listSupabaseOpenProductionRequestIdsForIdea,studioSideTableRead} from "./supabase-pipeline-reads.mjs";
 
@@ -199,24 +200,35 @@ async function saveNarratedLocalRejections(bucket,prior,observed,now){
     {httpMetadata:{contentType:"application/json",cacheControl:"private,no-store"},onlyIf:prior.etag?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"}});}catch{/* advisory only; ordinary discovery remains authoritative */}
 }
 
-export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3,observeQualification}={}){
+export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3,observeQualification,exactIdeaIds=null}={}){
   if(!healthy()||!authorization?.authorized||!authorization.permissions?.ideas_promote||
       !authorization.permissions?.production_configure||!Array.isArray(authorizedProfiles)||
       typeof rejectReason!=="function")return {examined:0,queued:0,errors:0};
   const result={examined:0,queued:0,errors:0};
+  const restricted=exactIdeaIds!==null;
+  if(restricted&&(!Array.isArray(exactIdeaIds)||exactIdeaIds.length>1||exactIdeaIds.some(id=>!identity.test(id))))return {status:"scope_or_health_unverified"};
+  if(restricted&&!exactIdeaIds.length)return result;
   let cursor="";
   const priorLocalRejections=await readNarratedLocalRejections(env.STUDIO_MEDIA,now());
   const observedLocalRejections=[];
   // Read the canonical candidates, including stopped/non-listening watches.
   // Keyset pagination avoids skipping rows when successful CAS removes them.
-  for(let page=0;page<5&&result.queued<limit&&healthy();page++){
-    const rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,payload->>Asset_Sourcing_Mode.eq.existing,payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
+  for(let page=0;page<(restricted?exactIdeaIds.length:5)&&result.queued<limit&&healthy();page++){
+    let rows;
+    try{rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,payload->>Asset_Sourcing_Mode.eq.existing,payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
       narratedLocalRejectionFilter(priorLocalRejections.rows,now())+
-      (cursor?"&airtable_record_id=gt."+encodeURIComponent(cursor):"")+"&order=airtable_record_id.asc&limit=100");
-    if(!Array.isArray(rows))throw Error("automatic_narrated_inventory_unavailable");
+      (restricted?"&airtable_record_id=eq."+encodeURIComponent(exactIdeaIds[page])+"&limit=1":
+       (cursor?"&airtable_record_id=gt."+encodeURIComponent(cursor):"")+"&order=airtable_record_id.asc&limit=100"));
+    }catch(error){if(restricted)return {status:"scope_or_health_unverified"};throw error;}
+    if(!Array.isArray(rows)){
+      if(restricted)return {status:"scope_or_health_unverified"};
+      throw Error("automatic_narrated_inventory_unavailable");
+    }
+    if(restricted&&(rows.length>1||rows.some(row=>row.airtable_record_id!==exactIdeaIds[page])))return {status:"scope_or_health_unverified"};
     if(!rows.length)break;
     for(const row of rows){
       if(result.queued>=limit||!healthy())break;
+      if(restricted&&!postIncidentIdeaCreatedAt(row.created_at,now()))continue;
       const idea=shape(row),fields=idea.fields,ready=automaticNarratedCandidate(fields,now());
       if(!ready||!row.updated_at||!identity.test(idea.id)){
         // Recheck at the expiry horizon: a time-only pause expiring during
@@ -254,7 +266,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
       }catch(error){result.errors++;console.warn("AUTOMATIC_NARRATED_IDEA_4615",idea.id,Number(error?.status||0));}
     }
     cursor=rows.at(-1)?.airtable_record_id;
-    if(rows.length<100||!cursor)break;
+    if(!restricted&&(rows.length<100||!cursor))break;
   }
   await saveNarratedLocalRejections(env.STUDIO_MEDIA,priorLocalRejections,observedLocalRejections,now());
   return result;
