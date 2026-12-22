@@ -185,6 +185,12 @@ def yts2_eligibility_reason(
 ) -> str | None:
     if not str(record.get("id") or "").strip():
         return "missing_record_id"
+    # Polling/staging or finalizing a held video can mutate provider evidence.
+    # The owning recovery workflow, not these automated stages, must resolve it.
+    if as_bool(record.get("fields", {}).get("Do_Not_Publish"), False):
+        return "do_not_publish"
+    if field_str(record, "Publish_Hold_Reason"):
+        return "publishing_hold_unresolved"
     if _ci(field_str(record, "YouTube_Stage")) != _ci(STAGE_YT2):
         return "youtube_stage_not_yt2"
     if not field_str(record, "YouTube_Video_ID"):
@@ -207,6 +213,12 @@ def yts3_eligibility_reason(
 ) -> str | None:
     if not str(record.get("id") or "").strip():
         return "missing_record_id"
+    # Polling/staging or finalizing a held video can mutate provider evidence.
+    # The owning recovery workflow, not these automated stages, must resolve it.
+    if as_bool(record.get("fields", {}).get("Do_Not_Publish"), False):
+        return "do_not_publish"
+    if field_str(record, "Publish_Hold_Reason"):
+        return "publishing_hold_unresolved"
     if _ci(field_str(record, "YouTube_Stage")) != _ci(STAGE_YT4):
         return "youtube_stage_not_yt4"
     if not field_str(record, "YouTube_Video_ID"):
