@@ -1998,6 +1998,23 @@ jobs:
               and (.output_failures.verification_recovery.counts.recovered_automatically|type)=="number"' /tmp/failed-output-census.json >/dev/null 2>&1; then
               break
             fi
+            # #4874 egress: an HTTP 200 with the complete census envelope and
+            # an explicitly partial recovery ledger is not a transport failure.
+            # The existing gate below already handles this as degraded (not
+            # verified). Preserve that outcome instead of re-reading all
+            # failure/due/ledger pages up to four additional times.
+            if [[ "$CENSUS_CODE" == "200" ]] && jq -e '.ok==true and .scope=="all" and .quality_only==true
+              and .failed_output_census_only==true and .history_checked==false
+              and .batch_monitor_status=="not_requested" and .production_to_factory.status=="not_requested"
+              and .output_failures.status=="ok"
+              and (.output_failures.count|type)=="number"
+              and (.output_failures.items|type)=="array"
+              and .output_failures.count==(.output_failures.items|length)
+              and (.output_failures.verification_recovery.status=="partial"
+                or .approved_past_due.status=="unavailable")' /tmp/failed-output-census.json >/dev/null 2>&1; then
+              echo "failed_output_census_degraded_complete_response_no_repeat=1"
+              break
+            fi
             echo "failed_output_census_attempt=$i http=$CENSUS_CODE"
             sleep 3
           done
