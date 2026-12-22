@@ -158,7 +158,7 @@ def safe_status(raw):
             "receiptOwner":r.get("owner") if r.get("owner") in ("agent","legacy") else None,
             "receiptOutcome":r.get("outcome") if r.get("outcome") in ("returned","blocked_before_execution") else None,
             "receiptMatchesSettledSlot":current,
-            "nativeStatus":status if status in ("legacy_checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
+            "nativeStatus":status if status in ("legacy_checked","checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
     def row(self, lane, slot=29959000, phase="ideas_active"):
@@ -925,6 +925,28 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_failed_source_status_only") is True:
+        if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k not in ("verify_failed_source_status_only","verify_home_counts") and v is True for k,v in m.items()):
+            raise ValueError("invalid_failed_status_marker")
+        try: raw=get(prefix+quote(PREFIX+"failed.json",safe=""),16384)
+        except ValueError as exc:
+            if str(exc)!="cloudflare_read_http_404":raise
+            raw=None
+        state=safe_status(raw)
+        now=now_ms(); verified=failed_legacy_receipt(raw,now,min_at) or failed_agent_receipt(raw,now,min_at)
+        report={"schema":1,"operation":"failed_source_status_only","sourceVersion":expected_source,"targetVersion":expected_target,"supabaseReads":0,"status":"observed_not_acceptance","owner":state,"verifiedReceipt":verified}
+        if m.get("verify_home_counts") is True:
+            import hashlib
+            key="studio/state/home-dashboard-v3/"+hashlib.sha256(HOME_SCOPE.encode()).hexdigest()+"/head.json"
+            try:
+                head=get(prefix+quote(key,safe=""),262144)
+                if not IDEA_BASE.fullmatch(str(head.get("base",""))):raise ValueError("home_head_unverified")
+                report["home"]=head_counts(head,now_ms())
+            except (ValueError,KeyError,TypeError,AttributeError):report["home"]={"status":"home_unverified"}
+        pins()
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:json.dump(report,out,indent=2)
+        print("FAILED_SOURCE_STATUS_4874="+json.dumps(report,separators=(",",":")),flush=True)
+        return
     if failed_legacy_proof or failed_agent_proof:
         # Existing source/target release pins, fixed R2 ownership key only.
         # Do not invoke the private Worker or refresh Home. Target Failed
@@ -988,6 +1010,8 @@ def main():
                     json.dump(report,out,indent=2)
                 if len(cycles)==2:return
             time.sleep(30)
+        # Preserve only the last already-read control state; no extra probe.
+        print("FAILED_SOURCE_STATUS_4874="+json.dumps(safe_status(raw),separators=(",",":")),flush=True)
         raise ValueError("failed_native_receipts_unverified")
     if m.get("verify_ready_queue_heartbeat_only") is True:
         raw=get(prefix+quote("studio/state/ready-production/v1/last-run.json",safe=""),32768)
