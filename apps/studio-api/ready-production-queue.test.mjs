@@ -1364,7 +1364,7 @@ test("operator-held-only monitoring retains the pending family with the longest 
 import {eligibleSnapshot,exactCompletionCandidate,prioritizeCompletionCandidate,reconcileExactCompletion} from "./ready-production-completion-4874.mjs";
 test("#4874 exact stale receipt-only candidate respects scope, generation, lease, expiration and profile cap",async()=>{
  const now=1797901933536;
- const j={idea_id:"rec0JwTbQupVBbqYE",profile_id:"recProfile",status:"queued",stage:"discovered",attempts:0,
+ const j={schema:"studio.ready-production.1",idea_id:"rec0JwTbQupVBbqYE",profile_id:"recProfile",status:"queued",stage:"discovered",attempts:0,
    updated_at:new Date(1797866781205).toISOString(),next_attempt_ms:0,lease_expires_ms:0};
  assert.equal(eligibleSnapshot(j,now),true);
  for(const patch of [{owner:"other"},{lease_expires_ms:now+1},{attempts:1},{next_attempt_ms:now+1},{updated_at:new Date(now).toISOString()},{idea_id:"recOther"}])
