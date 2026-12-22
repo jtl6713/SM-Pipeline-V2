@@ -48,3 +48,13 @@ test('deployed source remains unarmed by prior Production-request flag and rejec
  assert.ok(a.indexOf("if(actor==='agent'&&!productionTransferProtocolAllowed(transferProtocol))")<a.indexOf("runPriorityAdmission(env.STUDIO_MEDIA,'stuck_production'"));
  assert.match(fs.readFileSync(new URL('./recovery-priority-source.mjs',import.meta.url),'utf8'),/runProduction\(scheduledAt,transferProtocol=null\).*actor:'agent',guarded:true,limit:4,transferProtocol/);
 });
+
+
+test("every fixed recovery adapter egress label is admitted by the real allowlist before ownership checks",async()=>{
+ const {withSupabaseEgressLane}=await import('./supabase-egress-sample.mjs');
+ const source=fs.readFileSync(new URL('./recovery-priority-adapters.mjs',import.meta.url),'utf8');
+ const lanes=[...source.matchAll(/withSupabaseEgressLane\(effective\(env\),([^\n;]+)\)/g)]
+  .flatMap(m=>[...m[1].matchAll(/['"]([a-z_]+_(?:agent|legacy))['"]/g)].map(x=>x[1]));
+ assert.deepEqual([...new Set(lanes)].sort(),['ideas_agent','ideas_legacy','past_due_agent','production_agent','production_legacy']);
+ for(const lane of lanes)assert.doesNotThrow(()=>withSupabaseEgressLane({},lane),lane);
+});
