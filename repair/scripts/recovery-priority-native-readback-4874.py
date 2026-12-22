@@ -574,7 +574,32 @@ def ready_queue_heartbeat(raw,now):
         out["error_class"]=next((code for marker,code in mapping if marker in error.lower()),"other")
     return out
 
+def exact_queue_heartbeat_status(read,now):
+    """One fixed-key receipt; unavailable is not proof of zero work."""
+    try:
+        return ready_queue_heartbeat(read(),now())
+    except (ValueError,KeyError,TypeError,AttributeError) as exc:
+        return {"state":"missing" if str(exc)=="cloudflare_read_http_404" else "unverified"}
+
 class ReadyQueueHeartbeatTests(unittest.TestCase):
+    def test_exact_queue_heartbeat_one_read_and_fail_closed(self):
+        calls=[]
+        raw={"schema":"studio.ready-production.cron.1","status":"completed","stage":"finished",
+             "started_at":"2026-12-21T23:00:00Z","updated_at":"2026-12-21T23:00:01Z","claimed":2,
+             "results":[{"private":"do not disclose"}]}
+        def read():
+            calls.append(True)
+            return raw
+        out=exact_queue_heartbeat_status(read,lambda:1797894002000)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(out["claimed"],2)
+        self.assertEqual(out["results_count"],1)
+        self.assertNotIn("private",json.dumps(out))
+        self.assertEqual(exact_queue_heartbeat_status(lambda: {},lambda:1797894002000),{"state":"unverified"})
+        def missing():
+            raise ValueError("cloudflare_read_http_404")
+        self.assertEqual(exact_queue_heartbeat_status(missing,lambda:1797894002000),{"state":"missing"})
+
     def test_exact_class_without_private_error(self):
         raw={"schema":"studio.ready-production.cron.1","status":"failed","stage":"discovery",
              "started_at":"2026-12-21T23:00:00Z","updated_at":"2026-12-21T23:00:01Z",
@@ -884,6 +909,8 @@ def main():
         raise ValueError("invalid_marker")
     phase=m["phase"]; expected_source=m["expected_source_version"]; expected_target=m["expected_worker_version"]
     predue_proof=m.get("verify_past_due_agent_receipts") is True
+    if m.get("verify_exact_idea_queue_heartbeat") is True and (m.get("verify_exact_idea_queue_only") is not True or m["required_cycles"]!=1):
+        raise ValueError("exact_idea_heartbeat_mode_invalid")
     failed_legacy_proof=m.get("verify_failed_legacy_receipts_only") is True
     failed_agent_proof=m.get("verify_failed_agent_receipts_and_other_owners") is True
     if (failed_legacy_proof or failed_agent_proof) and (phase!="both_active" or m["required_cycles"]!=2 or predue_proof or (failed_legacy_proof and failed_agent_proof) or not integer(m.get("previous_failed_slot")) or any(k.startswith("verify_") and k not in ("verify_failed_legacy_receipts_only","verify_failed_agent_receipts_and_other_owners","verify_home_counts") and v is True for k,v in m.items())):
@@ -1050,6 +1077,12 @@ def main():
              "targetVersion":expected_target,"supabaseReads":0,"observedAt":now_ms(),"count":len(ids),"ideas":results}
         if owners:
             out["exactOwners"]=owners
+        if m.get("verify_exact_idea_queue_heartbeat") is True:
+            # Only an explicit exact-ID diagnostic asks for the existing
+            # dispatcher receipt. Never call the Worker or refresh Home.
+            out["heartbeat"]=exact_queue_heartbeat_status(
+                lambda:get(prefix+quote("studio/state/ready-production/v1/last-run.json",safe=""),32768),now_ms)
+            pins()
         with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as f:
             json.dump(out,f,indent=2)
         print("IDEA_EXACT_QUEUE_4874="+json.dumps(out,separators=(",",":")),flush=True)
