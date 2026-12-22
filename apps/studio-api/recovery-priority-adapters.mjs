@@ -2,7 +2,7 @@ import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
 import {repairPreDue,runPreDueNativeRepair,preDueFacebookReadinessEntrySafe,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from './recovery-prevention.mjs';
 import {notifyStudioProfileSummary} from './profile-summary-controller.mjs';
-import {readRecoveryShadowInventory} from './home-dashboard-cache.mjs';
+import {readRecoveryShadowInventory,readRecoveryPostIncidentIdeaIds} from './home-dashboard-cache.mjs';
 import {validPredueObservation} from './recovery-shadow-predue.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {runPreDueWeedRepair} from './predue-weed.mjs';
@@ -41,23 +41,29 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
  if(actor==='agent'){
   try{
    if(!healthy())return {status:'unavailable'};
-   const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt);
+   const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt,{guardedIdeas:true});
    if(denial)return denial;
    if(!await exactAgentScope(env))return {status:'unavailable'};
    const auth=await resolveStudioCronAuthorization(env);
    if(!auth?.authorized||!auth.permissions?.ideas_promote||!auth.permissions?.production_configure)return {status:'unavailable'};
   }catch{return {status:'unavailable'};}
  }
- const invoke=async()=>{
+ const invoke=async(scope)=>{
   const authorization=await resolveStudioCronAuthorization(env);
   const authorizedProfiles=await resolveAuthorizedContentProfiles(env,authorization);
+  let exactIdeaIds=null;
+  if(scope?.postIncidentOnly===true){
+   try{exactIdeaIds=await readRecoveryPostIncidentIdeaIds(env.STUDIO_MEDIA,PROFILES.split(',').map(id=>({id})),scheduledAt);}
+   catch{return {status:'scope_or_health_unverified'};}
+   if(!healthy())return {status:'scope_or_health_unverified'};
+  }
   const observations=[];
   const result=await reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason:ideaLibraryRejectReason,
-   healthy,observeQualification:r=>{if(observations.length<64)observations.push(r);}});
+   healthy,exactIdeaIds,observeQualification:r=>{if(observations.length<64)observations.push(r);}});
   if(observations.length)try{await recordIdeaQualificationObservations(env.STUDIO_MEDIA,'narrated',observations);}catch{/* observation is not a mutation receipt */}
   return result;
  };
- return runPriorityAdmission(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt,async()=>{
+ return runPriorityAdmission(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt,async(scope)=>{
   if(actor==='legacy')return invoke(); // existing outer candidate-media-watch lease owns this caller
   // Preserve the exact existing native watch lease instead of racing
   // original-photo assignment. Only proven busy arbitration may be rechecked
@@ -67,9 +73,9 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
    // Scope validation is asynchronous; recheck the original slot before the native lease attempt.
    const now=Date.now();
    if(now<scheduledAt||now-scheduledAt>=60000)return {status:'unavailable'};
-   return runNormalCapacityMaintenance(env.STUDIO_MEDIA,'candidate-media-watch',invoke,{healthy});
+   return runNormalCapacityMaintenance(env.STUDIO_MEDIA,'candidate-media-watch',()=>invoke(scope),{healthy});
   },{healthy});
- },{healthy});
+ },{healthy,guardedIdeas:actor==='agent'});
 }
 export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='legacy',guarded=true,limit=4,transferProtocol=null}={}){
  env=withSupabaseEgressLane(effective(env),actor==='agent'?'production_agent':'production_legacy');

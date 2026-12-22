@@ -5,6 +5,7 @@ import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {readIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
 import {readCommittedFamilyObservation} from './recovery-shadow-family-observation.mjs';
 import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shadow-inventory.mjs';
+import {postIncidentIdeaIds} from './recovery-ideas-incident-4874.mjs';
 import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS,readScheduledDashboardSource} from './home-dashboard-refresh-policy.mjs';
 // #3289: durable private dashboard cache. No operational record writes.
 import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
@@ -163,4 +164,17 @@ export async function readRecoveryShadowInventory(bucket, profiles, now=Date.now
  try{snapshot.ideaQualifications=await readIdeaQualificationObservations(bucket,snapshot.buckets.asset_ready_ideas.rows,index.priorityIdeaRevisions,now);}catch{snapshot.ideaQualifications=null;}
  try{snapshot.predueObservation=await readPredueObservation(bucket,PRE_DUE_KEY,scopedIds,index.recoveryProfileMap,now);}catch{snapshot.predueObservation=null;}
  return snapshot;
+}
+
+// Private read-only selection: existing projected Home cache, no refresh or DB
+// scan. The actual native adapter rechecks the exact indexed canonical ID and
+// creation cutoff before qualifying or committing.
+export async function readRecoveryPostIncidentIdeaIds(bucket,profiles,scheduledAt,clock=Date.now){
+ const at=clock(),head=await readDashboardHead(bucket,profiles,at);
+ if(!head)throw Error('restricted_ideas_home_unavailable');
+ const index=await loadIndex(bucket,profiles,head.base,at);
+ const snapshot=projectRecoveryShadowInventory(head,index,profiles.map(p=>p.id),at);
+ const current=await readDashboardHead(bucket,profiles,clock());
+ if(!current||current.base!==head.base||current.observedAt!==head.observedAt)throw Error('restricted_ideas_home_changed');
+ return postIncidentIdeaIds(snapshot,index,scheduledAt,clock());
 }
