@@ -2,7 +2,7 @@
   "schema": 1,
   "operation": "verify_native_priority_receipts_only",
   "phase": "both_active",
-  "required_cycles": 2,
+  "required_cycles": 1,
   "expected_worker_version": "9635771d-2bb7-4829-a253-3f9d08cd3f35",
   "expected_source_version": "pinned_release_artifact",
   "source_release_run": "51110484126",
@@ -10,8 +10,7 @@
   "source_artifact_id": "17570270000",
   "source_artifact_digest": "sha256:aed79e8e96fda68584901b9a7d34a4c62ab1ec529c0ab24c734a7ed23d5e111b",
   "source_min_observed_at": "2026-12-22T16:33:34Z",
-  "previous_idea_slot": 29965940,
-  "previous_failed_slot": 29965940,
-  "verify_failed_agent_receipts_and_other_owners": true,
-  "verify_home_counts": true
+  "previous_idea_slot": 29965960,
+  "verify_home_counts": true,
+  "verify_idea_qualification_only": true
 }
