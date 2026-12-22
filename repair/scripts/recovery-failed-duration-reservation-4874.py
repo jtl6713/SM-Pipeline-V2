@@ -10,7 +10,7 @@ RECORD="rechGrfcR9Q8cgnoJ"
 COMMIT="755f3e3934e5b594562b51319e1cb0529a8c68df"
 HOLD="Recovery fanout requires separate safety verification before publishing."
 TARGET="https://vkwvscgisqsbuwagdvtb.supabase.co"
-EXACT_PROTOCOL="duration-13010-guarded-v1"
+EXACT_PROTOCOL="duration-13010-guarded-qa-v2"
 SELECT="id,airtable_record_id,output_number,render_status,do_not_publish,auto_publish_enabled,publish_hold_reason,publish_hold_source,claim_marker:error_messages->Studio_R4_Render_Claim_4403,correction:error_messages->Studio_4874_Duration_Correction"
 def need(ok,reason):
     if not ok:raise RuntimeError(reason)
@@ -33,6 +33,11 @@ def reservation(rest,proof,now=utcnow):
     if not isinstance(saved,dict) or saved.get("accepted") is not True:
         # Do not retry a failed or ambiguous call. A later exact readback
         # must reconcile NEW, the original rejection, and current authority.
+        reason=saved.get("reason") if isinstance(saved,dict) else None
+        # Only enum-like reviewed guard names; never log response bodies,
+        # provider evidence, IDs, URLs or raw exception messages.
+        known={"scope_denied","correction_evidence_unverified","output_changed","original_claim_or_source_unverified","rejection_or_hold_fenced","provider_or_schedule_fenced","provider_or_other_owner_fenced","claim_contended"}
+        if isinstance(reason,str) and reason in known:raise RuntimeError("reservation_denied_"+reason+"_no_replay")
         raise RuntimeError("reservation_not_accepted_no_replay")
     need(saved.get("output_number")==13010 and saved.get("claim_id")==NEW and saved.get("original_claim_id")==ORIGINAL and saved.get("status")=="reserved_for_native_renderer" and saved.get("publishing_authorized") is False and saved.get("native_claim_revalidated") is True,"reservation_response_unverified_no_replay")
     rows=rest(f"platform_outputs?id=eq.{OUTPUT}&select={SELECT}&limit=1","GET",None)
@@ -76,8 +81,15 @@ def fixture():
     def denied(path,method,body):
         calls.append(method);return {"accepted":False}
     try:reservation(denied,p,lambda:instant)
-    except RuntimeError:pass
+    except RuntimeError as exc:assert str(exc)=="reservation_not_accepted_no_replay"
     else:raise AssertionError("denied reservation accepted")
+    assert calls==["POST"]
+    calls.clear()
+    def denied_reason(path,method,body):
+        calls.append(method);return {"accepted":False,"reason":"original_claim_or_source_unverified"}
+    try:reservation(denied_reason,p,lambda:instant)
+    except RuntimeError as exc:assert str(exc)=="reservation_denied_original_claim_or_source_unverified_no_replay"
+    else:raise AssertionError("guard denial accepted")
     assert calls==["POST"]
     row["do_not_publish"]=False
     try:reservation(rest,p,lambda:instant)
@@ -146,7 +158,7 @@ if __name__=="__main__":
     try:
         if sys.argv[1:]==["--self-test"]:fixture()
         elif sys.argv[1:]==["--preflight"]:main(preflight_only=True)
-        elif sys.argv[1:]==["--reserve-13010-duration-v1"]:main(protocol=EXACT_PROTOCOL)
+        elif sys.argv[1:]==["--reserve-13010-duration-qa-v2"]:main(protocol=EXACT_PROTOCOL)
         else:raise RuntimeError("invalid_arguments")
     except Exception as exc:
         msg=str(exc)
