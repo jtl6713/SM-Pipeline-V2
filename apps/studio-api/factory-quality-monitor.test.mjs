@@ -116,10 +116,16 @@ test("normal Quality Agent monitoring still reads distinct history, census, and 
 test("protected deploy requests exact census and requires original recovery proof plus isolation markers",()=>{
   const workflow=fs.readFileSync(path.join(home,"../../.github/workflows/deploy-cloudflare-worker-production.yml"),"utf8");
   assert.match(workflow,/failedOutputCensus \? "\/api\/factory\/approval-batches\?scope=all&quality_only=1&failed_output_census_only=1"/);
-  assert.equal((workflow.match(/\.failed_output_census_only==true and \.history_checked==false/g)||[]).length,2);
+  // Retry, degraded-complete no-repeat, and final assert each demand isolated census.
+  assert.equal((workflow.match(/\.failed_output_census_only==true and \.history_checked==false/g)||[]).length,3);
   assert.equal((workflow.match(/\.output_failures\.verification_recovery\.status=="ok"/g)||[]).length,2);
-  // Retry + final assert + leave-in-place on partial ledger (50212437663).
-  assert.equal((workflow.match(/\.output_failures\.count==\(\.output_failures\.items\|length\)/g)||[]).length,3);
+  // Retry + degraded-complete no-repeat + final assert + leave-in-place on partial ledger.
+  assert.equal((workflow.match(/\.output_failures\.count==\(\.output_failures\.items\|length\)/g)||[]).length,4);
+  const noRepeat=workflow.slice(workflow.indexOf("Preserve that outcome instead of re-reading all"),workflow.indexOf('echo "failed_output_census_attempt=$i'));
+  assert.match(noRepeat,/\.failed_output_census_only==true and \.history_checked==false/);
+  assert.match(noRepeat,/\.output_failures\.count==\(\.output_failures\.items\|length\)/);
+  assert.match(noRepeat,/\.output_failures\.verification_recovery\.status=="partial"\s*\n\s*or \.approved_past_due\.status=="unavailable"/);
+  assert.match(noRepeat,/failed_output_census_degraded_complete_response_no_repeat=1"\s*\n\s*break/);
   assert.match(workflow,/verification_recovery\.status=="partial"/);
   assert.match(workflow,/Failed-output census recovery ledger partial\/unavailable; leaving the Worker in place/);
 });
