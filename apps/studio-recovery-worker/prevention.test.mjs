@@ -220,3 +220,18 @@ test('Existing target cannot transfer Past Due ownership; only exact independent
 });
 
 import '../studio-api/recovery-youtube-first-readiness-4874.test.mjs';
+
+test('Failed action requires explicit action mode, flag and exact protocol; shadow never calls source',async()=>{
+ const at=29965900*60000,calls=[];
+ const protocol='failed-photo-route-agent-epoch2-v1';
+ const env={RECOVERY_SHADOW_ENABLED:'true',RECOVERY_FAILED_MODE:'shadow',RECOVERY_FAILED_INTERVENTION:'true',RECOVERY_FAILED_TRANSFER_PROTOCOL:protocol,
+ STUDIO_RECOVERY_ACTIONS:{runFailed:(...args)=>{calls.push(args);return {status:'not_owner',owner:'legacy',epoch:1};}}};
+ assert.equal(requestedInterventions(env).failed,false);
+ assert.equal(await invokePriorityIntervention(env,'failed',at,()=>at),null);
+ env.RECOVERY_FAILED_MODE='action';env.RECOVERY_FAILED_INTERVENTION='false';
+ assert.equal(requestedInterventions(env).failed,false);
+ env.RECOVERY_FAILED_INTERVENTION='true';env.RECOVERY_FAILED_TRANSFER_PROTOCOL='wrong';
+ await invokePriorityIntervention(env,'failed',at,()=>at);assert.deepEqual(calls,[[at]]);
+ env.RECOVERY_FAILED_TRANSFER_PROTOCOL=protocol;
+ await invokePriorityIntervention(env,'failed',at,()=>at);assert.deepEqual(calls,[[at],[at,protocol]]);
+});

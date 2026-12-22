@@ -1,3 +1,4 @@
+import {failedLegacyTransferReady} from './recovery-priority-failed-contract.mjs';
 import {sanitizeFailedPhotoRouteReceipt} from './recovery-failed-photo-route.mjs';
 import {priorityReadinessScope} from './recovery-prevention.mjs';
 import {sanitizeProductionAgentEvaluation} from './recovery-priority-production-contract.mjs';
@@ -9,7 +10,7 @@ import {IDEAS_CANCEL_EVENT,IDEAS_CANCEL_SLOT,IDEAS_CANCEL_STARTED} from './recov
 export const PRIORITY_LANES=Object.freeze(['asset_ready_ideas','stuck_production','past_due','failed']);
 export const PRIORITY_OWNERS=Object.freeze({
  past_due:Object.freeze({epoch:2,owner:'agent'}),
- failed:Object.freeze({epoch:1,owner:'legacy'}),
+ failed:Object.freeze({epoch:2,owner:'agent'}),
  asset_ready_ideas:Object.freeze({epoch:2,owner:'agent'}),
  stuck_production:Object.freeze({epoch:2,owner:'agent'}),
 });
@@ -167,17 +168,19 @@ export async function runIdeasNativeBusyRetry(scheduledAt,acquire,{
  * next natural slot. The admitted path still rereads and CASes after auth.
  * No expiry, no cached authorization, no domain-state no-op claim. */
 export async function preflightPriorityAdmissionDenial(bucket,lane,actor,scheduledAt,{
- policy=PRIORITY_OWNERS[lane],now=Date.now,guardedProduction=false,guardedIdeas=false
+ policy=PRIORITY_OWNERS[lane],now=Date.now,guardedProduction=false,guardedIdeas=false,guardedFailed=false
 }={}){
  if(!PRIORITY_LANES.includes(lane)||!owners.includes(actor)||!validPolicy(policy)||!bucket?.get||
     !fresh(scheduledAt,now()))return status('unavailable');
  const slot=minute(scheduledAt);
+ if(lane==='failed'&&(actor==='agent'?(!guardedFailed||slot%5!==0):slot%5!==4))return status('unavailable');
  try{
   const {state}=await read(bucket,lane);
   if(state?.schema===2&&actor!=='legacy'&&!eligibleRestrictedLane(state,lane,actor,slot,policy,guardedProduction,guardedIdeas))return status('draining',{owner:state.owner,epoch:state.epoch});
   if(!state)return actor==='legacy'&&policy.epoch===1&&policy.owner==='legacy'?null:status('ownership_uninitialized');
   if(policy.epoch<state.epoch)return status('stale_release');
   if(policy.epoch===state.epoch&&policy.owner!==state.owner)return status('policy_conflict');
+  if(lane==='failed'&&actor==='agent'&&policy.epoch>state.epoch&&(!guardedFailed||!failedLegacyTransferReady({...state,inFlight:state.inFlight!==null},scheduledAt)))return status('draining',{owner:state.owner,epoch:state.epoch});
   if(policy.epoch>state.epoch){
    if(policy.epoch!==state.epoch+1||policy.owner===state.owner)return status('transition_invalid');
    if(policy.owner==='agent'&&actor==='legacy'){ /* old owner still eligible */ }
@@ -195,11 +198,12 @@ export async function preflightPriorityAdmissionDenial(bucket,lane,actor,schedul
  }catch{return status('claim_unavailable');}
 }
 export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute,{
- guardedProduction=false,guardedIdeas=false,policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
+ guardedProduction=false,guardedIdeas=false,guardedFailed=false,policy=PRIORITY_OWNERS[lane],now=Date.now,uuid=()=>crypto.randomUUID(),healthy=()=>true
 }={}){
  if(!PRIORITY_LANES.includes(lane)||!owners.includes(actor)||!validPolicy(policy)||!bucket?.get||!bucket?.put
  ||typeof execute!=='function'||!fresh(scheduledAt,now())||!healthy())return status('unavailable');
  const slot=minute(scheduledAt);
+ if(lane==='failed'&&(actor==='agent'?(!guardedFailed||slot%5!==0):slot%5!==4))return status('unavailable');
  let claim;
  try{
   let {state,etag}=await read(bucket,lane);
@@ -230,7 +234,8 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
   }else{
    if(policy.epoch<state.epoch)return status('stale_release');
    if(policy.epoch===state.epoch&&policy.owner!==state.owner)return status('policy_conflict');
-   if(policy.epoch>state.epoch){
+   if(lane==='failed'&&actor==='agent'&&policy.epoch>state.epoch&&(!guardedFailed||!failedLegacyTransferReady({...state,inFlight:state.inFlight!==null},scheduledAt)))return status('draining',{owner:state.owner,epoch:state.epoch});
+  if(policy.epoch>state.epoch){
     if(policy.epoch!==state.epoch+1||policy.owner===state.owner)return status('transition_invalid');
     // Forward cutover is initiated only by the fresh, scoped new owner.
     // Until that natural request arrives, the old owner may continue safely

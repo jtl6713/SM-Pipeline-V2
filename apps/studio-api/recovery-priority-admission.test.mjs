@@ -1,4 +1,5 @@
 import './recovery-failed-photo-route.test.mjs';
+import './recovery-priority-failed-contract.test.mjs';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -73,7 +74,7 @@ test('legacy retains committed epoch until a fresh new-owner request initiates c
  assert.equal((await run(b,IDEAS,'legacy',at+180000,()=>ran++,next)).status,'not_owner');assert.equal(ran,1);
 });
 test('staged policy desires both agent epochs, while native lease outcome is not recovery proof',async()=>{
- assert.deepEqual(PRIORITY_OWNERS,{past_due:{epoch:2,owner:'agent'},failed:{epoch:1,owner:'legacy'},asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:2,owner:'agent'}});
+ assert.deepEqual(PRIORITY_OWNERS,{past_due:{epoch:2,owner:'agent'},failed:{epoch:2,owner:'agent'},asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:2,owner:'agent'}});
  const b=bucket();await run(b,IDEAS,'legacy',at,()=>({examined:7,queued:1,errors:0}));
  assert.equal((await run(b,IDEAS,'agent',at+60000,()=>assert.fail('transition cannot execute'),PRIORITY_OWNERS[IDEAS])).status,'ownership_transferred');
  assert.equal((await run(b,IDEAS,'agent',at+120000,()=>({status:'busy'}),PRIORITY_OWNERS[IDEAS])).status,'returned');
@@ -414,13 +415,26 @@ test('4874 YouTube first readiness joins only the exactly typed shared scope; un
  assert.deepEqual(seen,[[a.id,other.id,saved.id,old.id],[other.id,saved.id,old.id]]);
 });
 
-test('Failed source is legacy epoch one; agent cannot initialize or execute, receipt is not downstream proof',async()=>{
- const b=bucket(),policy=PRIORITY_OWNERS.failed,checked={status:'checked',eligible:0,examined:0,attempted:0,metadataRepaired:[]};
- assert.deepEqual(policy,{epoch:1,owner:'legacy'});
- assert.equal((await run(b,'failed','agent',at,()=>assert.fail('not initialized'),policy)).status,'ownership_uninitialized');
- assert.equal((await run(b,'failed','legacy',at,()=>checked,policy)).status,'returned');
- assert.equal((await run(b,'failed','agent',at+60000,()=>assert.fail('not owner'),policy)).status,'not_owner');
+test('Failed source stages epoch two; original legacy remains owner until guarded fresh transfer, no transfer-tick action',async()=>{
+ const b=bucket(),policy=PRIORITY_OWNERS.failed,legacy={epoch:1,owner:'legacy'},checked={status:'checked',eligible:0,examined:0,attempted:0,metadataRepaired:[]};
+ assert.deepEqual(policy,{epoch:2,owner:'agent'});
+ assert.equal((await run(b,'failed','agent',at,()=>assert.fail('not initialized'),policy,{guardedFailed:true})).status,'ownership_uninitialized');
+ assert.equal((await run(b,'failed','legacy',at-60000,()=>checked,legacy)).status,'returned');
+ assert.equal((await run(b,'failed','agent',at,()=>assert.fail('unarmed'),policy)).status,'unavailable');
+ assert.equal((await run(b,'failed','legacy',at+240000,()=>checked,policy)).status,'returned');
+ assert.equal((await readPriorityOwnership(b,'failed')).epoch,1);
+ assert.equal((await run(b,'failed','agent',at+300000,()=>assert.fail('transfer does not execute'),policy,{guardedFailed:true})).status,'ownership_transferred');
+ assert.equal((await run(b,'failed','legacy',at+540000,()=>assert.fail('legacy retired'),policy)).status,'not_owner');
+ assert.equal((await run(b,'failed','agent',at+600000,()=>checked,policy,{guardedFailed:true})).status,'returned');
  assert.deepEqual((await readPriorityOwnership(b,'failed')).lastReceipt.native,{...checked,downstreamCompletionVerified:false});
+});
+test('Failed transfer denied when prior legacy receipt is stale, unverified or unsettled',async()=>{
+ const policy=PRIORITY_OWNERS.failed,legacy={epoch:1,owner:'legacy'},checked={status:'checked',eligible:0,examined:0,attempted:0,metadataRepaired:[]};
+ for(const [slot,work] of [[at-360000,()=>checked],[at-60000,()=>({status:'scope_or_health_unverified'})],[at-60000,()=>{throw Error('unknown');}]]){
+  const b=bucket();await run(b,'failed','legacy',slot,work,legacy);
+  assert.equal((await run(b,'failed','agent',at,()=>assert.fail('must not transfer'),policy,{guardedFailed:true})).status,'draining');
+  assert.equal((await readPriorityOwnership(b,'failed')).owner,'legacy');
+ }
 });
 
 test('Failed source schedule is one natural slot; competing generic route query excludes Failed and retains preventive path',()=>{
@@ -432,5 +446,8 @@ test('Failed source schedule is one natural slot; competing generic route query 
  const old=healing.split('export async function studioHealTtd0RouteBlankDraft(')[1].split('/*__STUDIO_WORKER_END:studioHealTtd0RouteBlankDraft__*/')[0];
  assert.match(old,/publish_status=neq.Failed&error_messages->>Publish_Error_Stage=in.\(TTD0_ROUTE,TTD0_ASSETS\)/);
  assert.match(old,/preventive:true/);
- assert.doesNotMatch(target,/runFailedPhotoRoute/); // target remains action-disabled
+ assert.doesNotMatch(target,/runFailedPhotoRoute/); // target cannot invoke native callback directly
+ const config=JSON.parse(readFileSync(new URL('../studio-recovery-worker/wrangler.priority-ideas-production-predue-active.jsonc',import.meta.url),'utf8'));
+ assert.equal(config.vars.RECOVERY_FAILED_MODE,'shadow');
+ assert.notEqual(config.vars.RECOVERY_FAILED_INTERVENTION,'true'); // deployed target config remains dormant
 });

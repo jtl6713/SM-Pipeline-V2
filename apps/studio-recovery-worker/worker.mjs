@@ -95,7 +95,11 @@ export class RecoveryShadowState {
     // Persist shadow observation first; invoke fixed source adapters only on
     // a fresh natural observation. Source ownership and native claims decide.
     const interventions={};
-    if(receipt.status==='observed')for(const agent of enabled){
+    // Do not delay the existing three active owner lanes behind a potentially
+    // expensive new Failed-native verification. Failed runs last, and the
+    // source still rejects a stale original natural timestamp.
+    const actionOrder=[...enabled.filter(a=>a!=='failed'),...enabled.filter(a=>a==='failed')];
+    if(receipt.status==='observed')for(const agent of actionOrder){
       if(!receipt.agents?.some(a=>a.agent===agent&&a.status==='shadow'))continue;
       // When independently activated, Past Due must establish ownership and
       // settle natural idle ticks even with no candidate. The source's pinned
