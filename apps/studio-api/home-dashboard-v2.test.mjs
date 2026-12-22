@@ -348,7 +348,14 @@ test('Failed route hints reuse pinned Home membership, never leak to dashboard d
  assert.equal(Object.hasOwn(projectDashboardIndex(index,{profileId:'',platform:'',outputType:'',mode:'',days:7}),'priorityFailedPhotoRoutes'),false);
  const env={STUDIO_MEDIA:bucketFixture()};let scans=0;
  await refreshDashboardCache(env,four,{clock:()=>now,readSource:async()=>{scans++;return source}});
+ const get=env.STUDIO_MEDIA.get.bind(env.STUDIO_MEDIA);let headReads=0;
+ env.STUDIO_MEDIA.get=async key=>{
+  assert.ok(key.endsWith('/head.json'),'Failed lane must not download full index');
+  headReads++;return get(key);
+ };
  assert.deepEqual(await readRecoveryFailedPhotoRouteHints(env.STUDIO_MEDIA,four,()=>now),[hint]);
+ assert.equal(headReads,2); // only same-generation head and pointer recheck
+
  assert.equal(scans,1); // existing warm only, no extra query or refresh
  await assert.rejects(readRecoveryFailedPhotoRouteHints(env.STUDIO_MEDIA,four,()=>now+600000),/stale|changed/);
 });
