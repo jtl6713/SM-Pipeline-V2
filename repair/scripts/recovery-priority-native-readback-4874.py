@@ -446,6 +446,41 @@ def attach_idea_qualification(report,envelope,route,now):
             matched+=1
     return "matched_partial" if matched else "no_fresh_revision_match"
 
+def ready_queue_heartbeat(raw,now):
+    if not isinstance(raw,dict) or raw.get("schema")!="studio.ready-production.cron.1":
+        raise ValueError("ready_queue_heartbeat_schema")
+    status=raw.get("status"); stage=raw.get("stage")
+    if status not in ("running","completed","failed") or stage not in ("authorization","discovery","enqueue","list","draft_backfill","claim","process","finished"):
+        raise ValueError("ready_queue_heartbeat_status")
+    started=idea_time(raw.get("started_at")); updated=idea_time(raw.get("updated_at"))
+    if started is None or updated is None or not 0<=started<=updated<=now:
+        raise ValueError("ready_queue_heartbeat_clock")
+    out={"status":status,"stage":stage,"startedAt":started,"updatedAt":updated,"ageMs":now-updated}
+    for key in ("discovered","enqueued","claimed","error_status"):
+        if integer(raw.get(key)) and 0<=raw[key]<=1000: out[key]=raw[key]
+    for key in ("selected","claim_conflicts","optional_draft_read_errors","admission_deferrals","results"):
+        if isinstance(raw.get(key),list) and len(raw[key])<=100: out[key+"_count"]=len(raw[key])
+    error=raw.get("error")
+    if status=="failed" and isinstance(error,str):
+        mapping=(("too many subrequests","subrequest_budget"),("memory","memory"),("canonical supabase read","canonical_read"),
+                 ("supabase","database"),("rate limit","rate_limit"),("429","rate_limit"),("503","unavailable"),
+                 ("cursor","cursor"),("authorization","authorization"),("timeout","timeout"),("timed out","timeout"),
+                 ("r2","r2"),("lease","lease"))
+        out["error_class"]=next((code for marker,code in mapping if marker in error.lower()),"other")
+    return out
+
+class ReadyQueueHeartbeatTests(unittest.TestCase):
+    def test_exact_class_without_private_error(self):
+        raw={"schema":"studio.ready-production.cron.1","status":"failed","stage":"discovery",
+             "started_at":"2026-12-21T23:00:00Z","updated_at":"2026-12-21T23:00:01Z",
+             "error":"Too many subrequests, secret text","error_status":503}
+        out=ready_queue_heartbeat(raw,1797894002000)
+        self.assertEqual(out["error_class"],"subrequest_budget")
+        self.assertNotIn("secret",json.dumps(out))
+        self.assertEqual(out["stage"],"discovery")
+        for patch in ({"status":"private"},{"stage":"private"},{"updated_at":"invalid"}):
+            with self.assertRaises(ValueError):ready_queue_heartbeat({**raw,**patch},1797894002000)
+
 def validate_tracked_ideas(value):
     if (not isinstance(value,list) or not 1<=len(value)<=10
             or any(not isinstance(v,str) or not IDEA_ID.fullmatch(v) for v in value)
@@ -700,6 +735,16 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_ready_queue_heartbeat_only") is True:
+        raw=get(prefix+quote("studio/state/ready-production/v1/last-run.json",safe=""),32768)
+        report=ready_queue_heartbeat(raw,now_ms())
+        pins()
+        out={"schema":1,"operation":"ready_queue_heartbeat_only","sourceVersion":expected_source,
+             "targetVersion":expected_target,"supabaseReads":0,"heartbeat":report}
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as f:
+            json.dump(out,f,indent=2)
+        print("READY_QUEUE_HEARTBEAT_4874="+json.dumps(out,separators=(",",":")),flush=True)
+        return
     if m.get("verify_exact_idea_queue_only") is True:
         # Durable known-ID observation after qualification freshness expires.
         # Exactly the marker-scoped queue keys, no enumeration, database
