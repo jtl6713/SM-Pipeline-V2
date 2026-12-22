@@ -10,6 +10,7 @@ RECORD="rechGrfcR9Q8cgnoJ"
 COMMIT="755f3e3934e5b594562b51319e1cb0529a8c68df"
 HOLD="Recovery fanout requires separate safety verification before publishing."
 TARGET="https://vkwvscgisqsbuwagdvtb.supabase.co"
+EXACT_PROTOCOL="duration-13010-guarded-v1"
 SELECT="id,airtable_record_id,output_number,render_status,do_not_publish,auto_publish_enabled,publish_hold_reason,publish_hold_source,claim_marker:error_messages->Studio_R4_Render_Claim_4403,correction:error_messages->Studio_4874_Duration_Correction"
 def need(ok,reason):
     if not ok:raise RuntimeError(reason)
@@ -39,7 +40,17 @@ def reservation(rest,proof,now=utcnow):
     o=rows[0];marker=o.get("claim_marker") or {};r=o.get("correction") or {}
     need(o.get("id")==OUTPUT and o.get("airtable_record_id")==RECORD and o.get("output_number")==13010 and o.get("do_not_publish") is True and o.get("auto_publish_enabled") is False and o.get("publish_hold_reason")==HOLD and o.get("publish_hold_source")=="pipeline" and marker.get("claim_id")==NEW and marker.get("state") in ("claimed","attached","settled") and r.get("original_claim_id")==ORIGINAL and r.get("new_claim_id")==NEW and r.get("renderer_commit")==COMMIT and r.get("publishing_authorized") is False and r.get("creative_approved") is False,"reservation_readback_unverified_no_replay")
     return {"status":"native_claim_reserved","native_claim_revalidated":True,"output_id":13010,"new_claim_id":NEW,"original_claim_id":ORIGINAL,"state":marker["state"],"continued_hold":True,"publishing_authorized":False,"render_requests":0,"supabase_calls":2,"unique_outputs":1}
+def exact_policy(flags,preflight_only,protocol):
+    # Ordinary terminal-failure rearming is a different, disabled legacy
+    # action. Never turn it on or share an active legacy retry owner. The
+    # exact separately reviewed guarded RPC can only reserve this one
+    # rejected-completed case under the explicit protocol. Native claimed
+    # reconciliation uses the render trial, not the ordinary rearm flag.
+    return (preflight_only or protocol==EXACT_PROTOCOL) and flags.get("canonical_target") is True and flags.get("governor_enabled") is True and flags.get("admission_paused") is False and flags.get("render_trial_enabled") is True and flags.get("ordinary_failed_rearm_enabled") is False and flags.get("file_failed_rearm_declared_true") is False
 def fixture():
+    f={"canonical_target":True,"governor_enabled":True,"admission_paused":False,"render_trial_enabled":True,"ordinary_failed_rearm_enabled":False,"file_failed_rearm_declared_true":False}
+    assert exact_policy(f,True,None) and exact_policy(f,False,EXACT_PROTOCOL)
+    assert not exact_policy(f,False,None) and not exact_policy({**f,"ordinary_failed_rearm_enabled":True},False,EXACT_PROTOCOL) and not exact_policy({**f,"render_trial_enabled":False},False,EXACT_PROTOCOL) and not exact_policy({**f,"admission_paused":True},False,EXACT_PROTOCOL)
     cfg={"SUPABASE_URL":TARGET,"SUPABASE_SERVICE_ROLE_KEY":"fixture-key-not-secret-0123456789"}
     assert canonical_settings({**cfg,"PORT":"invalid-ops-port"},cfg)["supabase_url"]==TARGET
     try:canonical_settings(cfg,{**cfg,"SUPABASE_SERVICE_ROLE_KEY":"different-fixture-key-0123456789"})
@@ -78,7 +89,8 @@ def phase(value):
     global PHASE
     PHASE=value
 
-def main(preflight_only=False):
+def main(preflight_only=False,protocol=None):
+    need(preflight_only or protocol==EXACT_PROTOCOL,"exact_protocol_unarmed")
     phase("proof_import")
     # Ops installs both reviewed exact files under the same checksum-pinned
     # temporary directory. No user-controlled import or output selection.
@@ -110,7 +122,7 @@ def main(preflight_only=False):
        "file_trial_override_present":"STUDIO_CONCURRENT_RENDER_TRIAL" in local}
     if preflight_only:
         print("FAILED4874_POLICY="+json.dumps(flags,separators=(",",":")),flush=True)
-    need(flags["canonical_target"] and flags["governor_enabled"] and not flags["admission_paused"] and flags["render_trial_enabled"] and flags["ordinary_failed_rearm_enabled"],"canonical_native_recovery_unavailable")
+    need(exact_policy(flags,preflight_only,protocol),"exact_duration_policy_unavailable")
     phase("governor_path")
     need(governor.database_path().is_file(),"governor_store_unavailable")
     # The native resource_slot yields only after acquiring its lease; this
@@ -134,7 +146,7 @@ if __name__=="__main__":
     try:
         if sys.argv[1:]==["--self-test"]:fixture()
         elif sys.argv[1:]==["--preflight"]:main(preflight_only=True)
-        elif not sys.argv[1:]:main()
+        elif sys.argv[1:]==["--reserve-13010-duration-v1"]:main(protocol=EXACT_PROTOCOL)
         else:raise RuntimeError("invalid_arguments")
     except Exception as exc:
         msg=str(exc)

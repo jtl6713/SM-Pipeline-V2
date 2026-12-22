@@ -40,7 +40,7 @@ jobs:
           OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
         run: |
           set -euo pipefail
-          test "$(cat deploy/recovery-failed-duration-reservation-4874.txt)" = 'reserve-13010-755f3e3934e5b594562b51319e1cb0529a8c68df'
+          test "$(cat deploy/recovery-failed-duration-reservation-4874.txt)" = 'reserve-13010-guarded-duration-v1-755f3e3934e5b594562b51319e1cb0529a8c68df'
           BASE=https://ops.chicagoshining.com
           selected=''
           for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
@@ -64,7 +64,7 @@ jobs:
               command+=(f"$p=Join-Path $tmp '{source.name}';"
                 f"Invoke-WebRequest -Uri '{url}' -OutFile $p -UseBasicParsing -TimeoutSec 55;"
                 f"if((Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'reservation_source_hash_mismatch'}};")
-          command+=("& python (Join-Path $tmp 'recovery-failed-duration-reservation-4874.py');"
+          command+=("& python (Join-Path $tmp 'recovery-failed-duration-reservation-4874.py') --reserve-13010-duration-v1;"
             "if($LASTEXITCODE -ne 0){throw 'reservation_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue}")
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
