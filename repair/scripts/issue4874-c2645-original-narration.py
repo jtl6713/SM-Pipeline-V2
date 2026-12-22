@@ -210,14 +210,16 @@ def main():
         destinations_ok(destinations,outputs,read(claims_path))
         ownerless(owned)
         return r,p,t,script,lease,i,sorted(destinations,key=lambda x:x["platform_output_id"]),sorted(outputs,key=lambda x:x["id"])
-    mark("STAGE","canonical_preflight")
-    baseline=preflight()
-    shaped=client.get_record(CONTENT_ITEMS_TABLE,PARENT_REC)
-    need(resolve_content_voice_identity(shaped,client=client)==(PROFILE,VOICE),"resolved_voice_changed")
-    content_id=field_str(shaped,"Content_ID") or PARENT_REC
-    need(re.fullmatch(r"[A-Za-z0-9_-]+",content_id),"filename_invalid")
+    # Capacity wait is local only, bounded and precedes any canonical/media reads.
     token=str(uuid.uuid4())
-    need(gov.claim_worker_heavy(IDEA_REC,token),"governor_not_admitted")
+    for attempt in range(13):
+        need(not gov.recovery_read_only_active() and not gov.admission_paused() and not gov.circuit_open(),"authority_gate")
+        ownerless()
+        if gov.claim_worker_heavy(IDEA_REC,token): break
+        if attempt==12: raise RuntimeError("governor_capacity_wait_expired")
+        mark("CAPACITY_WAIT",attempt+1)
+        time.sleep(25)
+    mark("GOVERNOR_ADMITTED")
     stop=threading.Event()
     lost=threading.Event()
     def beat():
@@ -231,6 +233,12 @@ def main():
              and not gov.admission_paused() and not gov.circuit_open(),"lease_lost")
         return True
     try:
+        mark("STAGE","canonical_preflight")
+        baseline=preflight(token)
+        shaped=client.get_record(CONTENT_ITEMS_TABLE,PARENT_REC)
+        need(resolve_content_voice_identity(shaped,client=client)==(PROFILE,VOICE),"resolved_voice_changed")
+        content_id=field_str(shaped,"Content_ID") or PARENT_REC
+        need(re.fullmatch(r"[A-Za-z0-9_-]+",content_id),"filename_invalid")
         r,p,t,script,lease,i,destinations,outputs=baseline
         key=str(settings.get("elevenlabs_api_key") or "").strip().strip('"').strip("'")
         need(bool(key),"history_key_missing")
