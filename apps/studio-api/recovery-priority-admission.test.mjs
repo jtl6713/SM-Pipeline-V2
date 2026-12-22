@@ -396,3 +396,18 @@ test('#4874 post-cancel Ideas uses only rotating eligible cached hints and serve
  assert.deepEqual(postIncidentIdeaIds({buckets:{asset_ready_ideas:{rows:[]}}},index,time,time),[]);
  assert.throws(()=>postIncidentIdeaIds(snapshot,index,time,time+60000),/slot_unverified/);
 });
+
+test('4874 YouTube first readiness joins only the exactly typed shared scope; unrelated legacy repairs remain',async()=>{
+ const b=bucket(),a={id:'rec00000000000001',platform:'YouTube',output_type:'YouTube Short',first_readiness_candidate:true,window:'2h',due:new Date(at+600000).toISOString(),reasons:['ready_to_schedule_unarmed']};
+ const other={...a,id:'rec00000000000002',output_type:'YouTube Long'};
+ const saved={...a,id:'rec00000000000003',reasons:['ready_to_schedule_unarmed','attempt_history_requires_reconciliation']};
+ const old={...a,id:'rec00000000000004',output_type:undefined};
+ const ready={status:'structural_scan_only',checked_at:new Date(at).toISOString(),items:[a,other,saved,old]};
+ const seen=[];
+ const exec=async r=>{seen.push(r.items.map(x=>x.id));return {repaired:r.items.map(x=>({output_record_id:x.id}))};};
+ await runLegacyReadiness(b,at,ready,()=>true,exec,{now:()=>at,uuid:()=>'legacy',policy:{epoch:1,owner:'legacy'}});
+ assert.deepEqual((await readPriorityOwnership(b,'past_due')).lastReceipt.native.committed,[a.id]);
+ assert.equal((await runPriorityAdmission(b,'past_due','agent',at+60000,()=>assert.fail(),{policy:{owner:'agent',epoch:2},now:()=>at+60000})).status,'ownership_transferred');
+ await runLegacyReadiness(b,at+120000,ready,()=>true,exec,{now:()=>at+120000});
+ assert.deepEqual(seen,[[a.id,other.id,saved.id,old.id],[other.id,saved.id,old.id]]);
+});
