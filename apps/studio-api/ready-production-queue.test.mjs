@@ -1360,3 +1360,30 @@ test("operator-held-only monitoring retains the pending family with the longest 
    plan_check_reason:"planned_output_not_factory_ready",production_request_id:"recReadyReq000001"},now+300020);
  assert.equal(job.next_attempt_ms,now+300020+180000);
 });
+
+import {eligibleSnapshot,exactCompletionCandidate,prioritizeCompletionCandidate,reconcileExactCompletion} from "./ready-production-completion-4874.mjs";
+test("#4874 exact stale receipt-only candidate respects scope, generation, lease, expiration and profile cap",async()=>{
+ const now=1797901933536;
+ const j={idea_id:"rec0JwTbQupVBbqYE",profile_id:"recProfile",status:"queued",stage:"discovered",attempts:0,
+   updated_at:new Date(1797866781205).toISOString(),next_attempt_ms:0,lease_expires_ms:0};
+ assert.equal(eligibleSnapshot(j,now),true);
+ for(const patch of [{owner:"other"},{lease_expires_ms:now+1},{attempts:1},{next_attempt_ms:now+1},{updated_at:new Date(now).toISOString()},{idea_id:"recOther"}])
+   assert.equal(eligibleSnapshot({...j,...patch},now),false);
+ let reads=0;assert.equal(await exactCompletionCandidate(async()=>{reads++;return j},Date.parse("2026-12-22T04:01:00Z")),null);assert.equal(reads,0);
+ assert.equal(await exactCompletionCandidate(async()=>{reads++;return j},now),j);assert.equal(reads,1);
+ const a={idea_id:"recOther",profile_id:"recProfile"},b={idea_id:"recOther2",profile_id:"recOtherProfile"};
+ assert.deepEqual(prioritizeCompletionCandidate([a,b],j),[j,b]);
+});
+test("#4874 exact completion requires a fresh reciprocal promoted request and all six unique Factory-ready outputs",async()=>{
+ const id="rec0JwTbQupVBbqYE",rid="rect4GblXOw1gRmUv";
+ const lease={job:{idea_id:id,prior_stage:"discovered",attempts:1,status:"running"}};
+ const items=[["Instagram","Reel"],["Instagram","Story"],["Facebook","Reel"],["Facebook","Story"],["YouTube","Short"],["TikTok","Video"]].map(([platform,output_type])=>({platform,output_type}));
+ const req={id:rid,fields:{Request_Status:"Promoted",Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:{schema_version:"item4.output-plan.1",production_request_record_id:rid,items}}};
+ const rows=items.map((item,i)=>({id:"recOutput"+i,fields:{Output_ID:13644+i,Platform:item.platform,Studio_Output_Type:item.output_type,Output_Status:"Ready for Review",Review_Status:"Review Sent",Publish_Status:"Not Ready",Render_Status:"Rendered",Output_Caption:"Complete copy",Final_File_URL:"https://example.com/finished.mp4",Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg"}}));
+ let writes=0;const deps={idea:async()=>({id,fields:{Candidate_Status:"Promoted"}}),delivery:async()=>({requestRecord:req}),outputs:async()=>rows,f:(r,k)=>r.fields[k],revisionOpen:()=>false,
+  finish:async(l,o)=>{writes++;assert.equal(l,lease);return o;}};
+ const result=await reconcileExactCompletion(lease,deps);assert.equal(result.status,"completed");assert.equal(result.output_count,6);assert.equal(writes,1);
+ for(const patch of [{outputs:async()=>rows.slice(0,5)},{outputs:async()=>[rows[0],...rows.slice(0,5)]},{outputs:async()=>[{...rows[0],fields:{...rows[0].fields,Do_Not_Publish:true}},...rows.slice(1)]},{revisionOpen:()=>true},{delivery:async()=>({requestRecord:{...req,id:"wrong"}})},{idea:async()=>({id,fields:{Candidate_Status:"Generated"}})}])
+  await assert.rejects(reconcileExactCompletion(lease,{...deps,...patch}),/exact_completion_/);
+ assert.equal(writes,1);
+});
