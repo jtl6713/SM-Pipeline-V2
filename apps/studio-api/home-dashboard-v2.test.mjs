@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
-import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,readRecoveryFailedPhotoRouteHints,MAX_AGE_MS} from './home-dashboard-cache.mjs';
+import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,readRecoveryFailedPhotoRouteHints,readRecoveryPreDueInventory,MAX_AGE_MS} from './home-dashboard-cache.mjs';
+import {preDueRiskPlan,preventionPlan} from './recovery-prevention.mjs';
+import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
 import {strictDashboardScan,dashboardOutputMode,dashboardRequestEvidence,readDashboardSource} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
@@ -358,4 +360,43 @@ test('Failed route hints reuse pinned Home membership, never leak to dashboard d
 
  assert.equal(scans,1); // existing warm only, no extra query or refresh
  await assert.rejects(readRecoveryFailedPhotoRouteHints(env.STUDIO_MEDIA,four,()=>now+600000),/stale|changed/);
+});
+
+test('Past Due prevention reuses the sealed exact Home membership and structural receipt; no index, family/Ideas read or extra warm',async()=>{
+ const four=[...profiles,{id:id(92),name:'NY',theme:'nyc'},{id:id(93),name:'LA',theme:'la'}];
+ const map=four.map((p,i)=>({id:p.id,uuid:'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0')}));
+ const source={...fixture,recoveryProfileMap:map};
+ const env={STUDIO_MEDIA:bucketFixture()};let scans=0;
+ await refreshDashboardCache(env,four,{clock:()=>now,readSource:async()=>{scans++;return source}});
+ const due=new Date(now+900000).toISOString();
+ const items=[12,14,999].map(n=>({id:id(n),profile:map[0].uuid,output:n,platform:'Facebook',due,window:'2h',reasons:['ready_to_schedule_unarmed']}));
+ await env.STUDIO_MEDIA.put(PRE_DUE_KEY,JSON.stringify({checked_at:new Date(now).toISOString(),status:'structural_scan_only',publication_authorized:false,output_writes:0,provider_writes:0,scanned:items.length,risk_count:items.length,items}));
+ const old=await readRecoveryShadowInventory(env.STUDIO_MEDIA,four,now);
+ const expected=preventionPlan(old,now).past_due;
+ const get=env.STUDIO_MEDIA.get.bind(env.STUDIO_MEDIA);let heads=0,receipts=0;
+ env.STUDIO_MEDIA.get=async key=>{
+  if(key===PRE_DUE_KEY){receipts++;return get(key);}
+  assert.ok(key.endsWith('/head.json'),'Past Due must not download index or unrelated evidence');
+  heads++;return get(key);
+ };
+ const fresh=await readRecoveryPreDueInventory(env.STUDIO_MEDIA,four,()=>now);
+ assert.deepEqual(preDueRiskPlan(fresh,now),expected);
+ assert.deepEqual(expected.risks.map(r=>r.id),[id(999)]);
+ assert.equal(heads,2);assert.equal(receipts,1);assert.equal(scans,1);
+ const headKey=[...env.STUDIO_MEDIA.values.keys()].find(k=>k.endsWith('/head.json'));
+ const original=JSON.parse(env.STUDIO_MEDIA.values.get(headKey).value);
+ assert.equal(Object.hasOwn(original.aggregate,'priorityPreDueMembership'),false);
+ for(const bad of [{...original,priorityPreDueMembership:null},
+  {...original,priorityPreDueMembership:{...original.priorityPreDueMembership,failedIds:[]}},
+  {...original,priorityPreDueMembership:{...original.priorityPreDueMembership,base:'different'}}]){
+  await env.STUDIO_MEDIA.put(headKey,JSON.stringify(bad));
+  await assert.rejects(readRecoveryPreDueInventory(env.STUDIO_MEDIA,four,()=>now),/predue_head_unverified/);
+ }
+ await env.STUDIO_MEDIA.put(headKey,JSON.stringify(original));
+ await assert.rejects(readRecoveryPreDueInventory(env.STUDIO_MEDIA,four,()=>now+600000),/predue_head_unverified/);
+ // Valid empty structural receipt is idle; malformed/absent receipt never
+ // authorizes native execution. No second warm or database call.
+ await env.STUDIO_MEDIA.put(PRE_DUE_KEY,JSON.stringify({checked_at:new Date(now).toISOString(),status:'structural_scan_only',publication_authorized:false,output_writes:0,provider_writes:0,scanned:0,risk_count:0,items:[]}));
+ assert.equal(preDueRiskPlan(await readRecoveryPreDueInventory(env.STUDIO_MEDIA,four,()=>now),now).risks.length,0);
+ assert.equal(scans,1);
 });
