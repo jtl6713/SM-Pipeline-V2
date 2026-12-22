@@ -20,7 +20,10 @@ test("#2574 optional Supabase Draft backfill failure cannot starve Ready R2 clai
   assert.match(cron, /stage = "claim"/);
   assert.ok(cron.indexOf("stage = \"claim\"") > cron.indexOf("await Promise.allSettled(["));
   assert.doesNotMatch(cron, /const \[recentVibes, ordinaryDrafts\] = await Promise\.all\(/);
-  assert.match(cron, /readyProductionSelectJobs\(jobs,/);
+  assert.match(cron, /readyProductionSelectJobs\(jobs\.filter\(job=>!completionReceiptRestricted\(job\)\),/);
+  assert.match(cron, /exactCompletion=await exactCompletionCandidate\(/);
+  assert.ok(cron.indexOf("prioritizeCompletionCandidate(selected,exactCompletion") < cron.indexOf("stage = \"claim\""));
+  assert.match(cron, /generation\?exactCompletion:null, generation\)/);
   assert.match(cron, /await readyProductionClaim\(/);
   assert.match(cron, /final_approval: "human_only"/);
 });

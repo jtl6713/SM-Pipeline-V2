@@ -155,7 +155,7 @@ import {
   readyProductionAssetWaitOnSameSelection,
 } from "./ready-production-queue.mjs";
 import { factoryGlobalPolicy, factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
-import {exactCompletionCandidate,prioritizeCompletionCandidate,reconcileExactCompletion} from "./ready-production-completion-4874.mjs";
+import {exactCompletionCandidate,prioritizeCompletionCandidate,reconcileExactCompletion,completionReceiptRestricted,completionClaimGeneration,completionReceiptFailure} from "./ready-production-completion-4874.mjs";
 import {
   factorySupabaseApprovalRows, factorySupabaseApprovalReceiptRows, factorySupabaseApprovalDisposition,
   factorySupabaseGroupPreflight, factorySupabaseApproveOutput,
@@ -12575,7 +12575,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     try { jobs[index]=await wakeCommittedStamp(env.STUDIO_MEDIA,job,path=>supabaseRest(env,path)); }
     catch { console.warn("Committed stamp receipt unavailable"); }
   }
-  let selected = readyProductionSelectJobs(jobs, {
+  let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)), {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
@@ -12598,7 +12598,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const deferAdmission = async (job, reason) => {
     deferredByGovernor.push({ idea_id: job.idea_id, reason });
     try {
-      await readyProductionRecordAdmissionDeferral(env.STUDIO_MEDIA, job, reason);
+      const generation=exactCompletion?.idea_id===job.idea_id?completionClaimGeneration(job):null;
+      if(exactCompletion?.idea_id===job.idea_id&&!generation)return;
+      await readyProductionRecordAdmissionDeferral(env.STUDIO_MEDIA, job, reason, undefined, generation);
     } catch {
       // An unavailable journal is not permission to admit or drop this job.
       console.warn("Ready-production denial journal unavailable", job.idea_id);
@@ -12642,7 +12644,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           continue;
         }
       }
-      lease = await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, exactCompletion?.idea_id===job.idea_id?exactCompletion:null);
+      const generation=exactCompletion?.idea_id===job.idea_id?completionClaimGeneration(job):null;
+      if(exactCompletion?.idea_id===job.idea_id&&!generation)continue;
+      lease = await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, generation?exactCompletion:null, generation);
       if (lease) claims.push({ lease, owner, globalClaim });
       else claimConflicts.push(job.idea_id);
     } finally {
@@ -12667,7 +12671,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
     if (!lease) continue;
     stage = "process";
-    settled.push(await processClaim(lease, owner, globalClaim, settled.length, exactCompletion?.idea_id===lease.job.idea_id));
+    settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874));
   }
   async function processClaim(lease, owner, globalClaim, index, completionOnly = false) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
@@ -12714,7 +12718,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
       const failure = readyProductionFailure(error);
       console.warn("Ready-to-produce dispatch failed", lease.job.idea_id, error);
-      const job = await readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
+      const job = await readyProductionFinishClaim(env.STUDIO_MEDIA, lease, completionOnly?completionReceiptFailure(lease,failure):{
         status: "retry_wait",
         stage: failure.stage || "retry",
         last_error: failure.message,
