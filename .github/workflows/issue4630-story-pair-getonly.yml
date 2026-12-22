@@ -24,7 +24,9 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install Pillow
-      - run: ffmpeg -version
+      - name: Install official Ubuntu video tools for the live-only proof
+        if: github.event_name == 'push'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: python repair/scripts/issue4630-story-pair-getonly.py
       - name: Check eight exact historical Story previews
         if: github.event_name == 'push'
