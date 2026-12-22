@@ -1,3 +1,4 @@
+import {youtubeVirginReadinessReceiptCandidate} from './recovery-prevention.mjs';
 // #3159 preventive structural inventory, never publication authorization.
 import { appendPreDueWeedReasons } from "./predue-weed.mjs";
 import { scanDashboardOutputs } from "./home-dashboard-delta-scan.mjs";
@@ -56,7 +57,8 @@ export function classifyPreDue(row,at){
     reasons.push("ready_to_schedule_unarmed");
   }
   return {id:row.airtable_record_id,output:row.output_number,profile:row.content_profile_id,
-    platform:row.platform,due:row.scheduled_post_date,window:hours<=2?"2h":hours<=24?"24h":"48h",reasons};
+    platform:row.platform,output_type:row.platform_output_type??null,
+    ...(youtubeVirginReadinessReceiptCandidate(row,reasons)?{first_readiness_candidate:true}:{}),due:row.scheduled_post_date,window:hours<=2?"2h":hours<=24?"24h":"48h",reasons};
 }
 export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>false,deltaCache=null}={}){
   if(typeof read!=="function"||!bucket?.put||!healthy())return {status:"unavailable"};

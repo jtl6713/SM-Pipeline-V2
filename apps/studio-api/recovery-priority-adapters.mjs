@@ -1,6 +1,6 @@
 import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
-import {repairPreDue,runPreDueNativeRepair,preDueFacebookReadinessEntrySafe,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from './recovery-prevention.mjs';
+import {repairPreDue,runPreDueNativeRepair,preDueReadinessEntrySafe,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from './recovery-prevention.mjs';
 import {notifyStudioProfileSummary} from './profile-summary-controller.mjs';
 import {readRecoveryShadowInventory,readRecoveryPostIncidentIdeaIds} from './home-dashboard-cache.mjs';
 import {validPredueObservation} from './recovery-shadow-predue.mjs';
@@ -174,7 +174,7 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
            const [item]=readiness.items;
            if(!healthy()||item.id!==id)return null;
            const entry=(await factorySupabaseApprovalRows(env,[id])).get(id);
-           if(!healthy()||!preDueFacebookReadinessEntrySafe(entry,item,Date.now()))return null;
+           if(!healthy()||!preDueReadinessEntrySafe(entry,item,Date.now()))return null;
            return entry;
          }
        });
