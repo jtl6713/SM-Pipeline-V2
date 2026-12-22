@@ -1444,3 +1444,26 @@ test("#4874 exact completion intent survives admission denial, claim and canonic
  assert.equal(completionReceiptRestricted(result),true);
  assert.equal(completionReceiptFailure(lease,{message:"unknown mutation outcome"}).stage,"completion_receipt_reconciliation_required");
 });
+
+
+test("#4874 ordinary durable first claims survive discovery rotation and age again after admission denial",()=>{
+ const now=Date.parse("2026-12-22T17:41:00Z");
+ const fresh={idea_id:"fresh",profile_id:"NY",status:"queued",stage:"discovered",
+   created_at:new Date(now-60000).toISOString(),attempts:0,owner:null,lease_expires_ms:0,next_attempt_ms:0};
+ const old={...fresh,idea_id:"prepared",created_at:new Date(now-60*60000).toISOString(),
+   next_attempt_ms:now-15*60000,consecutive_admission_deferrals:1,last_admission_denial:"global_capacity"};
+ const monitor={idea_id:"monitor",profile_id:"LA",status:"awaiting_review"};
+ const pick=(candidate,extra=[])=>readyProductionSelectJobs([fresh,candidate,monitor,...extra],
+   {nowMs:now,maxConcurrency:2,maxPerProfile:1,selectedReadyIds:["fresh"]}).map(j=>j.idea_id);
+ assert.deepEqual(pick(old),["prepared","monitor"]);
+ assert.deepEqual(pick({...old,next_attempt_ms:0}),["prepared","monitor"]);
+ assert.deepEqual(pick({...old,stage:"rediscovered"}),["prepared","monitor"]);
+ for(const patch of [{next_attempt_ms:now-15*60000+1},{next_attempt_ms:now+1},
+   {next_attempt_ms:now-1000,consecutive_admission_deferrals:2},{owner:"active"},{lease_expires_ms:now+1},
+   {status:"blocked"},{status:"completed"},{stage:"waiting_assets"},{attempts:1},
+   {next_attempt_ms:-1},{next_attempt_ms:undefined},{lease_expires_ms:undefined}])
+   assert.deepEqual(pick({...old,...patch}),["fresh","monitor"]);
+ const committed={...old,idea_id:"committed",status:"retry_wait",stage:"awaiting_i4",
+   production_request_id:"recExistingReq1",attempts:1,next_attempt_ms:now-1};
+ assert.deepEqual(pick(old,[committed]),["committed","monitor"]);
+});
