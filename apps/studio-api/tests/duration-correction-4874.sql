@@ -10,7 +10,7 @@ CREATE UNIQUE INDEX test_one_open_group ON public.studio_render_claims_4403(grou
 UPDATE public.platform_outputs SET output_filename='studio-fixture-'||output_number||'.mp4';
 UPDATE public.studio_render_claims_4403 c SET payload=c.payload||jsonb_build_object('compositionId','ChicagoShiningPhotoSequence','filename',o.output_filename),
  source_snapshot=public.studio_4403_render_source(to_jsonb(o)) FROM public.platform_outputs o WHERE o.id=c.output_id;
-\ir ../../../repair/sql/issue4874-duration-correction-candidate.sql
+\ir ../migrations/20261222_failed_duration_correction_4874.sql
 DO $$
 DECLARE o public.platform_outputs%ROWTYPE; c public.studio_render_claims_4403%ROWTYPE;
  saved jsonb; old_rejection jsonb; old_payload jsonb; new_id uuid:='00000000-0000-4000-8000-000000000001';
