@@ -173,7 +173,29 @@ END $function$
 ;
 CREATE TRIGGER zz_guard_corrective_remix_2593 BEFORE UPDATE ON public.platform_outputs FOR EACH ROW EXECUTE FUNCTION public.guard_corrective_remix_output_2593();
 CREATE TRIGGER guard_scoped_mix_4324 BEFORE UPDATE ON public.platform_outputs FOR EACH ROW EXECUTE FUNCTION public.guard_scoped_mix_4324();
+ALTER TABLE public.factory_scoped_mix_4324 ADD CONSTRAINT factory_corrective_superseded_2593_check CHECK (state <> 'superseded' OR (mix ? 'corrective' AND job_id IS NOT NULL AND artifact_reservation IS NULL AND corrective_technical_qa IS NULL AND corrective_creative_qa IS NULL));
+ALTER TABLE public.factory_scoped_mix_4324 ADD CONSTRAINT factory_scoped_mix_4324_state_check CHECK (state IN ('accepted','claimed','attached','completed','needs_attention','superseded'));
 \ir ../../../repair/sql/issue4874-echo-loudness-retry-candidate.sql
+DO $old_constraint$
+DECLARE expected jsonb; failed boolean:=false;
+BEGIN
+ SELECT jsonb_object_agg(output_number,updated_at) INTO expected FROM public.platform_outputs;
+ BEGIN PERFORM public.studio_4874_retry_echo_loudness(expected);EXCEPTION WHEN check_violation THEN failed:=true;END;
+ IF NOT failed OR (SELECT count(*) FROM public.factory_scoped_mix_4324 WHERE state='attached')<>4 OR (SELECT count(*) FROM public.factory_scoped_mix_4324)<>4 THEN RAISE EXCEPTION 'prior check did not reproduce atomic rollback'; END IF;
+END $old_constraint$;
+\ir ../../../repair/sql/issue4874-echo-loudness-retry-constraint-candidate.sql
+DO $negative$
+DECLARE failed boolean:=false;
+BEGIN
+ BEGIN UPDATE public.factory_scoped_mix_4324 SET state='superseded' WHERE revision_id='7bd6285a-84dd-4e8d-a67e-72eace5596a5'; EXCEPTION WHEN OTHERS THEN failed:=true;END;
+ IF NOT failed THEN RAISE EXCEPTION 'direct retained artifact supersede accepted'; END IF;
+ failed:=false;
+ BEGIN
+ INSERT INTO public.factory_scoped_mix_4324(revision_id,output_id,output_record_id,actor,mix,state,previous_final,previous_preview,previous_job,accepted_at,job_id,artifact_reservation)
+ SELECT '90000000-0000-4000-8000-000000000099',output_id,output_record_id,actor,mix,'superseded',previous_final,previous_preview,previous_job,accepted_at,job_id,artifact_reservation FROM public.factory_scoped_mix_4324 LIMIT 1;
+ EXCEPTION WHEN check_violation THEN failed:=true;END;
+ IF NOT failed THEN RAISE EXCEPTION 'unrelated retained artifact supersede accepted'; END IF;
+END $negative$;
 DO $test$
 DECLARE expected jsonb; result jsonb; failed boolean; before jsonb; olds jsonb;
 BEGIN
