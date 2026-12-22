@@ -5,7 +5,7 @@ import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {readIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
 import {readCommittedFamilyObservation} from './recovery-shadow-family-observation.mjs';
 import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shadow-inventory.mjs';
-import {postIncidentIdeaIds} from './recovery-ideas-incident-4874.mjs';
+import {makePostIncidentIdeaHead,readPostIncidentIdeaHead} from './recovery-ideas-incident-4874.mjs';
 import {makePreDueMembershipHead,readPreDueMembershipHead} from './recovery-predue-head.mjs';
 import {FAILED_ROUTE_HINT_MAX,makeFailedPhotoRouteHead,readFailedPhotoRouteHead} from './recovery-failed-photo-route.mjs';
 import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS,readScheduledDashboardSource} from './home-dashboard-refresh-policy.mjs';
@@ -153,7 +153,7 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  await bucket.put(indexKey(key,base),JSON.stringify(index),meta);
  const previous=await readJson(bucket,key+'/head.json');
  if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
- const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence,priorityFailedPhotoRoutes:makeFailedPhotoRouteHead(index,aggregate),priorityPreDueMembership:makePreDueMembershipHead(index,aggregate)}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
+ const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence,priorityFailedPhotoRoutes:makeFailedPhotoRouteHead(index,aggregate),priorityPreDueMembership:makePreDueMembershipHead(index,aggregate),priorityPostIncidentIdeas:makePostIncidentIdeaHead(index,aggregate)}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
  return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
 }
 
@@ -179,11 +179,9 @@ export async function readRecoveryShadowInventory(bucket, profiles, now=Date.now
 export async function readRecoveryPostIncidentIdeaIds(bucket,profiles,scheduledAt,clock=Date.now){
  const at=clock(),head=await readDashboardHead(bucket,profiles,at);
  if(!head)throw Error('restricted_ideas_home_unavailable');
- const index=await loadIndex(bucket,profiles,head.base,at);
- const snapshot=projectRecoveryShadowInventory(head,index,profiles.map(p=>p.id),at);
  const current=await readDashboardHead(bucket,profiles,clock());
  if(!current||current.base!==head.base||current.observedAt!==head.observedAt)throw Error('restricted_ideas_home_changed');
- return postIncidentIdeaIds(snapshot,index,scheduledAt,clock());
+ return readPostIncidentIdeaHead(head,profiles,scheduledAt,clock());
 }
 
 // #4874: no database read or refresh; the native repair rechecks one exact ID.
