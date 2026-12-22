@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: issue3159-p0-meta-provider-history-getonly
+  group: ${{ github.event_name == 'push' && 'issue3159-p0-meta-provider-history-getonly' || format('issue4630-ig25-pr-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   static-safety:
