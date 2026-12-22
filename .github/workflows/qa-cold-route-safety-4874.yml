@@ -1,0 +1,18 @@
+name: Quality Agent cold-route safety fixture
+on:
+  pull_request:
+    paths:
+      - 'scripts/studio_qa_agent.py'
+      - 'scripts/studio_corrective_qa.py'
+      - 'scripts/test_studio_qa_cold_route_4874.py'
+      - '.github/workflows/qa-cold-route-safety-4874.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest scripts.test_studio_qa_cold_route_4874
+      - run: python3 -m unittest discover -s scripts -p 'test_studio_corrective_qa.py'
