@@ -1,0 +1,20 @@
+{
+  "request_id": "issue4874-echo-technical-first-three-20261222",
+  "media": [
+    {
+      "record_id": "recgUcGLy1Ep3CpGH",
+      "job_id": "job-20261222160750-6aea06bd-9a904add163bab5f83996002a0dc39e9",
+      "revision_id": "7bd6285a-84dd-4e8d-a67e-72eace5596a5"
+    },
+    {
+      "record_id": "recsnaD0cpxlyGMZS",
+      "job_id": "job-20261222160845-d821116f-6468a76855e00c9c6903836768cd656a",
+      "revision_id": "53f388ab-d6e5-4d24-bc5a-7c518cfb5f31"
+    },
+    {
+      "record_id": "recT4GaFiBYbJHcyT",
+      "job_id": "job-20261222160916-f11d5edf-726d8f0b7d7e4454f869ad5722894e26",
+      "revision_id": "30f12354-a3c6-4c74-a379-cad3cfa5b346"
+    }
+  ]
+}
