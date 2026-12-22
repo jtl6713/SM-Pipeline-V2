@@ -1,0 +1,50 @@
+{
+  "request_id": "issue4874-echo-cdn-remaining-three-creative-20261222",
+  "creative_reviews": [
+    {
+      "record_id": "recsnaD0cpxlyGMZS",
+      "job_id": "job-20261222171513-fbacaf5f-ca7dbe336a5c08f4a58d1f77d0712e65",
+      "revision_id": "eed6d9b6-4798-42b9-92e7-0f29e4d255e3",
+      "sha256": "1b77e7a4427921c248feff08cc12772c26e0c006a0e1e7cc9ca41a55807d6886",
+      "technical_run_id": "51121625067",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Measured -19.1 LUFS integrated and -6.6 dBFS true peak; five 8kHz mono windows min correlation 0.94372, median 0.99326, gain 1.9325–2.2928 accounting for final fade, constant -42.375ms decoder alignment. SHA-verified actual decoded audio compared to original Calm Down.mp3 SHA256 6f7ec975072e0f7e8ab0b1714b831fa045a9f62f2f7c6802509eff691b66697c. Objective decoded signal comparison, not human listening. Same track gain-only source; no unintended narration.",
+      "visual_notes": "Actual SHA-verified new Story downloaded; all 300 decoded 1080x1920 frames identical to previously inspected image-corrected Story SHA 8282efd125674838f27d1e5b6f9150f503e20459e50eab271801c4b8f140e228. New 2s frame visually inspected: dusk glowing swan boat and fountain. Correct Echo Park Swan Glow title and LA watermark upper left; aspect preserving black mats.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51121625067"
+    },
+    {
+      "record_id": "recT4GaFiBYbJHcyT",
+      "job_id": "job-20261222171543-7a0fa7e1-1ba5126c5d5b7b0d82df6f7d09e75a73",
+      "revision_id": "54bde565-926e-43f7-bfcd-fd8db85da392",
+      "sha256": "a140fd32a98e12c7ba9a7c51eaed2c41e06fc7b577d8f0312572d579f96e0219",
+      "technical_run_id": "51121625067",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Exact same SHA-256 and size as individually inspected IG Reel #10794, independently confirmed by Drive file metadata for separate FB Reel job and file. Actual same-byte audio measured -17.7 LUFS integrated, -6.6 dBFS true peak; 17 8kHz mono windows, min correlation 0.98916, median 0.99175, gain 2.2813–2.2928, constant -42.375ms decoder alignment. SHA-verified actual decoded audio compared to original Calm Down.mp3 SHA256 6f7ec975072e0f7e8ab0b1714b831fa045a9f62f2f7c6802509eff691b66697c. Objective decoded signal comparison, not human listening. Same track gain-only source; no unintended narration.",
+      "visual_notes": "Exact SHA independently confirmed by Drive file metadata equals fully inspected IG Reel #10794, distinct FB output/job/file. All 1,072 decoded frames identical to previously reviewed corrected ten-scene Reel (source order 0,1,3,2,0,3,1,2,3,0). Correct title, LA watermark, swans, fountain and skyline; aspect-preserving black mats and four stills repeated as planned.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51121625067"
+    },
+    {
+      "record_id": "recijHHakl6aez5b6",
+      "job_id": "job-20261222171638-daddef3d-3f4c625f77bff4283ae4ec38d7883ac9",
+      "revision_id": "c0d151ad-a1a7-4281-bc82-68994cef5e8c",
+      "sha256": "57db59fc76462f491786fe6b855248d0c8a81505f4c838c1d9f9d3b000f27eb3",
+      "technical_run_id": "51121625067",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Measured -19.1 LUFS integrated and -6.6 dBFS true peak; five 8kHz mono windows min correlation 0.94372, median 0.99326, gain 1.9325–2.2928 accounting for final fade, constant -42.375ms decoder alignment. SHA-verified actual decoded audio compared to original Calm Down.mp3 SHA256 6f7ec975072e0f7e8ab0b1714b831fa045a9f62f2f7c6802509eff691b66697c. Objective decoded signal comparison, not human listening. Same track gain-only source; no unintended narration.",
+      "visual_notes": "Actual SHA-verified new Story downloaded; all 300 decoded 1080x1920 frames identical to previously inspected image-corrected Story SHA d509353657b7206d32306ed25e55e0010a8f69aaefc0d6086dce7a477b9ec321. New 2s frame visually inspected: nighttime illuminated swan boats, fountain and skyline. Correct Echo Park Swan Glow title and LA watermark upper left; aspect preserving black mats, pronounced landscape-source mat.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51121625067"
+    }
+  ]
+}
