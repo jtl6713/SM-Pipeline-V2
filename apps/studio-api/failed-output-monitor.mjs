@@ -1,3 +1,5 @@
+import { fb2rTerminalReconciliation } from "./fb-photo-reconciliation.mjs";
+
 /** Complete, read-only failed-output census used by Desk and Factory Quality Agent. */
 export const FAILED_OUTPUT_FORMULA = 'AND({Test_Run_ID}=BLANK(),NOT(AND({Output_Status}="Cancelled",{Review_Status}="Skipped",{Do_Not_Publish}=1)),OR(AND({Platform}="Facebook",{Publish_Error_Stage}="META_SECURITY_CHALLENGE",{Published_At}=BLANK()),AND({Platform}="Facebook",{Publish_Error_Stage}="FACEBOOK_CHECKPOINT_REQUIRED",{Published_At}=BLANK()),AND({Publish_Error_Stage}="FACEBOOK_STORY_RATE_LIMIT_368",{Published_At}=BLANK(),{Platform_Post_ID}=BLANK(),{Platform_Post_URL}=BLANK(),{Do_Not_Publish}=0),{Output_Status}="Failed",{Render_Status}="Failed",{Publish_Status}="Failed",AND({Publish_Error_Message}!="",{Published_At}=BLANK(),{Output_Status}!="Published",{Publish_Status}!="Published"),AND({IG_Carousel_Error_Message}!="",{Published_At}=BLANK(),{Output_Status}!="Published",{Publish_Status}!="Published"),AND({IG_Carousel_Status}="Children Processing",{IG_Carousel_Parent_Response_JSON}!="",{Published_At}=BLANK(),{Output_Status}!="Published",{Publish_Status}!="Published"),AND({Manual_Fallback_Required}=1,{Published_At}=BLANK(),{Output_Status}!="Published",{Publish_Status}!="Published")))';
 
@@ -117,6 +119,7 @@ function parentNeedsReconciliation(record) {
 export function failedOutputRetryGate(record, { nowMs = Date.now(), maxAttempts = 3 } = {}) {
   if (text(record, "Published_At") || text(record, "Platform_Post_ID") || text(record, "Platform_Post_URL")) return "publication_evidence";
   if (truthy(record, "Do_Not_Publish") || text(record, "Publish_Hold_Reason")) return "publication_held";
+  if (fb2rTerminalReconciliation(record)) return "fb2r_reconciliation_exhausted";
   if (parentNeedsReconciliation(record)) return "parent_reconciliation_required";
   if (tiktokAssetRepairRequired(record)) return "tiktok_asset_repair_required";
   const retryMs = Date.parse(text(record, "Publish_Next_Retry_At"));
@@ -435,6 +438,14 @@ export function describeFailedOutput(record, nowMs = Date.now()) {
     recovery = truthy(record,"Do_Not_Publish") ? "held" : "reconcile";
     reason = error || "Existing Instagram parent requires reconciliation.";
     action = "Verify the saved parent identity and provider result. Keep automatic recreation disabled.";
+  }
+  // Explicit exhausted FB2R evidence overrides generic age/retry classification.
+  // A held output stays held; only verified provider evidence can resolve it.
+  if (!publishedEvidence && fb2rTerminalReconciliation(record)) {
+    signature = "QA-FB2R-RECONCILIATION-EXHAUSTED";
+    recovery = (truthy(record, "Do_Not_Publish") || text(record, "Publish_Hold_Reason")) ? "held" : "verification_pending";
+    reason = error || "Facebook FB2R exhausted reconciliation; remote publication remains unverified.";
+    action = "Verify the exact existing Page post read-only. Preserve attempts, hold and schedule; do not replay FB2 or create new media without independently established absence and separately authorized rearm.";
   }
   return {
     signature,
