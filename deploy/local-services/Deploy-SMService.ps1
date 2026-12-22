@@ -39,7 +39,7 @@ if($RemotionAdaptiveThreeTrial){
 $adaptivePriorCap=if($RemotionSameCapThreeRelease){3}elseif($RemotionAdaptiveThreeTrial){2}else{1}
 $adaptivePriorEnabled=[bool]($RemotionSameCapThreeRelease -or $RemotionAdaptiveThreeTrial)
 $adaptiveNextCap=if($RemotionSameCapThreeRelease -or $RemotionAdaptiveThreeTrial){3}else{2}
-$adaptivePriorCommit=if($RemotionSameCapThreeRelease){'48b8bd76e8410c8e1cc1fe490e811c8e17cb4020'}elseif($RemotionAdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}else{'107ad3bae4af918f1269f2888d2233cb25f1da63'}
+$adaptivePriorCommit=if($RemotionSameCapThreeRelease){'755f3e3934e5b594562b51319e1cb0529a8c68df'}elseif($RemotionAdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}else{'107ad3bae4af918f1269f2888d2233cb25f1da63'}
 $FrameworkVersion = '1.0.2-keep-dirty-checkout'
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
