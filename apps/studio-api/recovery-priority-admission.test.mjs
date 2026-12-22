@@ -71,7 +71,7 @@ test('legacy retains committed epoch until a fresh new-owner request initiates c
  assert.equal((await run(b,IDEAS,'legacy',at+180000,()=>ran++,next)).status,'not_owner');assert.equal(ran,1);
 });
 test('staged policy desires both agent epochs, while native lease outcome is not recovery proof',async()=>{
- assert.deepEqual(PRIORITY_OWNERS,{past_due:{epoch:1,owner:'legacy'},asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:2,owner:'agent'}});
+ assert.deepEqual(PRIORITY_OWNERS,{past_due:{epoch:2,owner:'agent'},asset_ready_ideas:{epoch:2,owner:'agent'},stuck_production:{epoch:2,owner:'agent'}});
  const b=bucket();await run(b,IDEAS,'legacy',at,()=>({examined:7,queued:1,errors:0}));
  assert.equal((await run(b,IDEAS,'agent',at+60000,()=>assert.fail('transition cannot execute'),PRIORITY_OWNERS[IDEAS])).status,'ownership_transferred');
  assert.equal((await run(b,IDEAS,'agent',at+120000,()=>({status:'busy'}),PRIORITY_OWNERS[IDEAS])).status,'returned');
@@ -273,7 +273,7 @@ test('the restricted adapter filters the canonical RPC before mapping or mutatio
 
 import {runLegacyReadiness} from './recovery-priority-admission.mjs';
 test('4874 legacy readiness fences only overlapping items, no extra native or idle reads',async()=>{
- const b=bucket(), now=()=>at,opts={now,uuid:()=>'one'};
+ const b=bucket(), now=()=>at,opts={now,uuid:()=>'one',policy:{epoch:1,owner:'legacy'}};
  const a={id:'rec00000000000001',platform:'Facebook',window:'2h',due:new Date(at+600000).toISOString(),reasons:['ready_to_schedule_unarmed']};
  const other={...a,id:'rec00000000000002',platform:'Instagram'};
  const ready={status:'structural_scan_only',checked_at:new Date(at).toISOString(),items:[a,other]};
@@ -293,7 +293,7 @@ test('4874 uncertain readiness outcome cannot be replayed',async()=>{
  let calls=0;
  const b=bucket(),ready={status:'structural_scan_only',checked_at:new Date(at).toISOString(),items:[
   {id:'rec00000000000001',platform:'Facebook',window:'2h',due:new Date(at+600000).toISOString(),reasons:['ready_to_schedule_unarmed']}]};
- for(const time of [at,at+60000])await runLegacyReadiness(b,time,ready,()=>true,async()=>{calls++;throw Error('unknown');},{now:()=>time,uuid:()=>'locked'});
+ for(const time of [at,at+60000])await runLegacyReadiness(b,time,ready,()=>true,async()=>{calls++;throw Error('unknown');},{now:()=>time,uuid:()=>'locked',policy:{epoch:1,owner:'legacy'}});
  assert.equal(calls,1);
 });
 
@@ -305,7 +305,7 @@ test('4874 quiet readiness initializes once without claiming a repair or caching
  const ready=time=>({status:'structural_scan_only',items:[],scanned:0,checked_at:new Date(time).toISOString(),
    publication_authorized:false,output_writes:0,provider_writes:0});
  const tick=(time,receipt=ready(time),healthy=()=>true)=>runLegacyReadiness(b,time,receipt,healthy,
-   async r=>{assert.equal(r,receipt);calls++;return {status:'idle'};},{now:()=>time});
+   async r=>{assert.equal(r,receipt);calls++;return {status:'idle'};},{now:()=>time,policy:{epoch:1,owner:'legacy'}});
  await tick(at+60000);
  await tick(at,{...ready(at),output_writes:1});
  await tick(at,ready(at-60000));
@@ -327,7 +327,7 @@ test('4874 quiet readiness never overwrites a concurrent owner or blocks unrelat
  const b={get:async()=>null,put:async(k,body,opts)=>{puts++;assert.deepEqual(opts.onlyIf,{etagDoesNotMatch:'*'});return null;}};
  const ready={status:'structural_scan_only',items:[],scanned:0,checked_at:new Date(at).toISOString(),
     publication_authorized:false,output_writes:0,provider_writes:0};
- await runLegacyReadiness(b,at,ready,()=>true,()=>{calls++;},{now:()=>at});
+ await runLegacyReadiness(b,at,ready,()=>true,()=>{calls++;},{now:()=>at,policy:{epoch:1,owner:'legacy'}});
  assert.deepEqual([puts,calls],[1,1]);
 });
 

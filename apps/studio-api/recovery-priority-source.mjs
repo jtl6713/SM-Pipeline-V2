@@ -5,7 +5,7 @@ import {WorkerEntrypoint} from 'cloudflare:workers';
 import {runRecoveryPreDue,runRecoveryPriorityIdeas,runRecoveryPriorityProduction,readRecoveryPriorityOwnership} from './recovery-priority-adapters.mjs';
 export class RecoveryPriorityIntervention extends WorkerEntrypoint {
  async readOwnership(){return readRecoveryPriorityOwnership(this.env);}
- async runPreDue(scheduledAt){return runRecoveryPreDue(this.env,scheduledAt);}
+ async runPreDue(scheduledAt,transferProtocol=null){return runRecoveryPreDue(this.env,scheduledAt,transferProtocol);}
  async runIdeas(scheduledAt){return runRecoveryPriorityIdeas(this.env,this.ctx,scheduledAt,{actor:'agent'});}
  async runProduction(scheduledAt,transferProtocol=null){return runRecoveryPriorityProduction(this.env,this.ctx,scheduledAt,{actor:'agent',guarded:true,limit:4,transferProtocol});}
 }

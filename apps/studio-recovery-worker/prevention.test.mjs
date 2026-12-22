@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {agentModes} from './shadow.mjs';
-import {requestedInterventions} from './recovery-priority-target.mjs';
-import {preventionPlan,repairPreDue,runPreDueNativeRepair,preDueFacebookReadinessEntrySafe} from '../studio-api/recovery-prevention.mjs';
+import {requestedInterventions,invokePriorityIntervention} from './recovery-priority-target.mjs';
+import {preventionPlan,repairPreDue,runPreDueNativeRepair,preDueFacebookReadinessEntrySafe,PAST_DUE_TRANSFER_PROTOCOL,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from '../studio-api/recovery-prevention.mjs';
 import {runPriorityAdmission,PRIORITY_OWNERS} from '../studio-api/recovery-priority-admission.mjs';
 const now=1800000000000, id='rec00000000000001', reasons=['ready_to_schedule_unarmed'];
 const risk={id,dueAt:now+1800000,reasons};
@@ -50,8 +50,8 @@ test('canary denies changed evidence, disabled health and other providers',async
  }
  await repairPreDue({...opts(),healthy:()=>false,admit:()=>assert.fail()});
 });
-test('legacy policy never initializes agent, even on an eligible case',async()=>{
- assert.equal(PRIORITY_OWNERS.past_due.owner,'legacy');
+test('staged agent policy never initializes a missing legacy ownership record, even on an eligible case',async()=>{
+ assert.equal(PRIORITY_OWNERS.past_due.owner,'agent');
  const bucket={get:async()=>null,put:()=>assert.fail()};
  const r=await repairPreDue({...opts(),admit:fn=>runPriorityAdmission(bucket,'past_due','agent',now,fn,{now:()=>now})});
  assert.equal(r.status,'ownership_uninitialized');
@@ -199,4 +199,22 @@ test('Ambiguous native correction retains epoch-2 R2 claim and cannot replay nex
     {policy,now:()=>later});
   assert.equal(second.status,'unsettled');
   assert.equal(calls,1);
+});
+
+test('Existing target cannot transfer Past Due ownership; only exact independently activated protocol is passed',async()=>{
+  assert.equal(pastDueTransferProtocolAllowed(PAST_DUE_TRANSFER_PROTOCOL),true);
+  for(const bad of [undefined,null,'',true,'production-agent-epoch2-v1','past-due-readiness-agent-epoch1-v1'])
+    assert.equal(pastDueTransferProtocolAllowed(bad),false);
+  assert.deepEqual(unarmedPastDueDenial({owner:'legacy',epoch:1}),{status:'not_owner',owner:'legacy',epoch:1});
+  assert.deepEqual(unarmedPastDueDenial({owner:'agent',epoch:2}),{status:'unavailable'});
+  let calls=[];
+  const env={RECOVERY_SHADOW_ENABLED:'true',RECOVERY_PAST_DUE_MODE:'action',RECOVERY_PAST_DUE_INTERVENTION:'true',
+    STUDIO_RECOVERY_ACTIONS:{runPreDue:(...args)=>{calls.push(args);return {status:'not_owner',owner:'legacy',epoch:1};}}};
+  await invokePriorityIntervention(env,'past_due',now,()=>now);
+  env.RECOVERY_PAST_DUE_TRANSFER_PROTOCOL=PAST_DUE_TRANSFER_PROTOCOL;
+  await invokePriorityIntervention(env,'past_due',now,()=>now);
+  assert.deepEqual(calls,[[now],[now,PAST_DUE_TRANSFER_PROTOCOL]]);
+  env.RECOVERY_PAST_DUE_INTERVENTION='false';
+  assert.equal(await invokePriorityIntervention(env,'past_due',now,()=>now),null);
+  assert.equal(calls.length,2);
 });

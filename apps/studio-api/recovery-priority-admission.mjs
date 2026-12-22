@@ -5,7 +5,7 @@ import {sanitizeProductionAgentEvaluation} from './recovery-priority-production-
 // No expiry takeover: an ambiguous invocation requires reconciliation.
 export const PRIORITY_LANES=Object.freeze(['asset_ready_ideas','stuck_production','past_due']);
 export const PRIORITY_OWNERS=Object.freeze({
- past_due:Object.freeze({epoch:1,owner:'legacy'}),
+ past_due:Object.freeze({epoch:2,owner:'agent'}),
  asset_ready_ideas:Object.freeze({epoch:2,owner:'agent'}),
  stuck_production:Object.freeze({epoch:2,owner:'agent'}),
 });
@@ -273,8 +273,7 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
 // initial fence. This cache only suppresses redundant bootstrap work. Real
 // admissions always reread R2 and verify the conditional claim.
 const initializedReadiness=new WeakSet();
-async function establishLegacyReadiness(bucket,scheduledAt,receipt,healthy,now){
- const policy=PRIORITY_OWNERS.past_due;
+async function establishLegacyReadiness(bucket,scheduledAt,receipt,healthy,now,policy=PRIORITY_OWNERS.past_due){
  if(policy.owner!=='legacy'||policy.epoch!==1||!bucket?.get||!bucket?.put||
     initializedReadiness.has(bucket)||!fresh(scheduledAt,now())||minute(scheduledAt)%5!==0||
     receipt.publication_authorized!==false||receipt.provider_writes!==0||receipt.output_writes!==0||
@@ -304,7 +303,7 @@ export async function runLegacyReadiness(bucket,scheduledAt,readiness,healthy,ex
    item.reasons?.length===1&&item.reasons[0]==='ready_to_schedule_unarmed'&&
    (!Number.isFinite(at)||Date.parse(item.due)<=at+3600000)).map(item=>item.id));
  if(!overlap.size){
-   await establishLegacyReadiness(bucket,scheduledAt,readiness,healthy,options.now??Date.now);
+   await establishLegacyReadiness(bucket,scheduledAt,readiness,healthy,options.now??Date.now,options.policy??PRIORITY_OWNERS.past_due);
    return execute(readiness);
  }
  let started=false,native;
