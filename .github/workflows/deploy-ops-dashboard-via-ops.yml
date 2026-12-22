@@ -6,6 +6,7 @@ on:
       - 'services/ops-dashboard/**'
       - 'deploy/local-services/Deploy-SMService.ps1'
       - 'deploy/local-services/test-ops-dashboard-owned-stop.ps1'
+      - 'repair/scripts/test-ops-sync-admission-4874.py'
       - '.github/workflows/deploy-ops-dashboard-via-ops.yml'
   push:
     branches: [main]
@@ -41,7 +42,13 @@ jobs:
           assert 'protected_maintenance_recovery_required' in scripts[0]
           assert '"action":"sync"' in scripts[0] and 'test "$synced" = "1"' in scripts[0]
           assert scripts[0].index('"action":"sync"') < scripts[0].index('"action":"deploy"')
+          assert 'ops_sync_busy_refused=1' in scripts[0]
+          assert 'That first click is still running. Showing its log.' in scripts[0]
+          assert 'Sync acceptance identity unverified; no replay.' in scripts[0]
+          assert 'Ops sync refused or ambiguous' in scripts[0]
+          assert 'capability_code' in scripts[0] and '.blocked==false' in scripts[0]
           PY
+      - run: python3 repair/scripts/test-ops-sync-admission-4874.py
       - shell: pwsh
         run: ./deploy/local-services/test-ops-dashboard-owned-stop.ps1
   deploy:
@@ -78,15 +85,40 @@ jobs:
               break
             fi
           done
-          test -n "$selected"
-
-          # A deployed source can be newer than the host Git checkout. The
-          # installer itself must be fast-forwarded before it stops Ops.
-          sync_code=$(curl -sS --max-time 30 -o /tmp/sync.json -w '%{http_code}' \
-            -X POST "$BASE/api/run" -H "Authorization: Bearer $selected" \
-            -H 'Content-Type: application/json' --data '{"action":"sync","confirm":true}' || true)
-          test "$sync_code" = "202"
-          sync_job=$(jq -er 'select(.ok==true) | .job.id | select(test("^[a-f0-9-]{36}$"))' /tmp/sync.json)
+          if [[ -z "$selected" ]]; then
+            echo "::error::Ops catalog authorization unverified; no sync or deployment."
+            exit 1
+          fi
+          # Reconcile the existing protected-maintenance fence first. Never
+          # reset a quarantined owner or assume a failed push made no changes.
+          capability_code=$(curl -sS --max-time 15 -o /tmp/capability.json -w '%{http_code}' \
+            -H "Authorization: Bearer $selected" "$BASE/api/protected-maintenance/capability" || true)
+          if [[ "$capability_code" != 200 ]] || ! jq -e '.ok==true and .blocked==false and .schema=="studio.protected-remotion-maintenance.1"' /tmp/capability.json >/dev/null 2>&1; then
+            echo "::error::Ops maintenance capability unavailable or fenced (HTTP $capability_code); no sync or deployment."
+            exit 5
+          fi
+          # The host checkout must be fast-forwarded before self-deployment.
+          # Retry ONLY a proved refusal by an existing active job, never an
+          # ambiguous accepted/transport outcome. No status/dashboard scans.
+          sync_job=''
+          for attempt in $(seq 1 12); do
+            sync_code=$(curl -sS --max-time 30 -o /tmp/sync.json -w '%{http_code}' \
+              -X POST "$BASE/api/run" -H "Authorization: Bearer $selected" \
+              -H 'Content-Type: application/json' --data '{"action":"sync","confirm":true}' || true)
+            if [[ "$sync_code" == 202 ]]; then
+              sync_job=$(jq -er 'select(.ok==true and .job.action=="sync") | .job.id | select(test("^[a-f0-9-]{36}$"))' /tmp/sync.json) || { echo "::error::Sync acceptance identity unverified; no replay."; exit 6; }
+              echo "ops_sync_job_id=$sync_job"
+              break
+            fi
+            if [[ "$sync_code" == 409 ]] && jq -e '.ok==false and .error=="That first click is still running. Showing its log." and (.jobId|type=="string" and test("^[a-f0-9-]{36}$"))' /tmp/sync.json >/dev/null 2>&1; then
+              echo "ops_sync_busy_refused=1 attempt=$attempt"
+              sleep 10
+              continue
+            fi
+            echo "::error::Ops sync refused or ambiguous (HTTP $sync_code); no replay or deployment."
+            exit 6
+          done
+          test -n "$sync_job"
           synced=0
           for attempt in $(seq 1 60); do
             sync_status=$(curl -sS --max-time 15 -o /tmp/sync-status.json -w '%{http_code}' \
