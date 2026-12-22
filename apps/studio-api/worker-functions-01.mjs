@@ -38,6 +38,7 @@ import {
   scanOutstandingFailedOutputs,
   failedOutputRetryGate,
   ambiguousInstagramReelRetryGate,
+  genericFailedPublishRetryGate,
   failedRenderShouldFinalizeViaR5,
   failedRenderPackageReady,
   failedRenderRequeueFields,
@@ -15166,6 +15167,9 @@ export async function studioHealFailedStatuses(env, options = {}) {
       continue;
     }
     if (fbInvalidMedia) {
+      // This branch recreates unpublished photo staging; never rewind an
+      // existing provider identity or an unverified approval.
+      if (genericFailedPublishRetryGate(row)) continue;
       retried += 1;
       try {
         await airtableFetch(env, outputTable, row.id, {
@@ -15200,7 +15204,6 @@ export async function studioHealFailedStatuses(env, options = {}) {
       }
       continue;
     }
-    retried += 1;
     // LA 11281 class: ambiguous Meta ERROR with Platform_Media_ID — arm the
     // first exact poll only. A local dispatch note is not terminal provider
     // evidence; never erase an existing media ID in this generic healer.
@@ -15212,6 +15215,7 @@ export async function studioHealFailedStatuses(env, options = {}) {
       && /ambiguous|provider reconciliation|status_code:\s*ERROR|2207076|2207082|media upload has failed/i.test(err);
     if (igReelAmbiguous) {
       if (ambiguousInstagramReelRetryGate(row, { maxAttempts: 3 })) continue;
+      retried += 1;
       try {
         await airtableFetch(env, outputTable, row.id, {
           method: "PATCH",
@@ -15249,38 +15253,11 @@ export async function studioHealFailedStatuses(env, options = {}) {
       }
       continue;
     }
-    const corruptUpload = /2207082|2207076|media upload has failed/i.test(err);
-    const alreadyRetried = Number(f(row, "Publish_Attempt_Count") || 0) >= 2
-      || Number(f(row, "Studio_Publish_Dispatch_Count") || 0) >= 2;
-    if (corruptUpload && alreadyRetried && String(f(row, "Render_Status") || "") !== "Rendering") {
-      try {
-        await airtableFetch(env, outputTable, row.id, {
-          method: "PATCH",
-          body: JSON.stringify({
-            fields: {
-              Render_Status: "Ready for Render",
-              Remotion_Job_ID: "",
-              Remotion_Error_Message: "",
-              Platform_Media_ID: "",
-              Publish_Status: "Ready to Publish",
-              Publish_Error_Message: "",
-              Publish_Locked_By: "",
-              Publish_Locked_At: null,
-            },
-            typecast: true,
-          }),
-        });
-        const payload = await item4PulseR4Python(env, { outputRecordId: row.id });
-        pulses.push({ key: "R4_CORRUPT_PUBLISH_MP4", id: row.id, payload });
-      } catch (error) {
-        pulses.push({
-          key: "R4_CORRUPT_PUBLISH_MP4",
-          id: row.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-      continue;
-    }
+    // Generic retries cannot re-render a provider-rejected upload or erase
+    // a saved ID. Let the existing provider/independent media QA lane settle
+    // it; do not consume another attempt on unchanged ambiguous evidence.
+    if (genericFailedPublishRetryGate(row)) continue;
+    retried += 1;
     try {
       await airtableFetch(env, outputTable, row.id, {
         method: "PATCH",
@@ -15293,9 +15270,6 @@ export async function studioHealFailedStatuses(env, options = {}) {
             Publish_Started_At: null,
             Publish_Retry_Eligible: true,
             Publish_Next_Retry_At: null,
-            Platform_Media_ID: /in_progress|still being processed/i.test(err)
-              ? (f(row, "Platform_Media_ID") || "")
-              : "",
           },
           typecast: true,
         }),
