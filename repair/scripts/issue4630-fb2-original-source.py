@@ -6,7 +6,7 @@ strictly pre-provider historical dispatch receipt. No video/approval/schedule.
 import argparse,copy,datetime as dt,hashlib,io,json,os,re,sys,importlib.util
 from pathlib import Path
 from urllib.parse import urlsplit
-SCOPE=json.loads(Path(__file__).with_name('issue4630-fb2-scope.json').read_text())
+SCOPE=json.loads(Path(__file__).with_name('issue4630-fb2-scope.json').read_text(encoding='utf-8'))
 PROJECT='https://vkwvscgisqsbuwagdvtb.supabase.co'
 KEY='SM_4630_Original_Drive_Gallery_Provenance_v1'
 HANDOFF='SM_4630_Current_Visibility_Review_Handoff_v1'
@@ -23,7 +23,8 @@ def norm(s):return ' '.join(str(s or '').casefold().split())
 def hsh(v):return hashlib.sha256(v).hexdigest()
 def exact(t,r):
     exclude={'history','oldSlides','assetNames','has_selected','has_render'}
-    need(all(stamp(r[k])==stamp(v) if k=='updated_at' else r[k]==v for k,v in t.items() if k not in exclude),'exact_output_revision_or_state_changed')
+    mismatch=[k for k,v in t.items() if k not in exclude and not (stamp(r[k])==stamp(v) if k=='updated_at' else r[k]==v)]
+    need(not mismatch,'exact_output_revision_or_state_changed:'+','.join(mismatch))
     need(r['platform']=='Facebook' and r['platform_output_type']=='Facebook Photo Set' and r['selected_assets'] is None and r['render_clip_list'] is None and r['youtube_scheduled_publish_at'] is None and r['publish_next_retry_at'] is None,'scope_or_manifest_drift')
     b=r['error_messages']
     current={k:v for k,v in b.items() if re.search(r'publish|provider|approval|container|lock|remote|photo_id|hold|repair|recovery',k,re.I)}
@@ -52,6 +53,7 @@ def patches(t,r,ordered,clips,at,delta):
     return {'selected_assets':{'authority':'verified_original_approved_slide_catalog_recovery','selected_clips':clips,'aspect_ratio':'4:5','target_total_frames':len(clips)},'render_clip_list':clips,'image_output_selected':True,'asset_aspect_family':'4:5','fb_image_publish_mode':'Multi-Photo Collage','output_status':'Ready for Review','review_status':'Review Sent','publish_status':'Not Ready','do_not_publish':False,'auto_publish_enabled':False,'publish_retry_eligible':False,'publish_hold_release_actor':'pipeline-exact-current-visibility-recovery-4630','publish_hold_release_note':'Rebound exact original approved linked media to owned catalog; historic current-owner checks and current-visible delta passed; fresh authenticated Factory approval required. Historical nonpublication not proven.','error_messages':b,'updated_at':at}
 def test():
     need([t['output_number'] for t in SCOPE]==[9319,9909] and sum(t['selected_clip_count'] for t in SCOPE)==12,'scope')
+    need('doesn\u2019t' in SCOPE[0]['output_caption'] and '\U0001f306' in SCOPE[1]['output_caption'],'utf8_caption_fixture')
     t=SCOPE[0];r={**{k:v for k,v in t.items() if k not in ('history','assetNames','oldSlides','has_selected','has_render')},'platform':'Facebook','platform_output_type':'Facebook Photo Set','selected_assets':None,'render_clip_list':None,'youtube_scheduled_publish_at':None,'publish_next_retry_at':None,'error_messages':copy.deepcopy(t['history'])}
     exact(t,r)
     slides=[];assets={}
