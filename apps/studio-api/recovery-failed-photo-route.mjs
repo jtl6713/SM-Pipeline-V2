@@ -37,6 +37,41 @@ export function verifiedFailedPhotoRouteHints(hints,failedRows){
   throw Error('failed_route_hint_scope_mismatch');
  return [...hints].sort((a,b)=>Date.parse(a.due)-Date.parse(b.due)||a.id.localeCompare(b.id));
 }
+// #4874: private generation-bound projection. The existing Home writer
+// proves membership while its index is already in memory. A natural Failed
+// tick reads only the smaller head (never the whole inventory index).
+function failedMemberCount(aggregate){
+ const panels=aggregate?.panels;
+ if(!Array.isArray(panels))throw Error('failed_route_head_unavailable');
+ const counts=panels.flatMap(p=>[p.total,...(p.points||[]),...(p.segments||[]),...(p.extras||[])])
+  .filter(p=>p?.drilldown?.metricId==='attention.failed').map(p=>p.count);
+ if(counts.length!==1||!Number.isSafeInteger(counts[0])||counts[0]<0)throw Error('failed_route_head_count');
+ return counts[0];
+}
+export function makeFailedPhotoRouteHead(index,aggregate){
+ try{
+  const members=index.members['attention.failed'],profileIds=new Set(index.profiles.map(p=>p.id));
+  const count=failedMemberCount(aggregate);
+  if(!Array.isArray(members)||members.length!==count||new Set(members).size!==count)throw Error('failed_route_head_membership');
+  const rows=members.map(id=>{
+   const row=index.records[id];
+   if(!rec(id)||row?.id!==id||row.entity!=='output'||!profileIds.has(row.profileId))throw Error('failed_route_head_membership');
+   return {id,profileId:row.profileId};
+  });
+  const hints=verifiedFailedPhotoRouteHints(index.priorityFailedPhotoRoutes,rows);
+  return {schema:1,scope:index.scope,base:index.base,observedAt:index.observedAt,memberCount:count,hints};
+ }catch{return null;} // never let a private recovery hint break Home itself
+}
+export function readFailedPhotoRouteHead(head,profiles){
+ const row=head?.priorityFailedPhotoRoutes,ids=new Set(profiles.map(p=>p.id)),scope=[...ids].sort().join(',');
+ if(!row||row.schema!==1||head.scope!==scope||row.scope!==head.scope||row.base!==head.base||row.observedAt!==head.observedAt||
+   row.memberCount!==failedMemberCount(head.aggregate)||!Array.isArray(row.hints)||row.hints.length>Math.min(FAILED_ROUTE_HINT_MAX,row.memberCount)||
+   row.hints.some(h=>!validHint(h)||!ids.has(h.profileId))||new Set(row.hints.map(h=>h.id)).size!==row.hints.length)
+  throw Error('failed_route_head_unverified');
+ // Membership was sealed while the same exact generation was built. No index
+ // fallback, DB query, refresh or new R2 object write; native scope/CAS remain.
+ return [...row.hints].sort((a,b)=>Date.parse(a.due)-Date.parse(b.due)||a.id.localeCompare(b.id));
+}
 const safeSkip=new Set(['cached_revision_changed','cached_profile_changed','scope_or_health_unverified','no_exact_current_approval_or_missing_metadata',
  'source_ownership_unverified','approved_photo_bytes_or_claim_unverified','revision_changed','prior_handoff_claim','prior_first_send_fence','approval_lock_busy']);
 const validState=(s,h)=>s?.schema===1&&s.id===h.id&&s.profileId===h.profileId&&stamp(s.revision)&&
