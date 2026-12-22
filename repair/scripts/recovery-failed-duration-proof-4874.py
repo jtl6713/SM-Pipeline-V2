@@ -1,5 +1,5 @@
 """Read-only exact deployed duration-contract proof for #4874. No media or DB I/O."""
-import datetime,hashlib,json,os,re,subprocess,sys
+import datetime,hashlib,json,os,re,stat,subprocess,sys
 from pathlib import Path
 COMMIT="755f3e3934e5b594562b51319e1cb0529a8c68df"
 FILES={
@@ -21,6 +21,9 @@ def renderer(h):
 def workload(w):
     need(w.get("ok") is True and w.get("enabled") is True and w.get("database_circuit_phase")=="closed" and w.get("admission_paused") is False and w.get("smv1_maintenance_active") is False and all(type(w.get(k)) is int and w[k]>=0 for k in ("active_jobs","queued_jobs","active_worker_heavy")),"runner_unhealthy_or_changed")
     return {k:w[k] for k in ("active_jobs","queued_jobs","active_worker_heavy")}
+def renderer_token(cfg):
+    need(cfg.get("version")==1 and type(cfg.get("version")) is int and isinstance(cfg.get("admission"),str) and re.fullmatch(r"[a-f0-9]{64}",cfg["admission"]) and isinstance(cfg.get("cleanup"),str) and re.fullmatch(r"[a-f0-9]{64}",cfg["cleanup"]) and cfg["admission"]!=cfg["cleanup"],"renderer_auth_config_invalid")
+    return cfg["admission"]
 def source(root):
     manifest=root/".smv2-deployment.json"
     need(manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size<=65536,"manifest_unavailable")
@@ -42,18 +45,24 @@ def fixture():
         try: workload(v)
         except RuntimeError: pass
         else: raise AssertionError("unsafe workload")
+    assert renderer_token({"version":1,"admission":"a"*64,"cleanup":"b"*64})=="a"*64
+    for v in ({"version":1,"admission":"a"*64,"cleanup":"a"*64},{"version":2,"admission":"a"*64,"cleanup":"b"*64},{}):
+        try: renderer_token(v)
+        except RuntimeError: pass
+        else: raise AssertionError("unsafe credential config")
     print("FAILED4874_DURATION_PROOF_FIXTURE_PASS")
 def main():
     import requests
-    from dotenv import load_dotenv, dotenv_values
+    from dotenv import dotenv_values
     root=(ROOT/"Remotion_Renderer").resolve()
     source(root)
-    renderer_env=root/".env"
-    need(renderer_env.is_file() and renderer_env.stat().st_size<=131072,"renderer_auth_config_unavailable")
-    token=dotenv_values(renderer_env).get("REMOTION_ADMISSION_TOKEN") or ""
-    need(len(token)>=24,"renderer_auth_unavailable")
-    load_dotenv(ROOT/"pipeline-runner"/"service"/".env",override=False)
-    secret=os.environ.get("PIPELINE_RUNNER_SHARED_SECRET","")
+    runner_root=ROOT/"pipeline-runner"/"service"
+    # Same credential contract as the protected #2846 deployed cutover.
+    credential=runner_root/".env.remotion-housekeeping"
+    meta=credential.stat()
+    need(credential.is_file() and not credential.is_symlink() and not (getattr(meta,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0)) and meta.st_size<=4096,"renderer_auth_config_unavailable")
+    token=renderer_token(json.loads(credential.read_text(encoding="utf-8-sig")))
+    secret=dotenv_values(runner_root/".env").get("PIPELINE_RUNNER_SHARED_SECRET") or ""
     need(len(secret)>=24,"workload_auth_unavailable")
     with requests.Session() as s:
         s.trust_env=False
