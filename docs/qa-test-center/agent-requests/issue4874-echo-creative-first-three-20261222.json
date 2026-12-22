@@ -1,0 +1,50 @@
+{
+  "request_id": "issue4874-echo-creative-first-three-20261222",
+  "creative_reviews": [
+    {
+      "record_id": "recgUcGLy1Ep3CpGH",
+      "job_id": "job-20261222160750-6aea06bd-9a904add163bab5f83996002a0dc39e9",
+      "revision_id": "7bd6285a-84dd-4e8d-a67e-72eace5596a5",
+      "sha256": "37307d5777a6779cf8e4c90c848da3a96b4ff528ecb90122ea86d578862c1b9a",
+      "technical_run_id": "51108162260",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Exact SHA-verified actual reel audio decoded at 8 kHz mono and compared to the original Calm Down.mp3 source SHA256 6f7ec975072e0f7e8ab0b1714b831fa045a9f62f2f7c6802509eff691b66697c. 17 windows, min correlation 0.9891, median 0.9917, gain 0.5907-0.5937; constant -42.375ms decoder alignment; no unintended narration; original music-only settings preserved. Objective signal comparison, not human listening.",
+      "visual_notes": "Actual 10 midpoint frames inspected, one per original clip: source order 0,1,3,2,0,3,1,2,3,0 (dusk glowing swan and fountain; nighttime swans/skyline; daytime fountains; swan boat/skyline). Exact same SHA for separate IG and FB reel artifacts verified in canonical reservation and Drive metadata. Correct opening Echo Park Swan Glow title, single LA watermark upper left, no Runyon Canyon imagery. Some black mats preserve source aspect; four stills repeated over ten slots as planned.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51108162260"
+    },
+    {
+      "record_id": "recsnaD0cpxlyGMZS",
+      "job_id": "job-20261222160845-d821116f-6468a76855e00c9c6903836768cd656a",
+      "revision_id": "53f388ab-d6e5-4d24-bc5a-7c518cfb5f31",
+      "sha256": "8282efd125674838f27d1e5b6f9150f503e20459e50eab271801c4b8f140e228",
+      "technical_run_id": "51108162260",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Exact SHA-verified actual Story audio decoded at 8 kHz mono and compared to the original Calm Down.mp3 source SHA256 6f7ec975072e0f7e8ab0b1714b831fa045a9f62f2f7c6802509eff691b66697c. 5 windows, min correlation 0.9396, median 0.9933; gain 0.4969-0.5937 with final fade; constant -42.375ms decoder alignment; no unintended narration; original music-only settings preserved. Objective signal comparison, not human listening.",
+      "visual_notes": "Actual four frames at 0.5,2,5,8.5s show correct dusk glowing swan and fountain, Echo Park Swan Glow title, single LA watermark upper left; black mats preserve source aspect. No wrong imagery.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51108162260"
+    },
+    {
+      "record_id": "recT4GaFiBYbJHcyT",
+      "job_id": "job-20261222160916-f11d5edf-726d8f0b7d7e4454f869ad5722894e26",
+      "revision_id": "30f12354-a3c6-4c74-a379-cad3cfa5b346",
+      "sha256": "37307d5777a6779cf8e4c90c848da3a96b4ff528ecb90122ea86d578862c1b9a",
+      "technical_run_id": "51108162260",
+      "assessment_method": "reviewed_actual_audio_visual_inspection",
+      "audio_verified": true,
+      "visual_verified": true,
+      "source_order_verified": true,
+      "watermark_verified": true,
+      "audio_notes": "Exact SHA-verified actual reel audio decoded at 8 kHz mono and compared to the original Calm Down.mp3 source SHA256 6f7ec975072e0f7e8ab0b1714b831fa045a9f62f2f7c6802509eff691b66697c. 17 windows, min correlation 0.9891, median 0.9917, gain 0.5907-0.5937; constant -42.375ms decoder alignment; no unintended narration; original music-only settings preserved. Objective signal comparison, not human listening.",
+      "visual_notes": "Actual 10 midpoint frames inspected, one per original clip: source order 0,1,3,2,0,3,1,2,3,0 (dusk glowing swan and fountain; nighttime swans/skyline; daytime fountains; swan boat/skyline). Exact same SHA for separate IG and FB reel artifacts verified in canonical reservation and Drive metadata. Correct opening Echo Park Swan Glow title, single LA watermark upper left, no Runyon Canyon imagery. Some black mats preserve source aspect; four stills repeated over ten slots as planned.",
+      "evidence_reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/51108162260"
+    }
+  ]
+}
