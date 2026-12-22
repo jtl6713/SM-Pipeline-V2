@@ -1,0 +1,30 @@
+{
+  "id": "a405c2d6-76b8-404b-a872-ad0cbd991ed2",
+  "n": 9275,
+  "airtable_record_id": "recGYjVxG0zT7a5wl",
+  "revision": "2026-12-22 23:23:09.737+00",
+  "date": "2027-03-04 16:30:00+00",
+  "marker": {
+    "complete": true,
+    "request_id": "recUqdlIxf77PvTYE",
+    "prepared_at": "2026-12-22T23:21:01.604858+00:00",
+    "slide_count": 4,
+    "package_sha256": "289de404cc3f03d261c9f335c52d60c706ae123ab5532de79959c3c114c4b300",
+    "provider_writes": 0,
+    "human_approval_required": true,
+    "skipped_exact_duplicate_sources": []
+  },
+  "slides": [
+    "00f39896-6875-4249-bdaf-0a5afb13093d",
+    "5a8b420b-2f48-4283-b4f6-e4372cd94c50",
+    "a846fb7d-5fa3-450d-9b7c-5f05ef97b988",
+    "3ef925a5-4fa3-4f71-b575-779daecee1d6"
+  ],
+  "at": "2026-12-22",
+  "expected_old": {
+    "image_count": 3,
+    "ig_carousel_child_count": 3,
+    "assets_ready_count": null,
+    "ig_carousel_status": "Assets Ready"
+  }
+}
