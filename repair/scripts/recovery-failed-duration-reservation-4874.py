@@ -19,23 +19,23 @@ def reservation(rest,proof,now=utcnow):
     need(proof.get("renderer_commit")==COMMIT and proof.get("source_files_verified")==4 and proof.get("installed_contract_tests")==4 and proof.get("publication_authorized") is False and proof.get("render_requests")==0 and proof.get("direct_supabase_queries")==0 and type(proof.get("capacity",{}).get("available")) is int and proof["capacity"]["available"]>=1 and 0<=(now()-at).total_seconds()<60,"fresh_renderer_capacity_unverified")
     # No discovery, full row read or provider call. The migration locks and
     # validates the exact canonical prior revision, immutable source and hold.
-    saved=rest("rpc/studio_4874_reserve_duration_correction","POST",{
+    saved=rest("rpc/studio_4874_reserve_duration_correction_guarded","POST",{
         "p_output_id":OUTPUT,"p_old_claim_id":ORIGINAL,"p_new_claim_id":NEW,
         "p_expected_updated_at":EXPECTED,"p_renderer_commit":COMMIT,"p_verified_at":proof["observed_at"]})
     if not isinstance(saved,dict) or saved.get("accepted") is not True:
         # Do not retry a failed or ambiguous call. A later exact readback
         # must reconcile NEW, the original rejection, and current authority.
         raise RuntimeError("reservation_not_accepted_no_replay")
-    need(saved.get("output_number")==13010 and saved.get("claim_id")==NEW and saved.get("original_claim_id")==ORIGINAL and saved.get("status")=="reserved_for_native_renderer" and saved.get("publishing_authorized") is False,"reservation_response_unverified_no_replay")
+    need(saved.get("output_number")==13010 and saved.get("claim_id")==NEW and saved.get("original_claim_id")==ORIGINAL and saved.get("status")=="reserved_for_native_renderer" and saved.get("publishing_authorized") is False and saved.get("native_claim_revalidated") is True,"reservation_response_unverified_no_replay")
     rows=rest(f"platform_outputs?id=eq.{OUTPUT}&select={SELECT}&limit=1","GET",None)
     need(isinstance(rows,list) and len(rows)==1,"reservation_readback_unverified_no_replay")
     o=rows[0];marker=o.get("claim_marker") or {};r=o.get("correction") or {}
     need(o.get("id")==OUTPUT and o.get("airtable_record_id")==RECORD and o.get("output_number")==13010 and o.get("do_not_publish") is True and o.get("auto_publish_enabled") is False and o.get("publish_hold_reason")==HOLD and o.get("publish_hold_source")=="pipeline" and marker.get("claim_id")==NEW and marker.get("state") in ("claimed","attached","settled") and r.get("original_claim_id")==ORIGINAL and r.get("new_claim_id")==NEW and r.get("renderer_commit")==COMMIT and r.get("publishing_authorized") is False and r.get("creative_approved") is False,"reservation_readback_unverified_no_replay")
-    return {"status":"native_claim_reserved","output_id":13010,"new_claim_id":NEW,"original_claim_id":ORIGINAL,"state":marker["state"],"continued_hold":True,"publishing_authorized":False,"render_requests":0,"supabase_calls":2,"unique_outputs":1}
+    return {"status":"native_claim_reserved","native_claim_revalidated":True,"output_id":13010,"new_claim_id":NEW,"original_claim_id":ORIGINAL,"state":marker["state"],"continued_hold":True,"publishing_authorized":False,"render_requests":0,"supabase_calls":2,"unique_outputs":1}
 def fixture():
     instant=utcnow()
     p={"observed_at":instant.isoformat(),"renderer_commit":COMMIT,"source_files_verified":4,"installed_contract_tests":4,"publication_authorized":False,"render_requests":0,"direct_supabase_queries":0,"capacity":{"available":1}}
-    saved={"accepted":True,"output_number":13010,"claim_id":NEW,"original_claim_id":ORIGINAL,"status":"reserved_for_native_renderer","publishing_authorized":False}
+    saved={"accepted":True,"output_number":13010,"claim_id":NEW,"original_claim_id":ORIGINAL,"status":"reserved_for_native_renderer","publishing_authorized":False,"native_claim_revalidated":True}
     row={"id":OUTPUT,"airtable_record_id":RECORD,"output_number":13010,"do_not_publish":True,"auto_publish_enabled":False,"publish_hold_reason":HOLD,"publish_hold_source":"pipeline","claim_marker":{"claim_id":NEW,"state":"claimed"},"correction":{"original_claim_id":ORIGINAL,"new_claim_id":NEW,"renderer_commit":COMMIT,"publishing_authorized":False,"creative_approved":False}}
     calls=[]
     def rest(path,method,body):

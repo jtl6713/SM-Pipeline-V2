@@ -98,7 +98,7 @@ jobs:
           matching=[l.split('=',1)[1] for l in lines if l.startswith('FAILED4874_RESERVATION=')]
           assert job['status']=='ok' and len(matching)==1, 'protected_reservation_not_complete_no_blind_retry'
           proof=json.loads(matching[0])
-          assert proof['status']=='native_claim_reserved' and proof['output_id']==13010 and proof['unique_outputs']==1 and proof['continued_hold'] is True and proof['publishing_authorized'] is False and proof['render_requests']==0 and proof['supabase_calls']==2
+          assert proof['status']=='native_claim_reserved' and proof['native_claim_revalidated'] is True and proof['output_id']==13010 and proof['unique_outputs']==1 and proof['continued_hold'] is True and proof['publishing_authorized'] is False and proof['render_requests']==0 and proof['supabase_calls']==2
           Path('failed-duration-reservation-4874.json').write_text(json.dumps(proof,separators=(',',':')))
           PY
       - uses: actions/upload-artifact@v4
