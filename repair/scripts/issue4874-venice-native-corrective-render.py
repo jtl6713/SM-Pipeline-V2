@@ -2,7 +2,7 @@
 No new claim identity, renderer direct POST, provider actions, approvals or schedules.
 One bounded invocation: max 32 projected Supabase reads, 128KiB decoded, 4 R4 calls, 4 R5 dry runs, 4 R5 actual calls; local status polls only.
 """
-import argparse,json,os,re,sys,time
+import argparse,hashlib,json,os,re,sys,time
 from pathlib import Path
 TARGETS=json.loads(r'''[{"number":10796,"id":"97576348-64ca-41b1-8dcd-2b2e87bdcd09","record":"recTVyRzJFB9ZzJzK","revision":"1cd5db42-e78c-419b-8d2b-18eaca1845f9","frames":300,"old_job":"job-20261118033833-cb819bc3"},{"number":10797,"id":"ac19bcdc-8060-42fd-9277-6e9ac39cdb4f","record":"recvhqYrMfAFBIntZ","revision":"3dc4b343-c8d7-4935-beeb-3a05b04d7b9a","frames":1524,"old_job":"job-20261118033926-3a9856da"},{"number":10798,"id":"6f70f9de-8882-41d1-9264-400b59b4747c","record":"recXR2YH9OgDc74gO","revision":"3ce66090-9cd9-4aa0-b56f-d5512ec9265c","frames":1524,"old_job":"job-20261118033926-3a9856da"},{"number":10799,"id":"06aca9eb-984d-422f-9e40-53b0fc22fa4a","record":"reczqX7ld3D9ahVrT","revision":"a7b9c0e5-86dc-480c-9b74-8802d5be9ddc","frames":1524,"old_job":"job-20261118033926-3a9856da"}]''')
 PROJECT='https://vkwvscgisqsbuwagdvtb.supabase.co'
@@ -51,7 +51,7 @@ def main():
     from studio_produce import workload_governor as g
     require(os.environ.get('SUPABASE_URL','').rstrip('/')==PROJECT,'canonical_project')
     key=os.environ['SUPABASE_SERVICE_ROLE_KEY'];sb={'apikey':key,'Authorization':'Bearer '+key};rh={'X-Pipeline-Secret':os.environ['PIPELINE_RUNNER_SHARED_SECRET']}
-    meter={'db_calls':0,'db_rows':0,'db_decoded_bytes':0,'r4_calls':0,'r5_dry_runs':0,'r5_calls':0,'local_status_reads':0,'publishing_authorized':False}
+    meter={'db_calls':0,'db_rows':0,'db_decoded_bytes':0,'r4_calls':0,'r5_dry_runs':0,'r5_calls':0,'local_status_reads':0,'capacity_reads':0,'publishing_authorized':False}
     def get(url,**kw):
         r=requests.get(url,timeout=25,allow_redirects=False,**kw);r.raise_for_status();return r.json()
     def health():
@@ -71,6 +71,34 @@ def main():
         o=one('platform_outputs',{'id':'eq.'+s['id'],'select':'id,output_number,airtable_record_id,content_number,render_status,output_status,review_status,do_not_publish,auto_publish_enabled,publish_status,publish_hold_source,remotion_job_id,final_file_url,studio_preview_url,published_at,platform_post_url,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,production_approved_at,revision:error_messages->Studio_Scoped_Mix_4324->>revision_id,corrective:error_messages->Studio_Scoped_Mix_4324->>corrective,marker_state:error_messages->Studio_Scoped_Mix_4324->>state,job_marker:error_messages->Studio_Scoped_Mix_4324->>job_id,status_url:error_messages->>Remotion_Status_URL'})
         r=one('factory_scoped_mix_4324',{'revision_id':'eq.'+s['revision'],'select':'revision_id,output_id,output_record_id,previous_job,state,job_id,status_url,artifact_job:artifact_reservation->>job_id,incident:mix->corrective->plan->>incident,frames:mix->corrective->plan->payload->>durationInFrames'})
         return check(s,o,r),o,r
+    def verify_existing_journal(s):
+        # Exact renderer-owned journal key, never a directory scan or new write.
+        root=Path(r'D:\Content Creation\ChicagoShining Pipeline\Services\Remotion_Renderer')/'selected-photo-render-admission-v1'
+        require(root.is_dir() and not root.is_symlink() and root.resolve()==root,'journal_directory_unverified')
+        path=root/(hashlib.sha256(s['revision'].encode()).hexdigest()+'.json')
+        try: st=path.lstat()
+        except FileNotFoundError:return None
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path and 0<st.st_size<=4096 and st.st_nlink==1,'journal_unverified')
+        data=path.read_bytes();after=path.lstat()
+        require(len(data)==st.st_size and after.st_size==st.st_size and after.st_mtime_ns==st.st_mtime_ns and after.st_ino==st.st_ino,'journal_changed')
+        v=json.loads(data);require(v.get('schema')==1 and v.get('claim')==s['revision'] and JOB.fullmatch(v.get('jobId') or '') and re.fullmatch(r'[a-f0-9]{64}',v.get('digest') or ''),'journal_unverified')
+        return v['jobId']
+    def wait_capacity():
+        # The renderer reserves capacity BEFORE creating a journal. Never
+        # allocate an additional canonical claim or bypass admission.
+        from quality_agent.housekeeping_config import selected_photo_admission_token
+        token=selected_photo_admission_token();require(token,'renderer_capacity_authority')
+        deadline=time.monotonic()+420
+        while time.monotonic()<deadline:
+            with requests.Session() as session:
+                session.trust_env=False
+                with session.get(RENDER+'/internal/render-capacity',headers={'Authorization':'Bearer '+token},timeout=10,allow_redirects=False) as res:
+                    require(res.status_code==200,'capacity_unverified')
+                    h=res.json();meter['capacity_reads']+=1
+            c=h.get('execution') or {};require(h.get('ok') is True and h.get('mode')=='execution_reservation_trial' and c.get('enabled') is True and c.get('configured') in (1,2,3) and isinstance(c.get('available'),int),'capacity_unverified')
+            if c['available']>0 and not c.get('exclusive'):return
+            time.sleep(12)
+        raise RuntimeError('capacity_deferred_no_replay')
     def stage(s,name,dry):
         require(name in ('r4','r5') and (name!='r4' or not dry),'stage_fence')
         count='r4_calls' if name=='r4' else ('r5_dry_runs' if dry else 'r5_calls')
@@ -86,6 +114,10 @@ def main():
     for s in TARGETS:
         kind,o,r=state(s)
         if kind=='launch':
+            known_job=verify_existing_journal(s)
+            if known_job is None:wait_capacity()
+            elif r['state']!='claimed':raise RuntimeError('unexpected_journal_requires_reconciliation')
+            print('VENICE_NATIVE_CAPACITY_GATE='+json.dumps({'output_number':s['number'],'existing_renderer_job':known_job,'same_revision':True},separators=(',',':')),flush=True)
             stage(s,'r4',False)
             kind,o,r=state(s)
             require(kind in ('attached','harvested'),'attach_not_verified')
