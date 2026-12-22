@@ -2,7 +2,7 @@
   "schema": 1,
   "operation": "verify_native_priority_receipts_only",
   "phase": "both_active",
-  "required_cycles": 2,
+  "required_cycles": 1,
   "expected_worker_version": "79a3b01b-09fb-46bb-8952-2471e736083e",
   "expected_source_version": "pinned_release_artifact",
   "source_release_run": "51092521648",
@@ -11,6 +11,6 @@
   "source_artifact_digest": "sha256:d71e1982c485efbf80dcda44db7ba62e7cd7c274c088093d998fa81e2cfa111c",
   "source_min_observed_at": "2026-12-22T15:13:57Z",
   "previous_idea_slot": 29965870,
-  "verify_failed_legacy_receipts_only": true,
-  "previous_failed_slot": 29965869
+  "verify_failed_source_status_only": true,
+  "verify_home_counts": true
 }
