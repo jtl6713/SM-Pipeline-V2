@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       confirm_verified_ops_stop:
-        description: 'Allow exact same-account and same-session Ops stop for adaptive two only; no elevation'
+        description: 'Authorize verified same-account and same-session Ops stop for the selected protected release (including same-cap three); does not select a capacity change; no elevation'
         required: false
         type: boolean
         default: false
