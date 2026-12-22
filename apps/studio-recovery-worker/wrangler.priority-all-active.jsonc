@@ -1,0 +1,58 @@
+{
+  "name": "studio-recovery-worker",
+  "main": "runtime-entrypoint.mjs",
+  "compatibility_date": "2026-08-02",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  },
+  "vars": {
+    "RECOVERY_SHADOW_ENABLED": "true",
+    "RECOVERY_PAST_DUE_MODE": "action",
+    "RECOVERY_FAILED_MODE": "action",
+    "RECOVERY_IDEAS_MODE": "shadow",
+    "RECOVERY_PRODUCTION_MODE": "shadow",
+    "RECOVERY_IDEAS_INTERVENTION": "true",
+    "RECOVERY_PRODUCTION_INTERVENTION": "true",
+    "RECOVERY_PRODUCTION_TRANSFER_PROTOCOL": "production-agent-epoch2-v1",
+    "RECOVERY_PAST_DUE_INTERVENTION": "true",
+    "RECOVERY_PAST_DUE_TRANSFER_PROTOCOL": "past-due-readiness-agent-epoch2-v1",
+    "RECOVERY_FAILED_INTERVENTION": "true",
+    "RECOVERY_FAILED_TRANSFER_PROTOCOL": "failed-photo-route-agent-epoch2-v1"
+  },
+  "services": [
+    {
+      "binding": "STUDIO_RECOVERY_SOURCE",
+      "service": "chicagoshining-studio-api",
+      "entrypoint": "RecoveryShadowSource"
+    },
+    {
+      "binding": "STUDIO_RECOVERY_ACTIONS",
+      "service": "chicagoshining-studio-api",
+      "entrypoint": "RecoveryPriorityIntervention"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RECOVERY_SHADOW_STATE",
+        "class_name": "RecoveryShadowState"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "RecoveryShadowState"
+      ]
+    }
+  ]
+}
