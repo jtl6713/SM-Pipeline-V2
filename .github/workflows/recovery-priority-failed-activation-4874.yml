@@ -1,0 +1,145 @@
+name: Recovery Worker 4874 Protected Failed Route Ownership Activation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-priority-failed-activation-4874.yml'
+      - 'deploy/recovery-priority-failed-activation-4874.json'
+      - 'repair/scripts/recovery-priority-failed-activation-4874.mjs'
+      - 'apps/studio-recovery-worker/wrangler.priority-all-active.jsonc'
+      - 'apps/studio-recovery-worker/recovery-priority-target.mjs'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-priority-failed-activation-4874.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-4874-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Exact additional protocol, no other binding or cron changes
+        run: |
+          set -euo pipefail
+          node --test apps/studio-api/recovery-priority-admission.test.mjs apps/studio-api/recovery-priority-production-contract.test.mjs apps/studio-recovery-worker/shadow.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          node --check repair/scripts/recovery-priority-failed-activation-4874.mjs
+          node repair/scripts/recovery-priority-failed-activation-4874.mjs --self-test
+          m=deploy/recovery-priority-failed-activation-4874.json
+          if test -f "$m"; then
+            jq -e '.schema==1 and .operation=="activate_exact_failed_photo_route_target_only" and .failed_owner_epoch==2 and .transfer_protocol=="failed-photo-route-agent-epoch2-v1" and (.expected_worker_version|test("^[0-9a-f-]{36}$")) and (.expected_source_version|test("^[0-9a-f-]{36}$")) and (.source_release_run|test("^[0-9]+$")) and (.source_release_sha|test("^[0-9a-f]{40}$")) and (.source_readback_run|test("^[0-9]+$")) and (.source_readback_sha|test("^[0-9a-f]{40}$")) and (.source_readback_artifact_id|test("^[0-9]+$")) and (.source_readback_artifact_digest|test("^sha256:[0-9a-f]{64}$"))' "$m"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then exit 1; fi
+      - name: Pinned Wrangler dry-run
+        run: |
+          mkdir -p /tmp/recovery-worker-failed-active-4874
+          cd /tmp/recovery-worker-failed-active-4874
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.priority-all-active.jsonc" --dry-run --outdir dryrun
+  activate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify independent successful staged source deployment and two fresh Failed legacy receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          m=deploy/recovery-priority-failed-activation-4874.json
+          sr="$(jq -er .source_release_run "$m")"; ss="$(jq -er .source_release_sha "$m")"
+          rr="$(jq -er .source_readback_run "$m")"; rs="$(jq -er .source_readback_sha "$m")"
+          aid="$(jq -er .source_readback_artifact_id "$m")"; digest="$(jq -er .source_readback_artifact_digest "$m")"
+          mkdir -p /tmp/failed-activate-evidence-4874
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr" > /tmp/failed-activate-evidence-4874/source.json
+          jq -e --arg sha "$ss" '.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/deploy-cloudflare-worker-production.yml" and .head_sha==$sha' /tmp/failed-activate-evidence-4874/source.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$rr" > /tmp/failed-activate-evidence-4874/readback.json
+          jq -e --arg sha "$rs" '.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/recovery-priority-native-readback-4874.yml" and .head_sha==$sha' /tmp/failed-activate-evidence-4874/readback.json
+          attempt="$(jq -er .run_attempt /tmp/failed-activate-evidence-4874/readback.json)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$rr/attempts/$attempt" > /tmp/failed-activate-evidence-4874/attempt.json
+          started="$(jq -er .run_started_at /tmp/failed-activate-evidence-4874/attempt.json)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > /tmp/failed-activate-evidence-4874/artifact.json
+          jq -e --arg run "$rr" --arg sha "$rs" --arg started "$started" --arg digest "$digest" '(.workflow_run.id|tostring)==$run and .workflow_run.head_sha==$sha and .name=="recovery-priority-native-readback-4874" and .created_at >= $started and .digest==$digest and .expired==false' /tmp/failed-activate-evidence-4874/artifact.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > /tmp/failed-activate-evidence-4874/readback.zip
+          printf '%s  %s\n' "${digest#sha256:}" /tmp/failed-activate-evidence-4874/readback.zip | sha256sum -c -
+          unzip -p /tmp/failed-activate-evidence-4874/readback.zip recovery-priority-native-readback-4874.json > /tmp/failed-activate-evidence-4874/native.json
+          # Verify the immutable readback marker itself ties the artifact to the
+          # source release run and exact source release commit, not another run.
+          gh api "repos/$GITHUB_REPOSITORY/contents/deploy/recovery-priority-native-readback-4874.json?ref=$rs" --jq .content | base64 -d > /tmp/failed-activate-evidence-4874/marker.json
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const root='/tmp/failed-activate-evidence-4874/';
+          const m=JSON.parse(fs.readFileSync('deploy/recovery-priority-failed-activation-4874.json'));
+          const p=JSON.parse(fs.readFileSync(root+'marker.json'));
+          const e=JSON.parse(fs.readFileSync(root+'native.json'));
+          assert.equal(p.source_release_run,m.source_release_run);assert.equal(p.source_release_sha,m.source_release_sha);
+          assert.ok(p.expected_source_version==='pinned_release_artifact'||p.expected_source_version===m.expected_source_version);
+          assert.equal(p.expected_worker_version,m.expected_worker_version);
+          assert.equal(p.phase,'both_active');assert.equal(p.verify_failed_legacy_receipts_only,true);assert.equal(p.required_cycles,2);
+          assert.equal(e.status,'verified');assert.equal(e.operation,'failed_legacy_receipts_only');assert.equal(e.supabaseReads,0);
+          assert.equal(e.sourceVersion,m.expected_source_version);assert.equal(e.targetVersion,m.expected_worker_version);
+          assert.equal(e.cycles.length,2);
+          let previous=null;
+          for(const c of e.cycles){
+            assert.equal(c.owner,'legacy');assert.equal(c.epoch,1);assert.equal(c.native.status,'checked');
+            assert.equal(c.native.downstreamCompletionVerified,false);
+            assert.ok(Number.isInteger(c.slot)&&c.slot%5===4&&c.slot>p.previous_failed_slot);
+            assert.ok(Number.isInteger(c.at)&&c.at>=Date.parse(p.source_min_observed_at)&&c.at<=Date.now());
+            assert.ok(Number.isInteger(c.native.eligible)&&c.native.eligible>=0&&c.native.eligible<=128);
+            assert.ok(Number.isInteger(c.native.examined)&&c.native.examined>=0&&c.native.examined<=Math.min(8,c.native.eligible));
+            assert.ok(Number.isInteger(c.native.attempted)&&c.native.attempted>=0&&c.native.attempted<=Math.min(1,c.native.examined));
+            assert.ok(Array.isArray(c.native.metadataRepaired)&&c.native.metadataRepaired.length<=c.native.attempted);
+            assert.ok(Array.isArray(c.operations)&&c.operations.length===c.native.metadataRepaired.length);
+            for(const op of c.operations){assert.equal(op.metadataRepaired,true);assert.equal(op.downstreamCompletionVerified,false);}
+            if(previous!==null)assert.equal(c.slot,previous+5);
+            previous=c.slot;
+          }
+          const age=Date.now()-e.cycles.at(-1).at;
+          assert.ok(age>=0&&age<900000,'native post-source evidence must remain fresh');
+          NODE
+          # Verify the released source actually contains the stage-two policy and
+          # strict protocol/CAS gate. Never activate against the epoch-one source.
+          gh api "repos/$GITHUB_REPOSITORY/contents/apps/studio-api/recovery-priority-admission.mjs?ref=$ss" --jq .content | base64 -d > /tmp/failed-activate-evidence-4874/admission.mjs
+          gh api "repos/$GITHUB_REPOSITORY/contents/apps/studio-api/recovery-priority-adapters.mjs?ref=$ss" --jq .content | base64 -d > /tmp/failed-activate-evidence-4874/adapters.mjs
+          grep -F "failed:Object.freeze({epoch:2,owner:'agent'})" /tmp/failed-activate-evidence-4874/admission.mjs
+          grep -F "failedLegacyTransferReady" /tmp/failed-activate-evidence-4874/admission.mjs
+          grep -F "failedTransferProtocolAllowed(transferProtocol)" /tmp/failed-activate-evidence-4874/adapters.mjs
+      - name: Verify exact existing unarmed target and verified source before activation
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node repair/scripts/recovery-priority-failed-activation-4874.mjs before
+      - name: Deploy only separately authorized target protocol; no source deployment or forced action
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/recovery-worker-failed-active-4874
+          cd /tmp/recovery-worker-failed-active-4874
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.priority-all-active.jsonc" | tee "$GITHUB_WORKSPACE/recovery-priority-failed-activation-wrangler.txt"
+      - name: Verify exact activated target binding, source unchanged; no rollback or second deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          export DEPLOYED_TARGET_VERSION="$(sed -n 's/.*Current Version ID: \([0-9a-f-]*\).*/\1/p' recovery-priority-failed-activation-wrangler.txt | tail -1)"
+          test -n "$DEPLOYED_TARGET_VERSION"
+          node repair/scripts/recovery-priority-failed-activation-4874.mjs after
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-priority-failed-activation-4874
+          path: recovery-priority-failed-activation-*
+          if-no-files-found: warn
