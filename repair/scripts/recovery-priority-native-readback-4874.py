@@ -236,7 +236,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(past_due_agent_receipt(repaired,at,at-1)["native"]["id"],"rec12345678901234")
         cycles=[]
         def add(a,b,c):
-            return advance_cycle(cycles,{LANES[0]:{"slot":a},LANES[1]:{"slot":b,"quarantinedSlot":29959231},"past_due":{"slot":c}},at)
+            return advance_cycle(cycles,{LANES[0]:{"slot":a},LANES[1]:{"slot":b,"quarantinedSlot":29959231,"owner":"agent"},"past_due":{"slot":c}},at)
         self.assertFalse(add(slot,slot,slot-5))
         self.assertTrue(add(slot,slot,slot))
         self.assertFalse(add(slot+5,slot+5,slot))
