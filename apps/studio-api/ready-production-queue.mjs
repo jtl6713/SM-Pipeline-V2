@@ -602,8 +602,17 @@ export function readyProductionSelectJobs(jobs, {
   // any fresh wait/denial it must age again, even on a very old Idea.
   const overdueVariants = job => continuingDraft(job) && job.stage==="waiting_variants" &&
     readyProductionDueSince(job)<=nowMs-5*60_000;
+  // Ordinary durable first claims can disappear from the bounded discovery
+  // page after attaching masters. Give an aged, still-due first claim the
+  // same oldest-due lane as retries, without another Supabase discovery read.
+  // Admission denial moves its deadline forward; it must age again. This is
+  // ranking only: claim ownership, profile cap, eligibility and governor stay.
+  const agedFirstClaim = job => job.status==="queued" && job.owner===null &&
+    (job.stage==="discovered" || job.stage==="rediscovered") && job.attempts===0 &&
+    job.lease_expires_ms===0 && Number.isSafeInteger(job.next_attempt_ms) &&
+    job.next_attempt_ms>=0 && readyProductionDueSince(job)<=nowMs-15*60_000;
   const rank = job => committed(job) ? 4 : overdueVariants(job) ? 3 : acceptedFirst(job) ?
-    (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedRetry(job) || continuingDraft(job))
+    (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedFirstClaim(job) || agedRetry(job) || continuingDraft(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));
