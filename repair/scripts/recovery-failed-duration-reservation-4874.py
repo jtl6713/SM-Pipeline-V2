@@ -14,6 +14,13 @@ SELECT="id,airtable_record_id,output_number,render_status,do_not_publish,auto_pu
 def need(ok,reason):
     if not ok:raise RuntimeError(reason)
 def utcnow():return datetime.datetime.now(datetime.timezone.utc)
+def canonical_settings(env,local):
+    # _rest consumes only these two existing canonical settings. Do not
+    # invoke unrelated Flask configuration (notably ambient PORT).
+    url=str(env.get("SUPABASE_URL") or "").strip().rstrip("/")
+    key=str(env.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    need(url==TARGET and url==str(local.get("SUPABASE_URL") or "").strip().rstrip("/") and len(key)>=24 and key==str(local.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip(),"canonical_settings_mismatch")
+    return {"supabase_url":url,"supabase_service_role_key":key}
 def reservation(rest,proof,now=utcnow):
     at=datetime.datetime.fromisoformat(proof["observed_at"])
     need(proof.get("renderer_commit")==COMMIT and proof.get("source_files_verified")==4 and proof.get("installed_contract_tests")==4 and proof.get("publication_authorized") is False and proof.get("render_requests")==0 and proof.get("direct_supabase_queries")==0 and type(proof.get("capacity",{}).get("available")) is int and proof["capacity"]["available"]>=1 and 0<=(now()-at).total_seconds()<60,"fresh_renderer_capacity_unverified")
@@ -33,6 +40,11 @@ def reservation(rest,proof,now=utcnow):
     need(o.get("id")==OUTPUT and o.get("airtable_record_id")==RECORD and o.get("output_number")==13010 and o.get("do_not_publish") is True and o.get("auto_publish_enabled") is False and o.get("publish_hold_reason")==HOLD and o.get("publish_hold_source")=="pipeline" and marker.get("claim_id")==NEW and marker.get("state") in ("claimed","attached","settled") and r.get("original_claim_id")==ORIGINAL and r.get("new_claim_id")==NEW and r.get("renderer_commit")==COMMIT and r.get("publishing_authorized") is False and r.get("creative_approved") is False,"reservation_readback_unverified_no_replay")
     return {"status":"native_claim_reserved","native_claim_revalidated":True,"output_id":13010,"new_claim_id":NEW,"original_claim_id":ORIGINAL,"state":marker["state"],"continued_hold":True,"publishing_authorized":False,"render_requests":0,"supabase_calls":2,"unique_outputs":1}
 def fixture():
+    cfg={"SUPABASE_URL":TARGET,"SUPABASE_SERVICE_ROLE_KEY":"fixture-key-not-secret-0123456789"}
+    assert canonical_settings({**cfg,"PORT":"invalid-ops-port"},cfg)["supabase_url"]==TARGET
+    try:canonical_settings(cfg,{**cfg,"SUPABASE_SERVICE_ROLE_KEY":"different-fixture-key-0123456789"})
+    except RuntimeError:pass
+    else:raise AssertionError("mismatched canonical identity")
     instant=utcnow()
     p={"observed_at":instant.isoformat(),"renderer_commit":COMMIT,"source_files_verified":4,"installed_contract_tests":4,"publication_authorized":False,"render_requests":0,"direct_supabase_queries":0,"capacity":{"available":1}}
     saved={"accepted":True,"output_number":13010,"claim_id":NEW,"original_claim_id":ORIGINAL,"status":"reserved_for_native_renderer","publishing_authorized":False,"native_claim_revalidated":True}
@@ -78,15 +90,16 @@ def main(preflight_only=False):
     need(root.is_dir() and (root/"config.py").is_file(),"canonical_runner_unavailable")
     sys.path.insert(0,str(root))
     phase("runner_config_import")
-    from config import load_settings
+    import config # native .env initialization only
+    from dotenv import dotenv_values
     phase("native_governor_import")
     from studio_produce import workload_governor as governor
     phase("native_supabase_import")
     from supabase_pipeline import _rest,studio_write_source
     phase("native_render_import")
     from render.concurrent_claim import trial_enabled
-    phase("runner_settings")
-    settings=load_settings()
+    phase("canonical_settings_projection")
+    settings=canonical_settings(os.environ,dotenv_values(root/".env"))
     phase("native_recovery_flags")
     need(studio_write_source(settings)=="supabase" and settings.get("supabase_url")==TARGET and governor.enabled() and not governor.admission_paused() and trial_enabled() and os.getenv("STUDIO_CONCURRENT_RENDER_RECOVERY","").lower()=="true","canonical_native_recovery_unavailable")
     phase("governor_path")
