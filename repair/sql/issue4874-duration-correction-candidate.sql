@@ -20,7 +20,7 @@ BEGIN
    expected_frames:=147; expected_number:=13018; expected_record:='rec2ExXIw4TyU36lv';
  ELSE RETURN jsonb_build_object('accepted',false,'reason','scope_denied'); END IF;
  IF p_new_claim_id IS NULL OR p_new_claim_id=p_old_claim_id OR p_expected_updated_at IS NULL
- OR p_renderer_commit IS DISTINCT FROM '48b8bd76e8410c8e1cc1fe490e811c8e17cb4020'
+ OR p_renderer_commit IS DISTINCT FROM '755f3e3934e5b594562b51319e1cb0529a8c68df'
  OR p_verified_at IS NULL OR p_verified_at>clock_timestamp() OR p_verified_at<clock_timestamp()-interval '5 minutes'
  THEN RETURN jsonb_build_object('accepted',false,'reason','correction_evidence_unverified'); END IF;
  SELECT * INTO o FROM public.platform_outputs WHERE id=p_output_id FOR UPDATE;

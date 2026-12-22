@@ -14,7 +14,7 @@ UPDATE public.studio_render_claims_4403 c SET payload=c.payload||jsonb_build_obj
 DO $$
 DECLARE o public.platform_outputs%ROWTYPE; c public.studio_render_claims_4403%ROWTYPE;
  saved jsonb; old_rejection jsonb; old_payload jsonb; new_id uuid:='00000000-0000-4000-8000-000000000001';
- other_id uuid:='00000000-0000-4000-8000-000000000002'; commit_id text:='48b8bd76e8410c8e1cc1fe490e811c8e17cb4020';
+ other_id uuid:='00000000-0000-4000-8000-000000000002'; commit_id text:='755f3e3934e5b594562b51319e1cb0529a8c68df';
 BEGIN
  IF has_function_privilege('anon','public.studio_4874_reserve_duration_correction(uuid,uuid,uuid,timestamptz,text,timestamptz)','EXECUTE')
  OR has_function_privilege('authenticated','public.studio_4874_reserve_duration_correction(uuid,uuid,uuid,timestamptz,text,timestamptz)','EXECUTE')
