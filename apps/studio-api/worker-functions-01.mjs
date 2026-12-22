@@ -39,6 +39,7 @@ import {
   failedOutputRetryGate,
   ambiguousInstagramReelRetryGate,
   genericFailedPublishRetryGate,
+  failedRearmReadbackGate,
   failedRenderShouldFinalizeViaR5,
   failedRenderPackageReady,
   failedRenderRequeueFields,
@@ -15000,7 +15001,9 @@ export async function studioHealAmbiguousInstagramReelFailure(env, options = {})
           typecast: true,
         }),
       });
-      const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
+      const refreshed = await airtableFetch(env, outputTable, row.id);
+      const denied = failedRearmReadbackGate(row, refreshed, "saved_ig_reel", { maxAttempts: 8 });
+      if (denied) throw new Error(denied);
       const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
       pulses.push({
         key: "IG_REEL_AMBIGUOUS_RECONCILE",
@@ -15235,7 +15238,9 @@ export async function studioHealFailedStatuses(env, options = {}) {
             typecast: true,
           }),
         });
-        const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
+        const refreshed = await airtableFetch(env, outputTable, row.id);
+        const denied = failedRearmReadbackGate(row, refreshed, "saved_ig_reel", { maxAttempts: 3 });
+        if (denied) throw new Error(denied);
         const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
         pulses.push({
           key: "IG_REEL_AMBIGUOUS_RECONCILE",
@@ -15274,7 +15279,9 @@ export async function studioHealFailedStatuses(env, options = {}) {
           typecast: true,
         }),
       });
-      const refreshed = await airtableFetch(env, outputTable, row.id).catch(() => row);
+      const refreshed = await airtableFetch(env, outputTable, row.id);
+      const denied = failedRearmReadbackGate(row, refreshed, "generic", { maxAttempts: 3 });
+      if (denied) throw new Error(denied);
       const dispatched = await studioDispatchApprovedPublishNow(env, refreshed);
       pulses.push({
         key: "PUBLISH_FAILED_REQUEUE",

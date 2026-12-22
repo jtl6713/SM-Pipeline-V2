@@ -133,7 +133,7 @@ export function failedOutputRetryGate(record, { nowMs = Date.now(), maxAttempts 
  * A dispatch note proves an instruction was written, not a provider result.
  * The existing verified provider reconciliation lane owns any subsequent
  * disposition/replacement; this legacy failed healer must not erase its ID. */
-export function ambiguousInstagramReelRetryGate(record, { nowMs = Date.now(), maxAttempts = 8 } = {}) {
+function ambiguousInstagramReelAuthorityGate(record, { nowMs = Date.now(), maxAttempts = 8 } = {}) {
   const denied = failedOutputRetryGate(record, { nowMs, maxAttempts });
   if (denied) return denied;
   if (text(record, "Platform") !== "Instagram" || text(record, "Platform_Output_Type") !== "Instagram Reel"
@@ -144,9 +144,38 @@ export function ambiguousInstagramReelRetryGate(record, { nowMs = Date.now(), ma
       || truthy(record, "Manual_Fallback_Required") || text(record, "Test_Run_ID")) return "publish_authority_unverified";
   if (text(record, "Publish_Locked_By") || text(record, "Publish_Locked_At")) return "publish_locked";
   if (!text(record, "Platform_Media_ID")) return "saved_container_missing";
+  return null;
+}
+
+export function ambiguousInstagramReelRetryGate(record, options = {}) {
+  const denied = ambiguousInstagramReelAuthorityGate(record, options);
+  if (denied) return denied;
   if (/IG_REEL_AMBIGUOUS_(?:RECONCILE|REQUEUE)/i.test(text(record, "Studio_Publish_Dispatch_Note")))
     return "saved_container_requires_provider_reconciliation";
   return null;
+}
+
+/** A successful PATCH is not dispatch authority. The exact canonical reread
+ * must prove the just-armed state and unchanged saved provider identity.
+ * Never use a pre-PATCH snapshot if that read fails or changes authority. */
+export function failedRearmReadbackGate(original, refreshed, kind, options = {}) {
+  if (!original?.id || refreshed?.id !== original.id || !refreshed.fields)
+    return "rearm_readback_unverified";
+  if (kind === "generic") {
+    if (text(refreshed, "Publish_Status") !== "Ready to Publish")
+      return "rearm_readback_state_changed";
+    return genericFailedPublishRetryGate(refreshed, options);
+  }
+  if (kind === "saved_ig_reel") {
+    if (text(refreshed, "Publish_Status") !== "Publishing"
+        || text(refreshed, "Studio_Publish_Dispatch_Note") !== "IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)")
+      return "rearm_readback_state_changed";
+    if (!text(original, "Platform_Media_ID")
+        || text(refreshed, "Platform_Media_ID") !== text(original, "Platform_Media_ID"))
+      return "rearm_readback_provider_changed";
+    return ambiguousInstagramReelAuthorityGate(refreshed, options);
+  }
+  return "rearm_readback_unverified";
 }
 
 /** The generic failure reset has no authority to destroy an existing provider

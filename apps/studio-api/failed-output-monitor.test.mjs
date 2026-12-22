@@ -12,6 +12,7 @@ import {
   failedOutputRetryGate,
   ambiguousInstagramReelRetryGate,
   genericFailedPublishRetryGate,
+  failedRearmReadbackGate,
   facebookRateLimitResetReason,
   facebookSpamHeldRescheduleReason,
   failedRenderShouldFinalizeViaR5,
@@ -646,4 +647,44 @@ test("legacy generic failed updater does not re-render or clear an existing medi
   assert.doesNotMatch(method,/R4_CORRUPT_PUBLISH_MP4|item4PulseR4Python/);
   assert.match(method,/IG_REEL_AMBIGUOUS_RECONCILE/);
   assert.match(method,/FB2_ALREADY_POSTED_RECONCILE/);
+});
+
+test("failed rearm requires exact fresh canonical readback before dispatch", () => {
+  const authority = { Review_Status:"Approved",Output_Status:"Approved for Publishing",
+    Publish_Method:"Automated",Auto_Publish_Enabled:true,Publish_Retry_Eligible:true };
+  const original = record("recCase", {...authority,Publish_Status:"Failed"});
+  const generic = record("recCase", {...authority,Publish_Status:"Ready to Publish"});
+  assert.equal(failedRearmReadbackGate(original,generic,"generic"),null);
+  assert.equal(failedRearmReadbackGate(original,null,"generic"),"rearm_readback_unverified");
+  assert.equal(failedRearmReadbackGate(original,record("recOther",generic.fields),"generic"),"rearm_readback_unverified");
+  assert.equal(failedRearmReadbackGate(original,original,"generic"),"rearm_readback_state_changed");
+  function checkGeneric(extra){return failedRearmReadbackGate(original,record("recCase",{...generic.fields,...extra}),"generic");}
+  assert.equal(checkGeneric({Do_Not_Publish:true}),"publication_held");
+  assert.equal(checkGeneric({Publish_Hold_Reason:"owner hold"}),"publication_held");
+  assert.equal(checkGeneric({Platform_Post_ID:"published"}),"publication_evidence");
+  assert.equal(checkGeneric({Platform_Media_ID:"saved"}),"saved_provider_identity_requires_reconciliation");
+  assert.equal(checkGeneric({Review_Status:"Pending Review"}),"publish_authority_unverified");
+  assert.equal(checkGeneric({Publish_Locked_By:"runner"}),"publish_locked");
+  const saved = record("recCase",{...original.fields,Platform:"Instagram",Platform_Output_Type:"Instagram Reel",Platform_Media_ID:"saved-container"});
+  const armed = record("recCase",{...saved.fields,Publish_Status:"Publishing",
+    Studio_Publish_Dispatch_Note:"IG_REEL_AMBIGUOUS_RECONCILE: poll existing media_id (no Graph create)"});
+  const check = extra => failedRearmReadbackGate(saved,record("recCase",{...armed.fields,...extra}),"saved_ig_reel",{maxAttempts:3});
+  assert.equal(check({}),null);
+  assert.equal(check({Platform_Media_ID:"different-container"}),"rearm_readback_provider_changed");
+  assert.equal(check({Publish_Status:"Failed"}),"rearm_readback_state_changed");
+  assert.equal(check({Studio_Publish_Dispatch_Note:"other operation"}),"rearm_readback_state_changed");
+  assert.equal(check({Do_Not_Publish:true}),"publication_held");
+  assert.equal(check({Platform_Post_URL:"https://example.invalid/published"}),"publication_evidence");
+  assert.equal(check({Publish_Attempt_Count:3}),"retry_limit");
+  assert.equal(check({Manual_Fallback_Required:true}),"publish_authority_unverified");
+  assert.equal(ambiguousInstagramReelRetryGate(armed),"saved_container_requires_provider_reconciliation");
+});
+test("all failed rearm dispatches use a verified reread rather than falling back to stale discovery",()=>{
+  for(const [name,count] of [["studioHealAmbiguousInstagramReelFailure",1],["studioHealFailedStatuses",2]]){
+    const method=healing.split("export async function "+name+"(")[1].split("/*__STUDIO_WORKER_END:"+name+"__*/")[0];
+    assert.doesNotMatch(method,/const refreshed = await airtableFetch[^;]+\.catch/);
+    const fences=method.match(/const refreshed = await airtableFetch\(env, outputTable, row\.id\);\s+const denied = failedRearmReadbackGate\(row, refreshed, "[^"]+", \{ maxAttempts: \d \}\);\s+if \(denied\) throw new Error\(denied\);\s+const dispatched = await studioDispatchApprovedPublishNow\(env, refreshed\);/g);
+    assert.equal(fences?.length,count);
+    assert.equal(method.match(/studioDispatchApprovedPublishNow\(env, refreshed\)/g)?.length,count);
+  }
 });
