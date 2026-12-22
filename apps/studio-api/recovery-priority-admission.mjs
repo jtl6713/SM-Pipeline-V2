@@ -1,3 +1,4 @@
+import {priorityReadinessScope} from './recovery-prevention.mjs';
 import {sanitizeProductionAgentEvaluation} from './recovery-priority-production-contract.mjs';
 import {IDEAS_CANCEL_EVENT,IDEAS_CANCEL_SLOT,IDEAS_CANCEL_STARTED} from './recovery-ideas-incident-4874.mjs';
 // #4874: private control-plane ownership for two existing recovery admissions.
@@ -317,14 +318,14 @@ async function establishLegacyReadiness(bucket,scheduledAt,receipt,healthy,now,p
  }
 }
 
-// Only the single Facebook readiness correction overlaps this canary.
+// Only the fixed first-readiness scope overlaps this canary.
 // Keep the existing lease, one native call, one budget and one cursor. Never
 // replay a callback whose outcome or durable settlement is ambiguous.
 export async function runLegacyReadiness(bucket,scheduledAt,readiness,healthy,execute,options={}) {
  const items=readiness?.items;
  if(readiness?.status!=='structural_scan_only'||!Array.isArray(items))return execute(readiness);
  const at=Date.parse(readiness.checked_at);
- const overlap=new Set(items.filter(item=>item?.platform==='Facebook'&&item.window==='2h'&&
+ const overlap=new Set(items.filter(item=>priorityReadinessScope(item)&&item.window==='2h'&&
    item.reasons?.length===1&&item.reasons[0]==='ready_to_schedule_unarmed'&&
    (!Number.isFinite(at)||Date.parse(item.due)<=at+3600000)).map(item=>item.id));
  if(!overlap.size){
