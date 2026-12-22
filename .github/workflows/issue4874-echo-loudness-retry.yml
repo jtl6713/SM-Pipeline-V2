@@ -4,6 +4,7 @@ on:
     paths:
       - 'repair/scripts/issue4874-echo-loudness-retry.py'
       - 'repair/sql/issue4874-echo-loudness-retry-candidate.sql'
+      - 'repair/sql/issue4874-echo-loudness-retry-constraint-candidate.sql'
       - 'apps/studio-api/tests/echo-loudness-retry-4874.sql'
       - '.github/workflows/issue4874-echo-loudness-retry.yml'
       - 'deploy/recovery-echo-loudness-retry-4874.txt'
@@ -34,7 +35,7 @@ jobs:
           chmod 755 "$fixture"
           mkdir -p "$fixture/apps/studio-api/tests" "$fixture/repair/sql"
           cp apps/studio-api/tests/echo-corrective-admission-4874.sql apps/studio-api/tests/echo-loudness-retry-4874.sql "$fixture/apps/studio-api/tests/"
-          cp repair/sql/issue4874-echo-corrective-admission-candidate.sql repair/sql/issue4874-echo-loudness-retry-candidate.sql "$fixture/repair/sql/"
+          cp repair/sql/issue4874-echo-corrective-admission-candidate.sql repair/sql/issue4874-echo-loudness-retry-candidate.sql repair/sql/issue4874-echo-loudness-retry-constraint-candidate.sql "$fixture/repair/sql/"
           sudo -u postgres psql -v ON_ERROR_STOP=1 -f "$fixture/apps/studio-api/tests/echo-loudness-retry-4874.sql"
           rm -rf "$fixture"
   admit-echo-loudness-retry:
