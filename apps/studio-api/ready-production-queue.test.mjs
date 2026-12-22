@@ -1361,29 +1361,67 @@ test("operator-held-only monitoring retains the pending family with the longest 
  assert.equal(job.next_attempt_ms,now+300020+180000);
 });
 
-import {eligibleSnapshot,exactCompletionCandidate,prioritizeCompletionCandidate,reconcileExactCompletion} from "./ready-production-completion-4874.mjs";
+import {eligibleSnapshot,exactCompletionCandidate,prioritizeCompletionCandidate,reconcileExactCompletion,completionClaimGeneration,completionReceiptRestricted,completionReceiptFailure} from "./ready-production-completion-4874.mjs";
 test("#4874 exact stale receipt-only candidate respects scope, generation, lease, expiration and profile cap",async()=>{
- const now=1797901933536;
- const j={schema:"studio.ready-production.1",idea_id:"rec0JwTbQupVBbqYE",profile_id:"recProfile",status:"queued",stage:"discovered",attempts:0,
-   updated_at:new Date(1797866781205).toISOString(),next_attempt_ms:0,lease_expires_ms:0};
+ const now=1797935369700;
+ const j={schema:"studio.ready-production.1",idea_id:"reckspFJA3LPb7OWH",profile_id:"recProfile",status:"retry_wait",stage:"retry",attempts:1,
+   updated_at:new Date(1797904043965).toISOString(),next_attempt_ms:1797904163965,lease_expires_ms:0};
  assert.equal(eligibleSnapshot(j,now),true);
- for(const patch of [{owner:"other"},{lease_expires_ms:now+1},{attempts:1},{next_attempt_ms:now+1},{updated_at:new Date(now).toISOString()},{idea_id:"recOther"}])
+ for(const patch of [{owner:"other"},{lease_expires_ms:now+1},{attempts:2},{next_attempt_ms:now+1},{updated_at:new Date(now).toISOString()},{idea_id:"recOther"}])
    assert.equal(eligibleSnapshot({...j,...patch},now),false);
- let reads=0;assert.equal(await exactCompletionCandidate(async()=>{reads++;return j},Date.parse("2026-12-22T04:01:00Z")),null);assert.equal(reads,0);
+ let reads=0;assert.equal(await exactCompletionCandidate(async()=>{reads++;return j},Date.parse("2026-12-22T14:01:00Z")),null);assert.equal(reads,0);
  assert.equal(await exactCompletionCandidate(async()=>{reads++;return j},now),j);assert.equal(reads,1);
  const a={idea_id:"recOther",profile_id:"recProfile"},b={idea_id:"recOther2",profile_id:"recOtherProfile"};
  assert.deepEqual(prioritizeCompletionCandidate([a,b],j),[j,b]);
 });
 test("#4874 exact completion requires a fresh reciprocal promoted request and all six unique Factory-ready outputs",async()=>{
- const id="rec0JwTbQupVBbqYE",rid="rect4GblXOw1gRmUv";
- const lease={job:{idea_id:id,prior_stage:"discovered",attempts:1,status:"running"}};
+ const id="reckspFJA3LPb7OWH",rid="recBSIjQKHpOIYsMr";
+ const lease={job:{idea_id:id,prior_stage:"retry",attempts:2,status:"running",completion_receipt_only_4874:"1797904043965"}};
  const items=[["Instagram","Reel"],["Instagram","Story"],["Facebook","Reel"],["Facebook","Story"],["YouTube","Short"],["TikTok","Video"]].map(([platform,output_type])=>({platform,output_type}));
  const req={id:rid,fields:{Request_Status:"Promoted",Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:{schema_version:"item4.output-plan.1",production_request_record_id:rid,items}}};
- const rows=items.map((item,i)=>({id:"recOutput"+i,fields:{Output_ID:13644+i,Platform:item.platform,Studio_Output_Type:item.output_type,Output_Status:"Ready for Review",Review_Status:"Review Sent",Publish_Status:"Not Ready",Render_Status:"Rendered",Output_Caption:"Complete copy",Final_File_URL:"https://example.com/finished.mp4",Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg"}}));
+ const rows=items.map((item,i)=>({id:"recOutput"+i,fields:{Output_ID:13638+i,Platform:item.platform,Studio_Output_Type:item.output_type,Output_Status:"Ready for Review",Review_Status:"Review Sent",Publish_Status:"Not Ready",Render_Status:"Rendered",Output_Caption:"Complete copy",Final_File_URL:"https://example.com/finished.mp4",Thumbnail_URL:"https://media.chicagoshining.com/studio/previews/cover.jpg"}}));
  let writes=0;const deps={idea:async()=>({id,fields:{Candidate_Status:"Promoted"}}),delivery:async()=>({requestRecord:req}),outputs:async()=>rows,f:(r,k)=>r.fields[k],revisionOpen:()=>false,
   finish:async(l,o)=>{writes++;assert.equal(l,lease);return o;}};
  const result=await reconcileExactCompletion(lease,deps);assert.equal(result.status,"completed");assert.equal(result.output_count,6);assert.equal(writes,1);
  for(const patch of [{outputs:async()=>rows.slice(0,5)},{outputs:async()=>[rows[0],...rows.slice(0,5)]},{outputs:async()=>[{...rows[0],fields:{...rows[0].fields,Do_Not_Publish:true}},...rows.slice(1)]},{revisionOpen:()=>true},{delivery:async()=>({requestRecord:{...req,id:"wrong"}})},{idea:async()=>({id,fields:{Candidate_Status:"Generated"}})}])
   await assert.rejects(reconcileExactCompletion(lease,{...deps,...patch}),/exact_completion_/);
  assert.equal(writes,1);
+});
+
+test("#4874 exact completion intent survives admission denial, claim and canonical-read retry without reopening production",async()=>{
+ const now=1797935369700, id="reckspFJA3LPb7OWH";
+ const bucket=new FakeR2();
+ await readyProductionEnqueue(bucket,{ideaId:id,profileId:"recReadyProfile001"});
+ const key=[...bucket.rows.keys()][0];
+ const job={...(await readyProductionRead(bucket,id)),status:"retry_wait",stage:"retry",attempts:1,
+   updated_at:new Date(1797904043965).toISOString(),next_attempt_ms:1797904163965,owner:null,lease_expires_ms:0};
+ await bucket.put(key,JSON.stringify(job));
+ const gen=completionClaimGeneration(job,now);
+ assert.equal(gen,"1797904043965");
+ assert.equal(completionReceiptRestricted(job),true);
+ await readyProductionRecordAdmissionDeferral(bucket,job,"worker_capacity",now,gen);
+ const deferred=await readyProductionRead(bucket,id);
+ assert.equal(deferred.completion_receipt_only_4874,gen);
+ assert.equal(eligibleSnapshot(deferred,now),false);
+ assert.equal(await readyProductionClaim(bucket,id,"ordinary",now+90001),null);
+ assert.equal(eligibleSnapshot(deferred,now+90001),true);
+ const lease=await readyProductionClaim(bucket,id,"exact",now+90001,undefined,deferred,gen);
+ assert.equal(lease.job.completion_receipt_only_4874,gen);
+ assert.equal(lease.job.attempts,2);
+ const error={message:"Canonical Supabase read unavailable; no legacy archive fallback."};
+ const result=await readyProductionFinishClaim(bucket,lease,completionReceiptFailure(lease,error),now+90002);
+ assert.equal(result.stage,"completion_receipt_retry");
+ assert.equal(result.completion_receipt_only_4874,gen);
+ assert.equal(eligibleSnapshot(result,now+210003),true);
+ assert.equal(await readyProductionClaim(bucket,id,"ordinary",now+210003),null);
+ const second=await readyProductionClaim(bucket,id,"second",now+210003,undefined,result,gen);
+ assert.equal(second.job.attempts,3);
+ const stopped=await readyProductionFinishClaim(bucket,second,completionReceiptFailure(second,error),now+210004);
+ assert.equal(stopped.stage,"completion_receipt_reconciliation_required");
+ assert.equal(eligibleSnapshot(stopped,now+500000),false);
+ assert.equal(completionReceiptRestricted(stopped),true);
+ assert.equal(await readyProductionClaim(bucket,id,"ordinary",now+500000),null);
+ assert.equal(eligibleSnapshot(result,Date.parse("2026-12-22T14:01:00Z")),false);
+ assert.equal(completionReceiptRestricted(result),true);
+ assert.equal(completionReceiptFailure(lease,{message:"unknown mutation outcome"}).stage,"completion_receipt_reconciliation_required");
 });
