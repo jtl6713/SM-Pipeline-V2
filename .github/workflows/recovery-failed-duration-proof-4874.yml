@@ -38,7 +38,7 @@ jobs:
           OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
         run: |
           set -euo pipefail
-          test "$(cat deploy/recovery-failed-duration-proof-4874.txt)" = 'read-only-755f3e3934e5b594562b51319e1cb0529a8c68df'
+          test "$(cat deploy/recovery-failed-duration-proof-4874.txt)" = 'read-only-compact-755f3e3934e5b594562b51319e1cb0529a8c68df'
           BASE=https://ops.chicagoshining.com
           selected=''
           for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
@@ -92,7 +92,7 @@ jobs:
           matching=[l.split('=',1)[1] for l in lines if l.startswith('FAILED4874_DURATION_PROOF=')]
           assert job['status']=='ok' and len(matching)==1, 'protected_readback_not_complete_no_blind_retry'
           proof=json.loads(matching[0])
-          assert proof['renderer_commit']=='755f3e3934e5b594562b51319e1cb0529a8c68df' and proof['source_files_verified']==4 and proof['installed_contract_tests']==4 and proof['publication_authorized'] is False and proof['render_requests']==0 and proof['direct_supabase_queries']==0
+          assert proof['renderer_commit']=='755f3e3934e5b594562b51319e1cb0529a8c68df' and proof['capacity']['available'] in (0,1,2,3) and proof['source_files_verified']==4 and proof['installed_contract_tests']==4 and proof['publication_authorized'] is False and proof['render_requests']==0 and proof['direct_supabase_queries']==0
           Path('failed-duration-proof-4874.json').write_text(json.dumps(proof,separators=(',',':')))
           PY
       - uses: actions/upload-artifact@v4
