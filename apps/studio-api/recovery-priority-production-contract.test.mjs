@@ -55,6 +55,6 @@ test("every fixed recovery adapter egress label is admitted by the real allowlis
  const source=fs.readFileSync(new URL('./recovery-priority-adapters.mjs',import.meta.url),'utf8');
  const lanes=[...source.matchAll(/withSupabaseEgressLane\(effective\(env\),([^\n;]+)\)/g)]
   .flatMap(m=>[...m[1].matchAll(/['"]([a-z_]+_(?:agent|legacy))['"]/g)].map(x=>x[1]));
- assert.deepEqual([...new Set(lanes)].sort(),['ideas_agent','ideas_legacy','past_due_agent','production_agent','production_legacy']);
+ assert.deepEqual([...new Set(lanes)].sort(),['failed_agent','ideas_agent','ideas_legacy','past_due_agent','production_agent','production_legacy']);
  for(const lane of lanes)assert.doesNotThrow(()=>withSupabaseEgressLane({},lane),lane);
 });
