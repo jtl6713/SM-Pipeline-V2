@@ -1,0 +1,7 @@
+scope=10796,10797,10798,10799
+stage_run=51076974231
+reviewed_candidate_merge=a9197d6a501660171ceb67f92e6646eec638c0fc
+protected_runner_merge=905356cd9b54df5b6608a0b8186040cbf29863fd
+installed_sql_body_md5=a2cdd6ebc28a87ec2ceec72bdeaac1ac
+migration=issue4874_venice_corrective_admission_exact_scope
+publication_authorized=false
