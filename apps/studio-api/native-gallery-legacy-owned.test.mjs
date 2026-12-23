@@ -66,3 +66,39 @@ test("only a fresh authenticated click with current verified bytes can finalize 
     assert.equal(good.output.output_status,"Ready for Review");assert.equal(good.output.auto_publish_enabled,false);
   });
 });
+
+function precreationFixture(error="AP1C child creation failed for slide 1. HTTP 400: (#100) The parameter image_url is required"){
+  const f=fixture(), out=f.output, m=out.error_messages[K], v=out.error_messages.SM_4630_Current_Visibility_Review_Handoff_v1;
+  out.platform="Instagram";out.platform_output_type="Instagram Carousel";out.studio_output_type="Carousel";
+  m.original_error_messages={Publish_Attempt_Count:1,Studio_Publish_Dispatch_Count:2,IG_Carousel_Error_Message:error,
+    Studio_Overdue_Preflight_Repair_20261120:{stage:"AP1C Instagram Carousel child preparation",no_saved_creation_identity_found:true,existing_slide_records_preserved:true,publish_retry_authorized:false,fresh_human_approval_required:true,provider_publication_unverified:true,prior_dispatch_count:2,prior_ig_carousel_error_message:error},
+    Studio_Overdue_Provider_Lane_V2_20261120:{lane:"prior_dispatch_no_exact_remote_id",new_upload_authorized:false}};
+  v.actual_provider_attempt_count_was_absent=false;v.original_local_dispatch_history={Publish_Attempt_Count:1,Studio_Publish_Dispatch_Count:2,IG_Carousel_Error_Message:error};
+  Object.assign(v.current_visible_page_album_and_caption_reconciliation,{posts:241,provider_stills:420,distinct_source_photos_seen:0,max_same_album_overlap:0});
+  return f;
+}
+test("explicit archived AP1C precreation receipts can enter fresh authenticated review, never replay",async()=>{
+  for(const e of ["AP1C child creation failed for slide 1. HTTP 400: (#100) The parameter image_url is required","QA-IG-AP1C-DUPLICATE-SLIDE-SETS: AP1C slide-set mismatch: final view 8, public-ready 8, expected 4; not creating an incomplete carousel. QA-IG-AP1C-RETRY-FENCED: inspect exact slide identities before rearming."]){
+    const f=precreationFixture(e);await withMock(f,async(env,calls)=>{
+      assert.equal((await preflightLegacyOwnedGallery(env,f.output)).pending,2);assert.equal(calls.length,5);
+      await assert.rejects(finalizeNycOwnerGalleryOnFactoryClick(env,f.output,{requestId:"request123",approvedByUserRecordId:rid,submittedAt,originalIntentRecovery:true}),/fresh review required|new authenticated approval/);
+      assert.equal(calls.filter(c=>c.method==="PATCH").length,0);
+      assert.equal((await finalizeNycOwnerGalleryOnFactoryClick(env,f.output,{requestId:"request123",approvedByUserRecordId:rid,submittedAt})).eligible,true);
+    });
+  }
+});
+test("recorded attempt must be true first-creation failure; ambiguity, bad counts and overlap remain fenced",async()=>{
+  const mods=[
+    f=>{const b=f.output.error_messages[K].original_error_messages;b.IG_Carousel_Error_Message="AP1C child 2 timeout";},
+    f=>{f.output.error_messages[K].original_error_messages.IG_Carousel_Parent_Container_ID="12345";},
+    f=>{f.output.error_messages[K].original_error_messages.P1_2340_Ambiguous_Child_Retry_Hold={active:true};},
+    f=>{f.output.error_messages[K].original_error_messages.Studio_Overdue_Preflight_Repair_20261120.no_saved_creation_identity_found=false;},
+    f=>{f.output.error_messages[K].original_error_messages.Publish_Attempt_Count=2;},
+    f=>{f.output.error_messages.SM_4630_Current_Visibility_Review_Handoff_v1.current_visible_page_album_and_caption_reconciliation.distinct_source_photos_seen=1;},
+    f=>{f.output.platform="Facebook";},
+    f=>{f.output.error_messages.Platform_Post_ID="12345";}
+  ];
+  for(const mutate of mods){const f=precreationFixture();mutate(f);await withMock(f,async(env,calls)=>{
+    await assert.rejects(preflightLegacyOwnedGallery(env,f.output),/native_gallery_legacy_owned_/);assert.equal(calls.length,0);
+  });}
+});
