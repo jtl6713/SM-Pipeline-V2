@@ -12,6 +12,8 @@ concurrency:
   group: issue4874-c2645-original-narration
   cancel-in-progress: false
 jobs:
+  # Owner-authorized fresh continuation after the prior run stopped before CAS/POST.
+  # Exact six-output scope, health/admission, original retry history and one-shot protection remain unchanged.
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
