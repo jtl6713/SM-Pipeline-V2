@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {assessGalleryHandoff,runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
+import {assessGalleryHandoff,runQualityGalleryHandoff,classifyGalleryPrevention} from "./quality-gallery-handoff-3743.mjs";
 import {readFile} from "node:fs/promises";
 const id="recAAAAAAAAAAAAAA",rid="recBBBBBBBBBBBBBB",pid="recCCCCCCCCCCCCCC",idea="recDDDDDDDDDDDDDD";
 const uuid=i=>"11111111-1111-4111-8111-11111111111"+i;
@@ -69,4 +69,20 @@ test("guarded scheduler and ordinary Worker use same healthy Quality maintenance
  assert.match(lane,/!recoverySupabaseCircuitOpen\(\)/);
  assert.match(lane,/runNormalCapacityMaintenance\(env.STUDIO_MEDIA,"quality"/);
  assert.match(lane,/Date.now\(\)-scheduledAt<60000/);
+});
+
+test("#4630: prevention classifies exact gallery defects without a new query or publication action",()=>{
+ const row=fixture(),good=clips.map((c,i)=>({deleted_from_carousel:false,current_order:i+1,fields:{"Platform Output":[id],PO_Output_ID:[row.output_number],"Final Image URL":c.url,Asset_4x5_Public_URL:c.url,Asset_4x5_Public_Status:"Ready",IG_Public_Asset_Status:"Ready",IG_Public_Asset_URL:c.url,Asset_Family_Key:c.media_asset_record_id,"Google Drive File ID":c.google_drive_file_id,[key]:{sha256:String(i+1).repeat(64)}}}));
+ const inventory={verified:true};
+ assert.equal(classifyGalleryPrevention(row,good,inventory),null);
+ assert.equal(classifyGalleryPrevention(row,good.slice(0,1),inventory).blocker,"missing_slides");
+ assert.equal(classifyGalleryPrevention(row,[...good,good[0]],inventory).blocker,"excess_slides");
+ for(const [mutate,expected] of [
+  [s=>{s[1].current_order=1},"ownership_or_order_mismatch"],
+  [s=>{s[1].fields.Asset_4x5_Public_URL=""},"missing_public_image_binding"],
+  [s=>{s[1].fields.Asset_Family_Key=s[0].fields.Asset_Family_Key},"duplicate_source_or_image"],
+  [s=>{s[1].fields[key].sha256=s[0].fields[key].sha256},"duplicate_source_or_image"],
+  [s=>{s[1].fields.IG_Public_Asset_URL=""},"prepared_ig_public_binding_missing"],
+ ]){const s=structuredClone(good);mutate(s);assert.equal(classifyGalleryPrevention(row,s,inventory).blocker,expected);}
+ assert.equal(classifyGalleryPrevention(row,good,{verified:false}).blocker,"prepared_revision_or_review_evidence_invalid");
 });
