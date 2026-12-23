@@ -1,4 +1,4 @@
-name: Issue 4874 C2645 exact local ownership evidence
+name: Issue 4874 C2645 exact post-resume local ownership evidence
 on:
   pull_request:
     branches: [main]
