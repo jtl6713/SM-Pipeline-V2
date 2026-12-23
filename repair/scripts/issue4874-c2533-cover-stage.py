@@ -98,6 +98,7 @@ def main():
         nonlocal db_calls,db_bytes
         need(db_calls<10 and db_bytes<MAX_DB,"db_budget")
         db_calls+=1
+        mark("READ_TABLE",table)
         _,data=bounded(PROJECT+"/rest/v1/"+table,{**query,"limit":limit},{"apikey":secret,"Authorization":"Bearer "+secret,"Accept":"application/json"},MAX_DB-db_bytes)
         db_bytes+=len(data);r=json.loads(data)
         need(isinstance(r,list) and len(r)<=limit,"canonical_result")
@@ -113,7 +114,7 @@ def main():
         return row
     initial=request();idea=initial["idea_candidate_id"]
     need(isinstance(idea,str) and re.fullmatch(r"[a-f0-9-]{36}",idea),"idea_identity")
-    i=one("idea_candidates",{"id":"eq."+idea,"select":"id,airtable_record_id,status,hold,content_profile_id"})
+    i=one("idea_candidates",{"id":"eq."+idea,"select":"id,airtable_record_id,status,hold:payload->>Studio_Hold_At,content_profile_id"})
     ideakey=i["airtable_record_id"]
     need(re.fullmatch(r"rec[A-Za-z0-9]{14}",ideakey) and i["status"]=="Promoted" and i["content_profile_id"]==PROFILE and not i["hold"],"idea_scope_changed")
     path=gov.database_path().resolve(strict=True);token=str(uuid.uuid4())
@@ -152,7 +153,7 @@ def main():
         url,package=checked_sibling(sibling);mark("PUBLISHED_SIBLING_PROVENANCE")
         links=read("production_request_outputs",{"production_request_id":"eq."+RID,"enabled":"eq.true","select":"platform_output_id,content_item_id,aspect_ratio,platform"},3)
         need(len(links)==2 and {l["platform_output_id"] for l in links}=={OID,sibling["id"]} and all(l["content_item_id"]==PID and l["aspect_ratio"]=="4:5" for l in links),"destination_scope_changed")
-        claims=read("studio_render_claims_4403",{"output_id":"eq."+OID,"select":"output_id"},2);need(not claims,"render_claim_present")
+        claims=read("studio_render_claims_4403",{"output_id":"eq."+OID,"state":"in.(claimed,attached)","select":"output_id"},2);need(not claims,"render_claim_present")
         cat=one("media_assets",{"google_drive_file_id":"eq."+DRIVE,"select":"airtable_record_id,active,do_not_use,asset_status,asset_name,rights:metadata->>rights_status,profile:metadata->>content_profile_airtable_id"})
         need(cat["airtable_record_id"]==COVER_ASSET and cat["active"] is True and cat["do_not_use"] is False and cat["asset_status"]=="Available"
              and cat["asset_name"]=="Studio generated cover "+PKEY and cat["rights"]=="Owned" and cat["profile"]==PROFILE_REC,"cover_catalog_changed")
