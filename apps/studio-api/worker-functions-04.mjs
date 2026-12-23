@@ -11402,27 +11402,28 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
     if (action === "approve") {
       if (kind !== "output") throw new HttpError(400, "Approve is only for Ready for Review outputs");
       requirePermission(authorization, "outputs_review");
-      // #2371: The historic one-click Factory Desk writer uses the retired
-      // Airtable approval path. These exact two corrected NYC native outputs
-      // must instead enter the SAME guarded Supabase R2 group/claim workflow
-      // as Submit Approvals, with the new authenticated submitter and timestamp.
-      // Do not call a legacy output writer or sidestep independent slide QA.
-      // #2907: never route a resolved pilot gallery through the retired writer.
+      // #5270/#4630: every canonical individual approval must enter the
+      // same authenticated durable group/claim and MAE path as Submit Approvals.
+      // The legacy writer can leave only Scheduled_Post_Date and bypass native
+      // package finalization. No fallback if canonical admission is rejected.
       const resolvedGalleryPilot = reviewResolvePilotOutput(id);
       if (resolvedGalleryPilot && (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env))) {
         throw new HttpError(503,"Gallery approval requires canonical Supabase; no legacy approval performed");
       }
-      if ((id === "recO494MDnQ1Tk51b" || id === "recWIWOrdflmqyxKW" || id===STORY_2915_ID || resolvedGalleryPilot)
-          && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
-        if (!/^rec[A-Za-z0-9]{14}$/.test(String(authorization?.user?.record_id || ""))) {
-          throw new HttpError(403, "Current authenticated Factory user is required for final gallery approval");
+      if (studioWriteSource(env) === "supabase") {
+        if (!studioSupabaseConfigured(env)) {
+          throw new HttpError(503,"Factory approval requires canonical Supabase; no legacy approval performed");
+        }
+        if (!/^rec[A-Za-z0-9]{14}$/.test(id) ||
+            !/^rec[A-Za-z0-9]{14}$/.test(String(authorization?.user?.record_id || ""))) {
+          throw new HttpError(403, "Current authenticated Factory user and exact output are required for final approval");
         }
         const resultResponse = await factoryBatchGroupSubmitRoute(
           request, env, authorization, {
             action: "start_group",
-            request_id: (resolvedGalleryPilot ? "factory-single-gallery-" : "factory-single-nyc-") + crypto.randomUUID(),
+            request_id: (resolvedGalleryPilot ? "factory-single-gallery-" : "factory-single-") + crypto.randomUUID(),
             record_ids: [id],
-            notes: note || (resolvedGalleryPilot ? "Owner formal Factory approval of reviewed gallery" : "Owner Factory Approve for four exact verified NYC gallery slides"),
+            notes: note || "Owner formal Factory approval of reviewed output",
           }, ctx,
         );
         const receipt = await resultResponse.json();
@@ -11432,7 +11433,7 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
         return respond(request, env, {
           ok: true, page: "factory-desk", action: "approve",
           result: { id, approval_submitted: true, ...receipt },
-          message: resolvedGalleryPilot ? "Governed gallery approval submitted. Check Factory Activity for the verified result." : "Governed approval submitted for corrected NYC gallery. Check Factory Activity for the actual verified result.",
+          message: "Governed approval submitted. Check Factory Activity for the verified result.",
           refresh_required: true,
         });
       }
