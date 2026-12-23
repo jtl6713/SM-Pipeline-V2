@@ -1,3 +1,14 @@
+import {parseManualClassification} from "./manual-classification.mjs";
+
+// Explicit catalog overrides take precedence without rewriting AI provenance.
+export function effectiveAssetLocation(fields={}) {
+  try {
+    const manual=parseManualClassification(fields.Manual_Classification_JSON);
+    if(Object.hasOwn(manual,"location")) return manual.location;
+  } catch { return ""; }
+  return fields.Location || "";
+}
+
 /** Photo-wait selection for approved image ideas. Pure helpers used by tests and mirrored in worker.js. */
 
 export const IDEA_LIBRARY_STOPWORDS = new Set([
@@ -449,7 +460,7 @@ function broaderIntersectionBriefMatches(idea, asset, target, normalize) {
       !Array.isArray(ap) || ap.length !== 1 || ip[0] !== ap[0] ||
       asset.Media_Class !== "Image" || asset.Asset_Role !== "Raw Photo" ||
       asset.Classification_Status !== "Classified" || asset.Rights_Status !== "Owned") return false;
-  const location = normalize(asset.Location);
+  const location = normalize(effectiveAssetLocation(asset));
   if (!ideaLibraryHasToken(location, alias.market) ||
       !ideaLibraryHasToken(location, alias.neighborhood)) return false;
   const { neighborhoodKey, neighborhoodSubjectKeys } =
@@ -473,7 +484,7 @@ export function existingLandmarkEvidence(idea={},asset={}) {
   const norm=v=>String(v||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
   const parts=v=>String(v||"").split(",").map(norm);
   const [site,city,...suffix]=parts(idea.Primary_Location);
-  const [area,town,...tail]=parts(asset.Location);
+  const [area,town,...tail]=parts(effectiveAssetLocation(asset));
   if(!site||!city||!area||city!==town||!["los angeles","chicago","miami","new york","new york city"].includes(city))return false;
   const states={"los angeles":["ca","california"],chicago:["il","illinois"],miami:["fl","florida"]}[city]||["ny","new york"];
   if([...suffix,...tail].some(s=>![...states,"usa","us","united states"].includes(s)))return false;
@@ -502,17 +513,17 @@ export function existingNarratedPhotoLocationMatches(ideaFields = {}, assetField
     if(result.length>1 && Object.hasOwn(aliases,result.at(-1)))result[result.length-1]=aliases[result.at(-1)];
     return result;
   };
-  const expected=parts(ideaFields.Primary_Location),actual=parts(assetFields.Location);
+  const expected=parts(ideaFields.Primary_Location),actual=parts(effectiveAssetLocation(assetFields));
   const structuredMatch=expected.length>1&&expected.length===actual.length&&expected.every((part,i)=>part===actual[i]);
   return structuredMatch || existingLandmarkEvidence(ideaFields,assetFields) ||
-    Boolean(target && String(assetFields.Location || "").split(",").some(component => ideaLibraryHasToken(locality(component),target)));
+    Boolean(target && String(effectiveAssetLocation(assetFields) || "").split(",").some(component => ideaLibraryHasToken(locality(component),target)));
 }
 
 export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
   const norm = value => String(value || "").normalize("NFKD").replace(/\p{M}/gu,"")
     .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
   const target = norm(String(ideaFields.Primary_Location || "").split(",")[0]);
-  const components = String(assetFields.Location || "").split(",").map(norm).filter(Boolean);
+  const components = String(effectiveAssetLocation(assetFields) || "").split(",").map(norm).filter(Boolean);
   if (ideaFields.Initiative === "Shining Beyond Downtown") {
     return Boolean(target && components.length && components.includes(target));
   }
@@ -530,7 +541,7 @@ export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {
   if (geographic.length === 0 || (geographic.length === 1 &&
       (IDEA_LIBRARY_AMBIGUOUS_PLACE_TOKENS.has(geographic[0]) || IDEA_LIBRARY_WEAK_TOKENS.has(geographic[0])))) return true;
   const location = components.join(" ");
-  const subject = norm([assetFields["Asset Name"], assetFields.Asset_Description, assetFields.Description, assetFields.Location].join(" "));
+  const subject = norm([assetFields["Asset Name"], assetFields.Asset_Description, assetFields.Description, effectiveAssetLocation(assetFields)].join(" "));
   const title = norm(ideaFields.Candidate_Title);
   const brief = norm([ideaFields.Candidate_Title, ideaFields.Idea_Summary].join(" "));
   // The Pilsen neighborhood mural brief is broader than its suggested 16th
