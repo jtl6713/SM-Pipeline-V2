@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: chicagoshining-studio-api-production-deploy
+  group: issue4874-c2600-native-large-crop
   cancel-in-progress: false
 jobs:
   validate:
