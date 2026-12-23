@@ -56,6 +56,10 @@ def local_ownerless(path,owned=None):
         receipts=db.execute("SELECT COUNT(*) FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",(REQUEST_REC,JOB)).fetchone()[0]
         db.rollback()
     return owners==leases==receipts==0
+def sqlite_busy(exc):
+    code=getattr(exc,"sqlite_errorcode",None)
+    if isinstance(code,int):return code & 255 in {sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED}
+    return str(exc).lower() in {"database is locked","database table is locked","database is busy"}
 def check_latch(job):
     heal=job.get("heal") or {}; escalation=heal.get("selected_photo_escalation") or {}
     need(job.get("job_id")==JOB and job.get("step")=="escalated" and job.get("route")=="uploaded:photo_sequence"
@@ -147,12 +151,20 @@ def main():
     need(settings["supabase_url"]==PROJECT and gov.database_path().resolve(strict=True)==path.resolve(strict=True),"canonical_governor_path_changed")
     token=str(uuid.uuid4())
     for attempt in range(13):
-        need(gov.enabled() and not gov.recovery_read_only_active() and not gov.admission_paused() and not gov.circuit_open(),"governor_health_fence")
-        if not local_ownerless(path):
-            mark("NO_FORCED_RESUME","existing_owner");return
-        if gov.claim_worker_heavy(IDEA_REC,token): break
+        try:
+            need(gov.enabled() and not gov.recovery_read_only_active() and not gov.admission_paused() and not gov.circuit_open(),"governor_health_fence")
+            if not local_ownerless(path,token):
+                mark("NO_FORCED_RESUME","existing_owner");return
+            denial=[]
+            if gov.claim_worker_heavy(IDEA_REC,token,denial=denial): break
+            if denial and re.fullmatch(r"[a-z_]+",denial[0]):mark("CAPACITY_REASON",denial[0])
+        except sqlite3.OperationalError as exc:
+            name=getattr(exc,"sqlite_errorname","UNKNOWN")
+            mark("SQLITE_ADMISSION_ERROR",name if re.fullmatch(r"[A-Z_]+",name) else "UNKNOWN")
+            need(sqlite_busy(exc),"local_sqlite_nonretryable")
         if attempt==12:raise RuntimeError("governor_capacity_wait_expired")
         mark("CAPACITY_WAIT",attempt+1);time.sleep(25)
+    mark("GOVERNOR_ADMITTED")
     try:
         p,r,o,d=exact_snapshot()
         job=r["production_job"]
@@ -210,6 +222,8 @@ if __name__=="__main__":
             try:check_latch(changed)
             except RuntimeError:pass
             else:raise AssertionError("unsafe checkpoint accepted")
+        assert sqlite_busy(sqlite3.OperationalError("database is locked"))
+        assert not sqlite_busy(sqlite3.OperationalError("no such table"))
         mark("SELFTEST")
     else:
         try:main()
