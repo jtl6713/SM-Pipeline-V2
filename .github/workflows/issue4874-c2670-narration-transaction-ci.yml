@@ -1,0 +1,62 @@
+name: Issue 4874 C2670 receipt atomic narration transaction CI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'repair/sql/issue4874-c2670-authorized-narration-commit.sql'
+      - 'repair/scripts/issue4874-c2670-narration-transaction-test.py'
+      - '.github/workflows/issue4874-c2670-narration-transaction-ci.yml'
+permissions:
+  contents: read
+jobs:
+  transaction_test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: narration_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d narration_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test each atomic measured receipt commit and negative rollback
+        env:
+          PGPASSWORD: synthetic-ci-only
+        run: |
+          set -euo pipefail
+          db=(psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1)
+          for n in 2670; do
+            dir="/tmp/receipt-fixture-$n"
+            python repair/scripts/issue4874-c2670-narration-transaction-test.py . "$n" "$dir"
+            "${db[@]}" -c 'drop schema public cascade; create schema public;'
+            "${db[@]}" -f "$dir/fixture.sql"
+            "${db[@]}" -c "update platform_outputs set production_approved_at=now() where id=(select id from platform_outputs order by output_number limit 1)"
+            if "${db[@]}" -f "$dir/commit.sql"; then echo "Unsafe approved output commit"; exit 1; fi
+            "${db[@]}" -f "$dir/assert_unchanged.sql"
+            "${db[@]}" -c "update platform_outputs set production_approved_at=null; insert into studio_render_claims_4403 select id,'claimed' from platform_outputs order by output_number limit 1"
+            if "${db[@]}" -f "$dir/commit.sql"; then echo "Unsafe active render claim commit"; exit 1; fi
+            "${db[@]}" -f "$dir/assert_unchanged.sql"
+            "${db[@]}" -c "delete from studio_render_claims_4403; update content_items set extras=jsonb_set(extras,'{SM_4874_Missing_Narration_Scenes_v1,scenes}','{}'::jsonb)"
+            if "${db[@]}" -f "$dir/commit.sql"; then echo "Unsafe altered receipt commit"; exit 1; fi
+            "${db[@]}" -f "$dir/assert_unchanged.sql"
+            "${db[@]}" -c "update content_items set extras=jsonb_set(extras,'{SM_4874_Missing_Narration_Scenes_v1}',extras->'studio_4874_authorized_measured_narration_v1'->'authorized_scene_ledger')"
+            "${db[@]}" -c "update production_request_outputs set scheduled_at=scheduled_at+interval '1 minute' where platform_output_id='6cc0ba30-909f-456c-9560-f11dfcc394ae'"
+            if "${db[@]}" -f "$dir/commit.sql"; then echo "Unsafe changed expired reservation commit"; exit 1; fi
+            "${db[@]}" -f "$dir/assert_unchanged.sql"
+            "${db[@]}" -c "update production_request_outputs set scheduled_at=scheduled_at-interval '1 minute' where platform_output_id='6cc0ba30-909f-456c-9560-f11dfcc394ae'"
+            "${db[@]}" -f "$dir/commit.sql"
+            "${db[@]}" -f "$dir/assert_committed.sql"
+            if "${db[@]}" -f "$dir/commit.sql"; then echo "Unsafe repeated commit"; exit 1; fi
+            "${db[@]}" -f "$dir/assert_committed.sql"
+          done
