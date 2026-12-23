@@ -96,6 +96,35 @@ def receipt(raw, lane, phase, now, min_at):
             return None
     return {**({"quarantinedSlot":29964880 if lane == LANES[0] else 29959231} if restricted else {}), "owner": owner, "epoch": epoch, "slot": slot, "at": at, "native": {"status": n["status"], **{k:n[k] for k in ks}, **({"healthDeferred":False} if lane == LANES[1] and owner == "agent" else {})}}
 
+def historical_past_due_proof(value,now):
+    """Bounded private membership; absence is not zero or publication proof."""
+    if (not isinstance(value,dict) or value.get("schema")!=1
+            or not isinstance(value.get("generation"),str) or not 0<len(value["generation"])<=150
+            or not integer(value.get("observedAt")) or not 0<=now-value["observedAt"]<600000
+            or not isinstance(value.get("profiles"),list) or not all(isinstance(x,str) for x in value["profiles"])
+            or sorted(value["profiles"])!=sorted(PROFILES)):
+        return None
+    rows=value.get("rows")
+    if not isinstance(rows,list) or len(rows)>64:
+        return None
+    counts={p:0 for p in ("Facebook","Instagram","TikTok","YouTube")}
+    profiles={p:0 for p in PROFILES}
+    seen=set()
+    for row in rows:
+        if (not isinstance(row,dict) or not isinstance(row.get("id"),str)
+                or not re.fullmatch(r"rec[A-Za-z0-9]{14}",row["id"]) or row["id"] in seen
+                or not isinstance(row.get("profileId"),str) or not isinstance(row.get("platform"),str)
+                or row.get("profileId") not in profiles or row.get("platform") not in counts
+                or not integer(row.get("dueAt")) or not 0<row["dueAt"]<=value["observedAt"]):
+            return None
+        seen.add(row["id"])
+        counts[row["platform"]]+=1
+        profiles[row["profileId"]]+=1
+    return {"state":"verified_cached_membership_only","generation":value["generation"],
+            "observedAt":value["observedAt"],"remaining":len(seen),"byPlatform":counts,
+            "byProfile":profiles,"outputRecordIds":sorted(seen),"downstreamCompletionVerified":False}
+
+
 def past_due_agent_receipt(raw, now, min_at):
     """Fresh settled epoch2 result, not an ownership-only transfer or old legacy receipt."""
     if not isinstance(raw,dict) or raw.get("schema")!=1 or "quarantine" in raw or raw.get("owner")!="agent" or raw.get("epoch")!=2 or "inFlight" not in raw or raw["inFlight"] is not None:
@@ -117,6 +146,9 @@ def past_due_agent_receipt(raw, now, min_at):
         if "id" in n:
             return None
         native={"status":n["status"]}
+    historical=historical_past_due_proof(n.get("historical"),now)
+    if historical and historical["observedAt"]<=at:
+        native["historical"]=historical
     return {"owner":"agent","epoch":2,"slot":slot,"at":at,"native":native}
 
 
@@ -217,6 +249,21 @@ class Tests(unittest.TestCase):
                 obj=obj[k]
             del obj[key]
             self.assertIsNone(check(bad),path)
+
+    def test_historical_past_due_cached_countdown_not_publication(self):
+        at=1797990000000
+        rows=[{"id":"rec"+str(i+10).zfill(14),"profileId":PROFILES[i%4],
+               "platform":("Facebook","Instagram","TikTok","YouTube")[i%4],"dueAt":at-60000}
+              for i in range(14)]
+        value={"schema":1,"generation":"fixture","observedAt":at,"profiles":list(PROFILES),"rows":rows}
+        proof=historical_past_due_proof(value,at)
+        self.assertEqual(proof["remaining"],14)
+        self.assertEqual(sum(proof["byPlatform"].values()),14)
+        self.assertEqual(sum(proof["byProfile"].values()),14)
+        self.assertFalse(proof["downstreamCompletionVerified"])
+        self.assertEqual(historical_past_due_proof({**value,"rows":[]},at)["remaining"],0)
+        self.assertIsNone(historical_past_due_proof({**value,"rows":rows+[rows[0]]},at))
+        self.assertIsNone(historical_past_due_proof(value,at+600000))
 
     def test_fresh_past_due_only_after_transfer(self):
         slot=29965650

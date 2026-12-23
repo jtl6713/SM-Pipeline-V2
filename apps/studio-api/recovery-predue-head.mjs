@@ -2,6 +2,7 @@
 // The Past Due prevention owner only needs exact Failed/Past Due exclusions
 // and the four canonical UUID mappings. Never refetch the large Home index.
 import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS,SHADOW_MAX_ROWS} from './recovery-shadow-inventory.mjs';
+import {makeHistoricalPastDueMembership} from './recovery-past-due-handoff.mjs';
 const record=v=>typeof v==='string'&&/^rec[A-Za-z0-9]{14}$/.test(v);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const validScope=ids=>ids.length===4&&new Set(ids).size===4&&ids.every(record);
@@ -29,6 +30,7 @@ export function makePreDueMembershipHead(index,aggregate){
   return {schema:1,scope:index.scope,base:index.base,observedAt:index.observedAt,
    failedIds:snapshot.buckets.failed.rows.map(r=>r.id).sort(),
    pastDueIds:snapshot.buckets.past_due.rows.map(r=>r.id).sort(),
+   historicalPastDueRows:makeHistoricalPastDueMembership(index,snapshot.buckets.past_due.rows.map(r=>r.id)),
    profileMap:index.recoveryProfileMap.map(p=>({id:p.id,uuid:p.uuid})).sort((a,b)=>a.id.localeCompare(b.id))};
  }catch{return null;} // a missing private seal must not break Home
 }
@@ -43,6 +45,6 @@ export function readPreDueMembershipHead(head,profiles,now){
     row.pastDueIds.length!==countFor(head.aggregate,'attention.past_due')||
     row.pastDueIds.length!==head.homePastDueCount)
   throw Error('predue_head_unverified');
- return {observedAt:head.observedAt,generation:head.base,profiles:ids,profileMap:row.profileMap,
+ return {observedAt:head.observedAt,generation:head.base,profiles:ids,profileMap:row.profileMap,historicalPastDueRows:row.historicalPastDueRows,
    buckets:{failed:{rows:row.failedIds.map(id=>({id}))},past_due:{rows:row.pastDueIds.map(id=>({id}))}}};
 }

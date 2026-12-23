@@ -1,3 +1,4 @@
+import {sanitizeHistoricalPastDueHandoff} from './recovery-past-due-handoff.mjs';
 import {failedLegacyTransferReady} from './recovery-priority-failed-contract.mjs';
 import {sanitizeFailedPhotoRouteReceipt} from './recovery-failed-photo-route.mjs';
 import {priorityReadinessScope} from './recovery-prevention.mjs';
@@ -84,13 +85,17 @@ async function write(bucket,lane,state,etag){
 const status=(s,extra={})=>({status:s,...extra});
 // Distinguish a completed gate invocation from actual native admission. A
 // busy/unavailable native lease and a zero-work scan are never recovery proof.
-export function nativePriorityReceipt(lane,actor,result){
+export function nativePriorityReceipt(lane,actor,result,now=Date.now()){
  const safe=['busy','unavailable','scope_or_health_unverified'];
  if(safe.includes(result?.status))return {status:result.status};
  if(lane==='past_due'&&actor==='legacy'&&result?.status==='legacy_checked')
    return {status:'legacy_checked',eligible:result.eligible,committed:result.committed};
- if(lane==='past_due')return result?.status==='readiness_repaired'&&/^rec[A-Za-z0-9]{14}$/.test(result.id)
-   ?{status:'readiness_repaired',id:result.id}:{status:'no_verified_repair'};
+ if(lane==='past_due'){
+   const native=result?.status==='readiness_repaired'&&/^rec[A-Za-z0-9]{14}$/.test(result.id)
+     ?{status:'readiness_repaired',id:result.id}:{status:'no_verified_repair'};
+   const historical=actor==='agent'?sanitizeHistoricalPastDueHandoff(result?.historical,now):null;
+   return historical?{...native,historical}:native;
+ }
  if(lane==='failed')return sanitizeFailedPhotoRouteReceipt(result);
  if(lane==='stuck_production')return actor==='agent'?sanitizeProductionAgentEvaluation(result):{status:result?.status==='adapter_returned'?'adapter_returned':'unverified'};
  const counters=actor==='agent'?(result?.status==='returned'?result.result:null):result;
@@ -283,7 +288,7 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
  // override a negative CAS, settle another invocation, or use age as proof.
  let receipt;
  try{
-  receipt={slot,at:now(),outcome,owner:actor,epoch:claim.epoch,native:outcome==='returned'?nativePriorityReceipt(lane,actor,result):{status:'not_executed'}};
+  receipt={slot,at:now(),outcome,owner:actor,epoch:claim.epoch,native:outcome==='returned'?nativePriorityReceipt(lane,actor,result,now()):{status:'not_executed'}};
  }catch{return status('settlement_unconfirmed');}
  const completed=()=>status(outcome,{owner:actor,epoch:claim.epoch,result});
  for(let attempt=0;attempt<2;attempt++){
