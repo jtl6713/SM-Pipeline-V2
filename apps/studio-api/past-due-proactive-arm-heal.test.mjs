@@ -14,7 +14,7 @@ import {
   pastDueIgStoryContainerPollArmCandidate,
   pastDueIgStoryPublishedUnverifiedRestoreCandidate,
   pastDueIgStoryRtpCdnCreateArmCandidate,
-  pastDueFbStoryMediaIdPublishedCandidate,
+  pastDueFbStorySavedIdentityRequiresVerification,
   pastDueFbStoryCdnPreviewArmCandidate,
   pastDueFbStoryReadyToScheduleCdnArmCandidate,
   pastDueFbPhotoImageOutputSelectedCandidate,
@@ -703,18 +703,26 @@ test("IG Story RTP + CDN without container arms AP1-IGS create (8269)", () => {
   }, NOW), false);
 });
 
-test("FB Story Platform_Media_ID stamps Published", () => {
-  const r = row({
-    platform: "Facebook",
-    platform_output_type: "Facebook Story",
-    publish_status: "Ready to Publish",
-    error_messages: { Platform_Media_ID: "1185885197546046" },
-  });
-  assert.equal(pastDueFbStoryMediaIdPublishedCandidate(r, NOW), true);
-  const patch = pastDueProactiveArmPatch(r, NOW);
-  assert.equal(patch.key, "PAST_DUE_FB_STORY_MEDIA_ID_PUBLISHED");
-  assert.equal(patch.body.publish_status, "Published");
-  assert.match(patch.body.platform_post_url, /1185885197546046/);
+test("FB Story saved identity requires exact remote verification, never a local Published stamp", () => {
+  for (const bag of [
+    { Platform_Media_ID: "1185885197546046" },
+    { Platform_Post_ID: "page_story_123" },
+    { Platform_Media_ID: "1185885197546046", Platform_Post_ID: "page_story_123" },
+  ]) {
+    for (const asset of [URL, ""]) {
+      const r = row({
+        platform: "Facebook", platform_output_type: "Facebook Story",
+        publish_status: "Ready to Publish", publish_asset_url: asset,
+        studio_preview_url: asset, final_file_url: asset,
+        error_messages: bag,
+      });
+      assert.equal(pastDueFbStorySavedIdentityRequiresVerification(r, NOW), true);
+      assert.equal(pastDueProactiveArmPatch(r, NOW), null);
+      assert.equal(pastDueProactiveArmPatch({...r, publish_hold_reason: "operator hold"}, NOW), null);
+      assert.equal(pastDueProactiveArmPatch({...r, error_messages: {...bag,
+        Publish_Locked_By:"existing-owner", Publish_Locked_At:new Date(NOW).toISOString()}}, NOW), null);
+    }
+  }
 });
 
 test("FB Story blank Publish_Asset_URL arms CDN preview for FB-STORY-GRAPH", () => {
@@ -1948,4 +1956,44 @@ test("#4874 direct asset-hold rebook defers without writing, while an ordinary s
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("#4874 overdue scan defers Facebook Story identities and uses only projected canonical post ID", async () => {
+  const saved = row({airtable_record_id:"recSavedFbStory001", output_number:11038,
+    platform:"Facebook", platform_output_type:"Facebook Story",
+    publish_status:"Ready to Publish", error_messages:{Platform_Media_ID:"1185885197546046"}});
+  const ordinary = row({airtable_record_id:"recOrdinaryArm001", output_number:90002});
+  const originalFetch = globalThis.fetch;
+  const writes = [];
+  let queries = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes("/platform_outputs?")) {
+      queries++;
+      const fields = new globalThis.URL(url).searchParams.get("select").split(",");
+      assert.ok(!fields.includes("platform_post_id"), "not a physical column");
+      assert.ok(fields.some(f => f.endsWith(":error_messages->Platform_Post_ID")));
+      assert.ok(!fields.includes("error_messages"));
+      return new Response(JSON.stringify([saved, ordinary].map(r => ({...r,...projectedBag(r.error_messages)}))),
+        {status:200, headers:{"content-type":"application/json"}});
+    }
+    assert.match(String(url), /\/rpc\/studio_past_due_arm_write$/);
+    writes.push(JSON.parse(init.body));
+    return new Response(null,{status:204});
+  };
+  try {
+    const result = await studioHealPastDueProactiveArm({
+      SUPABASE_URL:"https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY:"test-key",
+    }, {nowMs:NOW, limit:2, deltaCache:null});
+    assert.equal(result.deferred_remote_verification_count, 1);
+    assert.deepEqual(result.deferred_remote_verification,[{
+      id:saved.airtable_record_id, output_id:saved.output_number,
+      reason:"facebook_story_saved_identity_requires_remote_verification",
+    }]);
+    assert.deepEqual(result.dirtyIds,[ordinary.airtable_record_id]);
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].p_record_id,ordinary.airtable_record_id);
+    assert.equal(queries,1);
+    assert.equal(saved.error_messages.Platform_Media_ID,"1185885197546046");
+    assert.equal(saved.published_at,null);
+  } finally {globalThis.fetch = originalFetch;}
 });

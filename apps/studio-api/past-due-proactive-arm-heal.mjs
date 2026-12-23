@@ -28,8 +28,8 @@ import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
  *     operator pastes the live URL — premature Published blocks Studio URL entry).
  * 11) ig_story_container_poll_arm — IG Story past due with container id still Ready
  *     to Publish / Publishing → arm Publishing + retry so AP1-IGS-POLL can finish.
- * 12) fb_story_media_id_published — FB Story with Platform_Media_ID already on Graph
- *     → stamp Published (verify-or-stamp; 5750/7584).
+ * 12) FB Story with a saved media or post identity → preserve canonical status
+ *     and defer to exact native remote verification; an upload is not publication.
  * 13) fb_story_cdn_preview_arm — FB Story past due with CDN studio_preview_url but
  *     blank/non-CDN Publish_Asset_URL → copy preview so FB-STORY-GRAPH admits (11463).
  * 14) fb_story_ready_to_schedule_cdn_arm — FB Story past due still Ready to Schedule
@@ -517,13 +517,14 @@ export function pastDueIgStoryRtpCdnCreateArmCandidate(row, nowMs = Date.now()) 
     || /^https:\/\/media\.chicagoshining\.com\//i.test(selected);
 }
 
-/** FB Story already has Graph media id — stamp Published for Home zero. */
-export function pastDueFbStoryMediaIdPublishedCandidate(row, nowMs = Date.now()) {
+/** A saved upload or post ID is reconciliation evidence, not proof of publication. */
+export function pastDueFbStorySavedIdentityRequiresVerification(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "Facebook") return false;
   if (!/Story/i.test(String(row.platform_output_type || row.format || ""))) return false;
-  const media = String(bagOf(row).Platform_Media_ID || "").trim();
-  return /^[0-9]{6,}$/.test(media);
+  const bag = bagOf(row);
+  return [bag.Platform_Media_ID, bag.Platform_Post_ID, row.platform_post_id]
+    .some(value => String(value || "").trim() !== "");
 }
 
 /** FB Story has CDN preview but blank/non-CDN Publish_Asset_URL — Graph skips missing-cdn. */
@@ -1150,6 +1151,9 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   // original ID and approval/hold state; native saved-ID reconciliation is
   // the only owner. Do not fall through to any generic clock/status arm.
   if (pastDueIgReelSavedIdentityRequiresReconciliation(row)) return null;
+  // A Facebook upload ID is not a Story post ID. Preserve all local evidence
+  // and let the native remote verifier own any terminal state transition.
+  if (pastDueFbStorySavedIdentityRequiresVerification(row, nowMs)) return null;
   if (pastDueUnverifiedRetryFenceCandidate(row, nowMs)) {
     const nextBag = {
       ...bag,
@@ -1917,35 +1921,6 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
       key: "PAST_DUE_IG_STORY_RTP_CDN_CREATE_ARM",
     };
   }
-  if (pastDueFbStoryMediaIdPublishedCandidate(row, nowMs)) {
-    const media = String(bag.Platform_Media_ID || "").trim();
-    const nextBag = {
-      ...bag,
-      FB_Publish_Status: "Published",
-      Platform_Post_ID: bag.Platform_Post_ID || media,
-      Studio_Publish_Dispatch_Note: "past-due-arm: FB Story Platform_Media_ID → Published",
-      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
-        at: new Date(nowMs).toISOString(),
-        arm: "fb_story_media_id_published",
-        media_id: media.slice(0, 40),
-        output_number: row.output_number ?? null,
-        airtable_record_id: row.airtable_record_id,
-      },
-    };
-    return {
-      body: {
-        publish_status: "Published",
-        published_at: row.published_at || new Date(nowMs).toISOString(),
-        fb_publish_status: "Published",
-        platform_post_url: row.platform_post_url
-          || `https://www.facebook.com/stories/${media}`,
-        publish_retry_eligible: false,
-        error_messages: nextBag,
-        updated_at: new Date(nowMs).toISOString(),
-      },
-      key: "PAST_DUE_FB_STORY_MEDIA_ID_PUBLISHED",
-    };
-  }
   if (pastDueFbStoryCdnPreviewArmCandidate(row, nowMs)) {
     const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
     const nextBag = {
@@ -2314,7 +2289,7 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     "airtable_record_id", "output_number", "platform", "platform_output_type", "format",
     "studio_output_type", "review_status", "output_status", "publish_status",
     "do_not_publish", "test_run_id", "published_at", "platform_post_url",
-    "scheduled_post_date", "studio_scheduled_at", "publish_hold_reason", "publish_hold_set_at", "platform_post_id",
+    "scheduled_post_date", "studio_scheduled_at", "publish_hold_reason", "publish_hold_set_at",
     "publish_asset_url", "final_file_url", "studio_preview_url",
     "selected_assets", "render_clip_list", "selected_clip_count", "image_count",
     pastDueArmBagSelect(), "ig_carousel_status",
@@ -2374,11 +2349,21 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
   const failed = [];
   const deferredScheduleMoves = [];
   let deferredScheduleMoveCount = 0;
+  const deferredRemoteVerification = [];
+  let deferredRemoteVerificationCount = 0;
   let matched = 0;
   for (const row of ordered) {
     if (healed.length >= limit) break;
     let patch = null;
     try {
+      if (pastDueFbStorySavedIdentityRequiresVerification(row, nowMs)) {
+        deferredRemoteVerificationCount += 1;
+        if (deferredRemoteVerification.length < limit) deferredRemoteVerification.push({
+          id: row.airtable_record_id, output_id: row.output_number ?? null,
+          reason: "facebook_story_saved_identity_requires_remote_verification",
+        });
+        continue;
+      }
       patch = pastDueProactiveArmPatch(row, nowMs);
     } catch (error) {
       failed.push({
@@ -2449,10 +2434,16 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
       });
     }
   }
-  const deferred = deferredScheduleMoveCount ? {
-    deferred_schedule_move_count: deferredScheduleMoveCount,
-    deferred_schedule_moves: deferredScheduleMoves,
-  } : {};
+  const deferred = {
+    ...(deferredScheduleMoveCount ? {
+      deferred_schedule_move_count: deferredScheduleMoveCount,
+      deferred_schedule_moves: deferredScheduleMoves,
+    } : {}),
+    ...(deferredRemoteVerificationCount ? {
+      deferred_remote_verification_count: deferredRemoteVerificationCount,
+      deferred_remote_verification: deferredRemoteVerification,
+    } : {}),
+  };
   console.info("Studio Past Due proactive arm heal", JSON.stringify({
     count: healed.length,
     scanned: rows.length,
