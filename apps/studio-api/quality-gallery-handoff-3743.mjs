@@ -57,6 +57,38 @@ async function owner(read,row,decision){
   if(idea?.id!==req.idea_candidate_id||idea.content_profile_id!==row.content_profile_id||!REC.test(idea.airtable_record_id||""))return null;
   return {idea:idea.airtable_record_id,profile:profile.airtable_record_id,request_version:req.updated_at};
 }
+// #4630: classify prevention evidence from the already bounded sample.
+// Missing optional legacy proof is not permission to rebuild or publish.
+export function classifyGalleryPrevention(row,slides,inventory) {
+  const expected=Number(row.selected_clip_count);
+  const finding=(blocker,next_action)=>({blocker,next_action,expected,actual:slides.length});
+  if(!Number.isSafeInteger(expected)||expected<2||expected>10)
+    return finding("invalid_expected_count","reconcile_exact_selected_manifest");
+  if(slides.length!==expected)
+    return finding(slides.length<expected?"missing_slides":"excess_slides","reconcile_exact_slide_inventory");
+  const seenUrls=new Set(),seenFamilies=new Set(),seenDrive=new Set(),seenSha=new Set();
+  for(let i=0;i<slides.length;i++){
+    const s=slides[i],f=s.fields||{},image=String(f["Final Image URL"]||"");
+    if(s.deleted_from_carousel!==false||Number(s.current_order)!==i+1||
+       !Array.isArray(f["Platform Output"])||f["Platform Output"].length!==1||f["Platform Output"][0]!==row.airtable_record_id||
+       !Array.isArray(f.PO_Output_ID)||f.PO_Output_ID.length!==1||f.PO_Output_ID[0]!==row.output_number)
+      return finding("ownership_or_order_mismatch","reconcile_exact_slide_inventory");
+    if(!image||f.Asset_4x5_Public_URL!==image||f.Asset_4x5_Public_Status!=="Ready")
+      return finding("missing_public_image_binding","verify_existing_owned_media_and_public_binding");
+    const family=String(f.Asset_Family_Key||""),drive=String(f["Google Drive File ID"]||"");
+    const sha=String(f[KEY]?.sha256||f.SM_4630_Legacy_Owned_Replacement_v1?.sha256||
+      f.SM_4630_Ferry_Distinct_Owned_Replacement_v1?.sha256||
+      f.SM_Quality_Gallery_Media_QA_v1?.verified_branded_sha256||"").toLowerCase();
+    if(seenUrls.has(image)||(family&&seenFamilies.has(family))||(drive&&seenDrive.has(drive))||(SHA.test(sha)&&seenSha.has(sha)))
+      return finding("duplicate_source_or_image","verify_distinct_existing_owned_photos");
+    seenUrls.add(image);if(family)seenFamilies.add(family);if(drive)seenDrive.add(drive);if(SHA.test(sha))seenSha.add(sha);
+    if(row.platform_output_type==="Instagram Carousel"&&row.error_messages?.[KEY]&&
+       (f.IG_Public_Asset_Status!=="Ready"||f.IG_Public_Asset_URL!==image))
+      return finding("prepared_ig_public_binding_missing","verify_existing_public_ig_binding");
+  }
+  if(!inventory.verified)return finding("prepared_revision_or_review_evidence_invalid","verify_package_revision_before_review");
+  return null;
+}
 const FIELDS=TARGET_FIELDS+",image_count,production_approved_at";
 // Candidate discovery only. The locked re-read keeps the full receipt bag
 // before the status write, so dropping the three historical documents here
@@ -79,7 +111,7 @@ export async function runQualityGalleryHandoff(env,{
   // No full-table sweep: one bounded independent census and a separate stale
   // prepared-revision query so unresolved legacy creative cannot starve repair.
   const [sample,candidates]=await Promise.all([
-    read("platform_outputs?"+TYPES+"&"+STATE+"&select=airtable_record_id,output_number,selected_clip_count,error_messages:studio_home_overview_error_messages,review_status,output_status,render_status,publish_status,do_not_publish,auto_publish_enabled&order=updated_at.desc&limit="+n),
+    read("platform_outputs?"+TYPES+"&"+STATE+"&select=airtable_record_id,output_number,platform_output_type,selected_clip_count,error_messages:studio_home_overview_error_messages,review_status,output_status,render_status,publish_status,do_not_publish,auto_publish_enabled&order=updated_at.desc&limit="+n),
     read("platform_outputs?"+TYPES+"&"+STATE+"&error_messages->"+KEY+"->>complete=eq.true&or=(review_status.is.null,review_status.eq.Pending,review_status.eq.Pending%20Review)&select="+CANDIDATE_FIELDS+"&order=updated_at.asc&limit="+n),
   ]);
   if(!Array.isArray(sample)||sample.length>n||!Array.isArray(candidates)||candidates.length>n)return result("unavailable","bounded_inventory_unavailable");
@@ -89,7 +121,8 @@ export async function runQualityGalleryHandoff(env,{
     const slides=await read("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."+encodeURIComponent(JSON.stringify([row.output_number]))+"&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=current_order.asc&limit=12");
     const inventory=inspectFactoryNativeSlideInventory(row,slides);
     if(!Array.isArray(slides))return result("unavailable","slide_inventory_unavailable");
-    if(!inventory.verified) findings.push({output_id:row.output_number,reason:"native_gallery_requires_media_repair"});
+    const prevention=classifyGalleryPrevention(row,slides,inventory);
+    if(prevention) findings.push({output_id:row.output_number,reason:"native_gallery_requires_media_repair",...prevention});
     else if(row.review_status!=="Review Sent")findings.push({output_id:row.output_number,reason:"native_gallery_review_handoff_incomplete"});
   }
   const summary={sampled:sample.length,findings,scope:"bounded_recent_native_gallery_sample",candidate_count:candidates.length};
