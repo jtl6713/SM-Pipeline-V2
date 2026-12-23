@@ -357,6 +357,44 @@ export async function preflightStudioOwnerGallery(env, output) {
 // service-owned recovery receipt and current catalog/byte proof can stage media
 // for a NEW authenticated review; never fabricate a production request or inherit
 // the superseded gallery's human approval. Unmarked outputs have zero extra reads.
+// A local AP1C attempt counter is not, by itself, evidence of a successful
+// provider creation. Accept only the recorded, exact pre-creation failures,
+// complete current-owner no-overlap proof, and a preserved original receipt.
+// The ordinary legacy path still requires an absent historical attempt.
+export function legacyOwnedPrecreationHistoryEligible(output, marker, visibility) {
+  if (visibility?.actual_provider_attempt_count_was_absent === true) return true;
+  if (visibility?.actual_provider_attempt_count_was_absent !== false ||
+      output?.platform !== "Instagram" || output?.platform_output_type !== "Instagram Carousel") return false;
+  const history=marker?.original_error_messages, local=visibility?.original_local_dispatch_history;
+  const pre=history?.Studio_Overdue_Preflight_Repair_20261120;
+  const lane=history?.Studio_Overdue_Provider_Lane_V2_20261120;
+  const proof=visibility?.current_visible_page_album_and_caption_reconciliation;
+  if (!history || !local || !pre || !lane || !proof ||
+      history.P1_2340_Ambiguous_Child_Retry_Hold ||
+      pre.stage!=="AP1C Instagram Carousel child preparation" ||
+      pre.no_saved_creation_identity_found!==true || pre.existing_slide_records_preserved!==true ||
+      pre.publish_retry_authorized!==false || pre.fresh_human_approval_required!==true ||
+      pre.provider_publication_unverified!==true ||
+      pre.prior_dispatch_count!==2 || lane.lane!=="prior_dispatch_no_exact_remote_id" ||
+      lane.new_upload_authorized!==false || Number(history.Publish_Attempt_Count)!==1 ||
+      Number(local.Publish_Attempt_Count)!==1 || Number(history.Studio_Publish_Dispatch_Count)!==2 ||
+      Number(local.Studio_Publish_Dispatch_Count)!==2 ||
+      local.IG_Carousel_Error_Message!==history.IG_Carousel_Error_Message ||
+      pre.prior_ig_carousel_error_message!==history.IG_Carousel_Error_Message ||
+      proof.distinct_source_photos_seen!==0 || proof.max_same_album_overlap!==0 ||
+      !Number.isSafeInteger(proof.posts) || proof.posts<1 || !Number.isSafeInteger(proof.provider_stills) || proof.provider_stills<1)
+    return false;
+  // Reject archived identity/ambiguity fields, not just the now-clear active bag.
+  const identity=/^(?:Platform_(?:Post|Media)_ID|IG_Carousel_(?:Parent_Container_ID|Published_Media_ID|Child_Container_IDs?|Children_JSON|Parent_Poll_Attempt_Count)|IG_Child_Container_ID|FB_Photo_ID|FB_Post_ID|Provider_(?:Creation|Post|Media)_ID|Remote_(?:Creation|Post|Media)_ID)$/i;
+  if (Object.entries(history).some(([k,v])=>identity.test(k)&&
+      ![null,undefined,false,0,"","0","false","null","[]","{}"].includes(v))) return false;
+  const error=history.IG_Carousel_Error_Message;
+  return typeof error==="string" && (
+    /^QA-IG-AP1C-DUPLICATE-SLIDE-SETS: AP1C slide-set mismatch: final view \d+, public-ready \d+, expected \d+; not creating an incomplete carousel\. QA-IG-AP1C-RETRY-FENCED: inspect exact slide identities before rearming\.$/.test(error)
+    || error==="AP1C child creation failed for slide 1. HTTP 400: (#100) The parameter image_url is required"
+  );
+}
+
 export async function preflightLegacyOwnedGallery(env, output) {
   const bag=output?.error_messages||{}, key=legacyMarkerKey(bag);
   if (!key) return null;
@@ -372,7 +410,7 @@ export async function preflightLegacyOwnedGallery(env, output) {
       m.fresh_authenticated_approval_required!==true||m.publishing_authorized!==false||m.provider_writes!==0||
       !SHA256.test(String(m.package_sha256||""))||!Number.isFinite(Date.parse(m.at||""))||
       !Number.isFinite(Date.parse(output.updated_at||""))||
-      v.actual_provider_attempt_count_was_absent!==true||v.provider_writes!==0||
+      !legacyOwnedPrecreationHistoryEligible(output,m,v)||v.provider_writes!==0||
       v.publishing_authorized!==false||v.historical_nonpublication_proved!==false||
       v.fresh_authenticated_approval_required!==true||v.replacement_receipt!==key||
       v.current_visible_page_album_and_caption_reconciliation?.correct_owner!==true||
