@@ -337,6 +337,80 @@ def test_large_crop_verified_decoder_draft_preserves_full_composition_and_output
         g.DRAFT_PIXELS=original
 
 
+def test_large_crop_fractional_decoder_preserves_original_extent():
+    """Regression: exact 3876x4845 crop produced a 1938x2423 draft buffer."""
+    import hashlib
+    from PIL import ImageDraw
+    raw=io.BytesIO()
+    with Image.new("RGB",(3876,4845),(200,30,30)) as img:
+        draw=ImageDraw.Draw(img)
+        draw.rectangle((0,0,599,599),fill=(20,220,30))
+        draw.rectangle((3276,4245,3875,4844),fill=(30,40,230))
+        img.save(raw,"JPEG",quality=95)
+    data=raw.getvalue()
+    # Exercise Pillow's actual decoder, not only a mocked extent.
+    with Image.open(io.BytesIO(data)) as img:
+        original=img.size
+        result=img.draft("RGB",g.SIZE)
+        assert img.size==(1938,2423)
+        assert g._verified_draft_extent(original,img.size,result,img.mode)==(0,0,1938,2422.5)
+        img.load()
+        expected=io.BytesIO()
+        img.convert("RGB").resize(g.SIZE,Image.Resampling.LANCZOS,box=(0,0,1938,2422.5)).save(
+            expected,format="JPEG",quality=95,optimize=True)
+    normalized=g._prepare_verified_large_body_jpeg(data,len(data),hashlib.sha256(data).hexdigest())
+    assert normalized==expected.getvalue()
+    assert g._image_proof(normalized)
+    with Image.open(io.BytesIO(normalized)) as img:
+        assert img.size==g.SIZE
+        assert img.getpixel((20,20))[1]>180
+        assert img.getpixel((1050,1320))[2]>180
+
+
+@pytest.mark.parametrize("original,draft,box,expected",[
+    ((1080,1350),(1080,1350),(0,0,1080,1350),None),
+    ((3876,4845),(1938,2423),(0,0,1938,2422.5),(0,0,1938,2422.5)),
+    ((6588,8235),(1647,2059),(0,0,1647,2058.75),(0,0,1647,2058.75)),
+    ((4320,5400),(1080,1350),(0,0,1080,1350),None),
+])
+def test_large_crop_legal_decoder_sampling_scales(original,draft,box,expected):
+    assert g._verified_draft_extent(original,draft,("RGB",box),"RGB")==expected
+
+
+@pytest.mark.parametrize("original,draft,result",[
+    ((3876,4845),(1938,2423),None),  # unexplained buffer change
+    ((3876,4845),(1938,2423),("RGB",(0,0,1938,2423))), # rounded padding not source extent
+    ((3876,4845),(1938,2423),("RGB",(0,0.5,1938,2423))), # shifted crop
+    ((3876,4845),(1937,2423),("RGB",(0,0,1938,2422.5))), # bad draft size
+    ((3876,4845),(1292,1615),("RGB",(0,0,1292,1615))), # illegal JPEG scale 3
+    ((3876,4845),(1938,2423),("RGB",(0,0,float("nan"),2422.5))),
+    ((3876,4845),(1938,2423),("L",(0,0,1938,2422.5))), # mode mismatch
+    ((3876,4844),(1938,2422),("RGB",(0,0,1938,2422))), # original wrong aspect
+    ((800,1000),(800,1000),("RGB",(0,0,800,1000))), # undersized
+    ((8640,10800),(1080,1350),("RGB",(0,0,1080,1350))), # original over 84M pixels
+    ((4320,5400),(4320,5400),None), # 23.3M pixels, no decoder reduction
+])
+def test_large_crop_draft_remains_fail_closed(original,draft,result):
+    with pytest.raises(RuntimeError,match="draft"):
+        g._verified_draft_extent(original,draft,result,"RGB")
+
+
+def test_large_crop_integer_draft_keeps_existing_content_addressed_bytes():
+    import hashlib
+    raw=io.BytesIO()
+    with Image.new("RGB",(2160,2700),(105,175,230)) as img:
+        img.save(raw,"JPEG",quality=95)
+    data=raw.getvalue()
+    with Image.open(io.BytesIO(data)) as img:
+        img.draft("RGB",g.SIZE)
+        assert img.size==g.SIZE
+        img.load()
+        prior=io.BytesIO()
+        img.convert("RGB").resize(g.SIZE,Image.Resampling.LANCZOS).save(
+            prior,format="JPEG",quality=95,optimize=True)
+    assert g._prepare_verified_large_body_jpeg(data,len(data),hashlib.sha256(data).hexdigest())==prior.getvalue()
+
+
 def test_large_crop_receipt_requires_both_exact_provider_and_preview_lineage():
     rid="rec"+"r"*14;sid="source";dest="rec"+"d"*14
     drive="verified_drive_identity";aid="rec"+"a"*14;master_id="rec"+"m"*14
@@ -364,6 +438,122 @@ def test_large_crop_receipt_requires_both_exact_provider_and_preview_lineage():
             g._large_crop_receipt(asset,bad,clip,master,rid,dest)
     with pytest.raises(RuntimeError,match="provenance"):
         g._large_crop_receipt({**asset,"file_size_bytes":size+1},crop,clip,master,rid,dest)
+
+
+def _large_duplicate_fixture():
+    rid="rec"+"r"*14;sid="source";dest="rec"+"d"*14
+    drive="verified_drive_identity";aid="rec"+"a"*14;master_id="rec"+"m"*14
+    tid=f"ITEM4-VARIANT-fill-crop-v2-{rid}-{sid}-4x5"
+    key=f"studio/previews/item4/{rid}/{tid}-{drive}.jpg"
+    url=g.CDN+key
+    size=10_826_127;sha="a"*64
+    master={"id":sid,"source_google_drive_file_id":"master_drive","media_asset_record_id":master_id}
+    clip={"source":"studio_platform_variant","media_kind":"photo","aspect_ratio":"4:5",
+          "source_asset_id":sid,"google_drive_file_id":drive,"media_asset_record_id":master_id,"url":url,"src":url}
+    preview={"schema_version":1,"producer":"item4.preview","provider":"r2","transfer_id":tid,
+             "production_request_record_id":rid,"source_drive_file_id":drive,"provider_key":key,
+             "content_type":"image/jpeg","upload_receipt_verified":True,"output_bytes":size,"output_sha256":sha}
+    crop={"aspect_ratio":"4:5","width":1080,"height":1350,"drive_file_id":drive,"transfer_id":tid,
+          "production_request_record_id":rid,"media_asset_record_id":aid,"source_asset_id":sid,
+          "source_drive_file_id":"master_drive","source_media_asset_id":master_id,"preview_url":url,
+          "target_production_request_output_ids":[dest],"preview_r2_key":key,"preview_artifact_lifecycle_v1":preview}
+    proof={"producer":"item4.platform_variant","provider":"google_drive","schema_version":1,"recipe_version":"fill-crop-v2",
+           "aspect_ratio":"4:5","target_dimensions":{"width":1080,"height":1350},"transfer_id":tid,
+           "provider_file_id":drive,"source_asset_identity":sid,"source_drive_file_id":"master_drive",
+           "source_media_asset_id":master_id,"output_bytes":size,"output_sha256":sha}
+    asset={"airtable_record_id":aid,"google_drive_file_id":drive,"file_size_bytes":size,
+           "metadata":{"studio_transfer_id":tid,"artifact_lifecycle_v1":proof}}
+    return crop,asset,dict(clip=clip,request_id=rid,master=master,destination=dest)
+
+
+def test_identical_large_preview_candidate_defers_only_to_canonical_large_gate(monkeypatch):
+    crop,asset,scope=_large_duplicate_fixture()
+    def fail_probe(_):
+        raise AssertionError("Do not download identical large previews through the ordinary probe")
+    monkeypatch.setattr(g,"_crop_preview_geometry_ok",fail_probe)
+    selected,deferred=g._gallery_crop_selection([crop,crop.copy()],**scope)
+    assert selected is crop and deferred is True
+    assert g._large_crop_receipt(asset,selected,scope["clip"],scope["master"],scope["request_id"],scope["destination"])==(10_826_127,"a"*64)
+    # A missing historical placement hint is not authority: canonical target
+    # must still be in the identical scope, and the ordinary gate rejects others.
+    assert g._gallery_crop_selection([crop,crop.copy()],**{**scope,"destination":None})==(crop,True)
+    with pytest.raises(RuntimeError,match="provenance"):
+        g._large_crop_receipt(asset,selected,scope["clip"],scope["master"],scope["request_id"],"rec"+"x"*14)
+    with pytest.raises(RuntimeError,match="provenance"):
+        g._large_crop_receipt({**asset,"file_size_bytes":10_826_126},selected,scope["clip"],scope["master"],scope["request_id"],scope["destination"])
+
+
+def test_large_preview_candidate_does_not_choose_conflicts_or_expand_ordinary_probe(monkeypatch):
+    crop,_,scope=_large_duplicate_fixture()
+    preview=crop["preview_artifact_lifecycle_v1"]
+    for diff in ({"drive_file_id":"foreign_drive_identity"},{"source_media_asset_id":"rec"+"x"*14},
+                 {"target_production_request_output_ids":["rec"+"x"*14]},
+                 {"preview_artifact_lifecycle_v1":{**preview,"output_sha256":"b"*64}},
+                 {"preview_artifact_lifecycle_v1":{**preview,"output_bytes":g.LARGE_CROP_BYTES+1}},
+                 {"preview_artifact_lifecycle_v1":{**preview,"upload_receipt_verified":False}},
+                 {"preview_r2_key":"studio/previews/other.jpg"}):
+        changed={**crop,**diff}
+        assert g._identical_large_preview_candidate([crop,changed],**scope) is None
+        if diff != {"preview_artifact_lifecycle_v1":{**preview,"output_sha256":"b"*64}}:
+            assert g._identical_large_preview_candidate([changed,changed.copy()],**scope) is None
+    changed_hash={**crop,"preview_artifact_lifecycle_v1":{**preview,"output_sha256":"b"*64}}
+    assert g._identical_large_preview_candidate([changed_hash,changed_hash.copy()],**scope) is changed_hash
+    _,asset,_=_large_duplicate_fixture()
+    with pytest.raises(RuntimeError,match="provenance"):
+        g._large_crop_receipt(asset,changed_hash,scope["clip"],scope["master"],scope["request_id"],scope["destination"])
+    assert g._identical_large_preview_candidate([crop,crop.copy()],**{**scope,"destination":"rec"+"x"*14}) is None
+    assert g._identical_large_preview_candidate([crop,crop.copy()],**{**scope,"clip":{**scope["clip"],"url":g.CDN+"studio/previews/other.jpg"}}) is None
+    ordinary={**crop,"preview_artifact_lifecycle_v1":{**preview,"output_bytes":4*1024*1024}}
+    seen=[]
+    monkeypatch.setattr(g,"_crop_preview_geometry_ok",lambda c: seen.append(c) or True)
+    assert g._gallery_crop_selection([ordinary,ordinary.copy()],**scope)==(ordinary,False)
+    assert len(seen)==2
+    monkeypatch.setattr(g,"_crop_preview_geometry_ok",lambda c:False)
+    with pytest.raises(RuntimeError,match="ambiguous"):
+        g._gallery_crop_selection([crop,{**crop,"drive_file_id":"foreign_drive_identity"}],**scope)
+
+
+def test_large_preview_streaming_hash_is_exact_bounded_and_no_redirect(monkeypatch):
+    import hashlib
+    crop,_,_= _large_duplicate_fixture()
+    chunk=b"J"*65536
+    chunks=[chunk]*129
+    size=len(chunk)*len(chunks)
+    expected=hashlib.sha256()
+    for part in chunks:
+        expected.update(part)
+    digest=expected.hexdigest()
+    seen=[]
+    class Response:
+        status_code=200
+        headers={"Content-Type":"image/jpeg"}
+        def __init__(self,parts): self.parts=parts
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def iter_content(self,n):
+            assert n==65536
+            yield from self.parts
+    parts=chunks
+    def get(url,**kw):
+        seen.append(url)
+        assert url==crop["preview_url"] and kw["stream"] is True and kw["allow_redirects"] is False and kw["timeout"]==(5,60)
+        return Response(parts)
+    monkeypatch.setattr(g.requests,"get",get)
+    g._verify_large_crop_preview(crop,size,digest)
+    assert len(seen)==1
+    parts=chunks+[chunk]
+    with pytest.raises(RuntimeError,match="byte budget"):
+        g._verify_large_crop_preview(crop,size,digest)
+    parts=chunks[:-1]
+    with pytest.raises(RuntimeError,match="receipt mismatch"):
+        g._verify_large_crop_preview(crop,size,digest)
+    parts=chunks
+    with pytest.raises(RuntimeError,match="receipt mismatch"):
+        g._verify_large_crop_preview(crop,size,"0"*64)
+    before=len(seen)
+    with pytest.raises(RuntimeError,match="provenance"):
+        g._verify_large_crop_preview({**crop,"preview_url":"https://other.example/image.jpg"},size,digest)
+    assert len(seen)==before
 
 
 def test_stale_native_preapproval_only_for_clean_original_unapproved_revision():
