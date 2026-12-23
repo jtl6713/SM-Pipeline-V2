@@ -31,7 +31,7 @@ jobs:
           paid=[n for n in ast.walk(t) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='synthesize_voiceover_by_id']
           assert len(paid)==1
           s=Path('repair/scripts/issue4874-authorized-missing-narration.py').read_text()
-          assert 'total_paid<14' in s and 'prior_reserved_attempt_reconcile_no_replay' in s
+          assert 'total_paid<PAID_LIMIT' in s and 'PAID_LIMIT=10' in s and 'prior_reserved_attempt_reconcile_no_replay' in s
           assert 'save({**ledger,"scenes":{**ledger["scenes"],k:entry}})' in s
           assert s.index('mark("RESERVED"') < s.index('raw=synthesize_voiceover_by_id')
           assert 'Voiceover_Normalization_Details=eq.' in s and 'updated_at=eq.' in s
@@ -115,5 +115,5 @@ jobs:
               if re.fullmatch(r'MISSING4874_[A-Z_]+=[A-Za-z0-9_]+',line): print(line)
           assert job['status']=='ok','protected_missing_scene_receipts_incomplete'
           assert 'MISSING4874_ALL_AUTHORIZED_SCENES_RECEIPTED=PASS' in lines
-          assert any(re.fullmatch(r'MISSING4874_TOTAL_PAID_ATTEMPTS=(?:[0-9]|1[0-4])',x) for x in lines)
+          assert any(re.fullmatch(r'MISSING4874_TOTAL_PAID_ATTEMPTS=(?:[0-9]|10)',x) for x in lines)
           PY
