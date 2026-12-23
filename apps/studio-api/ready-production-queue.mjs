@@ -599,6 +599,18 @@ export function readyProductionSelectJobs(jobs, {
     Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
     /^rec[A-Za-z0-9]{14}$/.test(String(job.production_request_id||"")) &&
     (job.stage==="waiting_variants" || job.stage==="production_backpressure");
+  // #4874: a previously admitted family can leave discovery after a 423
+  // scheduling quarantine, then remain at this stale R2 stage even after its
+  // canonical request is Promoted. Give only overdue, unowned, request-bound
+  // retries the same oldest-due planning rank; the normal claim re-reads the
+  // canonical request and can monitor the existing family without new intake.
+  // A fresh denial must age again. No early retry, lane release, or extra slot.
+  const agedScheduleReconciliation = job => job.status==="retry_wait" &&
+    job.stage==="awaiting_schedule_reconciliation" && job.owner===null &&
+    job.lease_expires_ms===0 && Number.isSafeInteger(job.attempts) && job.attempts>0 &&
+    /^rec[A-Za-z0-9]{14}$/.test(String(job.production_request_id||"")) &&
+    Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+    readyProductionDueSince(job)<=nowMs-30*60_000;
   // A variant-completion check should not sit behind an endless stream
   // of unrelated historical retries. Age the current deadline only. After
   // any fresh wait/denial it must age again, even on a very old Idea.
@@ -622,7 +634,7 @@ export function readyProductionSelectJobs(jobs, {
     job.status==="queued" && job.stage==="discovered" && job.attempts===0 && job.owner===null &&
     job.lease_expires_ms===0 && job.next_attempt_ms===0 && !job.consecutive_admission_deferrals;
   const rank = job => committed(job) ? 4 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
-    (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedFirstClaim(job) || agedRetry(job) || continuingDraft(job))
+    (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedFirstClaim(job) || agedRetry(job) || continuingDraft(job) || agedScheduleReconciliation(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));
