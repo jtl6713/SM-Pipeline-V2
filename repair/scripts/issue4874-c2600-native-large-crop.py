@@ -29,6 +29,11 @@ PINS=json.loads(r'''[["2c1c61ee92a1451bbd","rec3lB0T57JBJf4rz","1i3uefJVnP9TI1g_
 COVER_DRIVE="1BvLWH-W-IDMOs0WPhaSt14gTW8qdCgTA"
 COVER_URL="https://media.chicagoshining.com/studio/previews/thumbnails/rect96bOfAkPDbTkB/cover-4x5.png"
 LARGE_SOURCE=PINS[4][0]
+EXACT_LARGE_SIZE=10826127
+EXACT_LARGE_SHA="936a0faea3f663395aa6635bbf6cc926871df4a89856f39ba7dfc2fa52170fc6"
+EXACT_ORIGINAL=(3876,4845)
+EXACT_DRAFT=(1938,2423)
+EXACT_BOX=(0.0,0.0,1938.0,2422.5)
 MAX_DB=2*1024*1024
 KEY="SM_Studio_Native_Gallery_2873"
 
@@ -102,6 +107,16 @@ def verify_job(job):
          and heal.get("resume_count")==heal.get("max_resumes")==5
          and heal.get("last_block_error")==job["error"],"original_crop_escalation_changed")
 CROP_KEYS=("production_request_record_id","source_asset_id","source_media_asset_id","source_drive_file_id","aspect_ratio","media_asset_record_id","drive_file_id","preview_url","width","height","transfer_id","preview_r2_key","preview_artifact_lifecycle_v1","target_production_request_output_ids")
+def fractional_box(original,draft,draft_result):
+    # The actual original is exactly 4:5; the JPEG decoder exposes ceil(h/2)
+    # pixels but reports the source-accurate fractional sampling extent.
+    # Accept only the independently verified exact original and exact half-scale.
+    need(original==EXACT_ORIGINAL and draft==EXACT_DRAFT and draft_result==("RGB",EXACT_BOX)
+         and original[0]*1350==original[1]*1080
+         and draft[0]*draft[1]<=16_000_000
+         and draft[0]>=1080 and draft[1]>=1350
+         and (EXACT_BOX[2]-EXACT_BOX[0])*1350==(EXACT_BOX[3]-EXACT_BOX[1])*1080,"exact_fractional_draft_unverified")
+    return EXACT_BOX
 def same_receipts(crops,expected):
     return isinstance(crops,list) and len(crops)==2 and all(
         all(c.get(k)==expected.get(k) for k in CROP_KEYS) for c in crops)
@@ -258,7 +273,29 @@ def main():
             if row==scope_rows[0]:size,sha=proof
             else:need(proof==(size,sha),"large_crop_destination_proof_conflict")
         mark("BOTH_DESTINATION_LIFECYCLE_RECEIPTS")
-        need(8*1024*1024<size<=ng.LARGE_CROP_BYTES,"large_crop_byte_scope")
+        need((size,sha)==(EXACT_LARGE_SIZE,EXACT_LARGE_SHA) and 8*1024*1024<size<=ng.LARGE_CROP_BYTES,"large_crop_byte_scope")
+        previous_decoder=ng._prepare_verified_large_body_jpeg
+        def rounded_decoder(data,size,digest):
+            if (size,digest)!=(EXACT_LARGE_SIZE,EXACT_LARGE_SHA):
+                return previous_decoder(data,size,digest)
+            need(isinstance(data,bytes) and len(data)==size and hashlib.sha256(data).hexdigest()==digest,"exact_fractional_input_sha_changed")
+            with Image.open(io.BytesIO(data)) as source:
+                need(source.format=="JPEG" and source.size==EXACT_ORIGINAL and source.getexif().get(274,1)==1
+                     and source.width*source.height<=ng.LARGE_CROP_PIXELS,"exact_fractional_original_geometry_changed")
+                source.verify()
+            with Image.open(io.BytesIO(data)) as source:
+                original=source.size
+                result=source.draft("RGB",ng.SIZE)
+                box=fractional_box(original,source.size,result)
+                source.load()
+                out=io.BytesIO()
+                source.convert("RGB").resize(ng.SIZE,Image.Resampling.LANCZOS,box=box).save(
+                    out,format="JPEG",quality=95,optimize=True)
+            normalized=out.getvalue()
+            ng._image_proof(normalized)
+            return normalized
+        ng._prepare_verified_large_body_jpeg=rounded_decoder
+        mark("EXACT_FRACTIONAL_DECODER_ARMED")
         owned()
         # Existing receipt-bound SHA, not a resized or substituted image.
         raw=bytearray()
@@ -320,11 +357,17 @@ def main():
     finally:
         ng._rest=original_rest
         if "previous_selector" in locals():ng._select_crop_receipt=previous_selector
+        if "previous_decoder" in locals():ng._prepare_verified_large_body_jpeg=previous_decoder
         stop.set();beat.join(timeout=2);gov.release_worker_heavy(IDEA_REC,token)
         mark("METERED_DB_CALLS",calls);mark("DECODED_BYTES",used)
 
 def selftest():
     assert len(PINS)==10 and len({p[0] for p in PINS})==10 and LARGE_SOURCE==PINS[4][0]
+    assert fractional_box(EXACT_ORIGINAL,EXACT_DRAFT,("RGB",EXACT_BOX))==EXACT_BOX
+    for a,b,c in ((EXACT_ORIGINAL,(1938,2424),("RGB",EXACT_BOX)),((3876,4844),EXACT_DRAFT,("RGB",EXACT_BOX)),(EXACT_ORIGINAL,EXACT_DRAFT,("RGB",(0,0,1938,2423)))):
+        try:fractional_box(a,b,c)
+        except RuntimeError:pass
+        else:raise AssertionError("incorrect_draft_accepted")
     a={k:"fixture" for k in CROP_KEYS}
     assert same_receipts([a,dict(a)],a)
     assert not same_receipts([a,dict(a,drive_file_id="other")],a)
