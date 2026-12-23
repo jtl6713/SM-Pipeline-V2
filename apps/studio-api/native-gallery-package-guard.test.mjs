@@ -123,3 +123,36 @@ test("#10992: no draft preview when held source asset is disabled, foreign, or a
     await assert.rejects(readSupabaseFactoryGallerySlides(env, outputId), /ambiguous/);
   });
 });
+
+test("#4630: gallery guard catches inconsistent render provenance and explicit byte proofs before approval", () => {
+  for (const mutate of [
+    p => { p.render_clip_list[0].googleDriveFileId = drive(2); },
+    p => { p.render_clip_list[0].mediaAssetRecordId = family(2); },
+    p => { p.selected_assets.selected_clips[0].sha256 = "a".repeat(64); p.render_clip_list[0].sha256 = "b".repeat(64); },
+  ]) {
+    const p = row(); mutate(p);
+    assert.equal(inspectNativeGalleryPublicationPackage(p, slides()).reason, "native_gallery_render_source_or_hash_mismatch");
+  }
+});
+test("#4630: different URLs do not make duplicate source families or bytes unique", () => {
+  const p = row(), s = slides();
+  p.selected_assets.selected_clips[1].mediaAssetRecordId = family(1);
+  p.render_clip_list[1].mediaAssetRecordId = family(1);
+  s[1].fields.Asset_Family_Key = family(1);
+  assert.equal(inspectNativeGalleryPublicationPackage(p, s).reason, "native_gallery_duplicate_source_or_bytes");
+  const q = row();
+  for (const i of [0,1]) {
+    q.selected_assets.selected_clips[i].sha256 = "a".repeat(64);
+    q.render_clip_list[i].sha256 = "a".repeat(64);
+  }
+  assert.equal(inspectNativeGalleryPublicationPackage(q, slides()).reason, "native_gallery_duplicate_source_or_bytes");
+});
+test("#4630: legacy absent optional render lineage stays compatible, explicit slide hash mismatch fails", () => {
+  const p = row(), s = slides();
+  delete p.render_clip_list[0].googleDriveFileId;
+  delete p.render_clip_list[0].mediaAssetRecordId;
+  assert.equal(inspectNativeGalleryPublicationPackage(p, s).eligible, true);
+  p.selected_assets.selected_clips[0].sha256 = "a".repeat(64);
+  s[0].fields.SM_Studio_Native_Gallery_2873 = {sha256:"b".repeat(64)};
+  assert.equal(inspectNativeGalleryPublicationPackage(p, s).reason, "native_gallery_render_source_or_hash_mismatch");
+});
