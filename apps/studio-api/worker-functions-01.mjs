@@ -323,7 +323,7 @@ import {
   summarizeObservations,
   youtubePublishedAfterIso,
 } from "./autonomous-produce.mjs";
-import { acquisitionPhotoLocationMatches, ideaLibraryNeighborhoodContext, ideaLibraryNeighborhoodAnchor, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual, ideaLibraryAssetIdsFromPayload } from "./idea-photo-wait.mjs";
+import { effectiveAssetLocation, acquisitionPhotoLocationMatches, ideaLibraryNeighborhoodContext, ideaLibraryNeighborhoodAnchor, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual, ideaLibraryAssetIdsFromPayload } from "./idea-photo-wait.mjs";
 import {
   STUDIO_PUBLISH_RECONCILE_SCHEDULE_FORMULA,
   STUDIO_TIKTOK_INBOX_DUE_FORMULA,
@@ -7942,7 +7942,7 @@ export function ideaLibraryIsEligibleImage(record, { allowLowQuality = false } =
 /*__STUDIO_WORKER_END:ideaLibraryIsEligibleImage__*/
 
 export function ideaLibraryRankAsset(record, { placeKeys, subjectKeys, neighborhoodKey = "", neighborhoodSubjectKeys = [], strongIdeaTokens, ideaTokens, queryTokens, today }) {
-  const location = String(f(record, "Location") || "").toLowerCase();
+  const location = String(effectiveAssetLocation(record.fields) || "").toLowerCase();
   const name = String(f(record, "Asset Name") || "").toLowerCase();
   const batchId = String(f(record, "Intake_Batch_ID") || "").trim();
   const haystack = ideaLibraryHaystack(record);
