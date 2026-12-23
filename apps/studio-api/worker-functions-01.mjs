@@ -8302,7 +8302,6 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     return {...item, preselected: item.preselected && isNew, candidate_media_new:isNew, media_class:mediaClass,
       ...(mediaClass==="Graphic" ? {media_kind:"graphic"} : {}),
       candidate_media_block_reason:photoOnly && mediaClass!=="Image" ? "Authentic photos required — graphics and clips do not count." : null,
-      quality_warning:row.location_confirmation_required ? "Location unverified — manual choice" : item.quality_warning,
       location_confirmation_required:row.location_confirmation_required===true};
   });
   return respond(request, env, {
