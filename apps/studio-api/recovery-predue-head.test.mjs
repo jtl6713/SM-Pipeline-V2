@@ -32,3 +32,13 @@ test('bad membership/count/identity/generation/age and mapping fail closed',()=>
  assert.equal(makePreDueMembershipHead({...index,members:{...members,'ideas.total':[]}},aggregate),null);
  assert.equal(makePreDueMembershipHead({...index,recoveryProfileMap:[]},aggregate),null);
 });
+
+
+test('actual cached historical identities are bound to the complete existing membership',()=>{
+ const r={...records[id(12)],platform:'Instagram',scheduledAt:new Date(at-30000).toISOString()};
+ const next={...index,records:{...records,[id(12)]:r}};
+ const seal=makePreDueMembershipHead(next,aggregate);
+ assert.deepEqual(seal.historicalPastDueRows,[{id:id(12),profileId:profiles[0].id,platform:'Instagram',dueAt:at-30000}]);
+ assert.deepEqual(readPreDueMembershipHead({...head,priorityPreDueMembership:seal},profiles,at).historicalPastDueRows,seal.historicalPastDueRows);
+ assert.equal(makePreDueMembershipHead({...next,records:{...next.records,[id(12)]:{...r,scheduledAt:new Date(at+30000).toISOString()}}},aggregate).historicalPastDueRows,null);
+});

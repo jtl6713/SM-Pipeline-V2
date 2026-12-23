@@ -1,3 +1,4 @@
+import {historicalPastDueHandoff} from './recovery-past-due-handoff.mjs';
 import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
 import {repairPreDue,runPreDueNativeRepair,preDueReadinessEntrySafe,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from './recovery-prevention.mjs';
@@ -150,12 +151,17 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
      if(!await exactAgentScope(env)||!healthy())return {status:'unavailable'};
    }
  }catch{return {status:'unavailable'};}
+ let historical=null;
  return repairPreDue({
    healthy,
-   admit:execute=>runPriorityAdmission(bucket,'past_due','agent',scheduledAt,execute,{healthy}),
+   admit:execute=>runPriorityAdmission(bucket,'past_due','agent',scheduledAt,async()=>{
+     const result=await execute();
+     return historical&&healthy()?{...result,historical}:result;
+   },{healthy}),
    readSnapshot:async()=>{
      // Existing Home writer seals complete membership; read only its exclusions.
      const snapshot=await readRecoveryPreDueInventory(bucket,PROFILES.split(',').map(id=>({id})));
+     historical=historicalPastDueHandoff(snapshot,Date.now());
      if(!validPredueObservation(snapshot.predueObservation,snapshot.profiles,Date.now()))
        return {...snapshot,predueObservation:null};
      return snapshot;

@@ -1,3 +1,4 @@
+import {readHistoricalPastDuePriority,orderHistoricalPastDueRows} from './recovery-past-due-handoff.mjs';
 /**
  * The guarded minute scheduler returns before the legacy light/heavy
  * publishers. The past-due arm only rewrites notes, so approved tips with a
@@ -546,7 +547,8 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   const counts = { ig_story_create: 0, ig_reel_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0, fb_story_create: 0 };
   const picked = [];
   const seen = new Set();
-  for (const row of [...tiktokRows, ...facebookStoryRows, ...rows]) {
+  const historical=await readHistoricalPastDuePriority(env.STUDIO_MEDIA,nowMs);
+  for (const row of orderHistoricalPastDueRows([...tiktokRows, ...facebookStoryRows, ...rows],historical)) {
     if (!row?.airtable_record_id || seen.has(row.airtable_record_id)) continue;
     const lane = pastDueGuardedCreateLane(row, nowMs);
     if (lane !== "ig_story_create" && lane !== "ig_reel_create" && lane !== "tiktok_ttd0" && lane !== "tiktok_ttd1" && lane !== "fb_story_create") continue;

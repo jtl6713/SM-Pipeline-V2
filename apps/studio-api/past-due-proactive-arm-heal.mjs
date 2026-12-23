@@ -1,3 +1,4 @@
+import {readHistoricalPastDuePriority,historicalPastDueRank} from "./recovery-past-due-handoff.mjs";
 import {fbPhotoRequiresReconciliation} from "./fb-photo-reconciliation.mjs";
 import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
@@ -2352,6 +2353,7 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     : await supabaseRest(env, scope + "&select=" + select + "&order=scheduled_post_date.asc&limit=" + scanLimit);
   if (!Array.isArray(projected)) throw new Error("past_due_proactive_arm_inventory_unavailable");
   const rows = projected.map(pastDueArmRowFromProjection);
+  const historical = await readHistoricalPastDuePriority(env.STUDIO_MEDIA, nowMs);
 
   // Prefer Failed tips (Home Failed hangers) before receipt-less Ready rows, then
   // tips that never received a receipt so a prior partial wave cannot starve new shapes.
@@ -2359,6 +2361,8 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     const aFailed = String(a.publish_status || "").trim() === "Failed" ? 0 : 1;
     const bFailed = String(b.publish_status || "").trim() === "Failed" ? 0 : 1;
     if (aFailed !== bFailed) return aFailed - bFailed;
+    const historicalRank=historicalPastDueRank(historical,a)-historicalPastDueRank(historical,b);
+    if(historicalRank) return historicalRank;
     const aHas = Boolean(bagOf(a)[PAST_DUE_PROACTIVE_ARM_RECEIPT]);
     const bHas = Boolean(bagOf(b)[PAST_DUE_PROACTIVE_ARM_RECEIPT]);
     if (aHas !== bHas) return aHas ? 1 : -1;
