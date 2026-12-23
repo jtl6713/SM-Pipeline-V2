@@ -1,7 +1,7 @@
 """Resume exact existing C2645 only after atomic measured narration commit.
 No provider calls, no media transfers, no direct queue/database mutation.
 """
-import hashlib,json,os,re,sqlite3,sys,time
+import hashlib,json,os,re,sqlite3,sys,time,uuid
 from pathlib import Path
 ROOT=Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
@@ -47,15 +47,37 @@ def scope(outputs,dests,claims):
                   and o.get("auto_publish_enabled") is False
                   and (not o.get("publish_hold_set_at") or (o.get("publish_hold_released_at") and o["publish_hold_released_at"]>=o["publish_hold_set_at"])) for o in outputs)
     return available and not claims
-def local_ownerless(path):
+def local_ownerless(path,owned=None):
     with sqlite3.connect(path.resolve(strict=True).as_uri()+"?mode=ro",uri=True,timeout=3) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         owners=db.execute("SELECT COUNT(*) FROM producer_jobs WHERE request_id IN (?,?)",(REQUEST_REC,REQUEST)).fetchone()[0]
-        leases=db.execute("SELECT COUNT(*) FROM resource_leases WHERE lease_key IN (?,?,?) AND lease_until>?",(REQUEST_REC,REQUEST,IDEA_REC,time.time())).fetchone()[0]
+        leases=db.execute("SELECT COUNT(*) FROM resource_leases WHERE lease_key IN (?,?,?) AND lease_until>? AND (token IS NULL OR token<>?)",(REQUEST_REC,REQUEST,IDEA_REC,time.time(),owned or "no_recovery_token")).fetchone()[0]
         receipts=db.execute("SELECT COUNT(*) FROM producer_story_recovery_admissions WHERE request_id=? AND job_id=?",(REQUEST_REC,JOB)).fetchone()[0]
         db.rollback()
     return owners==leases==receipts==0
+def check_latch(job):
+    heal=job.get("heal") or {}; escalation=heal.get("selected_photo_escalation") or {}
+    need(job.get("job_id")==JOB and job.get("step")=="escalated" and job.get("route")=="uploaded:photo_sequence"
+        and job.get("error")=="voiceover_claim_or_attempt_reconciliation_required" and not job.get("paused")
+        and isinstance(job.get("selected_photo_identity"),dict) and heal.get("resume_count")==heal.get("max_resumes")==3
+        and heal.get("last_step")=="audio" and heal.get("recovery_class")=="unknown_technical_failure"
+        and escalation.get("status")=="acknowledged" and escalation.get("owner")=="quality_agent"
+        and escalation.get("reason")=="technical_recovery_exhausted"
+        and not heal.get("verified_c2645_narration_continuation"),"not_exact_acknowledged_narration_escalation")
+def next_checkpoint(job,stage,step,with_step):
+    check_latch(job)
+    need(step=="stamp" and stage["state"]=="committed","normal_next_stage_not_stamp")
+    heal={**job["heal"],"verified_c2645_narration_continuation":{
+        "schema":"studio.c2645.narration-continuation.1","source_job":JOB,
+        "authority":"owner_requested_verified_original_audio_repair","audio_sha256":stage["audio_sha256"],
+        "timeline_sha256":stage["new_timeline_sha256"],"commit_at":stage["committed_at"],
+        "previous_step":"escalated","previous_error":job["error"],"resume_count_preserved":3}}
+    desired=with_step({**job,"heal":heal},step,error=None,detail="Verified original narration repaired; continue ordinary stamp")
+    need(desired["job_id"]==JOB and desired["selected_photo_identity"]==job["selected_photo_identity"]
+        and desired["heal"]["resume_count"]==3 and desired["heal"]["selected_photo_escalation"]==job["heal"]["selected_photo_escalation"],
+        "continuation_history_changed")
+    return desired
 def main():
     import requests
     from dotenv import dotenv_values
@@ -75,27 +97,27 @@ def main():
     def one(table,params):
         found=rows(table,params);need(len(found)==1,"identity_not_unique")
         return found[0]
-    p=one("content_items",{"id":"eq."+PARENT,"select":"content_number,production_request_id,content_profile_id,voiceover_status,recovery:extras->"+KEY+",details:extras->>Voiceover_Normalization_Details,script:extras->>Voiceover_Script,drive_id:extras->>Voiceover_Google_Drive_File_ID,voice_url:extras->>Voiceover_URL"})
-    r=one("production_requests",{"id":"eq."+REQUEST,"select":"airtable_record_id,idea_candidate_id,promoted_content_item_id,request_status,production_job,production_notes"})
-    i=one("idea_candidates",{"id":"eq."+IDEA,"select":"status,content_profile_id,hold:payload->>Studio_Hold_At"})
-    need(i.get("status")=="Promoted" and i.get("content_profile_id")==PROFILE and not i.get("hold"),"idea_hold_or_identity_changed")
-    verify_commit(p,r)
-    mark("MEASURED_COMMIT_VERIFIED")
-    o=rows("platform_outputs",{"content_item_id":"eq."+PARENT,"select":"id,output_number,platform,studio_output_type,output_status,render_status,review_status,do_not_publish,test_run_id,published_at,platform_post_url,remotion_job_id,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,auto_publish_enabled,publish_hold_set_at,publish_hold_released_at"})
-    d=rows("production_request_outputs",{"production_request_id":"eq."+REQUEST,"enabled":"eq.true","select":"id,platform_output_id,scheduled_at"})
-    claims=rows("studio_render_claims_4403",{"output_id":"in.("+",".join(IDS)+")","state":"in.(claimed,attached)","select":"output_id"})
-    available=scope(o,d,claims)
-    stage=p["recovery"]
-    from datetime import datetime,timezone
-    stored={v["id"]:v for v in stage["destination_revisions"]}
-    need(len(stored)==6 and all(x["id"] in stored and x["platform_output_id"]==stored[x["id"]]["output_id"]
-          and datetime.fromisoformat(x["scheduled_at"].replace("Z","+00:00"))==datetime.fromisoformat(stored[x["id"]]["scheduled_at"].replace("Z","+00:00"))
-          for x in d),"posting_reservation_changed")
-    job=r.get("production_job") or {}
-    if not available or job.get("step")!="escalated" or not local_ownerless(path):
-        mark("NO_FORCED_RESUME","existing_progress_or_owner")
-        return
-    need(job.get("job_id")==JOB and job.get("error")=="voiceover_claim_or_attempt_reconciliation_required","job_identity_changed")
+    def exact_snapshot():
+        p=one("content_items",{"id":"eq."+PARENT,"select":"content_number,production_request_id,content_profile_id,voiceover_status,recovery:extras->"+KEY+",details:extras->>Voiceover_Normalization_Details,script:extras->>Voiceover_Script,drive_id:extras->>Voiceover_Google_Drive_File_ID,voice_url:extras->>Voiceover_URL"})
+        r=one("production_requests",{"id":"eq."+REQUEST,"select":"airtable_record_id,idea_candidate_id,promoted_content_item_id,request_status,production_job,production_notes"})
+        i=one("idea_candidates",{"id":"eq."+IDEA,"select":"status,content_profile_id,hold:payload->>Studio_Hold_At"})
+        need(i.get("status")=="Promoted" and i.get("content_profile_id")==PROFILE and not i.get("hold"),"idea_hold_or_identity_changed")
+        verify_commit(p,r)
+        mark("MEASURED_COMMIT_VERIFIED")
+        o=rows("platform_outputs",{"content_item_id":"eq."+PARENT,"order":"id.asc","select":"id,output_number,platform,studio_output_type,output_status,render_status,review_status,do_not_publish,test_run_id,published_at,platform_post_url,remotion_job_id,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,auto_publish_enabled,publish_hold_set_at,publish_hold_released_at,updated_at"})
+        d=rows("production_request_outputs",{"production_request_id":"eq."+REQUEST,"enabled":"eq.true","order":"id.asc","select":"id,platform_output_id,scheduled_at,updated_at"})
+        claims=rows("studio_render_claims_4403",{"output_id":"in.("+",".join(IDS)+")","state":"in.(claimed,attached)","select":"output_id"})
+        available=scope(o,d,claims)
+        stage=p["recovery"]
+        from datetime import datetime,timezone
+        stored={v["id"]:v for v in stage["destination_revisions"]}
+        need(len(stored)==6 and all(x["id"] in stored and x["platform_output_id"]==stored[x["id"]]["output_id"]
+              and datetime.fromisoformat(x["scheduled_at"].replace("Z","+00:00"))==datetime.fromisoformat(stored[x["id"]]["scheduled_at"].replace("Z","+00:00"))
+              for x in d),"posting_reservation_changed")
+        job=r.get("production_job") or {}
+        need(available,"output_or_claim_changed")
+        check_latch(job)
+        return p,r,o,d
     h=requests.get("http://127.0.0.1:3350/health",timeout=(5,10),allow_redirects=False)
     need(h.status_code==200,"runner_health_unavailable")
     health=h.json()
@@ -106,7 +128,59 @@ def main():
     workload=w.json()
     need(workload.get("ok") and workload.get("enabled") and workload.get("database_circuit_phase")=="closed"
          and not workload.get("admission_paused") and not workload.get("smv1_maintenance_active"),"governor_health_fence")
-    need(local_ownerless(path),"owner_changed_before_resume")
+    # Existing resume rejects escalated selected-photo jobs even after a
+    # verified technical correction. Use the ordinary selected-photo CAS
+    # checkpoint exactly once, with original count/acknowledgement preserved.
+    from config import load_settings
+    try:
+        settings=load_settings()
+    except ValueError:
+        need(not re.fullmatch(r"[0-9]+",os.environ.get("PORT","3350").strip()),"settings_error")
+        os.environ["PORT"]="3350"  # isolated recovery child only
+        settings=load_settings()
+    from airtable.client import AirtableClient
+    from studio_produce import workload_governor as gov
+    from studio_produce.context import load_request,load_parent,load_outputs,read_job,write_job,read_committed_fanout
+    from studio_produce.job import with_step
+    from studio_produce.steps import pick_resume_step
+    from studio_produce.selected_photo_identity import verify_selected_photo_acceptance,verify_selected_photo_job
+    need(settings["supabase_url"]==PROJECT and gov.database_path().resolve(strict=True)==path.resolve(strict=True),"canonical_governor_path_changed")
+    token=str(uuid.uuid4())
+    for attempt in range(13):
+        need(gov.enabled() and not gov.recovery_read_only_active() and not gov.admission_paused() and not gov.circuit_open(),"governor_health_fence")
+        if not local_ownerless(path):
+            mark("NO_FORCED_RESUME","existing_owner");return
+        if gov.claim_worker_heavy(IDEA_REC,token): break
+        if attempt==12:raise RuntimeError("governor_capacity_wait_expired")
+        mark("CAPACITY_WAIT",attempt+1);time.sleep(25)
+    try:
+        p,r,o,d=exact_snapshot()
+        job=r["production_job"]
+        client=AirtableClient(settings)
+        shaped=load_request(client,REQUEST_REC)
+        verify_selected_photo_acceptance(shaped)
+        need(read_job(shaped)==job and (shaped.get("_selected_photo_acceptance") or {}).get("request_job")==job
+             and (shaped.get("_selected_photo_acceptance") or {}).get("request_notes")==r["production_notes"]
+             and verify_selected_photo_job(shaped,job)==job["selected_photo_identity"],"selected_photo_checkpoint_identity_changed")
+        parent=load_parent(client,shaped)
+        need(parent and parent["id"]=="recfWCUmhh5Kgk0I9" and (parent.get("fields") or {}).get("Voiceover_URL")==p["voice_url"],"shaped_narration_changed")
+        need(gov.renew_worker_heavy(IDEA_REC,token),"governor_lease_lost")
+        outputs=load_outputs(client,REQUEST_REC,parent)
+        need(len(outputs)==6 and {int(x["fields"]["Output_ID"]) for x in outputs}==set(IDS.values())
+             and read_committed_fanout(client,shaped,parent,outputs),"normal_fanout_revalidation_failed")
+        step=pick_resume_step(shaped,outputs,parent=parent,route=job["route"])
+        desired=next_checkpoint(job,p["recovery"],step,with_step)
+        # Verify the precise family again directly before atomic CAS. No new
+        # requests, no render claims, no budget reset or owner-hold release.
+        need(exact_snapshot()==(p,r,o,d),"canonical_scope_changed")
+        need(local_ownerless(path,token) and gov.renew_worker_heavy(IDEA_REC,token)
+             and not gov.admission_paused() and not gov.circuit_open(),"checkpoint_ownership_lost")
+        write_job(client,REQUEST_REC,desired,expected_request=shaped)
+        mark("VERIFIED_CONTINUATION_COMMITTED")
+    finally:
+        gov.release_worker_heavy(IDEA_REC,token)
+    if not local_ownerless(path):
+        mark("NO_FORCED_RESUME","existing_owner");return
     # Existing API handles the ordinary governed queue. Never retry an uncertain POST.
     response=requests.post("http://127.0.0.1:3350/jobs/studio-produce/resume",headers={"X-Pipeline-Secret":secret},
                            json={"production_request_record_id":REQUEST_REC},timeout=(5,30),allow_redirects=False)
@@ -124,6 +198,18 @@ if __name__=="__main__":
         assert scope(out,dest,[])
         assert not scope(out,dest,[{}])
         assert not scope([{**out[0],"render_status":"Rendering"},*out[1:]],dest,[])
+        # Historical recovery budget and escalation are retained, not reset.
+        job={"job_id":JOB,"step":"escalated","route":"uploaded:photo_sequence",
+             "error":"voiceover_claim_or_attempt_reconciliation_required","selected_photo_identity":{"a":"b"},
+             "heal":{"resume_count":3,"max_resumes":3,"last_step":"audio","recovery_class":"unknown_technical_failure",
+                     "selected_photo_escalation":{"status":"acknowledged","owner":"quality_agent","reason":"technical_recovery_exhausted"}}}
+        stage={"state":"committed","audio_sha256":"a","new_timeline_sha256":"b","committed_at":"now"}
+        nxt=next_checkpoint(job,stage,"stamp",lambda j,step,**kw:{**j,"step":step,**kw})
+        assert nxt["heal"]["resume_count"]==3 and nxt["heal"]["selected_photo_escalation"]==job["heal"]["selected_photo_escalation"]
+        for changed in ({**job,"step":"done"},{**job,"error":"other"},{**job,"paused":True},{**job,"heal":nxt["heal"]}):
+            try:check_latch(changed)
+            except RuntimeError:pass
+            else:raise AssertionError("unsafe checkpoint accepted")
         mark("SELFTEST")
     else:
         try:main()
