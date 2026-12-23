@@ -309,30 +309,78 @@ def _download_verified_large_crop(drive, fid, size, sha):
     return data
 
 
+def _verified_draft_extent(original, draft_size, draft_result, mode):
+    """JPEG decoder subsampling can round the buffer up by one sample.
+
+    Validate Pillow's reported source sampling extent against the original
+    exact 4:5 geometry and a legal JPEG decoder scale. Never infer an aspect
+    from rounding alone, or accept a shifted/cropped decoder box.
+    """
+    ow, oh = original
+    w, h = draft_size
+    if (w * h > DRAFT_PIXELS or w < SIZE[0] or h < SIZE[1]
+            or ow * oh > LARGE_CROP_PIXELS or ow < SIZE[0] or oh < SIZE[1]
+            or ow * SIZE[1] != oh * SIZE[0]):
+        raise RuntimeError("Native gallery large crop decoder draft budget or geometry invalid")
+    # No decoder transform is safe only when the entire original is already
+    # within the ordinary decoded pixel budget.
+    if draft_result is None:
+        if draft_size == original:
+            return None
+        raise RuntimeError("Native gallery large crop decoder draft extent invalid")
+    if (not isinstance(draft_result, tuple) or len(draft_result) != 2
+            or draft_result[0] != mode):
+        raise RuntimeError("Native gallery large crop decoder draft extent invalid")
+    box = draft_result[1]
+    if (not isinstance(box, tuple) or len(box) != 4
+            or any(type(v) not in (int, float) for v in box)):
+        raise RuntimeError("Native gallery large crop decoder draft extent invalid")
+    for scale in (1, 2, 4, 8):
+        expected_size = ((ow + scale - 1) // scale, (oh + scale - 1) // scale)
+        expected_box = (0, 0, ow / scale, oh / scale)
+        if draft_size == expected_size and box == expected_box:
+            # Retain the prior resize path for exact integer geometry, so
+            # existing content-addressed gallery bytes remain unchanged.
+            return None if expected_box == (0, 0, w, h) else expected_box
+    raise RuntimeError("Native gallery large crop decoder draft extent invalid")
+
+
 def _prepare_verified_large_body_jpeg(data, size, sha):
     """Decode a verified matching-aspect JPEG using decoder-level subsampling.
 
     Full input geometry remains bounded. The decoder is asked to downsample
     before load, and its resulting dimensions must independently fit the
     ordinary 16M-pixel budget; no uncapped full-resolution pixel allocation.
+    Decoder rounding can pad the buffer; the exact fractional sampling box
+    preserves the full original 4:5 composition without including that padding.
     Original Drive bytes and exact crop are never changed.
     """
     if not isinstance(data,bytes) or not 0<len(data)==size<=LARGE_CROP_BYTES or hashlib.sha256(data).hexdigest()!=sha:
         raise RuntimeError("Native gallery large crop byte receipt mismatch")
     with Image.open(io.BytesIO(data)) as source:
-        w,h=source.size
+        original=source.size
+        w,h=original
         if (source.format!="JPEG" or w*SIZE[1]!=h*SIZE[0] or w<SIZE[0] or h<SIZE[1]
                 or w*h>LARGE_CROP_PIXELS or source.getexif().get(274,1)!=1):
             raise RuntimeError("Native gallery large crop geometry or orientation invalid")
         source.verify()
     with Image.open(io.BytesIO(data)) as source:
-        source.draft("RGB",SIZE)
-        w,h=source.size
-        if w*h>DRAFT_PIXELS or w<SIZE[0] or h<SIZE[1] or w*SIZE[1]!=h*SIZE[0]:
-            raise RuntimeError("Native gallery large crop decoder draft budget or geometry invalid")
+        if source.size != original or source.format != "JPEG":
+            raise RuntimeError("Native gallery large crop original geometry changed")
+        draft_result=source.draft("RGB",SIZE)
+        draft_size=source.size
+        box=_verified_draft_extent(original,draft_size,draft_result,source.mode)
         source.load()
+        if source.size != draft_size:
+            raise RuntimeError("Native gallery large crop decoder draft extent changed")
         out=io.BytesIO()
-        source.convert("RGB").resize(SIZE,Image.Resampling.LANCZOS).save(out,format="JPEG",quality=95,optimize=True)
+        decoded=source.convert("RGB")
+        # Preserve existing exact integer-draft bytes (no new resize arguments).
+        if box is None:
+            resized=decoded.resize(SIZE,Image.Resampling.LANCZOS)
+        else:
+            resized=decoded.resize(SIZE,Image.Resampling.LANCZOS,box=box)
+        resized.save(out,format="JPEG",quality=95,optimize=True)
     normalized=out.getvalue()
     _image_proof(normalized)
     return normalized
@@ -461,6 +509,89 @@ def _select_crop_receipt(crops, *, clip=None, request_id=None, master=None, dest
     if len(verified) != 1:
         raise RuntimeError("Native gallery crop identity ambiguous")
     return verified[0]
+
+
+def _identical_large_preview_candidate(crops, *, clip, request_id, master, destination):
+    """Select only repeated receipts for one exact declared large derivative.
+
+    This does not accept the media. It avoids the ordinary 8 MiB geometry
+    probe for identical large receipts, deferring authorization and full
+    hash/geometry verification to the canonical large-crop path.
+    """
+    if (not isinstance(crops, list) or len(crops) < 2
+            or not all(isinstance(c, dict) for c in crops)
+            or not isinstance(clip, dict) or not REC.fullmatch(str(request_id or ""))
+            or (destination is not None and not REC.fullmatch(str(destination)))
+            or clip.get("source") != "studio_platform_variant" or clip.get("media_kind") != "photo"
+            or clip.get("aspect_ratio") != "4:5" or not clip.get("source_asset_id")
+            or not REC.fullmatch(str(clip.get("media_asset_record_id") or ""))
+            or not clip.get("url") or clip.get("src", clip["url"]) != clip["url"]):
+        return None
+    first = crops[0]
+    keys = ("production_request_record_id","source_asset_id","source_media_asset_id",
+            "source_drive_file_id","aspect_ratio","media_asset_record_id","drive_file_id",
+            "preview_url","width","height","transfer_id","preview_r2_key","preview_artifact_lifecycle_v1",
+            "target_production_request_output_ids")
+    if not all(all(c.get(k) == first.get(k) for k in keys) for c in crops):
+        return None
+    drive = first.get("drive_file_id")
+    sid = clip["source_asset_id"]
+    tid = "ITEM4-VARIANT-fill-crop-v2-"+request_id+"-"+str(sid)+"-4x5"
+    grant = first.get("target_production_request_output_ids")
+    key = first.get("preview_r2_key")
+    preview = first.get("preview_artifact_lifecycle_v1")
+    if (not _source_bound_crop(first,clip,master)
+            or first.get("production_request_record_id") != request_id or first.get("aspect_ratio") != "4:5"
+            or not isinstance(sid,str) or not re.fullmatch(r"[A-Za-z0-9_-]+",sid)
+            or not isinstance(drive,str) or not re.fullmatch(r"[A-Za-z0-9_-]{15,}",drive)
+            or drive != clip.get("google_drive_file_id")
+            or not isinstance(grant,list) or not grant or not all(REC.fullmatch(str(d)) for d in grant)
+            or (destination is not None and destination not in grant)
+            or first.get("transfer_id") != tid
+            or key != f"studio/previews/item4/{request_id}/{tid}-{drive}.jpg"
+            or first.get("preview_url") != CDN+key or clip["url"] != CDN+key
+            or not isinstance(preview,dict)
+            or preview.get("schema_version") != 1 or preview.get("producer") != "item4.preview"
+            or preview.get("provider") != "r2" or preview.get("transfer_id") != tid
+            or preview.get("production_request_record_id") != request_id or preview.get("source_drive_file_id") != drive
+            or preview.get("provider_key") != key or preview.get("content_type") != "image/jpeg"
+            or preview.get("upload_receipt_verified") is not True
+            or type(preview.get("output_bytes")) is not int
+            or not 8*1024*1024 < preview["output_bytes"] <= LARGE_CROP_BYTES
+            or not re.fullmatch(r"[a-f0-9]{64}",str(preview.get("output_sha256") or ""))):
+        return None
+    return first
+
+
+def _gallery_crop_selection(crops, *, clip, request_id, master, destination):
+    deferred = _identical_large_preview_candidate(crops,clip=clip,request_id=request_id,master=master,destination=destination)
+    if deferred is not None:
+        # The caller MUST use the canonical large-crop gate and full preview
+        # hash; this is a candidate, not a technical acceptance receipt.
+        return deferred, True
+    return _select_crop_receipt(crops,clip=clip,request_id=request_id,master=master,destination=destination), False
+
+
+def _verify_large_crop_preview(crop, size, sha):
+    """Verify one immutable preview with a streaming hash (no large buffer)."""
+    key = crop.get("preview_r2_key")
+    url = crop.get("preview_url")
+    if (not isinstance(key,str) or not re.fullmatch(r"studio/previews/item4/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.jpg",key)
+            or url != CDN+key or type(size) is not int or not 8*1024*1024 < size <= LARGE_CROP_BYTES
+            or not re.fullmatch(r"[a-f0-9]{64}",str(sha or ""))):
+        raise RuntimeError("Native gallery large crop preview provenance unverified")
+    measured=0
+    digest=hashlib.sha256()
+    with requests.get(url,stream=True,timeout=(5,60),allow_redirects=False) as response:
+        if response.status_code != 200 or response.headers.get("Content-Type","").split(";")[0].lower() != "image/jpeg":
+            raise RuntimeError("Native gallery large crop preview read failed")
+        for part in response.iter_content(65536):
+            measured += len(part)
+            if measured > size:
+                raise RuntimeError("Native gallery large crop preview byte budget exceeded")
+            digest.update(part)
+    if measured != size or digest.hexdigest() != sha:
+        raise RuntimeError("Native gallery large crop preview receipt mismatch")
 
 
 def _verified_cdn_bytes(url, sha):
@@ -791,9 +922,16 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
             grouped_crops.setdefault(str(crop.get("source_asset_id")), []).append(crop)
         selected_sources = {c["source_asset_id"]: c for c in clips
                             if isinstance(c, dict) and isinstance(c.get("source_asset_id"), str)}
-        crop_map = {key: _select_crop_receipt(crops, clip=selected_sources[key], request_id=rid,
-                                               master=source_catalog.get(key), destination=selected.get("production_request_output_record_id"))
-                    for key, crops in grouped_crops.items() if key in selected_sources}
+        crop_map = {}
+        deferred_large_sources = set()
+        for key, crops in grouped_crops.items():
+            if key not in selected_sources:
+                continue
+            crop, deferred_large = _gallery_crop_selection(crops,clip=selected_sources[key],request_id=rid,
+                master=source_catalog.get(key),destination=selected.get("production_request_output_record_id"))
+            crop_map[key] = crop
+            if deferred_large:
+                deferred_large_sources.add(key)
         cover_drive = (parent_row.get("extras") or {}).get("Thumbnail_Google_Drive_File_ID")
         cover_url = str(parent_row.get("thumbnail_url") or "")
         cover_status = (parent_row.get("extras") or {}).get("Thumbnail_Status")
@@ -876,7 +1014,8 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
                 raise RuntimeError("Legacy gallery crop Drive provenance changed")
             try:
                 receipt_bytes=(asset.get("metadata") or {}).get("artifact_lifecycle_v1",{}).get("output_bytes")
-                if (type(receipt_bytes) is int and receipt_bytes>8*1024*1024
+                if (source_id in deferred_large_sources
+                        or type(receipt_bytes) is int and receipt_bytes>8*1024*1024
                         or type(asset.get("file_size_bytes")) is int and asset["file_size_bytes"]>8*1024*1024):
                     target=_one(read(f"production_request_outputs?platform_output_id=eq.{row['id']}&select=airtable_record_id,production_request_id,content_item_id,platform,enabled,aspect_ratio&limit=2"))
                     if (target.get("production_request_id")!=request_row["id"] or target.get("content_item_id")!=parent_row["id"]
@@ -884,6 +1023,13 @@ def complete_gallery(client, request, parent, output, *, require_owned=None, exp
                         raise RuntimeError("Native gallery large crop destination unverified")
                     size,digest=_large_crop_receipt(asset,crop,clip,source_catalog[source_id],rid,target["airtable_record_id"])
                     guard()
+                    if source_id in deferred_large_sources:
+                        if selected.get("production_request_output_record_id") not in (None,target["airtable_record_id"]):
+                            raise RuntimeError("Native gallery large crop selected destination changed")
+                        # The preview and Drive are independently hash-bound to
+                        # identical source bytes. Decode the Drive only once.
+                        _verify_large_crop_preview(crop,size,digest)
+                        guard()
                     raw=_download_verified_large_crop(drive,drive_id,size,digest)
                     body=_prepare_verified_large_body_jpeg(raw,size,digest)
                 else:
