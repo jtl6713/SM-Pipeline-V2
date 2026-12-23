@@ -148,3 +148,29 @@ test("exact pilot final approval uses canonical governed group path",async()=>{
  assert.match(route,/record_ids: \[id\]/);
  assert.match(route,/receipt\?\.accepted !== true/);
 });
+
+test("every Supabase single click delegates exactly one output to durable admission; no legacy fallback",async()=>{
+ const {readFileSync}=await import("node:fs");
+ const code=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+ const start=code.indexOf("const resolvedGalleryPilot = reviewResolvePilotOutput(id)");
+ const end=code.indexOf("resultExtra = await factoryApproveOutput(env, id, actor, note, ctx);",start);
+ assert.ok(start>=0&&end>start);
+ const body=code.slice(start,end)+"\nreturn await factoryApproveOutput(env,id,actor,note,ctx);";
+ const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+ const invoke=new AsyncFunction("id","note","request","env","authorization","ctx","actor","reviewResolvePilotOutput","studioWriteSource","studioSupabaseConfigured","HttpError","factoryBatchGroupSubmitRoute","respond","factoryApproveOutput","crypto",body);
+ const sample="recOg2NHnAmxHd9RI",user="recaKAksAFrEv21RO";
+ class HttpError extends Error{constructor(status,message){super(message);this.status=status;}}
+ async function run({source="supabase",configured=true,accepted=true,output=sample,actor=user,pilot=false,admissionThrows=false}={}){
+   const calls=[];
+   const fn=()=>invoke(output,"approved after review",{}, {source,configured},{user:{record_id:actor}},{},actor,()=>pilot,e=>e.source,e=>e.configured,HttpError,
+    async (_req,_env,auth,payload)=>{calls.push({auth,payload});if(admissionThrows)throw new HttpError(503,"blocked");return {json:async()=>({accepted,request_id:payload.request_id})};},
+    (_req,_env,reply)=>reply,async()=>{calls.push("legacy");return {legacy:true};},{randomUUID:()=>"fixed-test-uuid"});
+   return {calls,fn};
+ }
+ let x=await run();let receipt=await x.fn();assert.equal(receipt.result.approval_submitted,true);assert.equal(receipt.result.accepted,true);assert.equal(x.calls.length,1);assert.deepEqual(x.calls[0].payload.record_ids,[sample]);assert.equal(x.calls[0].auth.user.record_id,user);assert.equal(x.calls[0].payload.action,"start_group");
+ for(const opts of [{accepted:false},{configured:false},{actor:"bad"},{output:"recBad"},{admissionThrows:true},{source:"airtable",pilot:true}]){
+  x=await run(opts);await assert.rejects(x.fn);assert.ok(!x.calls.includes("legacy"),JSON.stringify(opts));
+ }
+ x=await run({source:"airtable"});assert.deepEqual(await x.fn(),{legacy:true});assert.deepEqual(x.calls,["legacy"]);
+ x=await run({pilot:true});assert.equal((await x.fn()).result.approval_submitted,true);assert.equal(x.calls.length,1);
+});
