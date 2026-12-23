@@ -9,7 +9,7 @@
   "source_release_sha": "d7521e7797b5ae26603818e06a66dd23801f1ab5",
   "source_artifact_id": "17684012383",
   "source_artifact_digest": "sha256:3096c720f2b0c2e4fa468a17edeb5bd98db5e04509ccb37eae2d1c1f0b044912",
-  "source_min_observed_at": "2026-12-23T16:43:02.323Z",
+  "source_min_observed_at": "2026-12-23T16:43:03Z",
   "previous_idea_slot": 29967400,
   "verify_past_due_agent_receipts": true,
   "verify_home_counts": true
