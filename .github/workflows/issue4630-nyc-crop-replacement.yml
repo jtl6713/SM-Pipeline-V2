@@ -1,0 +1,129 @@
+name: Issue 4630 NYC reviewed still-crop gallery correction
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue4630-nyc-crop-replacement.py'
+      - '.github/workflows/issue4630-nyc-crop-replacement.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue4630-nyc-crop-replacement.py'
+      - '.github/workflows/issue4630-nyc-crop-replacement.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue3159-p0-meta-provider-history-getonly
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify fixed scope without production access
+        run: |
+          python3 -m py_compile repair/scripts/issue4630-nyc-crop-replacement.py
+          python3 repair/scripts/issue4630-nyc-crop-replacement.py --self-test
+          python3 - <<'PY'
+          import ast,pathlib
+          s=pathlib.Path('repair/scripts/issue4630-nyc-crop-replacement.py').read_text()
+          ast.parse(s)
+          for forbidden in ('media_publish','rpc/','put_object','upload_file','requests.delete','requests.post'):
+              assert forbidden not in s
+          for required in ('precreation_failure_evidence','exact_revision_or_state_changed','provider_identity_on_slide','provider_window_incomplete','exact_cardinality_no_replay','reviewed_crop_geometry','derived_body_sha256'):
+              assert required in s
+          PY
+  read-exact-owner-evidence:
+    if: github.event_name == 'push'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate existing Ops runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/media-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/media-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "MEDIA_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Ops authentication unavailable';exit 1
+      - name: Pin fixed scope and reviewed sources
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
+          paths=['repair/scripts/issue4630-nyc-crop-replacement.py','repair/scripts/issue3096-historical-qualify.py','repair/scripts/issue4630-album13-exact-reconciliation.py']
+          names=['$mediaScript','$mediaQualifier','$mediaHash']
+          cmd="$ErrorActionPreference='Stop';"
+          for path,name in zip(paths,names):
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              cmd+=f"{name}=Join-Path $env:TEMP '{pathlib.Path(path).name}';"
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
+              cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
+              cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+="try{& python $mediaScript;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
+          cmd+="finally{Remove-Item -LiteralPath $mediaScript,$mediaQualifier,$mediaHash -Force -ErrorAction SilentlyContinue}"
+          pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+      - name: Stage DUMBO and Times Square corrected owned galleries for fresh Factory review
+        shell: bash
+        run: |
+          set -euo pipefail
+          admitted=false
+          for attempt in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/media-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $MEDIA_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/media-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]];then admitted=true;break;fi
+            if [[ "$code" != 409 ]];then echo "Media admission unconfirmed ($code); no replay";exit 2;fi
+            sleep 12
+          done
+          [[ "$admitted" == true ]] || exit 2
+          job=$(jq -er '.job.id // .jobId' /tmp/media-start.json)
+          for poll in $(seq 1 650); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json
+            state=$(jq -r '.job.status // empty' /tmp/media-status.json)
+            if [[ "$state" == ok || "$state" == failed ]];then
+              python3 - <<'PY'
+          import json,pathlib,re
+          obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
+          frames=re.findall(r'(?m)^NYC_AP1C_REPLACEMENT_OUTCOME=(\{[^\r\n]+\})\s*$',log)
+          if frames:
+              evidence=json.loads(frames[-1]);assert [x['n'] for x in evidence['outputs']]==[9790,9802]
+              for x in evidence['outputs']:
+                  assert not x['review_ready'] or (x['new_slides']==(8 if x['n']==9790 else 4) and x['archived_slides']==(8 if x['n']==9790 else 4) and x['proof']['review_eligible'])
+              assert evidence['video_renders']==0
+              assert evidence['provider_writes']==evidence['approval_writes']==evidence['schedule_writes']==0
+              assert evidence['db']['calls']<=40 and evidence['db']['rows']<=180 and evidence['db']['bytes']<=768*1024 and evidence['db']['source_gets']<=12
+              pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
+              print('NYC_AP1C_REPLACEMENT_VERIFIED='+json.dumps(evidence,separators=(',',':')))
+          else:
+              for line in log.splitlines()[-15:]:
+                  if not re.search(r'Bearer |TOKEN|SECRET|Authorization',line,re.I):print(re.sub(r'[A-Za-z0-9_./+=-]{40,}','[redacted]',line))
+              raise SystemExit('Terminal media evidence missing; do not replay')
+          PY
+              [[ "$state" == ok ]] || exit 3
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Media status unknown; no replay';exit 4
+      - name: Retain measured original media evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue4630-nyc-crop-replacement
+          path: /tmp/media-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
