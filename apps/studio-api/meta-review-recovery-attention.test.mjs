@@ -137,3 +137,37 @@ test("premature YouTube family fence is visible under System Recovery, never pub
     assert.equal(classifyFactoryLane({...candidate,do_not_publish:false}),"needs_eyes");
   }
 });
+
+test("#4630 Review Sent does not resolve or release a protected Meta production hold",()=>{
+  const source=row({output_number:7947,platform:"Facebook",
+    output_status:"Ready for Review",review_status:"Review Sent"});
+  assert.equal(metaReviewRecoverySourceRow(source),true);
+  assert.equal(metaReviewRecoveryShapedRecord(shaped(source)),true);
+  const summary=metaReviewRecoverySummary(shaped(source));
+  assert.equal(summary.action_owner,"studio");
+  assert.equal(summary.user_action_required,false);
+  assert.equal(summary.can_approve,false);
+  assert.equal(summary.can_retry,false);
+  assert.equal(summary.can_publish,false);
+  const candidate={id:REC,kind:"output",platform:"Facebook",
+    output_status:"Ready for Review",review_status:"Review Sent",render_status:"Rendered",
+    review_package_ready:true,do_not_publish:true,auto_publish_enabled:false,
+    meta_repair_required:true,meta_repair_reason:summary.category,
+    meta_repair_next_step:summary.next_step};
+  assert.equal(classifyFactoryLane(candidate),"manual");
+  const card=factoryCardFromRow(candidate);
+  assert.equal(card.studio_owned_exception,true);
+  assert.equal(card.review_package_ready,false);
+  assert.equal(card.can_approve,false);
+  assert.equal(card.can_retry,false);
+  assert.equal(card.can_publish,false);
+  for(const change of [
+    {review_status:"Approved"},{review_status:"Changes Requested"},
+    {output_status:"In Production"},{output_status:"Published"},
+    {do_not_publish:false},{auto_publish_enabled:true},
+    {published_at:"2026-12-23T00:00:00Z"},{platform_post_url:"https://example.test/post"},
+    {test_run_id:"qa"},{error_messages:{}},
+    {error_messages:{[META_REVIEW_RECOVERY_MARKER]:{...marker,reason:"provider_preflight_required"}}},
+  ]) assert.equal(metaReviewRecoverySourceRow({...source,...change}),false,JSON.stringify(change));
+  assert.equal(metaReviewRecoverySummary(shaped({...source,do_not_publish:false})),null);
+});
