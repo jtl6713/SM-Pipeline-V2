@@ -35,10 +35,13 @@ function safeRow(row, bag) {
     // The historical protected marker survives a premature RFR promotion.
     // The recovery is not complete until its owning workflow reconciles DNP
     // and the marker; an old rendered file is not proof of corrected media.
-    && (row.output_status === "In Production"
+    && ((row.output_status === "In Production" && blank(row.review_status))
       || (row.output_status === "Ready for Review"
-        && marker(bag).reason === "production_media_recovery_required"))
-    && blank(row.review_status)
+        && marker(bag).reason === "production_media_recovery_required"
+        // A review invitation is not a release of an unresolved Studio hold.
+        // #4630 / 7947: keep Review Sent in System Recovery until the owning
+        // repair actually reconciles the historical marker and DNP.
+        && (blank(row.review_status) || row.review_status === "Review Sent")))
     && row.do_not_publish === true
     && row.auto_publish_enabled === false
     && blank(row.test_run_id)
