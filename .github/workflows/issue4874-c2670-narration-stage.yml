@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: chicagoshining-studio-api-production-deploy
+  group: ${{ github.event_name == 'pull_request' && format('4874-c2670-pr-{0}', github.event.pull_request.number) || 'chicagoshining-studio-api-production-deploy' }}
   cancel-in-progress: false
 jobs:
   validate:
