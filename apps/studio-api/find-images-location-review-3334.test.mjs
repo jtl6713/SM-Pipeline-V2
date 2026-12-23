@@ -41,17 +41,26 @@ test("stale and production-owned suggestions are not current; persisted watch un
  }
  assert.deepEqual(candidateWatchState(i).match_ids,["recTest"]);
 });
-test("foreground uses bounded scoped fallback and explicit block, independently of automatic owners",()=>{
+test("foreground uses bounded scoped fallback and advisory manual choice, independently of automatic owners",()=>{
  const w=readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
  const span=w.slice(w.indexOf("export async function getIdeaLibrarySuggestions("),w.indexOf("/*__STUDIO_WORKER_END:getIdeaLibrarySuggestions__*/"));
  assert.match(span,/candidateOnly&&!operatorSearch\?candidateLocationReviewPhrases/);
  assert.match(span,/limit:40,searchTokens:reviewPhrases,kind:"photo",profileId,canonicalOnly:true/);
  assert.match(span,/candidateOnly && !acquisitionPhotoLocationMatches/);
  assert.match(span,/confidence:"low",preselected:false,[\s\S]*?location_confirmation_required:true/);
- assert.match(span,/candidate_media_block_reason:row.location_confirmation_required/);
+ assert.doesNotMatch(span,/candidate_media_block_reason:row.location_confirmation_required/);
+ assert.match(span,/candidate_media_block_reason:photoOnly && mediaClass!=="Image"/);
+ assert.match(span,/location_confirmation_required:row.location_confirmation_required===true/);
  assert.match(span,/suggested: operatorSearch \? \[\] : capped.filter\(\(row\) => row.preselected && !row.candidate_media_block_reason\)/);
  const background=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  assert.match(background,/if \(!acquisitionPhotoLocationMatches\(idea.fields, record.fields\)\)/);
  assert.doesNotMatch(background,/candidateLocationReviewEvidence/);
  assert.match(w,/candidate_media_watch: candidateWatchPresentation\(record.fields\)/);
+});
+
+test("Angels Flight filename evidence remains conditional and manually selectable",()=>{
+ const idea={...base,Candidate_Title:"Angels Flight Explained",Primary_Location:"Angels Flight"};
+ const asset=raw("Angels Flight 9","Los Angeles","funicular");
+ assert.equal(candidateLocationReviewEvidence(idea,asset)?.phrase,"angels flight");
+ assert.equal(acquisitionPhotoLocationMatches(idea,asset.fields),false);
 });
