@@ -60,7 +60,8 @@ function fixture([id, outputNumber, platform, type, slideCount]) {
       Shared_Asset_Approved:false,
       SM_NYC_AI_Creative_QA_20261122:{
         brand_verified:true,source_owner_rights_verified:true,
-        publishing_authorized:false,verified_branded_sha256:"a".repeat(64),
+        // Each fixture slide represents distinct bytes; shared source bytes are now rejected.
+        publishing_authorized:false,verified_branded_sha256:String(n).padStart(64,"a"),
       },
     },
   }));
