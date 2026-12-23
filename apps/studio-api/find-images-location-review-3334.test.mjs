@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {candidateLocationReviewPhrases,candidateLocationReviewEvidence,candidateWatchPresentation,candidateWatchState} from "./idea-candidate-media.mjs";
-import {acquisitionPhotoLocationMatches} from "./idea-photo-wait.mjs";
+import {acquisitionPhotoLocationMatches,effectiveAssetLocation,existingNarratedPhotoLocationMatches} from "./idea-photo-wait.mjs";
 const base={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"existing",Production_Content_Type:"Feed Post"};
 const raw=(name,location,description)=>({id:"rec"+"a".repeat(14),fields:{"Asset Name":name,Location:location,Asset_Description:description,Media_Class:"Image",Asset_Role:"Raw Photo",Active:true,Do_Not_Use:false,Asset_Status:"Available",Classification_Status:"Classified",Rights_Status:"Owned","Google Drive File ID":"master"}});
 test("Deep Dish is conditional, not an automatically verified River North restaurant",()=>{
@@ -63,4 +63,15 @@ test("Angels Flight filename evidence remains conditional and manually selectabl
  const asset=raw("Angels Flight 9","Los Angeles","funicular");
  assert.equal(candidateLocationReviewEvidence(idea,asset)?.phrase,"angels flight");
  assert.equal(acquisitionPhotoLocationMatches(idea,asset.fields),false);
+});
+
+test("Miami Springs 9 uses saved manual location ahead of stale AI location",()=>{
+ const idea={...base,Primary_Location:"Miami Springs",Initiative:"Shining Beyond Downtown"};
+ const asset={Location:"Miami, Florida",Manual_Classification_JSON:JSON.stringify({location:"Miami Springs"})};
+ assert.equal(effectiveAssetLocation(asset),"Miami Springs");
+ assert.equal(acquisitionPhotoLocationMatches(idea,asset),true);
+ assert.equal(existingNarratedPhotoLocationMatches(idea,asset),true);
+ assert.equal(acquisitionPhotoLocationMatches({...idea,Primary_Location:"Miami Beach"},asset),false);
+ assert.equal(effectiveAssetLocation({...asset,Manual_Classification_JSON:'{"location":""}'}),"");
+ assert.equal(effectiveAssetLocation({Location:"Miami, Florida"}),"Miami, Florida");
 });
