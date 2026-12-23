@@ -16,6 +16,10 @@ PROFILE="aa4b857d-e588-46aa-97ba-77cdd3c25dff"
 PROFILE_REC="recF7UAn0LkMZZrWZ"
 JOB="spj-4d542140d42d"
 OID="b40a51e5-ceff-43bb-9ed7-2e62fcc53274"
+SIBLING="94ac3a6a-a501-4c2e-9f4f-20a55f14bca7"
+SIBLING_REC="recx6Yp9h45HFYEAQ"
+SLIDE_REC="rec19a0e433138032"
+PACKAGE_SHA="a0ba56cd5773a50bac74e8a5c5c06038689cb041b2ed9eebd8e05bb85ea627b6"
 DRIVE="17A-ihGSY4GdfmHNsCkYbCtWoypbKZjm5"
 COVER_ASSET="recsHSQnWk449wAFN"
 RAW_SHA="b0a101dc8a6a5816d15e7a9c3358c56a4e970722e853935568df31b4d04c09a3"
@@ -30,23 +34,44 @@ def need(ok,reason):
     if not ok: raise RuntimeError(reason)
 def mark(k,v="PASS"):print("C2533_STAGE_"+k+"="+str(v),flush=True)
 def sha(b):return hashlib.sha256(b).hexdigest()
-def checked_sibling(s):
+def checked_sibling(s,slide,package_sha=PACKAGE_SHA):
+    # Exact legacy case only: the historical Published row lacks the timestamp.
+    # Independent deterministic slide approval is required; never backfill the timestamp.
     sel=s.get("selection") or {}
     clips=sel.get("selected_clips") or []
     m=sel.get(KEY) or {}
-    need(s.get("output_number")==13272 and s.get("content_item_id")==PID and s.get("content_profile_id")==PROFILE
+    em=s.get("marker") or {}
+    rendered=s.get("rendered") or []
+    need(s.get("id")==SIBLING and s.get("airtable_record_id")==SIBLING_REC
+         and s.get("output_number")==13272 and s.get("content_item_id")==PID and s.get("content_profile_id")==PROFILE
          and s.get("platform")=="Instagram" and s.get("output_status")=="Published" and s.get("review_status")=="Approved"
-         and s.get("published_at") and s.get("production_approved_at") and sel.get("authority")=="studio_owner_uploaded_exact_source"
+         and s.get("published_at") and s.get("production_approved_at") is None and sel.get("authority")=="studio_owner_uploaded_exact_source"
          and sel.get("production_request_record_id")==RKEY and m.get("complete") is True and m.get("human_approval_required") is True
          and m.get("provider_writes")==0 and type(m.get("slide_count")) is int and 2<=m["slide_count"]<=10
-         and len(clips)==m["slide_count"] and re.fullmatch(r"[a-f0-9]{64}",str(m.get("package_sha256") or "")),"published_sibling_not_verified")
+         and len(clips)==m["slide_count"] and m.get("package_sha256")==package_sha
+         and em.get("complete") is True and em.get("package_sha256")==package_sha
+         and isinstance(rendered,list) and len(rendered)==len(clips),"published_sibling_not_verified")
     first=clips[0]
     need(first.get("order")==1 and first.get("is_cover") is True and first.get("google_drive_file_id")==DRIVE
          and first.get("media_asset_record_id")==COVER_ASSET and first.get("sha256")==NORM_SHA
          and isinstance(first.get("url"),str) and first["url"].startswith("https://media.chicagoshining.com/studio/previews/")
-         and first["url"].endswith("/"+NORM_SHA+".jpg") and ".." not in first["url"],"published_cover_source_not_same")
+         and first["url"].endswith("/"+NORM_SHA+".jpg") and ".." not in first["url"]
+         and s.get("thumbnail_url")==first["url"]
+         and all(rendered[0].get(k)==first.get(k) for k in ("order","is_cover","google_drive_file_id","media_asset_record_id","sha256","url")),"published_cover_source_not_same")
     evidence=[[c.get("order"),c.get("media_asset_record_id"),c.get("google_drive_file_id"),c.get("url"),c.get("sha256")] for c in clips]
     need(sha(json.dumps(evidence,separators=(",",":")).encode())==m["package_sha256"],"published_package_digest_invalid")
+    fields=slide.get("fields") or {}
+    proof=fields.get(KEY) or {}
+    need(slide.get("airtable_record_id")==SLIDE_REC and slide.get("current_order")==1
+         and slide.get("deleted_from_carousel") is False and fields.get("PO_Output_ID")==[13272]
+         and fields.get("Platform Output")==[SIBLING_REC] and fields.get("Content Item")==[PKEY]
+         and fields.get("Review Status")=="Final Approved" and fields.get("Approved For Final") is True
+         and fields.get("Shared_Asset_Approved") is True and fields.get("Is Cover") is True
+         and fields.get("Google Drive File ID")==DRIVE and fields.get("Asset_Family_Key")==COVER_ASSET
+         and fields.get("Final Image URL")==first["url"] and fields.get("Current Image URL")==first["url"]
+         and proof.get("request_id")==RKEY and proof.get("package_sha256")==package_sha
+         and proof.get("sha256")==NORM_SHA and proof.get("owned_media_verified") is True
+         and proof.get("human_approval_required") is True,"published_slide_approval_not_verified")
     return first["url"],m["package_sha256"]
 def local_ownerless(path,idea,ideakey,token):
     with sqlite3.connect(path.resolve(strict=True).as_uri()+"?mode=ro",uri=True,timeout=3) as db:
@@ -61,12 +86,18 @@ def selftest():
     second={"order":2,"google_drive_file_id":"another","media_asset_record_id":"rec01234567890123","sha256":"a"*64,"url":"https://example.org/2.jpg"}
     e=[[c.get("order"),c.get("media_asset_record_id"),c.get("google_drive_file_id"),c.get("url"),c.get("sha256")] for c in (clip,second)]
     marker={"complete":True,"human_approval_required":True,"provider_writes":0,"slide_count":2,"package_sha256":sha(json.dumps(e,separators=(",",":")).encode())}
-    sibling={"output_number":13272,"content_item_id":PID,"content_profile_id":PROFILE,"platform":"Instagram","output_status":"Published","review_status":"Approved","production_approved_at":"t","published_at":"t","selection":{"authority":"studio_owner_uploaded_exact_source","production_request_record_id":RKEY,"selected_clips":[clip,second],KEY:marker}}
-    assert checked_sibling(sibling)[0]==clip["url"]
-    for wrong in (dict(sibling,output_number=13273),dict(sibling,published_at=None),dict(sibling,selection={**sibling["selection"],"selected_clips":[dict(clip,sha256="b"*64),second]}),dict(sibling,selection={**sibling["selection"],KEY:dict(marker,package_sha256="c"*64)})):
-        try:checked_sibling(wrong)
+    package=marker["package_sha256"]
+    sibling={"id":SIBLING,"airtable_record_id":SIBLING_REC,"output_number":13272,"content_item_id":PID,"content_profile_id":PROFILE,"platform":"Instagram","output_status":"Published","review_status":"Approved","production_approved_at":None,"published_at":"t","thumbnail_url":clip["url"],"rendered":[clip,second],"marker":marker,"selection":{"authority":"studio_owner_uploaded_exact_source","production_request_record_id":RKEY,"selected_clips":[clip,second],KEY:marker}}
+    slide={"airtable_record_id":SLIDE_REC,"current_order":1,"deleted_from_carousel":False,"fields":{"PO_Output_ID":[13272],"Platform Output":[SIBLING_REC],"Content Item":[PKEY],"Review Status":"Final Approved","Approved For Final":True,"Shared_Asset_Approved":True,"Is Cover":True,"Google Drive File ID":DRIVE,"Asset_Family_Key":COVER_ASSET,"Final Image URL":clip["url"],"Current Image URL":clip["url"],KEY:{"request_id":RKEY,"package_sha256":package,"sha256":NORM_SHA,"owned_media_verified":True,"human_approval_required":True}}}
+    assert checked_sibling(sibling,slide,package)[0]==clip["url"]
+    for wrong in (dict(sibling,output_number=13273),dict(sibling,id=OID),dict(sibling,published_at=None),dict(sibling,thumbnail_url=OLD),dict(sibling,marker={}),dict(sibling,rendered=[dict(clip,is_cover=False),second]),dict(sibling,selection={**sibling["selection"],"selected_clips":[dict(clip,sha256="b"*64),second]}),dict(sibling,selection={**sibling["selection"],KEY:dict(marker,package_sha256="c"*64)})):
+        try:checked_sibling(wrong,slide,package)
         except RuntimeError:pass
         else:raise AssertionError("unsafe_sibling_accepted")
+    for wrong in (dict(slide,airtable_record_id="other"),dict(slide,deleted_from_carousel=True),dict(slide,fields={**slide["fields"],"Review Status":"Pending Review"}),dict(slide,fields={**slide["fields"],"Approved For Final":False}),dict(slide,fields={**slide["fields"],"Shared_Asset_Approved":False}),dict(slide,fields={**slide["fields"],"Final Image URL":OLD}),dict(slide,fields={**slide["fields"],KEY:{**slide["fields"][KEY],"package_sha256":"f"*64}})):
+        try:checked_sibling(sibling,wrong,package)
+        except RuntimeError:pass
+        else:raise AssertionError("unsafe_slide_accepted")
     assert NEW!=OLD and NEW.endswith(RAW_SHA+".png")
     print("C2533_STAGE_SELFTEST=PASS")
 def main():
@@ -149,8 +180,9 @@ def main():
              and not any(o.get(k) for k in ("published_at","production_approved_at","studio_scheduled_at","scheduled_post_date","youtube_scheduled_publish_at","platform_post_url","platform_publish_response","remotion_job_id","final_file_url","studio_preview_url","publish_hold_reason","publish_hold_source","publish_hold_set_at","test_run_id"))
              and o.get("do_not_publish") is False and o.get("auto_publish_enabled") is False,"target_scope_changed")
         sel=o["selected_assets"];need(sel.get("authority")=="studio_owner_uploaded_exact_source" and sel.get("production_request_record_id")==RKEY and len(sel.get("selected_clips") or [])==3 and not sel.get(KEY),"target_source_changed")
-        sibling=one("platform_outputs",{"content_item_id":"eq."+PID,"output_number":"eq.13272","select":"id,airtable_record_id,output_number,content_item_id,content_profile_id,platform,output_status,review_status,published_at,production_approved_at,updated_at,selection:selected_assets"})
-        url,package=checked_sibling(sibling);mark("PUBLISHED_SIBLING_PROVENANCE")
+        sibling=one("platform_outputs",{"id":"eq."+SIBLING,"select":"id,airtable_record_id,output_number,content_item_id,content_profile_id,platform,output_status,review_status,published_at,production_approved_at,updated_at,thumbnail_url,selection:selected_assets,rendered:render_clip_list,marker:error_messages->"+KEY})
+        slide=one("carousel_slides",{"airtable_record_id":"eq."+SLIDE_REC,"select":"airtable_record_id,current_order,deleted_from_carousel,fields"})
+        url,package=checked_sibling(sibling,slide);mark("PUBLISHED_SIBLING_PROVENANCE")
         links=read("production_request_outputs",{"production_request_id":"eq."+RID,"enabled":"eq.true","select":"platform_output_id,content_item_id,aspect_ratio,platform"},3)
         need(len(links)==2 and {l["platform_output_id"] for l in links}=={OID,sibling["id"]} and all(l["content_item_id"]==PID and l["aspect_ratio"]=="4:5" for l in links),"destination_scope_changed")
         claims=read("studio_render_claims_4403",{"output_id":"eq."+OID,"state":"in.(claimed,attached)","select":"output_id"},2);need(not claims,"render_claim_present")
