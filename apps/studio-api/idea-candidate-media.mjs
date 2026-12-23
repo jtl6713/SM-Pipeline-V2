@@ -1,3 +1,4 @@
+import {effectiveAssetLocation} from "./idea-photo-wait.mjs";
 import {existingLibraryNativeSelection,existingLibraryNarratedSelection} from './existing-library-auto-selection.mjs';
 import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseOpenProductionRequestRefsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
@@ -308,7 +309,7 @@ const locality = value => str(value).split(",")[0].replace(/\([^)]*\)/g,"").toLo
 export function candidateWatchLocationMatches(fields, asset) {
   if (!candidateRequiresNewMedia(fields)) return true;
   const place = locality(fields.Primary_Location);
-  return Boolean(place && locality(asset?.fields?.Location) === place);
+  return Boolean(place && locality(effectiveAssetLocation(asset?.fields)) === place);
 }
 
 // Assignment is pre-production curation only. It does not certify checklist
