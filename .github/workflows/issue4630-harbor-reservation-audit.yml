@@ -22,7 +22,7 @@ jobs:
           s=Path('.github/workflows/issue4630-harbor-reservation-audit.yml').read_text()
           assert 'initial-publish-fence/v1/' in s
           assert 'STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST' in s
-          assert 'exact_one_scope_required' in s
+          assert 'exact_three_scope_required' in s
           assert 'STUDIO_SCHEDULE_RESERVATIONS' in s
           assert 'read_only' in s
           print('exact_fence_lane_audit_static=PASS')
@@ -66,8 +66,8 @@ jobs:
           assert len(buckets)==1
           enabled=plain.get('STUDIO_SCHEDULE_RESERVATION_AUTHORITY_ENABLED')=='true'
           lanes=set(x.strip() for x in (plain.get('STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST') or '').split(','))
-          exact=[[9272,"recOg2NHnAmxHd9RI","recgtK8Z7eNADNtVy","facebook"]]
-          assert len(exact)==1 and len({x[1] for x in exact})==1,'exact_one_scope_required'
+          exact=[[9272,"recOg2NHnAmxHd9RI","recgtK8Z7eNADNtVy","facebook"],[10198,"recpH5eEds9CHcLSN","recgtK8Z7eNADNtVy","facebook"],[10529,"recErPLY7hdOeXgyq","recT2rbKX3MF7cVFU","facebook"]]
+          assert len(exact)==3 and len({x[1] for x in exact})==3,'exact_three_scope_required'
           # Account token cannot read R2 REST objects (403). Resolve the exact
           # production R2 binding and use a short-lived, scoped HEAD-only helper.
           import pathlib,secrets,subprocess,tempfile
@@ -83,17 +83,21 @@ jobs:
           const ROUTE=__ROUTE__;
           export default {async fetch(req,env){
             if(req.method!=='GET'||new URL(req.url).pathname!==ROUTE)return new Response('Not found',{status:404});
-            const rows=[];
+            const rows=[], cache=new Map();
             for(const [n,rid,profile,platform] of ROWS){
               try{const h=await env.STUDIO_MEDIA.head('studio/state/initial-publish-fence/v1/'+rid+'.json');
                 const checked=await env.STUDIO_MEDIA.head('studio/state/3159-outage-mae/v1/checked/'+rid+'/'+hour+'.json');
                 const stub=env.STUDIO_SCHEDULE_RESERVATIONS.get(env.STUDIO_SCHEDULE_RESERVATIONS.idFromName(profile+'::'+platform));
-                const res=await stub.fetch(new Request('https://schedule-reservation/status',{method:'GET'}));
-                if(!res.ok)throw Error('lane_unverified');
-                const lane=await res.json();
+                const key=profile+'::'+platform;
+                if(!cache.has(key)){
+                  const res=await stub.fetch(new Request('https://schedule-reservation/status',{method:'GET'}));
+                  if(!res.ok)throw Error('lane_unverified');
+                  cache.set(key,await res.json());
+                }
+                const lane=cache.get(key);
                 if(lane.ok!==true||lane.schema!=='studio.schedule-reservation-lane.1'||lane.lane?.content_profile_id!==profile||lane.lane?.platform!==platform)throw Error('lane_identity_unverified');
                 const exactPrior=(lane.recent_reservations||[]).filter(x=>x.platform_output_record_id===rid);
-                const prior=n===9272?exactPrior.map(x=>({scheduled_iso:typeof x.scheduled_iso==='string'?x.scheduled_iso:null,committed_timestamp:typeof x.committed_timestamp==='string'?x.committed_timestamp:null,fencing_generation:Number.isSafeInteger(x.fencing_generation)?x.fencing_generation:null,prior_output_type:x.output_type==null?null:typeof x.output_type==='string'&&/^[A-Za-z0-9 _-]{1,80}$/.test(x.output_type)?x.output_type:'unverified',output_type_matches:(x.output_type==='Facebook Photo Set'||x.output_type==='Multi-Image Post'),content_item_matches:x.content_item_id==='recdhC1uANLWmSnP8',reservation_identity_matches:typeof x.reservation_id==='string'&&x.reservation_id.startsWith(rid+'::')})):undefined;
+                const prior=exactPrior.map(x=>({scheduled_iso:typeof x.scheduled_iso==='string'?x.scheduled_iso:null,committed_timestamp:typeof x.committed_timestamp==='string'?x.committed_timestamp:null,fencing_generation:Number.isSafeInteger(x.fencing_generation)?x.fencing_generation:null,prior_output_type:x.output_type==null?null:typeof x.output_type==='string'&&/^[A-Za-z0-9 _-]{1,80}$/.test(x.output_type)?x.output_type:'unverified',output_type_matches:n===9272?(x.output_type==='Facebook Photo Set'||x.output_type==='Multi-Image Post'):(x.output_type==='Facebook Story'||x.output_type==='Story'),content_item_matches:x.content_item_id===({9272:'recdhC1uANLWmSnP8',10198:'recaessDtkGFZUddy',10529:'recVrdwYlSdMnl4Z8'}[n]),reservation_identity_matches:typeof x.reservation_id==='string'&&x.reservation_id.startsWith(rid+'::')}));
                 rows.push({output:n,prior,fence_observation:h?'present':'not_found',checked_this_hour:!!checked,quarantine:!!lane.quarantine,lane_busy:!!lane.lock?.owner_operation_id,exact_active:lane.active_reservation?.platform_output_record_id===rid,exact_committed:!!lane.recent_reservations?.some(x=>x.platform_output_record_id===rid)});}
               catch{rows.push({output:n,fence_observation:'unverified'});}
             }
