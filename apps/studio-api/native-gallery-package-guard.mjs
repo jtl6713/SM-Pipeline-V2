@@ -30,7 +30,7 @@ export function inspectNativeGalleryPublicationPackage(output, slides) {
   if (!Array.isArray(slides) || slides.length !== expected) {
     return fail("native_gallery_slide_count_mismatch");
   }
-  const seenImages = new Set(), seenSources = new Set();
+  const seenImages = new Set(), seenSources = new Set(), seenFamilies = new Set(), seenHashes = new Set();
   for (let i = 0; i < expected; i += 1) {
     const candidate = source[i], rendered = render[i], row = slides[i];
     const fields = row?.fields || {};
@@ -38,6 +38,11 @@ export function inspectNativeGalleryPublicationPackage(output, slides) {
     const image = url(candidate);
     const original = String(candidate?.googleDriveFileId || candidate?.google_drive_file_id || "");
     const family = String(candidate?.mediaAssetRecordId || candidate?.media_asset_record_id || "");
+    const renderSource = String(rendered?.googleDriveFileId || rendered?.google_drive_file_id || "");
+    const renderFamily = String(rendered?.mediaAssetRecordId || rendered?.media_asset_record_id || "");
+    const selectedHash = String(candidate?.sha256 || "").toLowerCase();
+    const renderHash = String(rendered?.sha256 || "").toLowerCase();
+    const storedHash = String(slideSha(row) || "").toLowerCase();
     const storedSource = String(fields["Google Drive File ID"] || "");
     const storedFamily = String(fields["Asset_Family_Key"] || "");
     if (row?.deleted_from_carousel !== false ||
@@ -60,6 +65,21 @@ export function inspectNativeGalleryPublicationPackage(output, slides) {
         seenSources.has(original)) {
       return fail("native_gallery_source_provenance_unverified");
     }
+    // #4630: never equate different URLs or Drive variants with unique photos.
+    // Legacy rows may lack hashes/render provenance; explicit contradictions
+    // always block. The modern preflight still requires its complete proof.
+    if ((renderSource && renderSource !== original) || (renderFamily && renderFamily !== family) ||
+        (selectedHash && renderHash && selectedHash !== renderHash) ||
+        (selectedHash && storedHash && selectedHash !== storedHash) ||
+        (renderHash && storedHash && renderHash !== storedHash)) {
+      return fail("native_gallery_render_source_or_hash_mismatch");
+    }
+    const verifiedHash = [selectedHash, renderHash, storedHash].find(h => SHA256.test(h));
+    if (seenFamilies.has(family) || (verifiedHash && seenHashes.has(verifiedHash))) {
+      return fail("native_gallery_duplicate_source_or_bytes");
+    }
+    seenFamilies.add(family);
+    if (verifiedHash) seenHashes.add(verifiedHash);
     // Labels are evidence of an explicit approval, not a substitute for
     // public-byte, aspect-ratio or ownership verification. If either is
     // missing, fail closed before Factory touches approval or MAE.
