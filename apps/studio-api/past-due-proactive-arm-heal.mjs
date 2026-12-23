@@ -2288,6 +2288,18 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   return null;
 }
 
+// #4874: a local proactive-arm patch is not a scheduling reservation.
+// #1023 demonstrated why: asset_hold_rebook advanced both canonical clocks
+// while an earlier fenced move was quarantined. Never use this metadata RPC
+// to establish a new calendar booking, even if reservation authority is
+// disabled/unavailable. Ordinary MAE/QA retains ownership of a real move.
+export function pastDueArmMovesSchedule(row, patch) {
+  if (!patch?.body || !Object.hasOwn(patch.body, "scheduled_post_date")) return false;
+  const before = Date.parse(String(row?.scheduled_post_date || ""));
+  const after = Date.parse(String(patch.body.scheduled_post_date || ""));
+  return !Number.isFinite(before) || !Number.isFinite(after) || before !== after;
+}
+
 export async function studioHealPastDueProactiveArm(env, options = {}) {
   env=withSupabaseEgressLane(env,'past_due_legacy');
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
@@ -2356,6 +2368,8 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
   const healed = [];
   const dirtyIds = [];
   const failed = [];
+  const deferredScheduleMoves = [];
+  let deferredScheduleMoveCount = 0;
   let matched = 0;
   for (const row of ordered) {
     if (healed.length >= limit) break;
@@ -2373,6 +2387,18 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     }
     if (!patch) continue;
     matched += 1;
+    // Do not partially apply a schedule-changing patch: status, provider
+    // receipts, holds and both clocks must remain intact until the existing
+    // reservation owner can perform a fenced operation. This adds no read,
+    // write, scheduler or retry. Report the true blocker, not a healed row.
+    if (pastDueArmMovesSchedule(row, patch)) {
+      deferredScheduleMoveCount += 1;
+      if (deferredScheduleMoves.length < limit) deferredScheduleMoves.push({
+        key: patch.key, id: row.airtable_record_id, output_id: row.output_number ?? null,
+        reason: "schedule_reservation_required",
+      });
+      continue;
+    }
     // A missing or stale studio clock keeps fresh video from listing the tip.
     // The arm already rewrites these rows; copy the due time onto the clock
     // without moving scheduled_post_date. Holds stay untouched.
@@ -2419,6 +2445,10 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
       });
     }
   }
+  const deferred = deferredScheduleMoveCount ? {
+    deferred_schedule_move_count: deferredScheduleMoveCount,
+    deferred_schedule_moves: deferredScheduleMoves,
+  } : {};
   console.info("Studio Past Due proactive arm heal", JSON.stringify({
     count: healed.length,
     scanned: rows.length,
@@ -2426,6 +2456,7 @@ export async function studioHealPastDueProactiveArm(env, options = {}) {
     failed: failed.length,
     healed,
     failed_rows: failed.slice(0, 8),
+    ...deferred,
   }));
-  return { healed, dirtyIds: [...new Set(dirtyIds)], scanned: rows.length, matched, failed };
+  return { healed, dirtyIds: [...new Set(dirtyIds)], scanned: rows.length, matched, failed, ...deferred };
 }

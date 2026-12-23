@@ -47,6 +47,7 @@ import {
   pastDueTikTokInboxIdProcessingCandidate,
   pastDueProactiveArmPatch,
   pastDueArmErrorMessageDelta,
+  pastDueArmMovesSchedule,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
   PAST_DUE_ARM_BAG_KEYS,
@@ -1860,4 +1861,91 @@ test("4874 overdue scanner preserves saved ambiguous Reel IDs without recurring 
     assert.equal(originals[0].error_messages.Platform_Media_ID,"18121736576139610");
     assert.equal(originals[1].error_messages.Platform_Media_ID,"18132209932917943");
   }finally{globalThis.fetch=originalFetch}
+});
+
+
+test("#4874 proactive metadata arm cannot move the scheduling authority's calendar", () => {
+  const base = row({ studio_scheduled_at: "2026-12-08T00:29:39.000Z" });
+  const patch = scheduled => ({ body: { scheduled_post_date: scheduled } });
+  assert.equal(pastDueArmMovesSchedule(base, patch("2026-12-09T00:29:39.000Z")), true);
+  assert.equal(pastDueArmMovesSchedule(base, patch(null)), true);
+  assert.equal(pastDueArmMovesSchedule(base, patch("not a date")), true);
+  assert.equal(pastDueArmMovesSchedule(base, patch("2026-12-08T00:29:39Z")), false);
+  assert.equal(pastDueArmMovesSchedule(base, { body: { studio_scheduled_at: base.scheduled_post_date } }), false);
+  assert.equal(pastDueArmMovesSchedule(base, { body: { publish_retry_eligible: true } }), false);
+});
+
+test("#4874 direct asset-hold rebook defers without writing, while an ordinary same-date arm continues", async () => {
+  const due = "2026-12-08T00:29:39.000Z";
+  const heldGallery = row({
+    airtable_record_id: "recFenceGallery001",
+    output_number: 90001,
+    platform_output_type: "Instagram Carousel",
+    format: "Carousel",
+    publish_status: "Ready to Publish",
+    ig_carousel_status: "Retry Pending",
+    ig_carousel_children_ready_count: 0,
+    scheduled_post_date: due, studio_scheduled_at: due,
+    error_messages: {
+      Publish_Error_Stage: "native_ig_gallery_manifest_incomplete",
+      Publish_Error_Message: "IG Carousel AP1C native_ig_gallery_manifest_incomplete",
+      Selected_Clip_1_URL: "https://media.chicagoshining.com/a.jpg",
+      Selected_Clip_2_URL: "https://media.chicagoshining.com/b.jpg",
+    },
+    render_clip_list: [{ url: "https://media.chicagoshining.com/a.jpg" },
+      { url: "https://media.chicagoshining.com/b.jpg" }],
+  });
+  const ordinary = row({
+    airtable_record_id: "recFenceOrdinary01", output_number: 90002,
+    scheduled_post_date: due, studio_scheduled_at: due,
+    publish_status: "Ready to Schedule", auto_publish_enabled: true,
+  });
+  assert.equal(pastDueProactiveArmPatch(heldGallery, NOW).key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.equal(pastDueArmMovesSchedule(ordinary, pastDueProactiveArmPatch(ordinary, NOW)), false);
+  const originalFetch = globalThis.fetch;
+  const originalGallery = structuredClone(heldGallery);
+  let rows = [heldGallery, ordinary];
+  let requests = 0;
+  const writes = [];
+  globalThis.fetch = async (url, init = {}) => {
+    requests += 1;
+    if (String(url).includes("/platform_outputs?")) {
+      assert.ok(!init.method || init.method === "GET");
+      return new Response(JSON.stringify(rows.map(r => ({ ...r, ...projectedBag(r.error_messages) }))),
+        { status: 200, headers: { "content-type": "application/json" } });
+    }
+    assert.match(String(url), /\/rpc\/studio_past_due_arm_write/);
+    writes.push(JSON.parse(init.body));
+    return new Response(null, { status: 204 });
+  };
+  const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test-key",
+    STUDIO_SCHEDULE_RESERVATION_AUTHORITY_ENABLED: "true" };
+  try {
+    const result = await studioHealPastDueProactiveArm(env, { nowMs: NOW, limit: 2, deltaCache: null });
+    assert.equal(result.deferred_schedule_move_count, 1);
+    assert.deepEqual(result.deferred_schedule_moves, [{
+      key: "PAST_DUE_ASSET_HOLD_REBOOK", id: heldGallery.airtable_record_id,
+      output_id: heldGallery.output_number, reason: "schedule_reservation_required",
+    }]);
+    assert.equal(result.healed.length, 1);
+    assert.deepEqual(result.dirtyIds, [ordinary.airtable_record_id]);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].p_record_id, ordinary.airtable_record_id);
+    assert.equal(writes[0].p_columns.scheduled_post_date, undefined);
+    assert.deepEqual(heldGallery, originalGallery);
+    assert.equal(requests, 2);
+    // An unchanged blocked row cannot create a retry/clock write, even if
+    // the authority is unavailable or disabled; the scan cadence is unchanged.
+    rows = [heldGallery];
+    const next = await studioHealPastDueProactiveArm({ ...env, STUDIO_SCHEDULE_RESERVATION_AUTHORITY_ENABLED: "false" },
+      { nowMs: NOW + 60000, limit: 2, deltaCache: null });
+    assert.equal(next.deferred_schedule_move_count, 1);
+    assert.deepEqual(next.healed, []);
+    assert.deepEqual(next.dirtyIds, []);
+    assert.equal(writes.length, 1);
+    assert.equal(requests, 3);
+    assert.deepEqual(heldGallery, originalGallery);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
