@@ -1,4 +1,4 @@
-name: Issue 4874 C2645 measured narration resume
+name: Issue 4874 C2645 verified continuation after acknowledged escalation
 on:
   pull_request:
     branches: [main]
@@ -33,6 +33,7 @@ jobs:
           s=Path('repair/scripts/issue4874-c2645-measured-resume.py').read_text()
           assert 'synthesize_voiceover_by_id' not in s and 'gov.enqueue(' not in s and 'local_ownerless(path)' in s
           assert 'verify_commit(p,r)' in s and 'governor_health_fence' in s
+          assert 'write_job(client,REQUEST_REC,desired,expected_request=shaped)' in s and 'pick_resume_step(' in s
           PY
   recover:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
@@ -112,5 +113,6 @@ jobs:
               if re.fullmatch(r'RESUME2645_[A-Z_]+=[A-Za-z0-9_]+',line): print(line)
           assert job['status']=='ok','protected_restoration_incomplete'
           assert 'RESUME2645_MEASURED_COMMIT_VERIFIED=PASS' in lines
-          assert 'RESUME2645_GOVERNED_RESUME_ACCEPTED=PASS' in lines or 'RESUME2645_NO_FORCED_RESUME=existing_progress_or_owner' in lines
+          assert 'RESUME2645_VERIFIED_CONTINUATION_COMMITTED=PASS' in lines
+          assert 'RESUME2645_GOVERNED_RESUME_ACCEPTED=PASS' in lines or 'RESUME2645_NO_FORCED_RESUME=existing_owner' in lines
           PY
