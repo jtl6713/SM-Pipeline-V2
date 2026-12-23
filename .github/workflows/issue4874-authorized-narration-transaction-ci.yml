@@ -53,6 +53,15 @@ jobs:
             if "${db[@]}" -f "$dir/commit.sql"; then echo "Unsafe altered receipt commit"; exit 1; fi
             "${db[@]}" -f "$dir/assert_unchanged.sql"
             "${db[@]}" -c "update content_items set extras=jsonb_set(extras,'{SM_4874_Missing_Narration_Scenes_v1}',extras->'studio_4874_authorized_measured_narration_v1'->'authorized_scene_ledger')"
+            if [[ "$n" == 2634 ]]; then
+              oid=075bc253-5beb-415d-897e-e214a5a9c0ab
+              digest=$("${db[@]}" -Atc "select md5((to_jsonb(o)-'updated_at')::text) from platform_outputs o where id='$oid'")
+              sed -i "s/5b10ac244ad58badaa6e92315817538b/$digest/g" "$dir/commit.sql"
+              "${db[@]}" -c "update platform_outputs set updated_at=updated_at+interval '1 minute',error_messages=error_messages||'{\"changed\":true}'::jsonb where id='$oid'"
+              if "${db[@]}" -f "$dir/commit.sql"; then echo "Unsafe changed Story snapshot commit"; exit 1; fi
+              "${db[@]}" -f "$dir/assert_unchanged.sql"
+              "${db[@]}" -c "update platform_outputs set error_messages=error_messages-'changed' where id='$oid'"
+            fi
             "${db[@]}" -f "$dir/commit.sql"
             "${db[@]}" -f "$dir/assert_committed.sql"
             if "${db[@]}" -f "$dir/commit.sql"; then echo "Unsafe repeated commit"; exit 1; fi

@@ -122,7 +122,9 @@ begin
   for o in select x.* from public.platform_outputs x where x.content_item_id=parent_id order by x.id for update loop
     n:=n+1;
     select value into strict row_proof from jsonb_array_elements(s->'output_revisions') where value->>'id'=o.id::text;
-    if (o.id=any(expected_ids) and o.updated_at=(row_proof->>'updated_at')::timestamptz and o.output_number=(row_proof->>'num')::integer
+    if (o.id=any(expected_ids) and (o.updated_at=(row_proof->>'updated_at')::timestamptz or
+        (o.id='075bc253-5beb-415d-897e-e214a5a9c0ab' and o.updated_at>(row_proof->>'updated_at')::timestamptz
+         and md5((to_jsonb(o)-'updated_at')::text)='5b10ac244ad58badaa6e92315817538b')) and o.output_number=(row_proof->>'num')::integer
         and o.output_number=(expected_outputs->o.id::text->>'number')::integer and o.platform=row_proof->>'platform' and o.studio_output_type=row_proof->>'route'
         and o.platform=expected_outputs->o.id::text->>'platform' and o.studio_output_type=expected_outputs->o.id::text->>'kind'
         and o.content_profile_id=profile_id and o.output_status='In Production'
@@ -158,7 +160,7 @@ begin
   get diagnostics affected=row_count;
   if affected<>1 then raise exception 'request update failed'; end if;
   update public.content_items p
-    set extras=(p.extras-k)||f||jsonb_build_object(k,(s-'new_notes'-'final_parent_fields')||jsonb_build_object('state','committed','committed_at',stamp)),
+    set extras=(p.extras-k)||f||jsonb_build_object(k,(s-'new_notes'-'final_parent_fields')||jsonb_build_object('state','committed','committed_at',stamp,'reconciled_story_revision',jsonb_build_object('output_number',13676,'non_timestamp_row_digest','5b10ac244ad58badaa6e92315817538b'))),
         voiceover_status='Generated',updated_at=stamp where p.id=parent_id;
   get diagnostics affected=row_count;
   if affected<>1 then raise exception 'parent update failed'; end if;
