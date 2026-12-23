@@ -25,6 +25,9 @@ MODEL="eleven_multilingual_v2"
 LEDGER="SM_4874_Missing_Narration_Scenes_v1"
 AUTH="owner_authorized_14_confirmed_missing_scenes"
 MAX_DB=512*1024
+PRIOR_RECEIPTS=json.loads(r'''{"3":{"state":"received","voice":"xVQH621DS3eyBYrseRt5","attempt":"a3ae10f9c19b44738069d8653f4cb21e","receipt":{"origin":"owner_authorized_14_confirmed_missing_scenes","provider":"elevenlabs","request_id":"aE80XBR096XfmvN105lz","received_at":"2026-12-23T04:12:22.638967+00:00","text_sha256":"23405a41fa2c20bf32cccd73761a0cd40dd48c8de814a96a2f8a2288ddf99f77","audio_sha256":"6609c05d93e8850d8d394e879879bad1d5ba5ed73a900b070844de22c165543e","history_item_id":"vf2LujNCFnEExMBW9E3W","requested_voice_id":"xVQH621DS3eyBYrseRt5"},"reserved_at":"2026-12-23T04:12:21.107772+00:00","text_sha256":"23405a41fa2c20bf32cccd73761a0cd40dd48c8de814a96a2f8a2288ddf99f77","original_history_verified_empty":true},"4":{"state":"received","voice":"xVQH621DS3eyBYrseRt5","attempt":"b85551c9987441daad57f310364475e9","receipt":{"origin":"owner_authorized_14_confirmed_missing_scenes","provider":"elevenlabs","request_id":"iVwJBRUi0MBuvaV7GovP","received_at":"2026-12-23T04:12:26.396200+00:00","text_sha256":"30e8117bc7c732207bb0fa8a0242657e77cce74af03e5a056c00f5dc3f598c96","audio_sha256":"2f6db116bacc26923be580e6187f02d5297c322f9280fe1c6ee435898634331e","history_item_id":"5n7o0sijBrPQKsb4AsKw","requested_voice_id":"xVQH621DS3eyBYrseRt5"},"reserved_at":"2026-12-23T04:12:24.845869+00:00","text_sha256":"30e8117bc7c732207bb0fa8a0242657e77cce74af03e5a056c00f5dc3f598c96","original_history_verified_empty":true},"5":{"state":"received","voice":"xVQH621DS3eyBYrseRt5","attempt":"36737ff6ffc84055881ed575c619cc47","receipt":{"origin":"owner_authorized_14_confirmed_missing_scenes","provider":"elevenlabs","request_id":"tDHxH5GYZiV5X0OF2L0S","received_at":"2026-12-23T04:12:31.270722+00:00","text_sha256":"ccdfdb9be2b013a3e3dfb640622fe22971f7a649922d8642643d8fcca0ae7377","audio_sha256":"9db57ae1f35f8e0b5db9acbf82062491e38b7d07dc9dd220911c7d1876c6a9c6","history_item_id":"Iz8zI8aE8VB61NHi05bH","requested_voice_id":"xVQH621DS3eyBYrseRt5"},"reserved_at":"2026-12-23T04:12:29.962811+00:00","text_sha256":"ccdfdb9be2b013a3e3dfb640622fe22971f7a649922d8642643d8fcca0ae7377","original_history_verified_empty":true},"6":{"state":"received","voice":"xVQH621DS3eyBYrseRt5","attempt":"4c7c478d05f54284a2b3520a1b509514","receipt":{"origin":"owner_authorized_14_confirmed_missing_scenes","provider":"elevenlabs","request_id":"EakUbG82n3LLUcAQfMJV","received_at":"2026-12-23T04:12:34.713142+00:00","text_sha256":"62a9ba23e59ba4a3405d7c5da356c7d2ea4d823e69bfe7204fb408d9c0e77ae0","audio_sha256":"e1b42268c8b0ff735316f0f20472a9c35d2d968f51dcce859d3a1a72fb23e67a","history_item_id":"bMOFbrRUtll8DHJZTpbl","requested_voice_id":"xVQH621DS3eyBYrseRt5"},"reserved_at":"2026-12-23T04:12:33.499114+00:00","text_sha256":"62a9ba23e59ba4a3405d7c5da356c7d2ea4d823e69bfe7204fb408d9c0e77ae0","original_history_verified_empty":true}}''')
+PAID_LIMIT=10
+
 
 def need(ok,reason):
     if not ok: raise RuntimeError(reason)
@@ -232,6 +235,10 @@ def main():
             extra=p["extras"];revision=p["updated_at"]
             ledger=extra[LEDGER] if LEDGER in extra else base_ledger(n,pin)
             validate_ledger(ledger,n,pin,texts)
+            # #5663 submitted exactly four completed C2634 scenes; all four
+            # prior durable receipts must be unchanged before any continuation.
+            expected=PRIOR_RECEIPTS if n=="2634" else {}
+            need(ledger["scenes"]==expected,"prior_completed_receipts_changed")
             def save(new):
                 nonlocal extra,revision,ledger
                 guard();ownerless(token)
@@ -267,7 +274,7 @@ def main():
                 # provider history, including all time since the original lease.
                 need(not history(txt),"matching_provider_history_now_exists_no_synthesis")
                 need(family_snapshot()==baseline,"family_revision_changed_before_paid_call")
-                need(total_paid<14 and paid<len(pin["missing"]),"owner_paid_call_limit")
+                need(total_paid<PAID_LIMIT and paid<len(pin["missing"]),"owner_paid_call_limit")
                 entry={"state":"reserved","attempt":uuid.uuid4().hex,"text_sha256":sha(txt),
                        "voice":pin["voice"],"reserved_at":stamp(),"original_history_verified_empty":True}
                 save({**ledger,"scenes":{**ledger["scenes"],k:entry}})
@@ -309,6 +316,8 @@ def selftest():
     assert set(ORDER)==set(PINS)
     assert [PINS[x]["missing"] for x in ORDER]==[[3,4,5,6,7,8],[2,3,4,5,6],[7,8,9]]
     assert sum(len(p["missing"]) for p in PINS.values())==14
+    assert set(PRIOR_RECEIPTS)=={"3","4","5","6"} and PAID_LIMIT==14-len(PRIOR_RECEIPTS)
+    assert all(v["state"]=="received" and ids_ok(v["receipt"]["history_item_id"]) for v in PRIOR_RECEIPTS.values())
     assert len({x for p in PINS.values() for x in p["outputs"]})==18
     for n,p in PINS.items():
         assert set(p["missing"]).isdisjoint({x["scene"] for x in p["candidates"]}|set(p["ambiguous"]))
