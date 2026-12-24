@@ -2263,7 +2263,7 @@ function flattenIdeaRow(row) {
  * authority. No provider writes, Airtable requests, or side-effect purges.
  */
 export function supabaseFocusedExceptionFilter(mode, nowIso) {
-  const modes = ["approved_exceptions", "approved_past_due", "approved_missing_date", "failed"];
+  const modes = ["approved_exceptions", "approved_past_due", "approved_missing_date", "failed", "held_past_due", "unconfirmed"];
   if (!modes.includes(mode)) throw new Error("Unknown Home exception mode");
   const base = "test_run_id=is.null";
   if (mode === "failed") {
@@ -2277,6 +2277,11 @@ export function supabaseFocusedExceptionFilter(mode, nowIso) {
   const due = encodeDeskFilterValue(clock);
   const approved = base + "&review_status=eq.Approved&do_not_publish=eq.false";
   if (mode === "approved_past_due") return approved + "&scheduled_post_date=lte." + due;
+  // Both parked buckets exclude published rows, so never transfer that history.
+  if (mode === "held_past_due") return approved + "&published_at=is.null&scheduled_post_date=lte." + due;
+  // Unconfirmed is a stage, not a date: a rebooked row can still be unconfirmed.
+  if (mode === "unconfirmed") return approved + "&published_at=is.null&platform=in.(Facebook,Instagram)&or=(scheduled_post_date.lte." + due
+    + ",error_messages->>Publish_Error_Stage.in.(FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING,AP1_IGS_PUBLISHED_UNVERIFIED))";
   if (mode === "approved_missing_date") return approved + "&scheduled_post_date=is.null";
   return approved + "&or=(scheduled_post_date.is.null,scheduled_post_date.lte." + due + ")";
 }

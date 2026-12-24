@@ -13,3 +13,5 @@
 2026-12-24 CT — UI 0.6.1232-skip-rejected-output: Factory skips a definitively refused output and submits the rest in the same click; no API change (Worker 0.10.1438 already live) (#5738).
 
 2026-12-24 CT — UI 0.6.1233-home-parked-counts: Owner-requested On hold and Unconfirmed columns beside the Home issue Total, never added to it. Shows a dash until Worker 0.10.1439 writes the next Home snapshot.
+
+2026-12-24 CT — UI 0.6.1234-home-parked-drilldown: On hold and Sent · Not confirmed (was Unconfirmed) open their lists with the reason for each post; Publish now is not offered there. Requires Worker 0.10.1442.
