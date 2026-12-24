@@ -1,3 +1,4 @@
+import {studioFinishPastDueGuardedCreates} from './past-due-guarded-finish.mjs';
 import {historicalPastDueHandoff} from './recovery-past-due-handoff.mjs';
 import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
@@ -156,6 +157,19 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
    healthy,
    admit:execute=>runPriorityAdmission(bucket,'past_due','agent',scheduledAt,async()=>{
      const result=await execute();
+     // Separate activation gate: do not transfer execution until all native
+     // overlap callers are fenced and protected deployment proves parity.
+     if(historical?.rows.length&&healthy()&&env.STUDIO_OVERDUE_SHARED_FENCE==='true'&&
+        env.STUDIO_OVERDUE_AGENT_EXECUTION==='true'){
+       if(await exactAgentScope(env)&&healthy()){
+         const exactRecordIds=[...historical.rows].sort((a,b)=>a.dueAt-b.dueAt||a.id.localeCompare(b.id))
+           .slice(0,16).map(row=>row.id);
+         const overdue=await studioFinishPastDueGuardedCreates(env,{actor:'agent',exactRecordIds});
+         if(overdue?.skipped==='execution_unconfirmed'||overdue?.skipped==='settlement_unconfirmed'||
+            overdue?.skipped==='claim_unconfirmed')throw Error('overdue_execution_unconfirmed');
+         return {...result,historical,overdue};
+       }
+     }
      return historical&&healthy()?{...result,historical}:result;
    },{healthy}),
    readSnapshot:async()=>{
