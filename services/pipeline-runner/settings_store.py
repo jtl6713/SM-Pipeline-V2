@@ -2,13 +2,40 @@
 
 from __future__ import annotations
 
+import copy
 import re
+import threading
+import time
 from typing import Any
 from urllib.parse import quote
 
 from airtable.constants import PIPELINE_SETTINGS_TABLE
 
 ENGAGEMENT_SETTINGS_TABLE = "tblY1wDxmrf5khAYy"
+
+
+# Stable, non-secret configuration that publishing loops re-read about once a
+# minute per output. Only these exact names are reused, for a few minutes.
+# Never add tokens, secrets, page/account IDs, service URLs or on/off switches:
+# those must be read fresh every time.
+STABLE_SETTING_TTL_SECONDS = 300
+_STABLE_SETTING = re.compile(
+    r"(?:(?:NYC|LA|MIAMI)_)?FACEBOOK_GRAPH_API_VERSION"
+    r"|PUBLISH_LOCATION_PAGE_IDS_JSON|META_PLACE_PAGE_IDS_JSON"
+)
+_stable_settings: dict[tuple, tuple[float, list[dict]]] = {}
+_stable_settings_lock = threading.Lock()
+
+
+def clear_stable_settings() -> None:
+    with _stable_settings_lock:
+        _stable_settings.clear()
+
+
+def _stable_key(settings: dict, source: str, parsed: dict, limit: int) -> tuple | None:
+    if source != "pipeline" or not parsed["active"] or not _STABLE_SETTING.fullmatch(parsed["name"]):
+        return None
+    return (str(settings.get("supabase_url") or ""), parsed["name"], limit)
 
 
 def settings_source(table_id: str) -> str | None:
@@ -91,7 +118,14 @@ def list_settings(settings: dict, table_id: str, formula: str | None, limit: int
     parsed = settings_filter(formula or "")
     if parsed is None:
         return None
-    parts = [f"payload->>source=eq.{source}", "select=airtable_record_id,payload", f"limit={max(1, min(int(limit or 10), 100))}"]
+    row_limit = max(1, min(int(limit or 10), 100))
+    stable_key = _stable_key(settings, source, parsed, row_limit)
+    if stable_key:
+        with _stable_settings_lock:
+            saved = _stable_settings.get(stable_key)
+        if saved and time.monotonic() < saved[0]:
+            return copy.deepcopy(saved[1])
+    parts = [f"payload->>source=eq.{source}", "select=airtable_record_id,payload", f"limit={row_limit}"]
     if parsed["name"]:
         parts.append(f"payload->>Setting_Name=eq.{quote(parsed['name'], safe='')}")
     if parsed["active"]:
@@ -117,6 +151,11 @@ def list_settings(settings: dict, table_id: str, formula: str | None, limit: int
         if parsed["active"] and not _active(shaped["fields"].get("Active")):
             continue
         records.append(shaped)
+    if stable_key:
+        # Only a confirmed answer is reused; a failed read raised or returned above.
+        with _stable_settings_lock:
+            _stable_settings[stable_key] = (
+                time.monotonic() + STABLE_SETTING_TTL_SECONDS, copy.deepcopy(records))
     # An empty match is the Supabase answer. Do not fall through to Airtable.
     return records
 
@@ -157,6 +196,7 @@ def commit_setting(settings: dict, table_id: str, record_id: str, fields: dict) 
     if isinstance(existing, list) and existing and isinstance(existing[0].get("payload"), dict):
         prior = existing[0]["payload"]
     payload = {**prior, **dict(fields or {}), "source": source}
+    clear_stable_settings()
     body = {"airtable_record_id": record_id, "payload": payload}
     if isinstance(existing, list) and existing:
         saved = _rest(
@@ -177,4 +217,5 @@ def commit_setting(settings: dict, table_id: str, record_id: str, fields: dict) 
         )
     if not isinstance(saved, list) or len(saved) != 1 or saved[0].get("airtable_record_id") != record_id:
         raise RuntimeError(f"Supabase setting commit not confirmed for {record_id}")
+    clear_stable_settings()
     return True
