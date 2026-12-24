@@ -12978,7 +12978,7 @@ export async function loadStudioProductionJobsForOutputs(env, records) {
   const jobFields = ["Studio_Production_Job_JSON", "Promoted_Content_Item"];
   const recent = unresolvedContent
     ? await studioReadCoalesce("produce-jobs:recent", 20000, async () => {
-      const fromSupabase = await listSupabaseRequestsWithProductionJob(env, { limit: 50 }).catch(() => null);
+      const fromSupabase = await listSupabaseRequestsWithProductionJob(env, { limit: 50, jobOnly: true }).catch(() => null);
       if (Array.isArray(fromSupabase)) return fromSupabase;
       return listRecords(env, PRODUCTION_REQUEST_TABLE, {
         limit: 50,
@@ -13149,6 +13149,7 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
       limit: 100,
       statuses: ["Promoted", "Submitted"],
       unfinishedOnly: true,
+      jobOnly: true,
       // Incident recovery fence: older requests were not reliably reconciled
       // against publication history. Never age new work out of this lane.
       createdSince: "2026-11-22T12:48:45Z",
@@ -14494,6 +14495,7 @@ export async function studioHealPartialRenderStall(env, options = {}) {
     limit: 80,
     statuses: ["Promoted"],
     unfinishedOnly: true,
+    jobOnly: true,
     createdSince: "2026-11-22T12:48:45Z",
   }).catch(() => null);
   if (!Array.isArray(rows)) {

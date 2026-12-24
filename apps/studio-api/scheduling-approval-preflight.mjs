@@ -6,6 +6,7 @@
  * A final human scheduling/publishing approval is still required.
  */
 import { supabaseRest, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
+import { withSupabaseEgressLane } from "./supabase-egress-sample.mjs";
 
 export const PREFLIGHT_KEY = "SM_Scheduling_Approval_Preflight_v1";
 const CDN = "https://media.chicagoshining.com/";
@@ -181,31 +182,51 @@ const SELECT = [
   "updated_at",
 ].join(",");
 
-// Discovery needs only the native selected_clip array (not the full manifest)
-// and the exact guard/receipt keys used by assessSchedulingPreflight. Full
-// canonical JSON is required only for the admitted CAS mutation.
+// Discovery needs only the exact guard/receipt keys used by
+// assessSchedulingPreflight. Selected clips (about 11 KB a row) decide only
+// unverified Native Photo Route rows, which loadNativePreflightClips reads by
+// id. Full canonical JSON is required only for the admitted CAS mutation.
 const DISCOVERY_BAG_KEYS = [
   "Publish_Locked_At", "Publish_Started_At", "Studio_Publish_Dispatch_At",
   "Platform_Post_ID", "Platform_Media_ID", "Factory_Review_Handoff_Safety_Hold_At",
   "Studio_Render_Review_Hold_Active", "Studio_Publish_Dispatch_Count",
   "Publish_Attempt_Count", "Studio_Publish_Attempt_Count", PREFLIGHT_KEY,
 ];
+const PREFLIGHT_WINDOW = 100;
+const NATIVE_CLIPS_BATCH = 50;
 const DISCOVERY_SELECT = [
   ...SELECT.split(",").filter(column => !["selected_assets", "error_messages"].includes(column)),
-  "preflight_clips:selected_assets->selected_clips",
   ...DISCOVERY_BAG_KEYS.map((key, index) => `preflight_guard_${index}:error_messages->${key}`),
 ].join(",");
 function shapePreflightDiscovery(row) {
-  if (!row || !Object.hasOwn(row, "preflight_clips")
-    || DISCOVERY_BAG_KEYS.some((_, index) => !Object.hasOwn(row, `preflight_guard_${index}`))) {
+  if (!row || DISCOVERY_BAG_KEYS.some((_, index) => !Object.hasOwn(row, `preflight_guard_${index}`))) {
     throw Error("Scheduling preflight discovery projection unavailable");
   }
   return {
     ...row,
-    selected_assets: { selected_clips: row.preflight_clips },
+    selected_assets: null,
     error_messages: Object.fromEntries(DISCOVERY_BAG_KEYS.map((key, index) =>
       [key, row[`preflight_guard_${index}`]])),
   };
+}
+
+// Attach selected clips to the rows whose decision depends on them: native photo
+// sets that pass every other check and hold no matching verified receipt.
+async function loadNativePreflightClips(env, rows) {
+  const pending = [];
+  for (const row of rows) {
+    if (assessSchedulingPreflight(row).reason === "native_photo_manifest_mismatch"
+      && !await verifiedSchedulingPreflightCompact(row)) pending.push(row);
+  }
+  for (let start = 0; start < pending.length; start += NATIVE_CLIPS_BATCH) {
+    const batch = pending.slice(start, start + NATIVE_CLIPS_BATCH);
+    const found = await supabaseRest(env, "platform_outputs?id=in.(" +
+      batch.map(row => encodeURIComponent(row.id)).join(",") +
+      ")&select=id,preflight_clips:selected_assets->selected_clips&limit=" + batch.length);
+    if (!Array.isArray(found)) throw Error("Scheduling preflight native clips unavailable");
+    const clips = new Map(found.map(row => [row?.id, row?.preflight_clips]));
+    for (const row of batch) row.selected_assets = { selected_clips: clips.get(row.id) };
+  }
 }
 
 /**
@@ -224,15 +245,19 @@ export async function sweepSchedulingApprovalPreflight(env, {
   // NYC entries even though their complete public media is reviewable.
   const preflightScan = "platform_outputs?output_status=eq.Ready%20for%20Review&do_not_publish=eq.false" +
     "&published_at=is.null&select=" + DISCOVERY_SELECT;
-  const [oldestRows, newestRows] = await Promise.all([
-    supabaseRest(env, preflightScan + "&order=created_at.asc.nullslast&limit=100"),
-    supabaseRest(env, preflightScan + "&order=created_at.desc.nullslast&limit=100"),
-  ]);
+  const lane = withSupabaseEgressLane(env, "scheduling_preflight");
+  const readWindow = direction => supabaseRest(lane, preflightScan +
+    "&order=created_at." + direction + ".nullslast&limit=" + PREFLIGHT_WINDOW);
+  const oldestRows = await readWindow("asc");
+  // A short first window already holds every match; the second would repeat it.
+  const newestRows = Array.isArray(oldestRows) && oldestRows.length < PREFLIGHT_WINDOW
+    ? [] : await readWindow("desc");
   if (!Array.isArray(oldestRows) || !Array.isArray(newestRows))
     throw Error("Scheduling approval Supabase scan unavailable");
   const rows = [...new Map([...oldestRows, ...newestRows]
     .filter(row => row?.id).map(row => [row.id, shapePreflightDiscovery(row)])).values()];
   report.scanned = rows.length;
+  await loadNativePreflightClips(lane, rows);
   for (const candidate of rows) {
     if (report.eligible >= max) break;
     const discovery = assessSchedulingPreflight(candidate);

@@ -57,6 +57,39 @@ OUTPUT_JSON_COLUMNS = {
     "Insights_Platform_Metrics_JSON": "insights_metrics",
 }
 
+# Every stored platform_outputs column. The table also has GENERATED columns
+# (selected_assets_text, render_clip_list_text, remotion_props_text, ...) that
+# repeat the JSON columns as text and make up almost half of a wide row, so
+# routine record reads must not transfer them.
+OUTPUT_STORED_COLUMNS = (
+    "id", "airtable_record_id", "output_number", "content_item_id", "content_profile_id", "platform",
+    "format", "platform_output_type", "studio_output_type", "aspect_ratio", "output_status",
+    "render_status", "review_status", "publish_status", "publish_method", "do_not_publish",
+    "test_run_id", "output_title", "output_caption", "output_hashtags", "thumbnail_url",
+    "final_file_url", "publish_asset_url", "studio_preview_url", "platform_post_url",
+    "scheduled_post_date", "studio_scheduled_at", "youtube_scheduled_publish_at", "published_at",
+    "remotion_job_id", "selected_clip_count", "selected_assets", "remotion_props", "render_clip_list",
+    "creative_render_manifest", "platform_publish_response", "insights_metrics", "error_messages",
+    "created_at", "updated_at", "output_filename", "render_total_frames", "final_file_storage_status",
+    "render_heal_fields", "publish_next_retry_at", "youtube_stage", "tiktok_draft_status",
+    "auto_publish_enabled", "tiktok_draft_type", "asset_aspect_family", "image_count",
+    "image_output_selected", "fb_publish_status", "fb_image_publish_mode",
+    "studio_effective_voiceover_mode", "studio_effective_background_music_mode",
+    "publish_retry_eligible", "ig_carousel_status", "ig_carousel_next_retry_at",
+    "ig_carousel_child_count", "ig_carousel_children_ready_count", "assets_ready_count",
+    "asset_set_revision", "tiktok_9x16_ready_count", "fb_resolved_publish_mode",
+    "content_item_airtable_id", "content_number", "production_approved_at", "publish_hold_reason",
+    "publish_hold_source", "publish_hold_actor", "publish_hold_set_at", "publish_hold_release_note",
+    "publish_hold_release_actor", "publish_hold_released_at",
+)
+_OUTPUT_STORED_SET = frozenset(OUTPUT_STORED_COLUMNS)
+OUTPUT_GENERATED_COLUMNS = frozenset({
+    "selected_assets_text", "creative_render_manifest_text", "render_clip_list_text",
+    "remotion_props_text", "platform_publish_response_text", "insights_metrics_text",
+    "production_request_output_text", "home_failure_candidate",
+})
+_EXPECTED_OUTPUT_KEYS = ("p_expected_output", "p_expected_source", "p_expected_target")
+
 RUNNER_RECORD_PROJECTION = "v1"
 
 TYPED_OUTPUT = {
@@ -376,7 +409,40 @@ def _sample_egress(path, method, response, decoded_bytes, header_bytes):
     }))
 
 
+def _full_expected_output(settings: dict, row: dict) -> dict:
+    """Add the generated columns a compare-and-set RPC needs to a stored-column row.
+
+    The guarded RPCs require to_jsonb(platform_outputs) to equal the expected
+    row exactly, generated columns included. Generated columns are functions of
+    stored ones, so when every stored value still equals what the caller read,
+    the full row is the caller's snapshot. Otherwise return the original row:
+    the RPC then rejects it as changed, exactly as it rejects any stale snapshot.
+    """
+    rows = _rest(settings, f"platform_outputs?id=eq.{quote(str(row['id']), safe='')}&select=*&limit=2", "GET")
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise RuntimeError("canonical output snapshot unavailable")
+    full = rows[0]
+    if any(key not in full or full[key] != value for key, value in row.items()):
+        return row
+    unknown = set(full) - _OUTPUT_STORED_SET - OUTPUT_GENERATED_COLUMNS
+    if unknown:
+        logger.warning("platform_outputs has columns missing from OUTPUT_STORED_COLUMNS: %s", sorted(unknown))
+    return full
+
+
+def _with_full_expected_outputs(settings: dict, path: str, method: str, body: Any) -> Any:
+    if method != "POST" or not path.lstrip("/").startswith("rpc/") or not isinstance(body, dict):
+        return body
+    replaced = {
+        key: _full_expected_output(settings, body[key])
+        for key in _EXPECTED_OUTPUT_KEYS
+        if isinstance(body.get(key), dict) and body[key].keys() == _OUTPUT_STORED_SET
+    }
+    return {**body, **replaced} if replaced else body
+
+
 def _rest(settings: dict, path: str, method: str, body: Any = None, *, prefer: str | None = None) -> Any:
+    body = _with_full_expected_outputs(settings, path, method, body)
     import requests
     import time
     from studio_produce import workload_governor as governor

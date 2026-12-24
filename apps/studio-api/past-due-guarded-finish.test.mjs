@@ -250,7 +250,7 @@ test("past-due inventory quotes spaced publish statuses", () => {
   assert.match(finish, /CDN preview copied to Publish_Asset_URL/);
   assert.match(finish, /studioClearDeadInstagramStoryContainers/);
   assert.match(finish, /studioAlignPastDueClocks/);
-  assert.match(finish, /error_messages:studio_home_overview_error_messages/);
+  assert.match(finish, /receiptKeySelect\(CLOCK_ALIGN_RECEIPT_KEYS\)/);
   assert.match(finish, /rpc\/studio_past_due_arm_write/);
   assert.doesNotMatch(finish, /select=error_messages&limit=1/);
   assert.match(arm, /IG_Story_Status: "Ready"/);

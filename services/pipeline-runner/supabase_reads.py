@@ -29,6 +29,7 @@ from supabase_pipeline import (
     CONTENT_PATCH_COLUMNS,
     OUTPUT_JSON_COLUMNS,
     OUTPUT_PATCH_COLUMNS,
+    OUTPUT_STORED_COLUMNS,
     media_duration_seconds,
     _rest,
     studio_phase6_write_source,
@@ -1072,7 +1073,14 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
     if not table:
         return None
     if table_id == PLATFORM_OUTPUTS_TABLE:
-        select = f"*,{_CONTENT_ITEM_REQUEST_EMBED},content_profiles(airtable_record_id)"
+        # Stored columns only: the generated *_text copies nearly double the
+        # payload. _rest restores them just before a guarded compare-and-set
+        # RPC. The Governors recovery hashes the whole row and reads
+        # render_clip_list_text, so its exact targets keep the full read.
+        from studio_produce.queued_governors_recovery import TARGETS as full_row_targets
+
+        columns = "*" if record_id in full_row_targets else ",".join(OUTPUT_STORED_COLUMNS)
+        select = f"{columns},{_CONTENT_ITEM_REQUEST_EMBED},content_profiles(airtable_record_id)"
     elif table_id == CONTENT_ITEMS_TABLE:
         # Content compatibility shaping consumes only these typed fields,
         # extras and the profile link; unlike Output/Request, no raw snapshot
