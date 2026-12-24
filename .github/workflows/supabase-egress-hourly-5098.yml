@@ -111,10 +111,24 @@ jobs:
             latest = hours[0]
             lines += ["", f'**Top reads, {latest["start"][:13].replace("T"," ")}:00 UTC**', "",
                       "| MB/min | responses | rows | B/row | read | endpoint | lane |", "|---:|---:|---:|---:|---|---|---|"]
-            for g in latest["groups"][:15]:
+            for g in latest["groups"][:25]:
               b = g["decoded_utf8_lower_bound"]; rows = g["returned_array_rows"]
               label = names.get(g["projection"], "`" + str(g["projection"]).replace("projected:", "") + "`")
               lines.append(f'| {b/60/1e6:.3f} | {g["completed_responses"]} | {rows} | {round(b/max(rows,1))} | {label} | {g["endpoint"]} | {g["lane"]} |')
+            # Reads already cut under #5098. Listed even when absent, so a
+            # small working read is never confused with one that stopped.
+            watched = ["past_due_dead_story", "past_due_clock_align", "past_due_guarded_create",
+                       "scheduling_preflight", "request_with_job"]
+            lines += ["", "**Reads already cut (same hour)**", "",
+                      "| lane | MB/min | responses | rows | B/row | by status |", "|---|---:|---:|---:|---:|---|"]
+            for lane in watched:
+              gs = [g for g in latest["groups"] if g["lane"] == lane]
+              if not gs:
+                lines.append(f"| {lane} | not seen | | | | |")
+                continue
+              b, n, rows = (sum(g[k] for g in gs) for k in ("decoded_utf8_lower_bound", "completed_responses", "returned_array_rows"))
+              by = ", ".join(f'{g["status"]}: {g["completed_responses"]}' for g in gs)
+              lines.append(f"| {lane} | {b/60/1e6:.4f} | {n} | {rows} | {round(b/max(rows,1))} | {by} |")
           open("/tmp/report.md", "w").write("\n".join(lines) + "\n")
           PY
           cat /tmp/report.md >> "$GITHUB_STEP_SUMMARY"
