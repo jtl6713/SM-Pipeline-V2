@@ -92,3 +92,5 @@
 2026-12-24 ET — 0.10.1439-home-parked-counts: Home rows also carry held_past_due and unconfirmed, computed from the output rows the overview already reads. Past Due, Failed and every existing count are unchanged; no new database read.
 
 2026-12-24 ET — 0.10.1440-i3-handoff-not-started-4874: When the Runner attests that a busy database slot refused I3 before its first write, and the database still shows the same submission with no Content Item, the request returns to Draft so the ordinary path can approve it again. Timeouts and any other uncertain result stay Submitted. A submission older than ten minutes is checked once per pass instead of up to 24 times.
+
+2026-12-24 ET — 0.10.1441-two-nyc-handoffs-4874: Adds two exact NYC videos (Sheepshead Bay Bites Walk, Broad Channel Birds) to the existing one-time guarded handoff. I3 never saved either Idea after its submission. Each sends at most once, and any changed record or existing Content Item refuses it. Publishing still needs the usual approval.
