@@ -813,3 +813,9 @@ version of each.
 
 - Do not attach, stage or post a shortened video for these three before his approval.
 - Do not lift their hold. The owner releases it in Administration > Publishing holds.
+
+## QA-OWNER-PHOTO-HOLD: #10096 and #9823 wait for new photos (2026-12-24)
+
+The owner held both. #10096 needs DUMBO street photos or a new title and caption.
+#9823 needs a new cover, a New York photo for slide 7 and a rights check on slide
+2. Do not post, rebook or lift the hold until he approves the changes.

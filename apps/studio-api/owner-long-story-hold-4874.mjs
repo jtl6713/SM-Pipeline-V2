@@ -7,6 +7,9 @@
  * short version. This sets the ordinary publishing hold that every publisher
  * already checks and that Administration > Publishing holds lists and releases.
  *
+ * Later that day he also held two photo posts: #10096, whose title promises street
+ * photos it does not have, and #9823, whose photos need replacing.
+ *
  * It applies once. `publish_hold_set_at` is stamped by the database and survives
  * a release, so a hold the owner lifts is never put back. No provider call,
  * schedule, approval or media change happens here.
@@ -22,12 +25,16 @@ export const OWNER_LONG_STORIES = Object.freeze({
   recAaHfnehrJOcO6U: { number: 10740, type: "Instagram Story" },
   recpYfqfm5X1DBgT7: { number: 10825, type: "Instagram Story" },
   reci2AiWHvEVCKrFD: { number: 10727, type: "Facebook Story" },
+  recSHeZwFBPAnIsbV: { number: 10096, type: "Instagram Carousel",
+    reason: "Owner hold: the title says DUMBO wooden streets, but no photo shows a street. Needs street photos or a new title and caption." },
+  recpAcdPkyQ4xrEjw: { number: 9823, type: "TikTok Slideshow",
+    reason: "Owner hold: the cover shows trash barrels, slide 7 looks like London, and slide 2 needs a rights check. Replace those photos first." },
 });
 const SELECT = ["airtable_record_id", "output_number", "platform_output_type", "publish_status", "do_not_publish",
   "publish_hold_set_at", "test_run_id", "published_at", "platform_post_url", "updated_at"].join(",");
 const enc = encodeURIComponent;
 
-/** Null when the Story is exactly one of the three, unsent and never held. */
+/** Null when the Story is exactly one of these, unsent and never held. */
 export function ownerLongStoryHoldBlock(row) {
   const spec = OWNER_LONG_STORIES[row?.airtable_record_id];
   if (!spec || row.output_number !== spec.number || row.platform_output_type !== spec.type || row.test_run_id) return "identity";
@@ -40,9 +47,9 @@ export function ownerLongStoryHoldBlock(row) {
 export async function applyOwnerLongStoryHolds(env, { nowMs = Date.now(), rest = supabaseRest } = {}) {
   if (env?.STUDIO_OWNER_LONG_STORY_HOLD === "false" || nowMs >= OWNER_LONG_STORY_HOLD_EXPIRES
     || !env?.STUDIO_MEDIA || studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) return [];
-  // One small indexed read; it returns nothing once all three have been held.
+  // One small indexed read; it returns nothing once all have been held.
   const pending = await rest(env, `platform_outputs?airtable_record_id=in.(${Object.keys(OWNER_LONG_STORIES).join(",")})`
-    + "&publish_hold_set_at=is.null&published_at=is.null&select=airtable_record_id&limit=3");
+    + "&publish_hold_set_at=is.null&published_at=is.null&select=airtable_record_id&limit=5");
   if (!Array.isArray(pending)) throw new Error("owner_long_story_hold_read_unavailable");
   const results = [];
   for (const { airtable_record_id: id } of pending) {
@@ -55,8 +62,8 @@ export async function applyOwnerLongStoryHolds(env, { nowMs = Date.now(), rest =
         const written = await rest(env, `platform_outputs?airtable_record_id=eq.${id}&updated_at=eq.${enc(row.updated_at)}`
           + "&published_at=is.null&publish_hold_set_at=is.null&select=airtable_record_id,do_not_publish", {
           method: "PATCH", headers: { Prefer: "return=representation" },
-          body: { do_not_publish: true, auto_publish_enabled: false, publish_hold_reason: OWNER_LONG_STORY_HOLD_REASON,
-            publish_hold_source: OWNER_LONG_STORY_HOLD_SOURCE, publish_hold_actor: "owner",
+          body: { do_not_publish: true, auto_publish_enabled: false, publish_hold_reason: OWNER_LONG_STORIES[id].reason || OWNER_LONG_STORY_HOLD_REASON,
+            publish_hold_source: OWNER_LONG_STORIES[id].reason ? "owner_photo_review" : OWNER_LONG_STORY_HOLD_SOURCE, publish_hold_actor: "owner",
             updated_at: new Date(nowMs).toISOString() },
         });
         return written?.length === 1 && written[0].do_not_publish === true ? "held" : "changed_during_write";

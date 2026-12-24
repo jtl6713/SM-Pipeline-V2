@@ -412,7 +412,9 @@ def _manifest_location_mismatch(output: dict[str, Any], clips: list[dict[str, An
     ).lower()
     for clip in clips:
         source_place = _named_place(str(clip.get("assetName") or clip.get("asset_name") or ""))
-        if source_place and source_place != title_place and source_place not in context:
+        # "chicago river bridge" and "river bridge" name the same place.
+        same = source_place.endswith(" " + title_place) or title_place.endswith(" " + source_place)
+        if source_place and source_place != title_place and not same and source_place not in context:
             return True
     return False
 
