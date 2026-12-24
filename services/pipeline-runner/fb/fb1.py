@@ -90,8 +90,9 @@ def process_request(
     )
 
     settings = PipelineSettings(client)
-    recreate_hours = parse_int(settings.get("FB_UNPUBLISHED_PHOTO_RECREATE_HOURS"), DEFAULT_UNPUBLISHED_RECREATE_HOURS) or DEFAULT_UNPUBLISHED_RECREATE_HOURS
-    max_photos = parse_int(settings.get("FB_MAX_PHOTOS"), DEFAULT_MAX_PHOTOS) or DEFAULT_MAX_PHOTOS
+    recreate_hours_setting, max_photos_setting = settings.get_pair("FB_UNPUBLISHED_PHOTO_RECREATE_HOURS", "FB_MAX_PHOTOS")
+    recreate_hours = parse_int(recreate_hours_setting, DEFAULT_UNPUBLISHED_RECREATE_HOURS) or DEFAULT_UNPUBLISHED_RECREATE_HOURS
+    max_photos = parse_int(max_photos_setting, DEFAULT_MAX_PHOTOS) or DEFAULT_MAX_PHOTOS
     package_rev = field_str(output, "FB_Package_Revision")
     slides = list_ready_slides(client, field_str(output, "Output_ID"), output_record_id=record_id, max_photos=max_photos)
     needed = [slide for slide in slides if photo_needs_create(slide, package_rev=package_rev, recreate_hours=recreate_hours)]
