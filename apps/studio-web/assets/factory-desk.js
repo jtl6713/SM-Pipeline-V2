@@ -2254,7 +2254,7 @@
       const droppedPoison = clearFactoryRecoveryFences({ onlyUnrecoverable: true });
       if (droppedPoison) {
         setBatchSubmissionError(null);
-        setStatus(`Resolved ${droppedPoison} saved Factory submission${droppedPoison === 1 ? "" : "s"} rejected before acceptance. Unapproved outputs are visible in Needs Eyes again.`);
+        setStatus(`Resolved ${droppedPoison} saved Factory submission${droppedPoison === 1 ? "" : "s"} rejected before acceptance. None of their outputs were approved. Unapproved outputs are visible in Needs Eyes again.`);
         if (state.desk) renderDesk(state.desk);
       }
       pruneFactorySelectionToNeedsEyes();
@@ -2992,6 +2992,46 @@
     }
   }
 
+  // One click may skip at most this many definitively rejected outputs. Each
+  // skip costs one more bounded preflight; beyond it the request stays fenced.
+  const FACTORY_MAX_FOREGROUND_SKIPS = 5;
+
+  // The server refuses a whole group when one member is ineligible. Within the
+  // SAME operator click, retire that refused request and return a new request
+  // for the members the server did not refuse. Returns null (caller keeps the
+  // original fence) unless the server named exactly one member and confirmed
+  // that nothing was accepted. Background recovery never calls this.
+  function factorySkipRejectedMember(saved, recoveryKey, plan, error) {
+    if (Number(error?.status) !== 409 || !factoryTerminalEligibilityError(saved.last_error)) return null;
+    const rejectedId = factoryRejectedOutputId(saved);
+    if (!rejectedId || !plan.ids.includes(rejectedId)) return null;
+    const ids = plan.ids.filter(id => id !== rejectedId);
+    let next = null;
+    try {
+      if (ids.length) {
+        const request_id = newFactoryRequestId();
+        next = { ids, request_id, payload: { ...plan.payload, request_id, record_ids: ids,
+          items: plan.payload.items.filter(item => item.id !== rejectedId) } };
+        // Persist the survivors before retiring the refused request. The marker
+        // lets recovery verify this request by ID but never replay it unattended.
+        localStorage.setItem(FACTORY_RECOVERY_PREFIX + request_id, JSON.stringify({
+          profile_id: "global", ids, batches: [next], saved_ms: Date.now(), auto_retry: true,
+          previous_rejected_request_id: plan.request_id,
+        }));
+      }
+      rememberFactoryPreflightRejection(saved, rejectedId);
+      localStorage.removeItem(recoveryKey);
+    } catch {
+      if (next) { try { localStorage.removeItem(FACTORY_RECOVERY_PREFIX + next.request_id); } catch {} }
+      return null;
+    }
+    state.selectedOutputs.delete(rejectedId);
+    state.submittingOutputIds?.delete(rejectedId);
+    (state.submissionRejectedIds ||= new Set()).add(rejectedId);
+    saveFactorySelection();
+    return { rejectedId, next };
+  }
+
   async function submitFactoryGlobalApprovalBatches(ready) {
     const maxTotal = Math.max(1, Number(state.batchGlobal?.max_total || 20));
     const maxPerProfile = Math.max(1, Number(state.batchGlobal?.max_per_profile || 10));
@@ -3027,6 +3067,7 @@
     let acceptedOutputs = 0;
     let acceptedBatches = 0;
     const failures = [];
+    const skipped = [];
     try {
       setStatus(`Submitting ${ready.length} outputs…`);
       updateFactoryBatchToolbar();
@@ -3057,10 +3098,17 @@
           saved.retry_blocked = [400, 401, 403, 409, 422].includes(Number(error.status));
           saved.next_retry_ms = Date.now() + Math.max(15000, Number(error.retryAfterSeconds || 0) * 1000);
           localStorage.setItem(recoveryKey, JSON.stringify(saved));
+          const skip = skipped.length < FACTORY_MAX_FOREGROUND_SKIPS
+            ? factorySkipRejectedMember(saved, recoveryKey, plan, error) : null;
+          if (skip) {
+            skipped.push(saved.last_error.replace(/\s*No new batch was accepted[.!]?/i, ""));
+            if (skip.next) planned.push(skip.next);
+            continue;
+          }
           failures.push(plan.request_id + ": " + saved.last_error);
           factoryMarkSubmissionUnconfirmed();
-          // Continue unrelated original plans. Never change the failing plan's
-          // request ID, selection or retry disposition.
+          // Continue unrelated plans. An ambiguous or unattributed failure keeps
+          // its request ID, selection and retry disposition unchanged.
           continue;
         }
         acceptedOutputs += chunk.length;
@@ -3087,8 +3135,13 @@
       }
       if (state.desk) renderDesk(state.desk);
       closeFactoryPreview();
+      const skippedNote = skipped.length
+        ? ` Skipped ${skipped.length}, not approved: ${skipped.join(" | ")}` : "";
       if (failures.length) {
-        setBatchSubmissionError(`Confirmed ${acceptedOutputs} of ${ready.length} outputs accepted; ${ready.length - acceptedOutputs} not confirmed. ${failures.join(" | ")}`);
+        setBatchSubmissionError(`Confirmed ${acceptedOutputs} of ${ready.length} outputs accepted; ${ready.length - acceptedOutputs - skipped.length} not confirmed. ${failures.join(" | ")}${skippedNote}`);
+      } else if (skipped.length) {
+        setBatchSubmissionError(null);
+        setStatus(`Accepted ${acceptedOutputs} of ${ready.length} outputs.${skippedNote}`, true);
       } else {
         setBatchSubmissionError(null);
         setStatus(`All ${ready.length} outputs accepted as ${acceptedBatches} durable approval batch${acceptedBatches === 1 ? "" : "es"}. Server processing continues after leaving Factory.`);
