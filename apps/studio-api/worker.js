@@ -149,6 +149,7 @@ import { studioAlignPastDueClocks, studioClearDeadInstagramStoryContainers, stud
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselFailedParentRecreate } from "./carousel-failed-parent-recreate.mjs";
 import { studioHealIgCarouselFailedParentChildRecreate } from "./carousel-failed-parent-child-recreate.mjs";
+import { applyOwnerCarouselApprovals } from "./owner-carousel-approval-4874.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
   scheduleMissAirtableSyncTargets,
@@ -5387,6 +5388,9 @@ export default {
             })))
             .catch((error) => console.warn("3159 guarded carousel reconcile failed",
               String(error?.message || error))));
+          if (collectorMinute % 5 === 0) ctx.waitUntil(applyOwnerCarouselApprovals(env)
+            .then((results) => results.length && console.info("4874 owner carousel approval", JSON.stringify(results)))
+            .catch((error) => console.warn("4874 owner carousel approval failed", String(error?.message || error))));
           ctx.waitUntil(studioHealIgCarouselFailedParentRecreate(env, { limit: 2 })
             .then((result) => console.info("3159 guarded IG failed-parent recreate",
               JSON.stringify(result)))
