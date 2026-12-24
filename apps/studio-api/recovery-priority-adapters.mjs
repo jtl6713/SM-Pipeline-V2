@@ -1,3 +1,7 @@
+import {recordOverdueObservation} from './recovery-overdue-accountability.mjs';
+import {reconcileOverdueReceipts} from './recovery-overdue-receipt-reconciliation.mjs';
+import {makeOverdueProviderVerifier} from './recovery-overdue-provider-receipts.mjs';
+import {overdueFenceEnabled,readHeldOverdueCreates,releaseHeldOverdueCreates} from './recovery-overdue-execution-fence.mjs';
 import {historicalPastDueHandoff} from './recovery-past-due-handoff.mjs';
 import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
@@ -20,8 +24,8 @@ import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
 import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
 import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
 import {item4PulseStudioProduceJob,resolveStudioCronAuthorization,resolveAuthorizedContentProfiles,ideaLibraryRejectReason} from './worker-functions-01.mjs';
-import {studioHealPromotedMissingFanout} from './worker-functions-03.mjs';
-import {supabaseRest,studioWriteSource,studioPhase6WriteSource,studioSupabaseConfigured,supabaseCircuitOpen,listSupabaseRecoveryScopeIds} from './supabase-pipeline-reads.mjs';
+import {studioHealPromotedMissingFanout,studioActivePipelineSettings} from './worker-functions-03.mjs';
+import {supabaseRest,studioWriteSource,studioPhase6WriteSource,studioSupabaseConfigured,supabaseCircuitOpen,listSupabaseRecoveryScopeIds,readSupabaseContentProfile,readSupabasePipelineSetting} from './supabase-pipeline-reads.mjs';
 import {windowsOutageState,windowsOutageProductionPaused,windowsOutageGuardedScheduler} from './windows-outage-control.mjs';
 import {productionModeReleaseEnv} from './production-mode-capture.mjs';
 import {concurrentRenderReleaseEnv} from './render-refill.mjs';
@@ -130,7 +134,26 @@ export async function readRecoveryPriorityOwnership(env){
 // The old target cannot initiate transfer. The separately protected target
 // release must present the exact source protocol; the durable owner still
 // drains and CASes the named lane on a natural tick, without executing it.
-export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
+// Runs after the priority claim has settled, and never inside it: a slow or
+// killed provider GET can neither hold Past Due ownership nor delay the other
+// agents, which must start within the same natural minute.
+async function settleOverdueAccountability(env,historical,healthy){
+ try{
+  const bucket=env.STUDIO_MEDIA;
+  const observation=historical?await recordOverdueObservation(bucket,historical,Date.now()):{status:'not_observed'};
+  const held=overdueFenceEnabled(env)?await readHeldOverdueCreates(bucket)??[]:[];
+  const receipts=await reconcileOverdueReceipts({bucket,healthy,held,
+   readRows:query=>supabaseRest(env,query),
+   verify:makeOverdueProviderVerifier({
+    readProfile:(id,uuid)=>readSupabaseContentProfile(env,id,{expectedUuid:uuid}),
+    readSettings:(names,profile)=>studioActivePipelineSettings(env,names,profile,{requireSupabase:true}),
+    fallbackSecret:async name=>env[name]||(await readSupabasePipelineSetting(env,name,{activeOnly:true}))?.fields?.Setting_Value||'',
+   })});
+  if(held.length&&receipts.resolved?.length)await releaseHeldOverdueCreates(bucket,receipts.resolved);
+  console.info('4874 overdue accountability',JSON.stringify({observation,receipts,held:held.length}));
+ }catch{console.warn('4874 overdue accountability unavailable; ledger unchanged');}
+}
+export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null,{defer=null}={}){
  const policy=PRIORITY_OWNERS.past_due;
  if(policy.owner!=='agent'||!pastDueTransferProtocolAllowed(transferProtocol))
    return unarmedPastDueDenial(await readPriorityOwnership(env.STUDIO_MEDIA,'past_due'));
@@ -138,12 +161,18 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
  const healthy=()=>env.STUDIO_PREDUE_READINESS_DISABLED!=='true'&&canonicalHealthy(env)&&
    windowsOutageGuardedScheduler()&&agentTick(scheduledAt)&&Date.now()>=scheduledAt&&Date.now()-scheduledAt<60000;
  const bucket=env.STUDIO_MEDIA;
+ const after=async seen=>{
+   const work=settleOverdueAccountability(env,seen,()=>canonicalHealthy(env)&&windowsOutageGuardedScheduler());
+   if(defer)defer(work);else await work;
+ };
  // Prove live scope before even transferring ownership, but do not add a
  // database lookup to each idle epoch-2 tick. A real eligible correction
  // repeats the exact scope check inside the existing native lease.
  try{
    if(!healthy())return {status:'unavailable'};
    const denial=await preflightPriorityAdmissionDenial(bucket,'past_due','agent',scheduledAt);
+   // An unsettled claim blocks recovery actions, not read-only verification.
+   if(denial?.status==='unsettled'&&denial.owner==='agent')await after(null);
    if(denial)return denial;
    const ownership=await readPriorityOwnership(bucket,'past_due');
    if(!ownership||ownership.inFlight)return {status:'unavailable'};
@@ -152,7 +181,7 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
    }
  }catch{return {status:'unavailable'};}
  let historical=null;
- return repairPreDue({
+ const outcome=await repairPreDue({
    healthy,
    admit:execute=>runPriorityAdmission(bucket,'past_due','agent',scheduledAt,async()=>{
      const result=await execute();
@@ -190,6 +219,8 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null){
      }
    })
  });
+ if(outcome?.status==='returned')await after(historical);
+ return outcome;
 }
 
 // #4874 Native Failed photo-route action. Separate actor gate, same exact

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
+import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 
 const NOW = Date.parse("2026-12-13T05:50:00.000Z");
 const MP4 = "https://media.chicagoshining.com/studio/previews/jobs/job.mp4";
@@ -261,4 +261,37 @@ test("past-due inventory quotes spaced publish statuses", () => {
 
 test("finish no-ops when Supabase is unavailable", async () => {
   assert.deepEqual(await studioFinishPastDueGuardedCreates({}), { pulsed: [], skipped: "supabase_unavailable" });
+});
+
+test("exact overdue scope rejects invalid, duplicate and oversized identities before IO", async () => {
+  const id = n => "rec" + String(n).padStart(14, "0");
+  for (const exactRecordIds of [null, ["bad"], [id(1), id(1)], Array.from({length:17}, (_,i)=>id(i))]) {
+    await assert.rejects(studioFinishPastDueGuardedCreates({}, {exactRecordIds}), /past_due_exact_scope_invalid/);
+  }
+  assert.deepEqual(await studioFinishPastDueGuardedCreates({}, {exactRecordIds:[]}),
+    {pulsed:[], clearedDead:[], alignedClocks:[]});
+});
+
+test("exact overdue cohort bounds every inventory read and ignores unrelated returned rows", async () => {
+  const exact = "rec" + "1".repeat(14);
+  const unrelated = "rec" + "2".repeat(14);
+  const originalFetch = globalThis.fetch;
+  const reads = [];
+  try {
+    globalThis.fetch = async (url, init = {}) => {
+      assert.ok(!init.method || init.method === "GET");
+      const parsed = new URL(String(url));
+      assert.equal(parsed.searchParams.get("airtable_record_id"), "in.(" + exact + ")");
+      reads.push(parsed.pathname);
+      return new Response(JSON.stringify([row({airtable_record_id: unrelated, ...Object.fromEntries(GUARDED_CREATE_RECEIPT_KEYS.map((key) => [key, null]))})]), {
+        status: 200, headers: {"content-type":"application/json"}
+      });
+    };
+    const result = await studioFinishPastDueGuardedCreates({
+      STUDIO_WRITE_SOURCE:"supabase", SUPABASE_URL:"https://example.supabase.co",
+      SUPABASE_SERVICE_ROLE_KEY:"test-key"
+    }, {exactRecordIds:[exact], nowMs:NOW, pulses:{}});
+    assert.equal(reads.length, 3);
+    assert.deepEqual(result, {pulsed:[], clearedDead:[], alignedClocks:[]});
+  } finally { globalThis.fetch = originalFetch; }
 });

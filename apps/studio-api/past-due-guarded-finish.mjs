@@ -1,3 +1,4 @@
+import {withOverdueExecutionFence,overdueFenceEnabled,overdueAgentExecutionEnabled,INTERRUPTED_AFTER_MS} from './recovery-overdue-execution-fence.mjs';
 import {readHistoricalPastDuePriority,orderHistoricalPastDueRows} from './recovery-past-due-handoff.mjs';
 /**
  * The guarded minute scheduler returns before the legacy light/heavy
@@ -513,7 +514,49 @@ export async function studioAlignPastDueClocks(env, options = {}) {
   return { patched, failed };
 }
 
+/** One executor, two disjoint cohorts. The Past Due agent hands over its exact
+ * sealed membership through its settled ownership receipt. Odd minutes run that
+ * cohort (16 at a time, rotating, so blocked rows cannot hide later ones); even
+ * minutes run every other due row. Without a fresh agent receipt nothing is
+ * excluded, so a stopped agent never stops publishing. */
+export function overdueCreateTurn(handoff, nowMs) {
+  const ids = [...(handoff?.rows ?? [])].sort((a, b) => a.dueAt - b.dueAt || a.id.localeCompare(b.id)).map((row) => row.id);
+  if (!ids.length) return { actor: "legacy" };
+  const minute = Math.floor(nowMs / 60000);
+  if (minute % 2 === 0) return { actor: "legacy", excludeRecordIds: ids };
+  const page = Math.floor(minute / 2) % Math.ceil(ids.length / 16);
+  return { actor: "agent", exactRecordIds: ids.slice(page * 16, page * 16 + 16) };
+}
+
 export async function studioFinishPastDueGuardedCreates(env, options = {}) {
+  if (!overdueFenceEnabled(env)) return finishPastDueGuardedCreates(env, options);
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const turn = overdueAgentExecutionEnabled(env) && options.exactRecordIds === undefined
+    ? overdueCreateTurn(await readHistoricalPastDuePriority(env.STUDIO_MEDIA, nowMs), nowMs)
+    : { actor: "legacy" };
+  const { actor, ...scope } = turn;
+  const result = await withOverdueExecutionFence(env.STUDIO_MEDIA, actor,
+    ({ journal, held }) => finishPastDueGuardedCreates(env, { ...options, ...scope, journal, held }),
+    { scope: "create", interruptedAfterMs: INTERRUPTED_AFTER_MS });
+  return result.status === "returned" ? { ...result.result, actor } : { pulsed: [], skipped: result.status, actor };
+}
+
+async function finishPastDueGuardedCreates(env, options = {}) {
+  // Exact-cohort mode is a prerequisite for a fenced agent caller. It must
+  // never widen into the legacy maintenance scans or touch unrelated outputs.
+  const scoped = options.exactRecordIds !== undefined;
+  const ids = options.exactRecordIds;
+  if (scoped && (!Array.isArray(ids) || ids.length > 16 ||
+      new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== "string" || !/^rec[A-Za-z0-9]{14}$/.test(id)))) {
+    throw new Error("past_due_exact_scope_invalid");
+  }
+  if (scoped && !ids.length) return { pulsed: [], clearedDead: [], alignedClocks: [] };
+  const exactFilter = scoped ? "&airtable_record_id=in.(" + ids.join(",") + ")" : "";
+  const exactIds = scoped ? new Set(ids) : null;
+  // Held: an interrupted create whose provider outcome is still unknown.
+  const excluded = new Set([...(options.excludeRecordIds ?? []), ...(options.held ?? [])]);
+
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
     return { pulsed: [], skipped: "supabase_unavailable" };
   }
@@ -523,13 +566,13 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   // can leave a dead tip poll-armed while create never sees a blank container.
   let clearedDead = [];
   let alignedClocks = [];
-  try {
+  if (!scoped) try {
     const cleared = await studioClearDeadInstagramStoryContainers(env, { limit: 2, nowMs });
     clearedDead = Array.isArray(cleared?.cleared) ? cleared.cleared : [];
   } catch (error) {
     console.warn("past-due create finish dead Story clear failed", String(error?.message || error));
   }
-  try {
+  if (!scoped) try {
     const aligned = await studioAlignPastDueClocks(env, { limit: 8, nowMs });
     alignedClocks = Array.isArray(aligned?.patched) ? aligned.patched : [];
   } catch (error) {
@@ -557,7 +600,7 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&scheduled_post_date=lte." + due
     + "&publish_status=eq." + encodeURIComponent("Ready to Publish")
     + "&platform=eq.TikTok"
-    + "&select=" + select
+    + exactFilter + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=8");
   const facebookStoryRows = await readCreateRows(
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
@@ -569,7 +612,7 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&publish_status=in.(" + quotedFilterValue("Ready to Publish") + ","
     + quotedFilterValue("Ready to Schedule") + ")"
     + "&platform=eq.Facebook&platform_output_type=eq.Facebook%20Story"
-    + "&select=" + select
+    + exactFilter + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=8");
   const rows = await readCreateRows(
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
@@ -581,7 +624,7 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&publish_status=in.(" + quotedFilterValue("Ready to Publish") + ","
     + quotedFilterValue("Ready to Schedule") + ",Publishing)"
     + "&platform=in.(Instagram,TikTok)"
-    + "&select=" + select
+    + exactFilter + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=48");
   if (!Array.isArray(rows) || !Array.isArray(tiktokRows) || !Array.isArray(facebookStoryRows)) {
     throw new Error("past_due_guarded_create_inventory_unavailable");
@@ -594,7 +637,8 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   const seen = new Set();
   const historical=await readHistoricalPastDuePriority(env.STUDIO_MEDIA,nowMs);
   for (const row of orderHistoricalPastDueRows([...tiktokRows, ...facebookStoryRows, ...rows],historical)) {
-    if (!row?.airtable_record_id || seen.has(row.airtable_record_id)) continue;
+    if (!row?.airtable_record_id || seen.has(row.airtable_record_id) ||
+        (exactIds && !exactIds.has(row.airtable_record_id)) || excluded.has(row.airtable_record_id)) continue;
     const lane = pastDueGuardedCreateLane(row, nowMs);
     if (lane !== "ig_story_create" && lane !== "ig_reel_create" && lane !== "tiktok_ttd0" && lane !== "tiktok_ttd1" && lane !== "fb_story_create") continue;
     if (counts[lane] >= caps[lane]) continue;
@@ -604,6 +648,10 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
   }
   const pulses = await loadPulses(options);
   const pulsed = [];
+  // The exact IDs must be durable before the first native or provider call.
+  if (options.journal && picked.length && !await options.journal(picked.map((item) => item.row.airtable_record_id))) {
+    return { pulsed, clearedDead, alignedClocks, skipped: "create_journal_unconfirmed" };
+  }
   // Reel first: Story Graph creates can burn the waitUntil budget and leave
   // past-due Reels (11095) never pulsed even when they were in the pick list.
   const laneRank = { ig_reel_create: 0, tiktok_ttd0: 1, tiktok_ttd1: 2, ig_story_create: 3, fb_story_create: 4 };

@@ -12,7 +12,8 @@ const sameTime=(a,b)=>Number.isFinite(ms(a))&&ms(a)===ms(b);
 const val=(row,key)=>String(row?.fields?.[key]??"").trim();
 const present=v=>v!=null&&v!==false&&!["","null","{}","[]"].includes(typeof v==="object"?JSON.stringify(v):String(v).trim());
 const deny=reason=>({ok:false,reason});
-const profiles=Object.freeze({"recF7UAn0LkMZZrWZ":"aa4b857d-e588-46aa-97ba-77cdd3c25dff","recpNlNn6U6eq0M9r":"65e9071a-d2fd-4898-88a4-111bf8a3bfb5","recT2rbKX3MF7cVFU":"3d0d5221-9e53-4513-972c-67b70963a97d","recgtK8Z7eNADNtVy":"63c2e81b-0cd1-423d-a033-11366e69bdee"});
+export const PRODUCTION_PROFILE_UUIDS=Object.freeze({"recF7UAn0LkMZZrWZ":"aa4b857d-e588-46aa-97ba-77cdd3c25dff","recpNlNn6U6eq0M9r":"65e9071a-d2fd-4898-88a4-111bf8a3bfb5","recT2rbKX3MF7cVFU":"3d0d5221-9e53-4513-972c-67b70963a97d","recgtK8Z7eNADNtVy":"63c2e81b-0cd1-423d-a033-11366e69bdee"});
+const profiles=PRODUCTION_PROFILE_UUIDS;
 const rid=v=>/^rec[A-Za-z0-9]{14}$/.test(String(v||""));
 // Derive only from the authenticated canonical shaped row. Fixed original
 // canaries remain pinned. A generic candidate requires exact saved IDs,
@@ -64,7 +65,14 @@ export async function verifyExactFbs4Receipt(row,{settings={},expectedPageId,fet
  if(!x||row.fields?.Content_Profile?.[0]!==x.profile||val(row,"Platform")!=="Facebook"||
     val(row,"Platform_Output_Type")!=="Facebook Reel"||val(row,"Platform_Post_ID")!==x.video||val(row,"FB_Slideshow_Meta_Video_ID")!==x.video||
     !/^\d{6,35}$/.test(page)||!token)return no("fbs4_exact_profile_or_settings_unverified");
- const version=/^v\d{1,2}\.\d$/.test(settings.FACEBOOK_GRAPH_API_VERSION||"")?settings.FACEBOOK_GRAPH_API_VERSION:"v26.0";
+ return verifyOwnedFacebookReel({video:x.video,profile:x.profile,slot:x.slot,page,token,version:settings.FACEBOOK_GRAPH_API_VERSION,fetcher,now});
+}
+// Shared exact owned-Page Reel verifier. The caller supplies identity already
+// matched to one canonical output; this function only performs Graph GETs.
+export async function verifyOwnedFacebookReel({video:videoId,profile,slot,page,token,version:requested,fetcher=fetch,now=Date.now}){
+ const x={video:videoId,profile,slot};
+ const no=evidence=>({verified_public:false,verified_delivery:false,ownership_verified:false,platform:"Facebook",evidence,read_only:true});
+ const version=/^v\d{1,2}\.\d$/.test(requested||"")?requested:"v26.0";
  const get=async(path,params)=>{
    const u=new URL("https://graph.facebook.com/"+version+"/"+path);
    for(const [k,v] of Object.entries(params))u.searchParams.set(k,v);
