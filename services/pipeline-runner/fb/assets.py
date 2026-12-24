@@ -241,6 +241,10 @@ def _sort_key(record: dict[str, Any]) -> tuple[int, int]:
     )
 
 
+def is_deleted_slide(slide: dict[str, Any]) -> bool:
+    return str(field(slide, "Deleted From Carousel") or "").strip().lower() in {"true", "1"}
+
+
 def list_ready_slides(
     client: AirtableClient,
     output_id: str,
@@ -250,7 +254,9 @@ def list_ready_slides(
 ) -> list[dict[str, Any]]:
     formula = slide_formula(output_id, output_record_id=output_record_id)
     # +1 ensures a surplus beyond the allowed cardinality cannot look complete.
-    rows = client.list_records(CAROUSEL_SLIDES_TABLE, formula=formula, max_records=max_photos + 1)
+    # Doubled so retired duplicates cannot crowd out live slides before they are dropped.
+    rows = client.list_records(CAROUSEL_SLIDES_TABLE, formula=formula, max_records=(max_photos + 1) * 2)
+    rows = [slide for slide in rows if not is_deleted_slide(slide)]
     record_id = str(output_record_id or "").strip()
     if record_id:
         rows = [

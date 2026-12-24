@@ -184,3 +184,18 @@ def test_longer_name_for_the_same_place_is_not_a_location_mismatch():
     assert assets.manifest_location_mismatch(same) is False
     other = record("River Bridge Secrets", "Brooklyn-Bridge-2__4x5.jpg")
     assert assets.manifest_location_mismatch(other) is True
+
+
+def test_retired_duplicate_slides_are_not_counted():
+    def slide(n, deleted):
+        return {"id": f"recSlide{n:02d}{int(deleted)}", "fields": {"Platform Output": [OUTPUT_REC], "Current Order": n,
+                "Slide Number": n, "Deleted From Carousel": deleted}}
+
+    class Slides:
+        def list_records(self, _table, *, formula, max_records):
+            rows = [slide(n, True) for n in range(1, 9)] + [slide(n, False) for n in range(1, 9)]
+            return rows[:max_records]
+
+    kept = assets.list_ready_slides(Slides(), "10459", output_record_id=OUTPUT_REC, max_photos=11)
+    assert [x["fields"]["Current Order"] for x in kept] == list(range(1, 9))
+    assert not any(x["fields"]["Deleted From Carousel"] for x in kept)
