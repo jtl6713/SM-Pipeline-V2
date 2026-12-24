@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {withOverdueExecutionFence,INTERRUPTED_AFTER_MS,OVERDUE_RELEASE,overdueFenceEnabled,overdueAgentExecutionEnabled,overdueNativeFenceEnabled,
  readHeldOverdueCreates,releaseHeldOverdueCreates} from './recovery-overdue-execution-fence.mjs';
-import {overdueCreateTurn} from './past-due-guarded-finish.mjs';
+import {overdueCreateTurn,studioFinishPastDueGuardedCreates} from './past-due-guarded-finish.mjs';
 function bucket(){
  let value=null,etag=0;
  return {async get(){if(value===null)return null;const copy=value;return {etag:String(etag),json:async()=>JSON.parse(copy)};},
@@ -74,11 +74,39 @@ test('agent and legacy create cohorts are disjoint, rotate and never strand lega
  assert.equal(seen.size,35);
  assert.deepEqual(overdueCreateTurn(null,at(1)),{actor:'legacy'});
 });
-test('release switches ship off and the environment can only switch explicitly',()=>{
- assert.deepEqual(OVERDUE_RELEASE,{sharedFence:false,agentExecution:false,nativeFence:false});
- for(const on of [overdueFenceEnabled,overdueAgentExecutionEnabled,overdueNativeFenceEnabled])assert.equal(on({}),false);
- assert.equal(overdueAgentExecutionEnabled({STUDIO_OVERDUE_AGENT_EXECUTION:'true'}),false,'agent needs the shared fence');
- assert.equal(overdueAgentExecutionEnabled({STUDIO_OVERDUE_AGENT_EXECUTION:'true',STUDIO_OVERDUE_SHARED_FENCE:'true'}),true);
+test('reviewed release state, explicit kill switches and the native lanes staying off',()=>{
+ assert.deepEqual(OVERDUE_RELEASE,{sharedFence:true,agentExecution:true,nativeFence:false});
+ assert.equal(overdueFenceEnabled({}),true);assert.equal(overdueAgentExecutionEnabled({}),true);assert.equal(overdueNativeFenceEnabled({}),false);
+ assert.equal(overdueFenceEnabled({STUDIO_OVERDUE_SHARED_FENCE:'false'}),false);
+ assert.equal(overdueAgentExecutionEnabled({STUDIO_OVERDUE_SHARED_FENCE:'false'}),false,'agent needs the shared fence');
+ assert.equal(overdueAgentExecutionEnabled({STUDIO_OVERDUE_AGENT_EXECUTION:'false'}),false);
+});
+test('turns alternate by last use, so long runs cannot starve ordinary publishing',()=>{
+ const rows=[{id:id(1),dueAt:1}];
+ for(const minute of [1,2,3,4]){
+  assert.equal(overdueCreateTurn({rows},minute*60000,'agent').actor,'legacy');
+  assert.equal(overdueCreateTurn({rows},minute*60000,'legacy').actor,'agent');
+ }
+});
+test('a read failure before any journaled create releases the lane; after it, the claim is kept',async()=>{
+ const b=scoped(),options={interruptedAfterMs:INTERRUPTED_AFTER_MS,journaled:true};
+ const failed=await withOverdueExecutionFence(b,'legacy',async()=>{throw Error('read');},options);
+ assert.deepEqual(failed,{status:'returned',result:{status:'failed_before_execution'}});
+ assert.equal((await withOverdueExecutionFence(b,'legacy',async({journal})=>{await journal([id(1)]);throw Error('lost');},options)).status,'execution_unconfirmed');
+ assert.equal((await withOverdueExecutionFence(b,'legacy',async()=>assert.fail('replay'),options)).status,'busy_or_unconfirmed');
+});
+test('the live create entry point journals under the fence and alternates cohorts',async()=>{
+ const original=globalThis.fetch,b=scoped(),now=Date.now(),reads=[];
+ const env={STUDIO_WRITE_SOURCE:'supabase',SUPABASE_URL:'https://example.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'test-key',STUDIO_MEDIA:b};
+ try{
+  globalThis.fetch=async url=>{reads.push(String(url));return new Response('[]',{status:200,headers:{'content-type':'application/json'}});};
+  assert.equal((await studioFinishPastDueGuardedCreates(env,{nowMs:now,pulses:{}})).actor,'legacy','no handoff: legacy covers everything');
+  assert.ok(!reads.some(u=>/not\.in|airtable_record_id=in/.test(decodeURIComponent(u))));
+  globalThis.fetch=async()=>{throw Error('database down');};
+  await assert.rejects(studioFinishPastDueGuardedCreates(env,{nowMs:now,pulses:{}}));
+  const state=await (await b.get('studio/state/recovery-4874/overdue-execution-v1.json')).json();
+  assert.equal(state.inFlight,null,'an ordinary read error does not stall publishing');
+ }finally{globalThis.fetch=original;}
 });
 test('receipt verification runs after the priority claim, off the agent RPC path',()=>{
  const source=readFileSync(new URL('./recovery-priority-adapters.mjs',import.meta.url),'utf8');

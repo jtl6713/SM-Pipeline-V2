@@ -1,4 +1,4 @@
-import {withOverdueExecutionFence,overdueFenceEnabled,overdueAgentExecutionEnabled,INTERRUPTED_AFTER_MS} from './recovery-overdue-execution-fence.mjs';
+import {withOverdueExecutionFence,overdueFenceEnabled,overdueAgentExecutionEnabled,readLastOverdueCreateActor,INTERRUPTED_AFTER_MS} from './recovery-overdue-execution-fence.mjs';
 import {readHistoricalPastDuePriority,orderHistoricalPastDueRows} from './recovery-past-due-handoff.mjs';
 /**
  * The guarded minute scheduler returns before the legacy light/heavy
@@ -515,29 +515,44 @@ export async function studioAlignPastDueClocks(env, options = {}) {
 }
 
 /** One executor, two disjoint cohorts. The Past Due agent hands over its exact
- * sealed membership through its settled ownership receipt. Odd minutes run that
- * cohort (16 at a time, rotating, so blocked rows cannot hide later ones); even
- * minutes run every other due row. Without a fresh agent receipt nothing is
+ * sealed membership through its settled ownership receipt. Its turn runs that
+ * cohort (16 at a time, rotating, so blocked rows cannot hide later ones); the
+ * other turn runs every other due row. Turns follow who ran last: with clock
+ * parity, runs longer than a minute would always block the same cohort. Without a fresh agent receipt nothing is
  * excluded, so a stopped agent never stops publishing. */
-export function overdueCreateTurn(handoff, nowMs) {
+export function overdueCreateTurn(handoff, nowMs, lastActor = null) {
   const ids = [...(handoff?.rows ?? [])].sort((a, b) => a.dueAt - b.dueAt || a.id.localeCompare(b.id)).map((row) => row.id);
   if (!ids.length) return { actor: "legacy" };
   const minute = Math.floor(nowMs / 60000);
-  if (minute % 2 === 0) return { actor: "legacy", excludeRecordIds: ids };
+  if (lastActor ? lastActor === "agent" : minute % 2 === 0) return { actor: "legacy", excludeRecordIds: ids };
   const page = Math.floor(minute / 2) % Math.ceil(ids.length / 16);
   return { actor: "agent", exactRecordIds: ids.slice(page * 16, page * 16 + 16) };
 }
 
+function assertExactScope(ids) {
+  if (ids !== undefined && (!Array.isArray(ids) || ids.length > 16 ||
+      new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== "string" || !/^rec[A-Za-z0-9]{14}$/.test(id)))) {
+    throw new Error("past_due_exact_scope_invalid");
+  }
+}
+
 export async function studioFinishPastDueGuardedCreates(env, options = {}) {
-  if (!overdueFenceEnabled(env)) return finishPastDueGuardedCreates(env, options);
+  // Invalid, empty or unconfigured calls do no work, so they take no claim.
+  assertExactScope(options.exactRecordIds);
+  const idle = options.exactRecordIds?.length === 0
+    || studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env);
+  if (idle || !overdueFenceEnabled(env)) return finishPastDueGuardedCreates(env, options);
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const turn = overdueAgentExecutionEnabled(env) && options.exactRecordIds === undefined
-    ? overdueCreateTurn(await readHistoricalPastDuePriority(env.STUDIO_MEDIA, nowMs), nowMs)
+    ? overdueCreateTurn(await readHistoricalPastDuePriority(env.STUDIO_MEDIA, nowMs), nowMs,
+      await readLastOverdueCreateActor(env.STUDIO_MEDIA))
     : { actor: "legacy" };
   const { actor, ...scope } = turn;
   const result = await withOverdueExecutionFence(env.STUDIO_MEDIA, actor,
     ({ journal, held }) => finishPastDueGuardedCreates(env, { ...options, ...scope, journal, held }),
-    { scope: "create", interruptedAfterMs: INTERRUPTED_AFTER_MS });
+    { scope: "create", interruptedAfterMs: INTERRUPTED_AFTER_MS, journaled: true });
+  if (result.result?.status === "failed_before_execution") throw new Error("past_due_guarded_create_failed_before_execution");
   return result.status === "returned" ? { ...result.result, actor } : { pulsed: [], skipped: result.status, actor };
 }
 
@@ -546,11 +561,7 @@ async function finishPastDueGuardedCreates(env, options = {}) {
   // never widen into the legacy maintenance scans or touch unrelated outputs.
   const scoped = options.exactRecordIds !== undefined;
   const ids = options.exactRecordIds;
-  if (scoped && (!Array.isArray(ids) || ids.length > 16 ||
-      new Set(ids).size !== ids.length ||
-      ids.some(id => typeof id !== "string" || !/^rec[A-Za-z0-9]{14}$/.test(id)))) {
-    throw new Error("past_due_exact_scope_invalid");
-  }
+  assertExactScope(ids);
   if (scoped && !ids.length) return { pulsed: [], clearedDead: [], alignedClocks: [] };
   // Held: an interrupted create whose provider outcome is still unknown.
   const excluded = new Set([...(options.excludeRecordIds ?? []), ...(options.held ?? [])]);

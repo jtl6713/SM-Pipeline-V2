@@ -84,7 +84,7 @@ test("a response missing a selected key fails instead of reading it as absent", 
 
 test("the minute scans transfer keys only and write the same minimal delta", async () => {
   const original = globalThis.fetch, writes = [], selects = []; let bytes = 0;
-  const env = { STUDIO_WRITE_SOURCE: "supabase", STUDIO_PHASE6_WRITE_SOURCE: "supabase", SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "synthetic-test" };
+  const env = { STUDIO_WRITE_SOURCE: "supabase", STUDIO_PHASE6_WRITE_SOURCE: "supabase", SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "synthetic-test", STUDIO_OVERDUE_SHARED_FENCE: "false" };
   const row = base({ publish_status: "Publishing", error_messages: { ...NOISE, IG_Story_Container_ID: "1", IG_Story_Error_Message: "upload has failed", IG_Story_Last_Attempt_At: DUE } });
   try {
     resetSupabaseCircuitForTests();

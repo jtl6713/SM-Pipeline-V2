@@ -10,7 +10,7 @@
 // Reviewed release switches; an explicit Worker variable overrides either one
 // ("false" is the kill switch). The native poll lanes are different operations
 // with their own per-output claims, so they are switched separately.
-export const OVERDUE_RELEASE=Object.freeze({sharedFence:false,agentExecution:false,nativeFence:false});
+export const OVERDUE_RELEASE=Object.freeze({sharedFence:true,agentExecution:true,nativeFence:false});
 const enabled=(value,release)=>value===undefined?release:value==='true';
 export const overdueFenceEnabled=env=>enabled(env.STUDIO_OVERDUE_SHARED_FENCE,OVERDUE_RELEASE.sharedFence);
 export const overdueAgentExecutionEnabled=env=>overdueFenceEnabled(env)&&enabled(env.STUDIO_OVERDUE_AGENT_EXECUTION,OVERDUE_RELEASE.agentExecution);
@@ -32,7 +32,7 @@ async function archiveInterrupted(bucket,scope,state,etag,at){
  return await bucket.put(key(scope),JSON.stringify(next),{onlyIf:{etagMatches:etag}})
   ?{status:'interrupted_archived',held:ids}:{status:'contended'};
 }
-export async function withOverdueExecutionFence(bucket,actor,execute,{healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),scope='create',interruptedAfterMs=null}={}){
+export async function withOverdueExecutionFence(bucket,actor,execute,{healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),scope='create',interruptedAfterMs=null,journaled=false}={}){
  if(!bucket?.get||!bucket?.put||!['legacy','agent'].includes(actor)||typeof execute!=='function'||
     !OVERDUE_FENCE_SCOPES.includes(scope)||!healthy())return {status:'unavailable'};
  const KEY=key(scope);
@@ -57,7 +57,9 @@ export async function withOverdueExecutionFence(bucket,actor,execute,{healthy=()
   if((await check?.json())?.inFlight?.token!==token)return {status:'claim_unconfirmed'};
  }catch{return {status:'claim_unconfirmed'};}
  // Must return true before the first provider call. False means do nothing.
+ let entered=false;
  const journal=async ids=>{
+  entered=true;
   if(!validIds(ids,MAX_HELD))return false;
   try{
    const current=await bucket.get(KEY),state=await current?.json();
@@ -69,7 +71,12 @@ export async function withOverdueExecutionFence(bucket,actor,execute,{healthy=()
  try{
   if(!healthy())result={status:'blocked_before_execution'};
   else result=await execute({journal,held:Object.freeze([...held])});
- }catch{return {status:'execution_unconfirmed'};}
+ }catch{
+  // A caller that promises to journal first and never did made no provider
+  // call: release the lane instead of stalling it for an ordinary read error.
+  if(!journaled||entered)return {status:'execution_unconfirmed'};
+  result={status:'failed_before_execution'};
+ }
  try{
   const current=await bucket.get(KEY),state=await current?.json();
   if(state?.inFlight?.token!==token||!current.etag)return {status:'settlement_unconfirmed'};
@@ -77,6 +84,10 @@ export async function withOverdueExecutionFence(bucket,actor,execute,{healthy=()
   if(!await bucket.put(KEY,JSON.stringify(receipt),{onlyIf:{etagMatches:current.etag}}))return {status:'settlement_unconfirmed'};
   return {status:'returned',result};
  }catch{return {status:'settlement_unconfirmed'};}
+}
+/** Who used the create lane last, so that turns alternate by use, not by clock. */
+export async function readLastOverdueCreateActor(bucket){
+ try{const state=await (await bucket.get(key('create')))?.json(),actor=state?.last?.actor;return ['legacy','agent'].includes(actor)?actor:null;}catch{return null;}
 }
 /** Output IDs whose create outcome is unknown. Null when it cannot be read. */
 export async function readHeldOverdueCreates(bucket){
