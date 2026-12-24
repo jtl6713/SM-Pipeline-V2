@@ -193,8 +193,9 @@ def test_retired_duplicate_slides_are_not_counted():
 
     class Slides:
         def list_records(self, _table, *, formula, max_records):
-            rows = [slide(n, True) for n in range(1, 9)] + [slide(n, False) for n in range(1, 9)]
-            return rows[:max_records]
+            # The database leaves deleted rows out; one that slips through is still dropped.
+            assert "{Deleted From Carousel}=0" in formula
+            return ([slide(9, True)] + [slide(n, False) for n in range(1, 9)])[:max_records]
 
     kept = assets.list_ready_slides(Slides(), "10459", output_record_id=OUTPUT_REC, max_photos=11)
     assert [x["fields"]["Current Order"] for x in kept] == list(range(1, 9))

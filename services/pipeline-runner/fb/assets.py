@@ -56,6 +56,7 @@ def slide_formula(output_id: str, *, output_record_id: str | None = None) -> str
     owner = _slide_owner_clause(output_id, output_record_id=output_record_id)
     return (
         f'AND({owner},'
+        '{Deleted From Carousel}=0,'
         '{Shared_Asset_Approved}=1,{Asset_4x5_Public_Status}="Ready",{Asset_4x5_Public_URL}!=BLANK())'
     )
 
@@ -254,8 +255,7 @@ def list_ready_slides(
 ) -> list[dict[str, Any]]:
     formula = slide_formula(output_id, output_record_id=output_record_id)
     # +1 ensures a surplus beyond the allowed cardinality cannot look complete.
-    # Doubled so retired duplicates cannot crowd out live slides before they are dropped.
-    rows = client.list_records(CAROUSEL_SLIDES_TABLE, formula=formula, max_records=(max_photos + 1) * 2)
+    rows = client.list_records(CAROUSEL_SLIDES_TABLE, formula=formula, max_records=max_photos + 1)
     rows = [slide for slide in rows if not is_deleted_slide(slide)]
     record_id = str(output_record_id or "").strip()
     if record_id:
