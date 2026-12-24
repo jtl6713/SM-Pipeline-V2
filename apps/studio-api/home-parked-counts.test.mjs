@@ -39,3 +39,17 @@ test("Home rows and the issues section both carry the parked counts", () => {
   assert.match(source, /\.\.\.homeParkedCounts\(mappedOutputs, evaluationAtMs\)/);
   assert.match(source, /issues: \[[^\]]*"held_past_due", "unconfirmed"\]/);
 });
+
+test("drill-down lists use the same buckets as the Home counts and say why", async () => {
+  const { supabaseFocusedExceptionFilter } = await import("./supabase-pipeline-reads.mjs");
+  const { homeParkedReason } = await import("./home-approved-calendar-counts.mjs");
+  const clock = "2026-12-24T16:00:00Z";
+  assert.match(supabaseFocusedExceptionFilter("held_past_due", clock), /review_status=eq\.Approved&do_not_publish=eq\.false&published_at=is\.null&scheduled_post_date=lte\./);
+  assert.match(supabaseFocusedExceptionFilter("unconfirmed", clock), /platform=in\.\(Facebook,Instagram\)&or=\(scheduled_post_date\.lte\..*AP1_IGS_PUBLISHED_UNVERIFIED\)\)$/);
+  const route = readFileSync(new URL("./worker-functions-03.mjs", import.meta.url), "utf8");
+  assert.match(route, /focusedMode === "held_past_due" \? row\.home_parked_kind === "held"/);
+  assert.match(route, /focusedMode === "unconfirmed" \? row\.home_parked_kind === "unconfirmed"/);
+  assert.equal(homeParkedReason(row({ publish_hold_reason: "Voiceover missing" }), "held"), "Voiceover missing");
+  assert.match(homeParkedReason(row(VERIFY), "unconfirmed"), /no saved proof/);
+  assert.equal(homeParkedReason(row(), ""), "");
+});

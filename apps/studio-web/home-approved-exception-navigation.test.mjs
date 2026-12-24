@@ -65,3 +65,20 @@ test("Owner-action drill-down uses server classification, not a rendered badge",
   assert.match(app, /data-owner-action-profile/);
   assert.match(app, /Owner-action inventory incomplete/);
 });
+
+test("On hold and Sent · Not confirmed open their own lists and never offer Publish now", () => {
+  assert.match(overview, /"approved_missing_date", "held_past_due", "unconfirmed"\]\.includes\(kind\) \? kind/);
+  const begin = app.indexOf("function pipelineRecordMatchesFilter(");
+  const filter = new Function("pipelineStudioStateLabel", "pipelineRenderLabel", "pipelinePublishStatusLabel",
+    app.slice(begin, app.indexOf("function pipelineQuickFilterCount(", begin)) + "\nreturn pipelineRecordMatchesFilter;")(() => "", () => "", () => "");
+  assert.equal(filter({ home_parked_kind: "held" }, "held_past_due"), true);
+  assert.equal(filter({ home_parked_kind: "unconfirmed" }, "held_past_due"), false);
+  assert.equal(filter({ home_parked_kind: "unconfirmed" }, "unconfirmed"), true);
+  assert.equal(filter({ studio_state: "Failed" }, "unconfirmed"), false);
+  const at = app.indexOf("function pipelineCanPublishNow(");
+  const canPublish = new Function("creativeCanReschedule", "pipelinePublishStatusLabel",
+    app.slice(at, app.indexOf("function creativeCanSetSchedule(", at)) + "\nreturn pipelineCanPublishNow;")(() => true, () => "");
+  assert.equal(canPublish({ publish_status: "Ready to Publish" }), true);
+  assert.equal(canPublish({ publish_status: "Ready to Publish", home_parked_kind: "held" }), false);
+  assert.equal(canPublish({ publish_status: "Failed", home_parked_kind: "unconfirmed" }), false);
+});

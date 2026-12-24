@@ -77,6 +77,6 @@ test("Worker exposes supabase manual rescue and focused modes", () => {
 });
 
 test("Pipeline Manual and attention use focused /api/outputs?mode= fetch", () => {
-  assert.match(app, /\["approved_past_due", "approved_missing_date", "failed", "manual", "attention"\]/);
+  assert.match(app, /\["approved_past_due", "approved_missing_date", "held_past_due", "unconfirmed", "failed", "manual", "attention"\]/);
   assert.match(overview, /kind === "approval" \? "approval" : kind === "failed" \? "failed" : "attention"/);
 });

@@ -74,6 +74,15 @@ export function homeParkedKind(row, now = Date.now()) {
   return homeOverdueDueAt(row) ? "" : "held";
 }
 
+/** Plain reason for the drill-down row. Display only, never authorization. */
+export function homeParkedReason(row, kind = homeParkedKind(row)) {
+  if (!kind) return "";
+  if (kind === "unconfirmed") return "Sent before, but there is no saved proof that it posted.";
+  const reason = [row.publish_hold_reason, row.publish_error_message, row.ig_carousel_error_message]
+    .map((value) => String(value || "").trim()).find(Boolean);
+  return (reason || "Automatic publishing is off for this post.").slice(0, 240);
+}
+
 export function homeParkedCounts(outputs, now = Date.now()) {
   const counts = { held_past_due: 0, unconfirmed: 0 };
   for (const row of outputs || []) {

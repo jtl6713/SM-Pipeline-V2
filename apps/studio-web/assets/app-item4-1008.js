@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1233-home-parked-counts";
+  const BUILD_ID = "item4-0.6.1234-home-parked-drilldown";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -23514,6 +23514,9 @@ function timedScriptAssetLabel(asset, index) {
     // Publish Now overrides that time. A due-only check hid the button on every
     // row the operator actually sees in Pipeline.
     if (!creativeCanReschedule(record)) return false;
+    // Parked Home rows: an on-hold post is not ready, and an unconfirmed one may
+    // already be live, so a one-tap send here could post it twice.
+    if (record?.home_parked_kind) return false;
     const publish = String(record?.publish_status || record?.platform_publish_status || "").trim();
     if (/^(publishing|published)$/i.test(publish)) return false;
     const label = String(pipelinePublishStatusLabel(record) || "").trim();
@@ -25434,6 +25437,8 @@ function timedScriptAssetLabel(asset, index) {
     if (filter === "approved") return "Approved";
     if (filter === "approved_past_due") return "Approved · Past Due";
     if (filter === "approved_missing_date") return "Approved · No Date";
+    if (filter === "held_past_due") return "On hold";
+    if (filter === "unconfirmed") return "Sent · Not confirmed";
     if (filter === "scheduled") return "Scheduled";
     if (filter === "published") return "Published";
     return "All";
@@ -25447,6 +25452,9 @@ function timedScriptAssetLabel(asset, index) {
     const publish = String(pipelinePublishStatusLabel(record) || record?.publish_status || "");
     if (!filter || filter === "all") return true;
     if (filter === "approved_past_due" || filter === "approved_missing_date") return pipelineApprovedExceptionKind(record) === filter;
+    // Server-owned Home buckets. Never infer them from a display badge.
+    if (filter === "held_past_due") return record?.home_parked_kind === "held";
+    if (filter === "unconfirmed") return record?.home_parked_kind === "unconfirmed";
     if (filter === "published") return studio === "Published" || state === "Published";
     // The server computes this from the very same owner-action predicate as Home.
     // Never use a display badge: a stale render label may hide a real handoff.
@@ -25620,6 +25628,8 @@ function timedScriptAssetLabel(asset, index) {
     if (
       pipelineViewFilter === "approved_past_due"
       || pipelineViewFilter === "approved_missing_date"
+      || pipelineViewFilter === "held_past_due"
+      || pipelineViewFilter === "unconfirmed"
       || pipelineViewFilter === "rendering"
       || pipelineViewFilter === "attention"
       || pipelineViewFilter === "manual"
@@ -25782,6 +25792,7 @@ function timedScriptAssetLabel(asset, index) {
     if (isArchived) return false;
     if (pipelineViewFilter === "attention" || pipelineViewFilter === "manual") return true;
     if (pipelineViewFilter === "approved_past_due" || pipelineViewFilter === "approved_missing_date") return true;
+    if (pipelineViewFilter === "held_past_due" || pipelineViewFilter === "unconfirmed") return true;
     return Boolean(isNewest);
   }
 
@@ -26095,7 +26106,7 @@ function timedScriptAssetLabel(asset, index) {
     )).length;
     // Attention/manual must show the same output count All Profiles uses,
     // not the sibling-expanded package size.
-    const countFilter = ["attention", "manual", "approved_past_due", "approved_missing_date"].includes(pipelineViewFilter);
+    const countFilter = ["attention", "manual", "approved_past_due", "approved_missing_date", "held_past_due", "unconfirmed"].includes(pipelineViewFilter);
     updatePipelineFilterBar(countFilter ? matchingCount : source.length);
     const showEmptyContentGroups = (pipelineViewFilter === "all" && !pipelineColumnFiltersActive())
       || (pipelineGlobalSearchActive && (pipelineContentRecords || []).length > 0);
@@ -26150,7 +26161,7 @@ function timedScriptAssetLabel(asset, index) {
       const rowOpen = canOpen
         ? ` class="pipeline-open-row pipeline-compact-row" data-open-output-id="${escapeHtml(r.id)}" data-platform="${escapeHtml(platformSlug)}" tabindex="0"`
         : ` class="pipeline-compact-row" data-platform="${escapeHtml(platformSlug)}"`;
-      return `<tr${rowOpen}>${contentCell}<td class="pipeline-output-platform-cell"><div class="pipeline-platform-line"><span class="pipeline-platform-pill" data-platform="${escapeHtml(platformSlug)}"><b>${escapeHtml(pipelinePlatformCode(platform))}</b><span>${escapeHtml(platform)}${outputTypeLabel && outputTypeLabel !== "—" ? ` · ${escapeHtml(outputTypeLabel)}` : ""}</span></span><strong>${escapeHtml(String(r.output_id || ""))}</strong></div></td><td class="pipeline-status-cell">${pipelineCompactStatusMarkup(r)}</td><td class="pipeline-progress-cell">${pipelineProgressCell(r, groupRecords)}</td><td class="pipeline-schedule-column">${scheduleCell}</td><td class="pipeline-actions-cell">${publishNowButton}<button type="button" class="creative-button pipeline-open-review" data-creative-output-id="${escapeHtml(r.id)}" ${canOpen ? "" : "disabled"} title="${canOpen ? "Open output details" : notReadyTitle}">${canOpen ? "Open" : escapeHtml(notReadyLabel)}</button>${galleryPreviewButton}${moreMenu}</td></tr>`;
+      return `<tr${rowOpen}>${contentCell}<td class="pipeline-output-platform-cell"><div class="pipeline-platform-line"><span class="pipeline-platform-pill" data-platform="${escapeHtml(platformSlug)}"><b>${escapeHtml(pipelinePlatformCode(platform))}</b><span>${escapeHtml(platform)}${outputTypeLabel && outputTypeLabel !== "—" ? ` · ${escapeHtml(outputTypeLabel)}` : ""}</span></span><strong>${escapeHtml(String(r.output_id || ""))}</strong></div></td><td class="pipeline-status-cell">${pipelineCompactStatusMarkup(r)}${r.home_parked_reason ? `<div class="subtle pipeline-parked-reason">${escapeHtml(r.home_parked_reason)}</div>` : ""}</td><td class="pipeline-progress-cell">${pipelineProgressCell(r, groupRecords)}</td><td class="pipeline-schedule-column">${scheduleCell}</td><td class="pipeline-actions-cell">${publishNowButton}<button type="button" class="creative-button pipeline-open-review" data-creative-output-id="${escapeHtml(r.id)}" ${canOpen ? "" : "disabled"} title="${canOpen ? "Open output details" : notReadyTitle}">${canOpen ? "Open" : escapeHtml(notReadyLabel)}</button>${galleryPreviewButton}${moreMenu}</td></tr>`;
     };
 
     const body = (() => {
@@ -27305,7 +27316,7 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function updatePipelineContentControls() {
-    const focused = ["approved_past_due", "approved_missing_date", "failed", "manual", "attention"].includes(pipelineViewFilter);
+    const focused = ["approved_past_due", "approved_missing_date", "held_past_due", "unconfirmed", "failed", "manual", "attention"].includes(pipelineViewFilter);
     const previous = $("pipelineContentPrev");
     const next = $("pipelineContentNext");
     const label = $("pipelineContentPageLabel");
@@ -27443,7 +27454,7 @@ function timedScriptAssetLabel(asset, index) {
         pipelinePollInFlight = false;
         return;
       }
-      const focusedView = ["approved_past_due", "approved_missing_date", "failed", "manual", "attention"].includes(pipelineViewFilter);
+      const focusedView = ["approved_past_due", "approved_missing_date", "held_past_due", "unconfirmed", "failed", "manual", "attention"].includes(pipelineViewFilter);
       if (focusedView) {
         const focusedMode = pipelineViewFilter; // Same explicit Home bucket on the server.
         const focused = await api("/api/outputs?mode=" + focusedMode, { timeoutMs: 15000, retries: 1 });
@@ -32141,7 +32152,7 @@ function timedScriptAssetLabel(asset, index) {
       // Exception/Failed views are a separately scoped historical fetch.
       // Never reuse those rows for All, other profile tabs, or another
       // exception view: that was making navigation silently drop outputs.
-      const needsFreshScope = ["approved_missing_date", "approved_past_due", "failed", "manual", "attention"].includes(pipelineViewFilter)
+      const needsFreshScope = ["approved_missing_date", "approved_past_due", "held_past_due", "unconfirmed", "failed", "manual", "attention"].includes(pipelineViewFilter)
         || pipelineListExceptionScope === true
         || leavingGlobalSearch;
       if (needsFreshScope) {

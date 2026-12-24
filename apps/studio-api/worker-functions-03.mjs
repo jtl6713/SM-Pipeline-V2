@@ -54,6 +54,7 @@ import { acquisitionPhotoLocationMatches, exploreIdeaNeedsApproval, ideaPhotoMat
 import { persistVerifiedRecoveryInAirtable } from "./qa-recovery-ledger.mjs";
 import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
+import { homeParkedKind, homeParkedReason } from "./home-approved-calendar-counts.mjs";
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
 import {exactProductionAgentProfiles,scopedProductionPair} from "./recovery-priority-production-contract.mjs";
@@ -2896,7 +2897,7 @@ export async function listOutputs(request, env, url, authorization, ctx = null) 
     });
   }
 
-  if (["approved_exceptions", "approved_past_due", "approved_missing_date", "failed", "manual", "attention"].includes(focusedMode)) {
+  if (["approved_exceptions", "approved_past_due", "approved_missing_date", "held_past_due", "unconfirmed", "failed", "manual", "attention"].includes(focusedMode)) {
     const manualFocused = focusedMode === "manual" || focusedMode === "attention";
     const observedAt = Date.now();
     // Home Manual / Needs attention must not depend on newest-250. Under
@@ -2947,14 +2948,18 @@ export async function listOutputs(request, env, url, authorization, ctx = null) 
       });
       const mapped = rows.map((record) => {
         const output = mapOutput(record, null, null, null);
+        const parked = homeParkedKind(output, observedAt);
         return {
           ...output,
           home_exception_kind: homeApprovedExceptionKind(output, observedAt),
           home_failed: homeIsUnpublishedFailure(output),
+          ...(parked ? { home_parked_kind: parked, home_parked_reason: homeParkedReason(output, parked) } : {}),
         };
       });
       const matched = stripDeletedDuplicateOutputRecords(mapped).filter((row) => (
         focusedMode === "failed" ? row.home_failed
+          : focusedMode === "held_past_due" ? row.home_parked_kind === "held"
+          : focusedMode === "unconfirmed" ? row.home_parked_kind === "unconfirmed"
           : focusedMode === "approved_exceptions" ? Boolean(row.home_exception_kind)
           : row.home_exception_kind === focusedMode
       ));

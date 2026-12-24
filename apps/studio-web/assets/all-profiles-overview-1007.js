@@ -255,7 +255,7 @@
       heading?.scrollIntoView({ block: "start" });
       return;
     }
-    const view = ["approved_past_due", "approved_missing_date"].includes(kind) ? kind
+    const view = ["approved_past_due", "approved_missing_date", "held_past_due", "unconfirmed"].includes(kind) ? kind
       : kind === "approval" ? "approval" : kind === "failed" ? "failed" : "attention";
     if (typeof window.studioOpenPipelineFilter === "function") {
       if (kind === "manual" && !profileId) {
@@ -367,8 +367,8 @@
           <td data-label="Manual action required" class="overview-tone-${tone(r.manual, "manual")}">${actionCount(totalRow ? null : r, "manual", "manual action", r.manual)}</td>
           <td data-label="Failed" class="overview-tone-${tone(r.failed, "failed")}">${actionCount(totalRow ? null : r, "failed", "failed", r.failed)}</td>
           <td data-label="Total issue conditions"><strong>${calendar.pastDue + calendar.missingDate + r.manual + r.failed}</strong></td>
-          <td data-label="On hold, not in Total">${r.held_past_due ?? "—"}</td>
-          <td data-label="Unconfirmed, not in Total">${r.unconfirmed ?? "—"}</td></tr>`;
+          <td data-label="On hold, not in Total">${r.held_past_due == null ? "—" : actionCount(totalRow ? null : r, "held_past_due", "posts on hold", r.held_past_due)}</td>
+          <td data-label="Sent, not confirmed, not in Total">${r.unconfirmed == null ? "—" : actionCount(totalRow ? null : r, "unconfirmed", "posts sent but not confirmed", r.unconfirmed)}</td></tr>`;
       }).join(""),
       pipeline: profiles.map((r, i) => {
         const totalRow = i === state.rows.length;
@@ -453,7 +453,7 @@
           ])}
         </section>
         <section class="home-dashboard-section" aria-label="Issues requiring attention">
-          <div class="home-dashboard-section-heading"><h2>Issues requiring attention</h2>${sectionControl("issues")}<p>Click a count to inspect the affected outputs. On hold and Unconfirmed are parked posts, not included in Total.</p></div>
+          <div class="home-dashboard-section-heading"><h2>Issues requiring attention</h2>${sectionControl("issues")}<p>Click a count to inspect the affected outputs. On hold and Sent · Not confirmed are parked posts, not included in Total.</p></div>
           <p class="home-publication-health overview-tone-failed" role="alert"${publicationWarning?"":" hidden"}>${esc(publicationWarning)}</p>
           ${table("issues", [
             ["Approved · Past due", "Approved but unpublished after scheduled date"],
@@ -462,7 +462,7 @@
             ["Failed", "Unpublished outputs in a failed state"],
             ["Total", "Total condition flags in this row (an output can have more than one condition)"],
             ["On hold", "Approved posts past their date that are parked on purpose or waiting on a repair. Not in Total"],
-            ["Unconfirmed", "Sent before, but there is no saved proof that they posted. Not in Total"],
+            ["Sent · Not confirmed", "Sent before, but there is no saved proof that they posted. Not in Total"],
           ])}
         </section>
         <section class="home-dashboard-section" aria-label="Production pipeline">
