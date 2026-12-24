@@ -14,6 +14,7 @@ import {readHistoricalPastDuePriority,orderHistoricalPastDueRows} from './recove
  * Facebook Story stays unpublished.
  */
 import { readSupabaseShapedOutput, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { isTikTokEmailedManualHandoff } from "./tiktok-emailed-handoff.mjs";
 import { withSupabaseEgressLane } from "./supabase-egress-sample.mjs";
 import { instagramStoryReplyAllowsContinuation } from "./instagram-story-reconcile-reply.mjs";
 
@@ -28,7 +29,7 @@ export const DEAD_STORY_RECEIPT_KEYS = Object.freeze([
   "IG_Story_Last_Attempt_At", "Publish_Attempt_Count", "Studio_Publish_Dispatch_Note",
 ]);
 export const CLOCK_ALIGN_RECEIPT_KEYS = Object.freeze([
-  "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Status", "TikTok_Draft_Publish_ID",
+  "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Status", "TikTok_Draft_Publish_ID", "TikTok_Draft_Delivered_At",
   "YouTube_Upload_Job_ID", "YouTube_Video_ID", "YouTube_Stage",
   "Platform_Post_ID", "Platform_Media_ID", "Publish_Error_Stage", "Publish_Error_Message",
   "IG_Story_Container_ID", "IG_Story_Post_ID", "IG_Story_Error_Message",
@@ -466,6 +467,7 @@ export function pastDueClockAlignPatch(row, nowMs = Date.now()) {
   const emailed = String(bag.TikTok_Draft_Email_Sent_At || "").trim();
   const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
   if (row.platform === "TikTok" && emailed && /Draft Delivered|Manual Completion/i.test(draft)) return null;
+  if (isTikTokEmailedManualHandoff(row)) return null;
   const body = {};
   const nextBag = { ...bag };
   let bagDirty = false;

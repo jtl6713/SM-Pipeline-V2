@@ -108,6 +108,7 @@ import { predueRecoverableMediaUrl } from "./predue-hygiene.mjs";
 import {
   normalizeTikTokDraftStatus,
   TIKTOK_EMAILED_DRAFT_STATUSES,
+  tiktokOwnerHandoffSettled,
 } from "./tiktok-emailed-handoff.mjs";
 
 const TT_HANDOFF_DELIVERED = TIKTOK_EMAILED_DRAFT_STATUSES[0];
@@ -2395,6 +2396,7 @@ async function healPastDueProactiveArm(env, options = {}) {
   }
   for (const row of ordered) {
     if (row.airtable_record_id === ownerResend?.id) continue;
+    if (tiktokOwnerHandoffSettled(row)) continue; // The owner finishes this one.
     if (healed.length >= limit) break;
     let patch = null;
     try {
