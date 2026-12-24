@@ -765,22 +765,23 @@ test('submitted approvals stay outside Needs Eyes even with a stale Ready-for-Re
   assert.deepEqual(ready(true).map(row=>row.id),[]);
 });
 
-test("19 across three profiles: rejection of first 16 does not suppress remaining three",async()=>{
-  const storage=new Map(), posts=[], errors=[];
+// Runs the real foreground submit path against a fake server.
+function foregroundSubmitHarness(cards,respond) {
+  const storage=new Map(), posts=[], errors=[], statuses=[];
   const localStorage={get length(){return storage.size;},key:i=>[...storage.keys()][i],getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
-  const cards=[...Array.from({length:13},(_,i)=>({id:"recLA"+i,profile_id:"recLA",output_id:i+1})),
-    ...Array.from({length:4},(_,i)=>({id:"recCHI"+i,profile_id:"recCHI"})),
-    ...Array.from({length:2},(_,i)=>({id:"recNY"+i,profile_id:"recNY"}))];
   const state={batchGlobal:{max_total:20,max_per_profile:10},selectedOutputs:new Set(cards.map(c=>c.id)),desk:null,submittingBatch:false};
   const source=["planFactoryApprovalBatches","pendingFactoryApproval","factoryRecoveryEntries","archiveFactoryPending",
-    "factoryRejectedOutputId","submitFactoryGlobalApprovalBatches"].map(n=>
+    "factoryTerminalEligibilityError","factoryRejectedOutputId","factorySkipRejectedMember","submitFactoryGlobalApprovalBatches"].map(n=>
       (n==="submitFactoryGlobalApprovalBatches"?"async ":"")+extractNamedFunction(js,n)).join("\n");
-  const build=new Function("localStorage","state","fetchJson","errors",`
+  const cap=js.match(/const FACTORY_MAX_FOREGROUND_SKIPS = \d+;/)[0];
+  const build=new Function("localStorage","state","fetchJson","errors","statuses","retired",`
     const FACTORY_PENDING_REQUEST_KEY="pending",FACTORY_RECOVERY_PREFIX="recovery.",FACTORY_LAST_BATCH_KEY="last";
+    ${cap}
     let sequence=0;
     const newFactoryRequestId=()=>"request_2959_"+(++sequence);
     const setBatchSubmissionError=m=>{if(m)errors.push(m);};
-    const setStatus=()=>{},updateFactoryBatchToolbar=()=>{},rememberFactoryAccepted=()=>{},
+    const setStatus=m=>statuses.push(m),updateFactoryBatchToolbar=()=>{},rememberFactoryAccepted=()=>{},
+      rememberFactoryPreflightRejection=(saved,id)=>retired.push([saved.batches[0].request_id,id]),
       saveFactorySelection=()=>{},rememberFactoryGroupRequest=()=>{},renderFactoryBatchActivity=()=>{},
       factoryBatchMergeAcceptedActivity=()=>({}),closeFactoryPreview=()=>{},
       factoryMarkSubmissionUnconfirmed=()=>{},refreshFactoryAcceptedReceipt=async()=>{},
@@ -788,22 +789,108 @@ test("19 across three profiles: rejection of first 16 does not suppress remainin
     ${source}
     return submitFactoryGlobalApprovalBatches;
   `);
+  const retired=[];
   const run=build(localStorage,state,async(url,opts)=>{
     const body=JSON.parse(opts.body);posts.push(body);
     assert.ok(storage.has("recovery."+body.request_id),"persist exact plan before POST");
-    if(posts.length===1)throw Object.assign(Error("Output #1: creative discrepancy. No new batch was accepted."),{status:409});
+    assert.deepEqual(body.items.map(i=>i.id),body.record_ids,"items match the submitted outputs");
+    const refusal=respond(body,posts.length,storage);
+    if(refusal)throw refusal;
     return {accepted:true,job_id:"fg_"+body.request_id,items:body.record_ids.map(id=>({id}))};
-  },errors);
-  await run(cards);
+  },errors,statuses,retired);
+  const pending=()=>[...storage.entries()].filter(([k])=>k.startsWith("recovery.")).map(([,v])=>JSON.parse(v));
+  return {run,posts,errors,statuses,retired,state,storage,pending};
+}
+const refuse=(message,status=409)=>Object.assign(Error(message),{status});
+const refuseFirstBad=(bad,reason)=>body=>{
+  const hit=body.items.find(i=>bad.includes(i.output_id));
+  return hit?refuse("Output #"+hit.output_id+": "+reason+". No new batch was accepted."):null;
+};
+const AUDIO_REASON="Original generated-video audio instructions could not be reconciled; retry review after verification";
+
+test("19 across three profiles: a fenced rejection of first 16 does not suppress remaining three",async()=>{
+  const cards=[...Array.from({length:13},(_,i)=>({id:"recLA"+i,profile_id:"recLA",output_id:i+1})),
+    ...Array.from({length:4},(_,i)=>({id:"recCHI"+i,profile_id:"recCHI"})),
+    ...Array.from({length:2},(_,i)=>({id:"recNY"+i,profile_id:"recNY"}))];
+  // Creative-only vetoes are revalidated later, so the saved intent must stay whole.
+  const h=foregroundSubmitHarness(cards,(_,n)=>n===1
+    ?refuse("Output #1: Story render duration differs; creative discrepancy. No new batch was accepted."):null);
+  await h.run(cards);
+  const {posts}=h, pending=h.pending();
   assert.deepEqual(posts.map(p=>p.record_ids.length),[16,3]);
   assert.equal(new Set(posts.flatMap(p=>p.record_ids)).size,19);
-  const pending=[...storage.entries()].filter(([k])=>k.startsWith("recovery.")).map(([,v])=>JSON.parse(v));
   assert.equal(pending.length,1);
   assert.equal(pending[0].batches[0].request_id,posts[0].request_id);
   assert.equal(pending[0].retry_blocked,true);
   assert.equal(pending[0].ids.length,16);
-  assert.ok(errors.some(e=>e.includes("Confirmed 3 of 19")&&e.includes("creative discrepancy")));
+  assert.ok(h.errors.some(e=>e.includes("Confirmed 3 of 19")&&e.includes("creative discrepancy")));
 });
+
+test("two unreconcilable Reels are skipped and the other 14 outputs are accepted in the same click",async()=>{
+  // Production 2026-12-24 09:18 CT: groups of 11 and 5 were refused for #10191 and #10523.
+  const cards=[{id:"recBadNY",profile_id:"recNY",output_id:10191},
+    ...Array.from({length:14},(_,i)=>({id:"recCHI"+i,profile_id:"recCHI",output_id:14400+i})),
+    {id:"recBadCHI",profile_id:"recCHI",output_id:10523}];
+  const h=foregroundSubmitHarness(cards,refuseFirstBad([10191,10523],AUDIO_REASON));
+  await h.run(cards);
+  assert.deepEqual(h.posts.map(p=>p.record_ids.length),[11,5,10,4]);
+  assert.equal(new Set(h.posts.map(p=>p.request_id)).size,4,"a refused request ID is never reused");
+  const accepted=h.posts.slice(2).flatMap(p=>p.record_ids);
+  assert.equal(new Set(accepted).size,14);
+  assert.ok(!accepted.includes("recBadNY")&&!accepted.includes("recBadCHI"));
+  assert.deepEqual(h.retired,[[h.posts[0].request_id,"recBadNY"],[h.posts[1].request_id,"recBadCHI"]]);
+  assert.equal(h.pending().length,0);
+  assert.equal(h.state.selectedOutputs.size,0);
+  assert.deepEqual(h.errors,[]);
+  const last=h.statuses.at(-1);
+  assert.match(last,/Accepted 14 of 16 outputs\. Skipped 2, not approved/);
+  assert.match(last,/#10191/);assert.match(last,/#10523/);
+});
+
+test("a skip is refused unless the server names one member and confirms nothing was accepted",async()=>{
+  const cards=Array.from({length:3},(_,i)=>({id:"recCHI"+i,profile_id:"recCHI",output_id:i+1}));
+  for(const error of [
+    refuse("Selected outputs overlap another live Factory approval (x). No new batch was created."),
+    refuse("Output #999: publishing hold is active. No new batch was accepted."),
+    refuse("Output #1: publishing hold is active. No new batch was accepted.",503),
+    refuse("Request timed out",504),
+  ]){
+    const h=foregroundSubmitHarness(cards,()=>error);
+    await h.run(cards);
+    assert.equal(h.posts.length,1,error.message);
+    assert.deepEqual(h.pending().map(p=>p.ids.length),[3]);
+    assert.deepEqual(h.retired,[]);
+    assert.equal(h.state.selectedOutputs.size,3);
+  }
+});
+
+test("foreground skips are bounded and the remainder stays fenced",async()=>{
+  const cards=Array.from({length:9},(_,i)=>({id:"recCHI"+i,profile_id:"recCHI",output_id:i+1}));
+  const h=foregroundSubmitHarness(cards,refuseFirstBad(cards.map(c=>c.output_id),"publishing hold is active"));
+  await h.run(cards);
+  assert.equal(h.posts.length,6);
+  assert.deepEqual(h.pending().map(p=>p.ids.length),[4]);
+  assert.ok(h.errors.some(e=>e.includes("Confirmed 0 of 9")&&e.includes("4 not confirmed")));
+});
+
+test("a survivor request with a lost response is verified by ID and never replayed in background",async()=>{
+  const cards=Array.from({length:3},(_,i)=>({id:"recCHI"+i,profile_id:"recCHI",output_id:i+1}));
+  const h=foregroundSubmitHarness(cards,(_,n)=>n===1
+    ?refuse("Output #1: publishing hold is active. No new batch was accepted."):refuse("Network lost",504));
+  await h.run(cards);
+  const [saved]=h.pending();
+  assert.equal(h.pending().length,1);
+  assert.deepEqual(saved.ids,["recCHI1","recCHI2"]);
+  assert.equal(saved.previous_rejected_request_id,h.posts[0].request_id);
+  const posts=[];
+  const background=automaticRecoveryHarness(saved,async(url,options)=>{
+    if(options.method==='POST')posts.push(options.body);
+    return {ok:true,exact_request_id:saved.batches[0].request_id,batches:[]};
+  });
+  await background.reconcilePersistedFactoryPending(true);
+  assert.deepEqual(posts,[]);
+});
+
 test("legacy shared rejection is scoped only to an exactly identified plan",()=>{
   const first=savedGlobalEnvelope();
   first.batches[0].payload.items[0].output_id=11187;
