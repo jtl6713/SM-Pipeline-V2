@@ -262,3 +262,12 @@ test("past-due inventory quotes spaced publish statuses", () => {
 test("finish no-ops when Supabase is unavailable", async () => {
   assert.deepEqual(await studioFinishPastDueGuardedCreates({}), { pulsed: [], skipped: "supabase_unavailable" });
 });
+
+test("exact overdue scope rejects invalid, duplicate and oversized identities before IO", async () => {
+  const id = n => "rec" + String(n).padStart(14, "0");
+  for (const exactRecordIds of [null, ["bad"], [id(1), id(1)], Array.from({length:17}, (_,i)=>id(i))]) {
+    await assert.rejects(studioFinishPastDueGuardedCreates({}, {exactRecordIds}), /past_due_exact_scope_invalid/);
+  }
+  assert.deepEqual(await studioFinishPastDueGuardedCreates({}, {exactRecordIds:[]}),
+    {pulsed:[], clearedDead:[], alignedClocks:[]});
+});
