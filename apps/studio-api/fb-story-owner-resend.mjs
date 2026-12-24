@@ -20,9 +20,17 @@ import { FB_STORY_OWNER_RESEND_IDS } from "./fb-story-owner-resend-cohort.mjs";
 
 export const FB_STORY_OWNER_RESEND_RECEIPT = "Studio_FB_Story_Owner_Resend_20261224";
 export const FB_STORY_OWNER_RESEND_STATE = "studio/state/fb-story-owner-resend-20261224/v1.json";
-/** First release: one Story per Page. Raise only after those are verified live. */
-export const FB_STORY_OWNER_RESEND_MAX = 4;
-export const FB_STORY_OWNER_RESEND_PER_PROFILE_CANARY = 1;
+/** One slot per frozen Story plus the one proven-unsent correction below. */
+export const FB_STORY_OWNER_RESEND_MAX = FB_STORY_OWNER_RESEND_IDS.size + 1;
+/**
+ * #7680 was released once, then refused locally at the 14:10:00Z tick rollover
+ * (fresh_video_capability_unverified, before any Meta call) and wrongly counted
+ * as a dispatch. Its approved send was never used. The exact stamp is required,
+ * so any later dispatch closes this correction for good.
+ */
+export const FB_STORY_PROVEN_UNSENT = Object.freeze({
+  id: "recRUT8GXgTHZU45l", dispatch_at: "2026-12-24T14:10:00.766Z",
+});
 const MIN = 60 * 1000;
 const ON_TIME_MS = 90 * MIN;
 const ON_TIME_GAP_MS = 60 * MIN;
@@ -53,13 +61,16 @@ export function fbStoryOwnerResendCandidate(row, nowMs = Date.now(), cohort = FB
   const retry = Date.parse(text(row.publish_next_retry_at));
   if (Number.isFinite(retry) && retry > nowMs) return false;
   const bag = bagOf(row);
-  if (bag[FB_STORY_OWNER_RESEND_RECEIPT]) return false;
+  const provenUnsent = row.airtable_record_id === FB_STORY_PROVEN_UNSENT.id
+    && bag.Studio_Publish_Dispatch_At === FB_STORY_PROVEN_UNSENT.dispatch_at
+    && Number(bag.Studio_Publish_Dispatch_Count) === 1;
+  if (bag[FB_STORY_OWNER_RESEND_RECEIPT] && !provenUnsent) return false;
   if (text(bag.Platform_Media_ID) || text(bag.Platform_Post_ID)) return false;
   if (text(bag.Publish_Locked_By) || text(bag.Publish_Locked_At)) return false;
   if (!/^(|RESCUE_SKIP|FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING)$/.test(text(bag.Publish_Error_Stage))) return false;
   if (![1, 2].includes(Number(bag.Studio_Publish_Dispatch_Count))) return false;
   const sent = Date.parse(text(bag.Studio_Publish_Dispatch_At));
-  if (!Number.isFinite(sent) || sent >= DISPATCH_CUTOFF) return false;
+  if (!provenUnsent && (!Number.isFinite(sent) || sent >= DISPATCH_CUTOFF)) return false;
   return Boolean(cdnVideo(row, bag));
 }
 
@@ -85,6 +96,7 @@ export function fbStoryOwnerResendPatch(row, nowMs = Date.now()) {
       prior_dispatch_at: bag.Studio_Publish_Dispatch_At,
       prior_dispatch_note: text(bag.Studio_Publish_Dispatch_Note).slice(0, 300),
       prior_error_stage: text(bag.Publish_Error_Stage),
+      ...(bag[FB_STORY_OWNER_RESEND_RECEIPT] ? { proven_unsent_release: bag[FB_STORY_OWNER_RESEND_RECEIPT] } : {}),
     },
   };
   delete nextBag.Studio_Publish_Dispatch_At;
@@ -110,7 +122,7 @@ function validState(state) {
 
 /** At most one row. Stories due now go before the backlog so they stay on time. */
 export function selectFbStoryOwnerResend(rows, released, nowMs, {
-  max = FB_STORY_OWNER_RESEND_MAX, perProfile = FB_STORY_OWNER_RESEND_PER_PROFILE_CANARY, cohort,
+  max = FB_STORY_OWNER_RESEND_MAX, cohort,
 } = {}) {
   if (released.length >= max) return null;
   const paused = new Set();
@@ -122,11 +134,8 @@ export function selectFbStoryOwnerResend(rows, released, nowMs, {
   }
   // A released Story that is still open has not been confirmed yet.
   for (const r of released) if (openIds.has(r.id) && nowMs - r.at < UNRESOLVED_PAUSE_MS) paused.add(r.profile);
-  const last = new Map(), counts = new Map();
-  for (const r of released) {
-    last.set(r.profile, Math.max(last.get(r.profile) || 0, r.at));
-    counts.set(r.profile, (counts.get(r.profile) || 0) + 1);
-  }
+  const last = new Map();
+  for (const r of released) last.set(r.profile, Math.max(last.get(r.profile) || 0, r.at));
   const ranked = rows.filter((row) => fbStoryOwnerResendCandidate(row, nowMs, cohort)).map((row) => {
     const due = Date.parse(row.scheduled_post_date);
     return { row, due, onTime: nowMs - due <= ON_TIME_MS };
@@ -134,7 +143,7 @@ export function selectFbStoryOwnerResend(rows, released, nowMs, {
     || a.row.airtable_record_id.localeCompare(b.row.airtable_record_id));
   for (const { row, onTime } of ranked) {
     const profile = text(row.content_profile_id);
-    if (!profile || paused.has(profile) || (counts.get(profile) || 0) >= perProfile) continue;
+    if (!profile || paused.has(profile)) continue;
     if (nowMs - (last.get(profile) || 0) < (onTime ? ON_TIME_GAP_MS : BACKLOG_GAP_MS)) continue;
     return row;
   }

@@ -52,7 +52,10 @@ export function publishDispatchAttemptStampFields({ note, priorCount = 0, nowIso
   // Only proven *pre-dispatch* refusals are safe to exempt. Unknown skipped
   // outcomes might have reached a remote provider and must retain the budget.
   const skippedReason = /(?:^|\s)skipped:\s*([a-z0-9_-]+)/i.exec(message)?.[1]?.toLowerCase() || "";
-  const noProviderCall = ["scheduled-hold", "no-dispatch", "missing-ai-caption"].includes(skippedReason);
+  const noProviderCall = ["scheduled-hold", "no-dispatch", "missing-ai-caption",
+    // Local clock/claim recheck at the top of studioDispatchOutageFreshVideo. It
+    // refuses before any provider call, e.g. when a five-minute tick rolls over.
+    "fresh_video_capability_unverified"].includes(skippedReason);
   const held = /^(?:(?:overdue-rescue|reconcile):\s*)*held until\b/i.test(message);
   if (noProviderCall || held) return {};
   return {

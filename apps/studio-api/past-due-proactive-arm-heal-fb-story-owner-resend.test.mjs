@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  FB_STORY_OWNER_RESEND_RECEIPT as RECEIPT, FB_STORY_OWNER_RESEND_STATE, FB_STORY_OWNER_RESEND_MAX,
+  FB_STORY_OWNER_RESEND_RECEIPT as RECEIPT, FB_STORY_OWNER_RESEND_STATE, FB_STORY_OWNER_RESEND_MAX, FB_STORY_PROVEN_UNSENT,
   fbStoryOwnerResendCandidate, fbStoryOwnerResendPatch, releaseFbStoryOwnerResend, selectFbStoryOwnerResend,
 } from "./fb-story-owner-resend.mjs";
 import { FB_STORY_OWNER_RESEND_IDS } from "./fb-story-owner-resend-cohort.mjs";
@@ -73,20 +73,25 @@ test("a released Story enters the existing first-send lane once and never again"
   assert.equal(pastDueGuardedCreateLane(counted, NOW), null);
 });
 
-test("first release sends one Story per Page and then stops", async () => {
-  assert.equal(FB_STORY_OWNER_RESEND_MAX, 4);
+test("each Page gets at most one backlog Story per three hours", async () => {
+  assert.equal(FB_STORY_OWNER_RESEND_MAX, 465);
   const b = bucket(), written = [];
-  let open = Array.from({ length: 12 }, (_, i) => story(i));
-  for (let minute = 0; minute < 60 * 48; minute += 30) {
-    const out = await releaseFbStoryOwnerResend({ STUDIO_MEDIA: b }, open, { nowMs: NOW + minute * 60000, write: async (row) => { written.push(row); } });
+  let open = Array.from({ length: 80 }, (_, i) => story(i));
+  for (let minute = 0; minute < 60 * 24; minute += 10) {
+    const out = await releaseFbStoryOwnerResend({ STUDIO_MEDIA: b }, open, { nowMs: NOW + minute * 60000, write: async (row) => { written.push({ ...row, minute }); } });
     if (out) open = open.filter((row) => row.airtable_record_id !== out.id);
   }
-  assert.equal(written.length, 4);
-  assert.equal(new Set(written.map((row) => row.content_profile_id)).size, 4);
+  assert.equal(written.length, 32);
+  assert.equal(new Set(written.map((row) => row.airtable_record_id)).size, 32);
+  for (const page of ["p0", "p1", "p2", "p3"]) {
+    const at = written.filter((row) => row.content_profile_id === page).map((row) => row.minute);
+    assert.equal(at.length, 8);
+    assert.ok(at.every((m, i) => !i || m - at[i - 1] >= 180));
+  }
 });
 
 test("on-time Stories go first; gaps, rate limits and unconfirmed sends pause a Page", () => {
-  const wide = { max: 1000, perProfile: 1000 };
+  const wide = {};
   const old = story(0), fresh = story(4, { scheduled_post_date: "2026-12-24T17:30:00Z" });
   assert.equal(selectFbStoryOwnerResend([old, fresh], [], NOW, wide), fresh);
   const gone = (hours) => [{ id: IDS[8], profile: "p0", at: NOW - hours * HOUR }];
@@ -134,4 +139,18 @@ test("the arm pass releases one Story, parks the other and adds no database read
     assert.deepEqual(write.p_error_remove, ["Studio_Publish_Dispatch_At"]);
     assert.equal(write.p_error_set[RECEIPT].prior_dispatch_count, 1);
   } finally { globalThis.fetch = original; }
+});
+
+test("the proven-unsent Story is released once more, and only for its exact stamp", () => {
+  const row = (at, extra = {}) => story(0, { airtable_record_id: FB_STORY_PROVEN_UNSENT.id }, {
+    Studio_Publish_Dispatch_At: at, [RECEIPT]: { at: "2026-12-24T14:07:52.576Z" }, ...extra });
+  const proven = row(FB_STORY_PROVEN_UNSENT.dispatch_at);
+  assert.ok(FB_STORY_OWNER_RESEND_IDS.has(FB_STORY_PROVEN_UNSENT.id));
+  assert.equal(fbStoryOwnerResendCandidate(proven, NOW), true);
+  assert.equal(fbStoryOwnerResendCandidate(row("2026-12-24T15:00:00.000Z"), NOW), false);
+  assert.equal(fbStoryOwnerResendCandidate(row(FB_STORY_PROVEN_UNSENT.dispatch_at, { Platform_Media_ID: "123456" }), NOW), false);
+  assert.equal(fbStoryOwnerResendCandidate({ ...proven, airtable_record_id: IDS.find((id) => id !== FB_STORY_PROVEN_UNSENT.id) }, NOW), false);
+  const after = { ...proven, ...fbStoryOwnerResendPatch(proven, NOW).body };
+  assert.equal(after.error_messages[RECEIPT].proven_unsent_release.at, "2026-12-24T14:07:52.576Z");
+  assert.equal(fbStoryOwnerResendCandidate(after, NOW), false);
 });
