@@ -3659,8 +3659,24 @@ export async function appendIdeaProductionRequestLink(env, ideaAirtableId, reque
   return { ok: true };
 }
 
-/** Recent Production Requests with a non-blank Studio_Production_Job_JSON. */
-export async function listSupabaseRequestsWithProductionJob(env, { limit = 50, statuses = null, unfinishedOnly = false, createdSince = null } = {}) {
+// #5098: callers that only pick candidates by job state read these four values
+// (about 1 KB) instead of the full request (about 23 KB of assets, plan and notes).
+const REQUEST_JOB_ONLY_SELECT = "airtable_record_id,request_status,production_job,promoted_content_airtable_id:publish_status->promoted_content_airtable_id";
+function shapeRequestJobOnly(row) {
+  const { id, fields } = airtableShapedProductionRequestFromSupabase({
+    ...row, publish_status: { promoted_content_airtable_id: row.promoted_content_airtable_id },
+  });
+  // Expose only what was read, so an unread field is never mistaken for an empty one.
+  return { id, fields: {
+    Request_Status: fields.Request_Status,
+    Studio_Production_Job_JSON: fields.Studio_Production_Job_JSON,
+    Promoted_Content_Item: fields.Promoted_Content_Item,
+  } };
+}
+
+/** Recent Production Requests with a non-blank Studio_Production_Job_JSON.
+ * jobOnly rows carry the id, status, job and promoted content link, nothing else. */
+export async function listSupabaseRequestsWithProductionJob(env, { limit = 50, statuses = null, unfinishedOnly = false, createdSince = null, jobOnly = false } = {}) {
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase") return null;
   const cap = Math.max(1, Math.min(100, Number(limit) || 50));
   const allowed = (Array.isArray(statuses) ? statuses : [])
@@ -3683,11 +3699,11 @@ export async function listSupabaseRequestsWithProductionJob(env, { limit = 50, s
   const rows = await supabaseRest(
     withSupabaseEgressLane(env, "request_with_job"),
     `production_requests?production_job=not.is.null${statusFilter}${watchdogFilter}${createdFilter}`
-      + `&select=${REQUEST_SELECT}&order=${order}&limit=${cap}`,
+      + `&select=${jobOnly ? REQUEST_JOB_ONLY_SELECT : REQUEST_SELECT}&order=${order}&limit=${cap}`,
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
   return rows
-    .map(airtableShapedProductionRequestFromSupabase)
+    .map(jobOnly ? shapeRequestJobOnly : airtableShapedProductionRequestFromSupabase)
     .filter((row) => row?.id && String(row.fields?.Studio_Production_Job_JSON || "").trim());
 }
 
