@@ -271,3 +271,27 @@ test("exact overdue scope rejects invalid, duplicate and oversized identities be
   assert.deepEqual(await studioFinishPastDueGuardedCreates({}, {exactRecordIds:[]}),
     {pulsed:[], clearedDead:[], alignedClocks:[]});
 });
+
+test("exact overdue cohort bounds every inventory read and ignores unrelated returned rows", async () => {
+  const exact = "rec" + "1".repeat(14);
+  const unrelated = "rec" + "2".repeat(14);
+  const originalFetch = globalThis.fetch;
+  const reads = [];
+  try {
+    globalThis.fetch = async (url, init = {}) => {
+      assert.ok(!init.method || init.method === "GET");
+      const parsed = new URL(String(url));
+      assert.equal(parsed.searchParams.get("airtable_record_id"), "in.(" + exact + ")");
+      reads.push(parsed.pathname);
+      return new Response(JSON.stringify([row({airtable_record_id: unrelated})]), {
+        status: 200, headers: {"content-type":"application/json"}
+      });
+    };
+    const result = await studioFinishPastDueGuardedCreates({
+      STUDIO_WRITE_SOURCE:"supabase", SUPABASE_URL:"https://example.supabase.co",
+      SUPABASE_SERVICE_ROLE_KEY:"test-key"
+    }, {exactRecordIds:[exact], nowMs:NOW, pulses:{}});
+    assert.equal(reads.length, 3);
+    assert.deepEqual(result, {pulsed:[], clearedDead:[], alignedClocks:[]});
+  } finally { globalThis.fetch = originalFetch; }
+});
