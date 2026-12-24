@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { OWNER_CAROUSEL_SLIDES as SPECS, OWNER_CAROUSEL_SLIDES_EXPIRES, OWNER_CAROUSEL_SLIDES_RECEIPT as RECEIPT,
-  applyOwnerCarouselSlides, approvedPhotos, jpegSize, ownerSlidesOutputBlock } from "./owner-carousel-slides-4874.mjs";
+  applyOwnerCarouselSlides, approvedPhotos, jpegSize, ownerSlidesOutputBlock, planExistingSlides } from "./owner-carousel-slides-4874.mjs";
 import { leanReceiptExpectedTyped } from "./supabase-pipeline-reads.mjs";
 
 const TIMES = "recsYqtsmJS8rRwdN", METRO = "recBTUeE8dvkZZ3A9";
@@ -114,3 +114,71 @@ test("the switch and the expiry mean no reads", async () => {
   assert.deepEqual(jpegSize(jpeg("x")), { height: 1350, width: 1080 });
   assert.equal(approvedPhotos(METRO).length, 3);
 });
+
+const BRIDGES = "recCTTweNSIWJad5Y", GATE = "recszcM5zly2nnoOY";
+/** The stored shape: #10459 has two records per photo, some naming a neighbour's image. */
+function existing(id) {
+  const s = setup(id), spec = SPECS[id], n = spec.photos.length;
+  s.row.selected_clip_count = n;
+  s.row.error_messages.Review_Decision_At = spec.decided_at;
+  if (id === BRIDGES) {
+    Object.assign(s.row, { platform: "Facebook", platform_output_type: "Facebook Photo Set", studio_output_type: "Multi-Image Post",
+      ig_carousel_status: null, updated_at: "2026-12-24T20:04:00Z" });
+    s.row.error_messages = { Review_Decision_At: spec.decided_at, FB_Publish_Status: "Ready for Assets", Publish_Attempt_Count: 0,
+      Publish_Error_Message: "source_location_mismatch", Publish_Error_Stage: "source_location_mismatch" };
+  } else Object.assign(s.row, { ig_carousel_status: "Retry Pending" });
+  let k = 0;
+  spec.photos.forEach(([, drive], i) => { for (let c = 0; c < spec.existing; c += 1) { k += 1;
+    const image = url(id, id === BRIDGES && i < 4 ? i * 2 + c : i);
+    s.slides.push({ id: `u${k}`, airtable_record_id: `recSlide${String(k).padStart(9, "0")}`, current_order: i + 1, deleted_from_carousel: false,
+      updated_at: "2026-11-13T17:52:22.197122+00:00", fields: { "Is Cover": i === 0, PO_Output_ID: [spec.number], "Platform Output": [id],
+        "Slide Number": i + 1, "Current Order": i + 1, "Review Status": "Final Approved", Shared_Asset_Approved: true, Asset_4x5_Public_Status: "Ready",
+        "Final Image URL": image, "Current Image URL": image, Asset_4x5_Public_URL: image, "Watermarked Image URL": image,
+        Asset_4x5_File_URL: `https://drive.google.com/file/d/${drive}/view?usp=drivesdk` } }); } });
+  const base = s.run.rest;
+  s.run.rest = async (e, path, options) => {
+    if (path.startsWith("carousel_slides?id=eq.") && options?.method === "PATCH") {
+      const slide = s.slides.find((x) => path.includes(`id=eq.${x.id}&`));
+      assert.ok(path.includes(encodeURIComponent(slide.updated_at)), "compare-and-set");
+      s.log.push(options.body.deleted_from_carousel ? "retire" : "correct"); Object.assign(slide, options.body); return [{ id: slide.id }];
+    }
+    const rows = await base(e, path, options);
+    return path.startsWith("carousel_slides") ? structuredClone(rows).filter((x) => !x.deleted_from_carousel) : rows;
+  };
+  return s;
+}
+
+test("#10459 keeps one record per photo in order and retires the eight extras last", () => withCaption(BRIDGES, async () => {
+  const s = existing(BRIDGES);
+  assert.equal(s.slides.length, 16);
+  assert.deepEqual(await applyOwnerCarouselSlides(s.env, { nowMs: TODAY, ...s.run }), [{ id: BRIDGES, outcome: "applied" }]);
+  assert.deepEqual(s.log, [...Array(8).fill("correct"), ...Array(8).fill("retire"), "output"]);
+  const live = s.slides.filter((x) => !x.deleted_from_carousel);
+  assert.deepEqual(live.map((x) => x.fields["Final Image URL"]), [0, 1, 2, 3, 4, 5, 6, 7].map((i) => url(BRIDGES, i)));
+  assert.ok(live.every((x) => x.fields["Approved For Final"] === true && !("IG_Public_Asset_URL" in x.fields)));
+  assert.equal(s.row.error_messages.Publish_Error_Message, "");
+  assert.equal(s.row.ig_carousel_status, null);
+  assert.deepEqual(await applyOwnerCarouselSlides(s.env, { nowMs: TODAY, ...s.run }), []);
+}));
+
+test("#9278 waits for Dec 26, then gains its source references and final approval", () => withCaption(GATE, async () => {
+  const s = existing(GATE);
+  assert.deepEqual(await applyOwnerCarouselSlides(s.env, { nowMs: TOMORROW, ...s.run }), []);
+  assert.deepEqual(await applyOwnerCarouselSlides(s.env, { nowMs: Date.parse("2026-12-26T17:35:00Z"), ...s.run }), [{ id: GATE, outcome: "applied" }]);
+  assert.deepEqual(s.log, [...Array(4).fill("correct"), "output"]);
+  assert.deepEqual(s.slides.map((x) => x.fields["Google Drive File ID"]), SPECS[GATE].photos.map(([, d]) => d));
+  assert.equal(s.row.ig_carousel_status, "Ready for Asset Prep");
+}));
+
+test("existing slides that changed, were sent or name another photo are refused untouched", () => withCaption(BRIDGES, async () => {
+  for (const [block, change] of [["slide_changed", (x) => { x[3].fields.Asset_4x5_File_URL = x[0].fields.Asset_4x5_File_URL; }],
+    ["slide_changed", (x) => { x[0].fields["Approved For Final"] = false; }], ["provider_child_exists", (x) => { x[5].fields.FB_Photo_ID = "1"; }],
+    ["slide_set_changed", (x) => { x.splice(0, 2); }], ["slide_set_changed", (x) => { x[0].current_order = 9; }]]) {
+    const s = existing(BRIDGES); change(s.slides);
+    assert.equal(planExistingSlides(s.row, s.slides).block, block);
+    assert.equal((await applyOwnerCarouselSlides(s.env, { nowMs: TODAY, ...s.run }))[0].outcome, block);
+    assert.deepEqual(s.log, []);
+  }
+  const locked = existing(BRIDGES).row; locked.error_messages.Publish_Locked_By = "FB0";
+  assert.equal(ownerSlidesOutputBlock(locked, TODAY), "stage_changed");
+}));

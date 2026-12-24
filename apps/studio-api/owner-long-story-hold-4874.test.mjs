@@ -37,12 +37,14 @@ function harness(rows, { race = false } = {}) {
   return { env, rest, patches };
 }
 
-test("holds exactly the three Stories, once", async () => {
+test("holds exactly the listed posts, once, each with its own reason", async () => {
   const rows = Object.keys(OWNER_LONG_STORIES).map((id) => story(id));
   const h = harness(rows);
   const first = await applyOwnerLongStoryHolds(h.env, { nowMs: NOW, rest: h.rest });
-  assert.deepEqual(first.map((r) => r.outcome), ["held", "held", "held"]);
-  assert.deepEqual(rows.map((r) => r.output_number).sort(), [10727, 10740, 10825]);
+  assert.deepEqual(first.map((r) => r.outcome), ["held", "held", "held", "held", "held"]);
+  assert.deepEqual(rows.map((r) => r.output_number).sort(), [10096, 10727, 10740, 10825, 9823]);
+  assert.match(rows.find((r) => r.output_number === 9823).publish_hold_reason, /trash barrels/);
+  assert.equal(rows.find((r) => r.output_number === 10740).publish_hold_reason, OWNER_LONG_STORY_HOLD_REASON);
   for (const row of rows) {
     assert.equal(row.do_not_publish, true);
     assert.equal(row.auto_publish_enabled, false);
@@ -50,7 +52,7 @@ test("holds exactly the three Stories, once", async () => {
     assert.equal(row.scheduled_post_date, "2027-01-11T00:40:00Z");
   }
   assert.deepEqual(await applyOwnerLongStoryHolds(h.env, { nowMs: NOW, rest: h.rest }), []);
-  assert.equal(h.patches.length, 3);
+  assert.equal(h.patches.length, 5);
 });
 
 test("a hold the owner releases is never put back", async () => {
