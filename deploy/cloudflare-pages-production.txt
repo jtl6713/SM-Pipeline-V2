@@ -9,3 +9,5 @@
 2026-12-20 CT — UI 0.6.1230-wait-preserve-resume-5272: Resume Automatic Production for a blocked selected-photo Draft; drawer settings saves no longer resend owned photos. Requires verified Worker 0.10.1400 first.
 
 2026-12-21 CT — UI 0.6.1231-held-recovery-4630: Factory accurately routes the exact protected media and premature-upload holds; requires verified Worker 0.10.1410 first (#5416/#5419).
+
+2026-12-24 CT — UI 0.6.1232-skip-rejected-output: Factory skips a definitively refused output and submits the rest in the same click; no API change (Worker 0.10.1438 already live) (#5738).
