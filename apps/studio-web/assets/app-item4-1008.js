@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1231-held-recovery-4630";
+  const BUILD_ID = "item4-0.6.1232-location-advisory-3334";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -17450,6 +17450,7 @@ function timedScriptAssetLabel(asset, index) {
       if (item.quality_warning === "Low Quality") {
         tags.push('<em class="idea-library-card-tag" title="Lower quality may reduce final image clarity. You can still select it manually.">Low quality · manual choice</em>');
       }
+      if (item.location_confirmation_required) tags.push('<em class="idea-library-card-tag" title="Location is unverified. Select this photo manually if it fits your Idea.">Location unverified · manual choice</em>');
       if (item.relevance_warning === "Wrong Subject") {
         tags.push('<em class="idea-library-card-tag" title="Subject relevance is advisory. You may select this image and review it at final approval.">Possible subject mismatch · manual choice</em>');
       }
