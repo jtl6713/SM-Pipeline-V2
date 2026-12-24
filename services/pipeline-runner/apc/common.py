@@ -96,7 +96,8 @@ def clamp_ig_graph_children(
 def publish_caption(record: dict[str, Any]) -> str:
     caption = field_str(record, "Output_Caption")
     hashtags = field_str(record, "Output_Hashtags")
-    if caption and hashtags:
+    # Most approved captions already end with these hashtags; add them only once.
+    if caption and hashtags and not caption.rstrip().endswith(hashtags.strip()):
         return f"{caption}\n\n{hashtags}"
     return caption or hashtags
 
