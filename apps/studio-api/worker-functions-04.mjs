@@ -12128,7 +12128,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   const committedPhoto=requestRecord&&photoReadyCommittedContinuation(idea,requestRecord,item4AssetManifest(requestRecord),{boundRequestId:lease.job.production_request_id});
   if(committedPhoto?.blocked)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
       status:"blocked",stage:committedPhoto.reason,completed_reason:committedPhoto.reason,production_request_id:lease.job.production_request_id||requestRecord.id});
-  // Two exact pre-fix snapshots only. Keep ordinary Submitted observation read-only.
+  // Four exact pre-fix snapshots only. Keep ordinary Submitted observation read-only.
   if (historicalStamp(idea,requestRecord,lease) && !promotionCompleted(idea)) {
     const call=studioInternalJsonRequest("/api/production-requests/"+requestRecord.id+"/promote",{});
     try {

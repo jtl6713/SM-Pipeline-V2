@@ -5,6 +5,11 @@ const cases=new Map([
   media:"recFbhx46PCmUacj7 recow55M366LW7ym8 recg0tv2wrTjvpYWq reckirwWrDowQ8Riw recd6Ak7iLMHrfxl6 recWycqNa9atiqJO0 recLESQzMnD6o3K0P recE8UBN8hmqxQbaj rec0sGaVnwYu2a7J7 recewjl7DlyOQIkxY".split(" ")}],
  ["recZpCyI1d6oVWFxQ",{idea:"recjuTZF0yTuriG6R",status:"Generated",profile:"recgtK8Z7eNADNtVy",job:"spj-6a93f0452f05",stamp:"2026-12-17T17:09:50Z",submitted:"2026-12-17T14:45:38.535Z",
   media:"rec0qfjcrJZFNPvEx recbGznSlIS47S0hV recJbkIIkSVui7Sy0 recIw5xuV40gaUxds recD8dZtFqnbq34pw".split(" ")}],
+ // Owner-requested 2026-12-24: I3 never saved either Idea after its submission.
+ ["recoBgicOtpMkqioC",{idea:"rec4PShjlPBDyEdOM",status:"Approved",profile:"recgtK8Z7eNADNtVy",job:"spj-ceb1eadcb014",stamp:"2026-12-23T23:24:52Z",submitted:"2026-12-23T20:52:26.349Z",
+  media:"recFMx3A80kpCcYVZ recZAEfSL4ZLbrPYI reckpv9S2hbyboAPA rec4FbEYOBShzkOal recAlKb3VVhgAymQR recL8LvHIPapGZDH6 recFFowdaaTfRuHmx rectq1J2Y0DOFOAEd reck5tJFqUxvddG3c".split(" ")}],
+ ["recVG66r761XO8yZ9",{idea:"recnGKxE37u188WUE",status:"Approved",profile:"recgtK8Z7eNADNtVy",job:"spj-88389f9d22e6",stamp:"2026-12-24T02:50:59Z",submitted:"2026-12-24T00:07:57.531Z",
+  media:"reccOVEzExsYSNxGS rec4OHgIFq3OBO8sg recOO2cmSfjPpIANE rec01yU4Sa93LGEmy rec8nAnHd5vdaK9qw recirNEK1j3OKo9DV rec7thhehJCTpFaMa".split(" ")}],
 ]);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const requireProof=(ok,code)=>{if(!ok)throw Error("stamp_4874_"+code)};
