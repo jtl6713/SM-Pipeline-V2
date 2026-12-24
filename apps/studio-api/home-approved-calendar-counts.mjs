@@ -1,4 +1,5 @@
-import { homeApprovedUnpublished, homeApprovedExceptionKind, homeOutputContribution, homeOverdueDueAt, HOME_PLATFORMS } from "./profile-summary-classification.mjs";
+import { homeApprovedUnpublished, homeApprovedExceptionKind, homeOutputContribution, homeOverdueDueAt,
+  facebookGraphCooldown, facebookStoryRemoteVerificationPending, instagramStoryPublishedUnverified, HOME_PLATFORMS } from "./profile-summary-classification.mjs";
 import { isTikTokEmailedManualHandoff } from "./tiktok-emailed-handoff.mjs";
 
 // Calendar uses Scheduled_Post_Date, never dispatch status or provisional approval.
@@ -53,4 +54,32 @@ export function homeApprovedCalendarCounts(outputs, now = Date.now(), { includeE
     pipeline_total: future + awaiting,
     ...(exceptionIds ? { exception_ids: exceptionIds } : {}),
   };
+}
+
+/**
+ * Approved posts that Past Due and Failed leave out on purpose. Each output is
+ * in at most one bucket, and never also in Past Due or Failed:
+ * - "unconfirmed": sent before, but no saved proof that it posted.
+ * - "held": past its date and parked (hold, manual send, retry error, cooldown).
+ */
+export function homeParkedKind(row, now = Date.now()) {
+  if (!row || row.do_not_publish || row.test_run_id || !HOME_PLATFORMS.includes(row.platform)) return "";
+  if (String(row.review_status || "").trim().toLowerCase() !== "approved") return "";
+  if (facebookStoryRemoteVerificationPending(row) || instagramStoryPublishedUnverified(row)) return "unconfirmed";
+  if (isTikTokEmailedManualHandoff(row)) return ""; // already in Manual action
+  const due = Date.parse(String(row.scheduled_post_date || ""));
+  if (!Number.isFinite(due) || due <= 0 || due > now) return "";
+  if (facebookGraphCooldown(row)) return "held";
+  if (!homeApprovedUnpublished(row) || homeOutputContribution(row, now).awaiting_approval) return "";
+  return homeOverdueDueAt(row) ? "" : "held";
+}
+
+export function homeParkedCounts(outputs, now = Date.now()) {
+  const counts = { held_past_due: 0, unconfirmed: 0 };
+  for (const row of outputs || []) {
+    const kind = homeParkedKind(row, now);
+    if (kind === "held") counts.held_past_due += 1;
+    else if (kind === "unconfirmed") counts.unconfirmed += 1;
+  }
+  return counts;
 }

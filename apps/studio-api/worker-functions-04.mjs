@@ -86,7 +86,7 @@ import { studioIdeaTitleKey, studioFindRecentDuplicateTitle } from "./idea-title
 import { selectTargetedScheduleOverages } from "./targeted-schedule-selection.mjs";
 import { readStudioProfileSummary, validVerifiedStudioSummary } from "./profile-summary-controller.mjs";
 import { homeOutputContribution, homeIdeaContribution, homeApprovedUpcomingAt, combineHomeContributions } from "./profile-summary-classification.mjs";
-import { homeApprovedCalendarCounts } from "./home-approved-calendar-counts.mjs";
+import { homeApprovedCalendarCounts, homeParkedCounts } from "./home-approved-calendar-counts.mjs";
 import { instagramStoryReplyAllowsContinuation, instagramStoryRateLimitScratch } from "./instagram-story-reconcile-reply.mjs";
 import { countPendingPlatformDispatch } from "./overview-dispatch-counts.mjs";
 import {
@@ -6014,6 +6014,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       approved_future_by_platform: calendar.future_by_platform,
       approved_future: calendar.future,
       approved_past_due: calendar.past_due,
+      ...homeParkedCounts(mappedOutputs, evaluationAtMs),
       approved_missing_date: calendar.missing_date,
       approved_calendar_slots: calendar.slots,
       ...(options.observation ? { exception_ids: {
@@ -6465,7 +6466,7 @@ export async function profilesOverview(request, env, authorization, ctx, section
     const section = sectionUrl.searchParams.get("section");
     const fields = {
       scheduled: ["ready_by_platform"],
-      issues: ["approved_calendar_slots", "approved_missing_date", "manual", "failed"],
+      issues: ["approved_calendar_slots", "approved_missing_date", "manual", "failed", "held_past_due", "unconfirmed"],
       pipeline: ["ideas", "approval"],
     }[section];
     if (!fields || !["scheduled","issues","pipeline"].includes(section) || [...sectionUrl.searchParams.keys()].length !== 1)
