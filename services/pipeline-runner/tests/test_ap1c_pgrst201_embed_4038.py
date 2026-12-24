@@ -29,7 +29,7 @@ def test_list_and_get_selects_use_disambiguated_embed() -> None:
     assert "error_messages:studio_management_scan_error_messages" in listed
     assert ",error_messages," not in listed
     source = (ROOT / "supabase_reads.py").read_text(encoding="utf-8")
-    assert 'select = f"*,{_CONTENT_ITEM_REQUEST_EMBED},content_profiles(airtable_record_id)"' in source
+    assert 'select = f"{columns},{_CONTENT_ITEM_REQUEST_EMBED},content_profiles(airtable_record_id)"' in source
     assert source.count("_CONTENT_ITEM_REQUEST_EMBED") >= 3
     assert "production_requests(id,production_notes,selected_photo_identity" not in source
 
