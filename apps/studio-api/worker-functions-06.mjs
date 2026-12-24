@@ -1,3 +1,4 @@
+import { resumeStamp, resumeHistoricalStamp } from "./historical-stamp-4874.mjs";
 import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
 import { selectedCommittedRoute, photoReadyCommittedContinuation, ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
@@ -1677,7 +1678,20 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
         pressure_profile:pressure.profile??null};
     }
     const promoteCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/promote`, {});
-    await promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx);
+    let resent = false;
+    if (resumeStamp(idea, current) && !globalWorkloadEnabled(env)) {
+      try {
+        resent = await resumeHistoricalStamp({ idea, request: current, bucket: env.STUDIO_MEDIA,
+          rest: path => supabaseRest(env, path), readClaim: () => readyProductionRead(env.STUDIO_MEDIA, idea.id),
+          lease: (action, token) => runnerWorkerLease(env, action, idea.id, token),
+          promote: reserve => promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx, reserve) });
+      } catch (error) {
+        const reason = String(error?.message || "").match(/^stamp_4874_[a-z_]+$/)?.[0] || "stamp_4874_handoff_unconfirmed";
+        console.warn("STAMP_4874_RESUME", requestId, reason);
+        return { waiting: true, waiting_reason: "awaiting_i4", production_request_id: requestId, idea_id: idea.id };
+      }
+    }
+    if (!resent) await promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx);
     let after = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
     if (String(f(after, "Request_Status") || "").trim() === "Submitted") {
       let ideaNow = await waitForPromotionResult(env, idea.id, promotionReadAttempts(f(after, "Submitted_At"), 24), 1250);

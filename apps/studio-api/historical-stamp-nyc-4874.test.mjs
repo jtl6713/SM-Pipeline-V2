@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {historicalStamp,reserveHistoricalStamp} from "./historical-stamp-4874.mjs";
+import {readFileSync} from "node:fs";
+import {historicalStamp,reserveHistoricalStamp,resumeStamp,resumeHistoricalStamp} from "./historical-stamp-4874.mjs";
 const profile="recgtK8Z7eNADNtVy";
 const videos=[
  {id:"recoBgicOtpMkqioC",idea:"rec4PShjlPBDyEdOM",job:"spj-ceb1eadcb014",stamp:"2026-12-23T23:24:52Z",submitted:"2026-12-23T20:52:26.349Z",
@@ -45,4 +46,57 @@ for(const v of videos){
 test("the two requests cannot borrow each other's idea",()=>{
  const a=setup(videos[0]).args,b=setup(videos[1]).args;
  assert.equal(historicalStamp(b.idea,a.request,a.lease),false);
+});
+
+// Broad Channel Birds only: the queue never claimed it, so the resume pass may send it once.
+function resume(v,change=()=>{}){
+ const x=setup(v),log=[];let sent=0;
+ const run={idea:x.args.idea,request:x.args.request,bucket:x.args.bucket,rest:x.args.rest,readClaim:async()=>null,
+  lease:async(action)=>{log.push(action);return {admitted:true,released:true}},
+  promote:async reserve=>{await reserve(x.args.idea,x.args.request,x.args.input);sent++}};
+ change(run,x);return {run,log,keys:x.keys,sent:()=>sent};
+}
+test("resume sends Broad Channel once under one released Runner lease",async()=>{
+ const x=resume(videos[1]);
+ assert.equal(await resumeHistoricalStamp(x.run),true);
+ assert.deepEqual(x.log,["claim","renew","release"]);
+ assert.deepEqual([...x.keys],["recovery/4874/submitted-stamp/spj-88389f9d22e6.json"]);
+ assert.equal(await resumeHistoricalStamp(x.run),false);assert.equal(x.sent(),1);assert.equal(x.log.length,3);
+});
+test("a queue send blocks resume, and a resume send blocks the queue",async()=>{
+ const a=setup(videos[1]);await reserveHistoricalStamp(a.args);
+ const b=resume(videos[1],run=>{run.bucket=a.args.bucket});
+ assert.equal(await resumeHistoricalStamp(b.run),false);assert.equal(b.sent(),0);assert.deepEqual(b.log,[]);
+ const c=resume(videos[1]);await resumeHistoricalStamp(c.run);
+ const d=setup(videos[1]);await assert.rejects(reserveHistoricalStamp({...d.args,bucket:c.run.bucket}),/already_reserved/);
+});
+test("no other video can use resume, and it cannot use the queue path without a claim",async()=>{
+ const x=resume(videos[0]);assert.equal(await resumeHistoricalStamp(x.run),false);assert.deepEqual(x.log,[]);
+ await assert.rejects(reserveHistoricalStamp({...setup(videos[0]).args,resume:true}),/owner/);
+ const v=setup(videos[1]).args;delete v.lease.job.claim_id;await assert.rejects(reserveHistoricalStamp(v),/lease/);
+ for(const status of ["Draft","Promoted"]){const y=setup(videos[1]).args;y.request.fields.Request_Status=status;assert.equal(resumeStamp(y.idea,y.request),false)}
+});
+test("a denied Runner lease sends and reserves nothing",async()=>{
+ const x=resume(videos[1],run=>{run.lease=async()=>({admitted:false})});
+ assert.equal(await resumeHistoricalStamp(x.run),false);assert.equal(x.sent(),0);assert.equal(x.keys.size,0);
+});
+test("a live or unreadable queue claim, lost lease or changed record refuses and releases",async()=>{
+ const job=o=>({idea_id:videos[1].idea,status:"retry_wait",owner:null,lease_expires_ms:0,...o});
+ for(const change of [r=>r.readClaim=async()=>job({status:"running"}),r=>r.readClaim=async()=>job({owner:"x"}),
+  r=>r.readClaim=async()=>job({lease_expires_ms:Date.now()+60000}),r=>r.readClaim=async()=>undefined,r=>r.readClaim=async()=>{throw Error("r2")},
+  (r,x)=>{const old=r.lease;r.lease=async a=>a==="renew"?{admitted:false}:old(a)},(r,x)=>x.db.parents=[{id:"c"}],(r,x)=>x.db.sources=[{id:"c"}]]){
+  const x=resume(videos[1],change);await assert.rejects(resumeHistoricalStamp(x.run));
+  assert.equal(x.keys.size,0,String(change));assert.equal(x.sent(),0);assert.equal(x.log.at(-1),"release");
+ }
+ const idle=resume(videos[1],r=>r.readClaim=async()=>job({status:"queued"}));assert.equal(await resumeHistoricalStamp(idle.run),true);
+});
+test("an uncertain send keeps its reservation and still releases the lease",async()=>{
+ const x=resume(videos[1],run=>{const p=run.promote;run.promote=async r=>{await p(r);throw Error("timeout")}});
+ await assert.rejects(resumeHistoricalStamp(x.run),/timeout/);
+ assert.equal(x.keys.size,1);assert.equal(x.log.at(-1),"release");assert.equal(await resumeHistoricalStamp(x.run),false);
+});
+test("the resume pass never falls through to a second send after a failure",()=>{
+ const src=readFileSync(new URL("./worker-functions-06.mjs",import.meta.url),"utf8");
+ const body=src.slice(src.indexOf("let resent = false;"),src.indexOf("if (!resent) await promote"));
+ assert.match(body,/catch \(error\) \{[\s\S]*return \{ waiting: true/);
 });
