@@ -149,6 +149,7 @@ import { studioAlignPastDueClocks, studioClearDeadInstagramStoryContainers, stud
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselFailedParentRecreate } from "./carousel-failed-parent-recreate.mjs";
 import { studioHealIgCarouselFailedParentChildRecreate } from "./carousel-failed-parent-child-recreate.mjs";
+import { applyOwnerCarouselApprovals } from "./owner-carousel-approval-4874.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
   scheduleMissAirtableSyncTargets,
@@ -1620,7 +1621,7 @@ export default {
           // Previous release: 0.10.1395-stamped-photo-finalization-4874
           // Previous release: 0.10.1396-six-video-defaults-4874
           // Previous release: 0.10.1399-landmark-match-4874
-          version: "0.10.1442-home-parked-drilldown",
+          version: "0.10.1443-owner-carousel-approval-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5387,6 +5388,9 @@ export default {
             })))
             .catch((error) => console.warn("3159 guarded carousel reconcile failed",
               String(error?.message || error))));
+          if (collectorMinute % 5 === 0) ctx.waitUntil(applyOwnerCarouselApprovals(env)
+            .then((results) => results.length && console.info("4874 owner carousel approval", JSON.stringify(results)))
+            .catch((error) => console.warn("4874 owner carousel approval failed", String(error?.message || error))));
           ctx.waitUntil(studioHealIgCarouselFailedParentRecreate(env, { limit: 2 })
             .then((result) => console.info("3159 guarded IG failed-parent recreate",
               JSON.stringify(result)))
