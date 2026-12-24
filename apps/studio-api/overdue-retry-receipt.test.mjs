@@ -43,6 +43,7 @@ test("skipped scheduled hold never consumes a real publish attempt", () => {
     "skipped: scheduled-hold",
     "overdue-rescue: skipped: no-dispatch",
     "reconcile: skipped: missing-ai-caption",
+    "skipped: fresh_video_capability_unverified",
     "held until 2026-11-20T14:00:00Z",
   ]) {
     assert.deepEqual(publishDispatchAttemptStampFields({ note, priorCount: 8, nowIso: "2026-11-20T14:00:00Z" }), {}, note);
