@@ -93,3 +93,25 @@ test("failed parent recreate scan includes publish_retry_eligible so the lean re
     /missing expected publish_retry_eligible/,
   );
 });
+
+test("Meta's own ERROR reply for this exact parent outranks a raced FINISHED label", () => {
+  const raced = (reply, extra = {}) => tip({
+    parent_publish_attempts: "0",
+    error_messages: { ...tip().error_messages, IG_Carousel_Parent_Status: "FINISHED",
+      IG_Carousel_Parent_Response_JSON: JSON.stringify(reply) },
+    ...extra,
+  });
+  const reply = { id: "18139965643783117", status: "Error: Media upload has failed with error code 2207032", status_code: "ERROR" };
+  assert.equal(carouselFailedParentRecreateCandidate(raced(reply), NOW), true);
+  assert.equal(carouselFailedParentRecreateCandidate(raced({ ...reply, id: "18139965643783118" }), NOW), false);
+  assert.equal(carouselFailedParentRecreateCandidate(raced({ ...reply, status_code: "FINISHED" }), NOW), false);
+  assert.equal(carouselFailedParentRecreateCandidate(raced(reply, { parent_publish_attempts: "1" }), NOW), false);
+  assert.equal(carouselFailedParentRecreateCandidate(raced(reply, { parent_publish_attempts: null }), NOW), false);
+  assert.equal(carouselFailedParentRecreateCandidate(raced(reply, { do_not_publish: true }), NOW), false);
+  assert.equal(carouselFailedParentRecreateCandidate(raced(reply, { publish_hold_reason: "Owner hold" }), NOW), false);
+});
+
+test("a used recreate cannot occupy the bounded scan", () => {
+  const source = readFileSync(new URL("./carousel-failed-parent-recreate.mjs", import.meta.url), "utf8");
+  assert.match(source, /"&error_messages->" \+ FAILED_PARENT_RECREATE_RECEIPT \+ "=is\.null"/);
+});

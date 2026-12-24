@@ -13,6 +13,31 @@ function bagOf(row) {
   return bag && typeof bag === "object" && !Array.isArray(bag) ? { ...bag } : {};
 }
 
+/**
+ * Two polls can race and leave the FINISHED label beside Meta's own ERROR reply
+ * (13484). The saved reply decides, but only when it names this exact parent
+ * and no publish was ever attempted with it.
+ */
+export function carouselParentProviderFailed(row) {
+  const bag = bagOf(row);
+  if (String(bag.IG_Carousel_Parent_Status || "").trim().toUpperCase() === "ERROR") return true;
+  if (String(row?.parent_publish_attempts ?? "").trim() !== "0") return false;
+  const parent = String(bag.IG_Carousel_Parent_Container_ID || "").trim();
+  try {
+    const raw = bag.IG_Carousel_Parent_Response_JSON;
+    const reply = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return Boolean(parent) && String(reply?.id || "") === parent
+      && String(reply?.status_code || "").trim().toUpperCase() === "ERROR";
+  } catch {
+    return false;
+  }
+}
+
+/** Rows whose failed parent is recorded by label or by Meta's saved reply. */
+export const FAILED_PARENT_FILTER =
+  "&or=(error_messages->>IG_Carousel_Parent_Status.eq.ERROR,error_messages->>IG_Carousel_Parent_Response_JSON.like.*2207032*)"
+  + "&error_messages->>IG_Carousel_Parent_Container_ID=not.is.null";
+
 export function carouselFailedParentRecreateCandidate(row, nowMs = Date.now()) {
   if (!row || String(row.platform || "") !== "Instagram") return false;
   if (String(row.platform_output_type || "") !== "Instagram Carousel") return false;
@@ -28,8 +53,7 @@ export function carouselFailedParentRecreateCandidate(row, nowMs = Date.now()) {
   if (String(bag.IG_Carousel_Published_Media_ID || bag.Platform_Post_ID || "").trim()) return false;
   const parent = String(bag.IG_Carousel_Parent_Container_ID || "").trim();
   if (!parent) return false;
-  const parentStatus = String(bag.IG_Carousel_Parent_Status || "").trim().toUpperCase();
-  if (parentStatus !== "ERROR") return false;
+  if (!carouselParentProviderFailed(row)) return false;
   const evidence = `${bag.IG_Carousel_Parent_Response_JSON || ""}\n${bag.IG_Carousel_Error_Message || ""}\n${bag.IG_Carousel_Publish_Response_JSON || ""}`;
   if (!/2207032/.test(evidence)) return false;
   const ready = Number(row.ig_carousel_children_ready_count || 0);
@@ -83,6 +107,7 @@ export async function studioHealIgCarouselFailedParentRecreate(env, options = {}
     "publish_status", "publish_hold_reason", "publish_retry_eligible", "ig_carousel_status",
     "ig_carousel_child_count", "ig_carousel_children_ready_count",
     "error_messages:studio_home_overview_error_messages",
+    "parent_publish_attempts:error_messages->>IG_Carousel_Publish_Attempt_Count",
   ].join(",");
   const scanned = await supabaseRest(env,
     "platform_outputs?test_run_id=is.null&published_at=is.null&platform_post_url=is.null"
@@ -92,8 +117,9 @@ export async function studioHealIgCarouselFailedParentRecreate(env, options = {}
     + "&output_status=eq." + encodeURIComponent("Approved for Publishing")
     + "&auto_publish_enabled=eq.true"
     + "&scheduled_post_date=lte." + due
-    + "&error_messages->>IG_Carousel_Parent_Status=eq.ERROR"
-    + "&error_messages->>IG_Carousel_Parent_Container_ID=not.is.null"
+    + FAILED_PARENT_FILTER
+    // A row that already used its one recreate must not hold a scan slot.
+    + "&error_messages->" + FAILED_PARENT_RECREATE_RECEIPT + "=is.null"
     + "&select=" + select
     + "&order=scheduled_post_date.asc"
     + "&limit=" + limit);
