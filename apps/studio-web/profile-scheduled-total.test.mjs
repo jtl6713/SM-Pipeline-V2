@@ -35,6 +35,7 @@ test("all-profiles overview shows per-output approved future and past-due totals
       manual: 0,
       failed: 0,
       approval: 1,
+      held_past_due: 7, unconfirmed: 11,
       production: 0,
       ideas: 0,
     },
@@ -116,6 +117,9 @@ test("all-profiles overview shows per-output approved future and past-due totals
     assert.match(host.innerHTML, /data-label="Factory awaiting approval"[^>]*><button[^>]*data-overview-action="approval"[^>]*>2<\/button><\/td>/);
     assert.match(host.innerHTML, /Ideas · Not promoted/);
     assert.match(host.innerHTML, /data-label="Total issue conditions"/);
+    // Parked posts sit beside the Total. A row without them shows a dash, and so does the sum.
+    assert.match(host.innerHTML, /<strong>1<\/strong><\/td>\s*<td data-label="On hold, not in Total">7<\/td>\s*<td data-label="Unconfirmed, not in Total">11<\/td>/);
+    assert.equal((host.innerHTML.match(/data-label="On hold, not in Total">—</g) || []).length, 2);
     assert.match(host.innerHTML, /data-label="Total pipeline items"/);
     assert.doesNotMatch(host.innerHTML, /Ideas Needed|Pipeline · Total|Approved · Future/);
   } finally {
