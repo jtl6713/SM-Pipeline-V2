@@ -48,6 +48,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 // #5098: the profile reads only need the time zone from platform_setup
 // (~3.3 KB per profile); project its two keys (JSON values, same order).
 const PROFILE_ZONE_FIELDS = "id,airtable_record_id,market_name,tz_upper:platform_setup->Timezone,tz_lower:platform_setup->timezone";
+const FACTORY_APPROVAL_OWNERS =
+  ",approval_content:content_items!platform_outputs_content_item_id_fkey(id,content_profile_id,airtable_record_id,production_request_id,"
+  + "voiceover_intent:extras->>Include_Voiceover,music_intent:extras->>Include_Background_Music,"
+  + "approval_profile:content_profiles!content_items_content_profile_id_fkey(" + PROFILE_ZONE_FIELDS + "))"
+  + ",approval_direct_profile:content_profiles!platform_outputs_content_profile_id_fkey(" + PROFILE_ZONE_FIELDS + ")";
+// One entry per owner, as the separate reads returned them.
+const ownersById = owners => [...new Map(owners.filter(Boolean).map(owner => [owner.id, owner])).values()];
 const setupZone = profile => profile.tz_upper || profile.tz_lower;
 const priorApprovalState = row => ["Approved for Publishing", "Published"].includes(String(row?.output_status || ""))
   || String(row?.review_status || "") === "Approved"
@@ -87,12 +94,27 @@ export async function factorySupabaseApprovalRows(env, ids, { bagCache = makeDas
   // #5098: identical rows; unchanged JSON bags reused by row version (see
   // reservationRowsReusingBags), otherwise the original single read.
   const rest = query => supabaseRest(env, query);
-  const reused = bagCache ? await reservationRowsReusingBags(rest, unique, FACTORY_APPROVAL_SELECT, bagCache, now).catch(() => null) : null;
-  const rows = reused || await rest(
-    "platform_outputs?airtable_record_id=" + listFilter(unique) + "&select=" + FACTORY_APPROVAL_SELECT + "&limit=21");
-  if (!Array.isArray(rows) || rows.length !== unique.length) {
+  // #5098: the Content Item and profile used to be two more requests for every
+  // checked output. Read them live in the same snapshot, by the same explicit
+  // FK hints as the reservation read below. Nothing is cached; every ownership
+  // check below still runs on the values just read.
+  const joinedRead = env.STUDIO_3096_MAE_JOINED_READ_DISABLED !== "true";
+  const select = FACTORY_APPROVAL_SELECT + (joinedRead ? FACTORY_APPROVAL_OWNERS : "");
+  const reused = bagCache ? await reservationRowsReusingBags(rest, unique, select, bagCache, now).catch(() => null) : null;
+  const answer = reused || await rest(
+    "platform_outputs?airtable_record_id=" + listFilter(unique) + "&select=" + select + "&limit=21");
+  if (!Array.isArray(answer) || answer.length !== unique.length) {
     throw Error("Factory Supabase output selection missing or ambiguous; no approval accepted");
   }
+  // Callers compare and write back the exact output row, so it never carries
+  // the owners. An answer without both owner keys uses the separate reads.
+  const joined = joinedRead && answer.every(row => row
+    && Object.hasOwn(row, "approval_content") && Object.hasOwn(row, "approval_direct_profile"));
+  const rows = answer.map(row => {
+    if (!row || typeof row !== "object") return row;
+    const { approval_content, approval_direct_profile, ...output } = row;
+    return output;
+  });
   const found = new Map();
   for (const row of rows) {
     if (!unique.includes(row?.airtable_record_id) || found.has(row.airtable_record_id)) {
@@ -102,7 +124,7 @@ export async function factorySupabaseApprovalRows(env, ids, { bagCache = makeDas
   }
 
   const contentIds = [...new Set(rows.map(row => row.content_item_id).filter(Boolean))];
-  const contents = contentIds.length
+  const contents = joined ? ownersById(answer.map(row => row.approval_content)) : contentIds.length
     ? await supabaseRest(env,
       "content_items?id=" + listFilter(contentIds) + "&select=id,content_profile_id,airtable_record_id,production_request_id,voiceover_intent:extras->>Include_Voiceover,music_intent:extras->>Include_Background_Music&limit=21")
     : [];
@@ -152,8 +174,10 @@ export async function factorySupabaseApprovalRows(env, ids, { bagCache = makeDas
   if (!profileUuids.length || profileUuids.some(id => !UUID.test(id))) {
     throw Error("Factory Supabase profile ownership unavailable");
   }
-  const profiles = await supabaseRest(env,
-    "content_profiles?id=" + listFilter(profileUuids) + "&select=" + PROFILE_ZONE_FIELDS + "&limit=21");
+  const profiles = joined
+    ? ownersById(answer.flatMap(row => [row.approval_direct_profile, row.approval_content?.approval_profile]))
+    : await supabaseRest(env,
+      "content_profiles?id=" + listFilter(profileUuids) + "&select=" + PROFILE_ZONE_FIELDS + "&limit=21");
   if (!Array.isArray(profiles) || profiles.length !== profileUuids.length) {
     throw Error("Factory Supabase profile ownership incomplete");
   }
