@@ -58,9 +58,11 @@ class AirtableClient:
         return bool(result.get("ok")) and result.get("count") == len(records)
 
     def _commit_side_table(self, table_id: str, records: list[dict]) -> bool:
-        from supabase_pipeline import mirror_airtable_records
+        from supabase_pipeline import IdeaWriteNotStarted, mirror_airtable_records
 
         result = mirror_airtable_records(self._settings, table_id, records, partial=True)
+        if result.get("write_not_started") is True and self._archive_closed():
+            raise IdeaWriteNotStarted("Supabase Idea write was not admitted; nothing was sent")
         return bool(result.get("ok")) and result.get("count") == len(records)
 
     def get_record(self, table_id: str, record_id: str) -> dict:

@@ -90,3 +90,5 @@
 2026-12-24 ET — 0.10.1438-fb-story-resend-unsent-pause-4874: A Facebook Story proven never sent no longer pauses the owner-approved resend for its whole Page for 24 hours. Unconfirmed sends, rate limits, Page gaps and the one-time receipt are unchanged.
 
 2026-12-24 ET — 0.10.1439-home-parked-counts: Home rows also carry held_past_due and unconfirmed, computed from the output rows the overview already reads. Past Due, Failed and every existing count are unchanged; no new database read.
+
+2026-12-24 ET — 0.10.1440-i3-handoff-not-started-4874: When the Runner attests that a busy database slot refused I3 before its first write, and the database still shows the same submission with no Content Item, the request returns to Draft so the ordinary path can approve it again. Timeouts and any other uncertain result stay Submitted. A submission older than ten minutes is checked once per pass instead of up to 24 times.

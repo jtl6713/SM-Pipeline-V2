@@ -21,6 +21,8 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import quote
 
@@ -1949,6 +1951,26 @@ def _new_candidate_photo_watch(fields: dict, *, source=None, creating=False, exi
     return {"enabled": True, "started_at": datetime.now(timezone.utc).isoformat(), "last_scan_at": None, "status": "waiting", "match_ids": []}
 
 
+class IdeaWriteNotStarted(RuntimeError):
+    """The governor refused admission before any Idea write left this runner."""
+
+
+@contextmanager
+def _before_idea_write(saved: int) -> Iterator[None]:
+    """Name an admission refusal only while no Idea write has been sent.
+
+    ``resource_slot`` refuses before ``_rest`` opens its request, so nothing
+    reached Supabase. A timeout, HTTP error or bad receipt stays ambiguous.
+    """
+    from studio_produce.workload_governor import AdmissionDeferred
+    try:
+        yield
+    except AdmissionDeferred as error:
+        if saved:
+            raise
+        raise IdeaWriteNotStarted(str(error)) from error
+
+
 def commit_idea_candidates(settings: dict | None, records: list[dict], *, partial: bool = True, creating: bool = False) -> dict:
     """Commit Idea Candidates to Supabase and link them on their batch."""
     if not side_table_export_enabled(settings, SOURCE_CANDIDATES_TABLE):
@@ -1972,12 +1994,13 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         prior: dict[str, Any] = {}
         # Capture rejects any existing identity; never download its full payload.
         projection = "airtable_record_id" if capturing else "airtable_record_id,payload,updated_at"
-        existing = _rest(
-            cfg,
-            f"idea_candidates?airtable_record_id=eq.{record_id}&select={projection}&limit=2",
-            "GET",
-            prefer="return=representation",
-        )
+        with _before_idea_write(saved):
+            existing = _rest(
+                cfg,
+                f"idea_candidates?airtable_record_id=eq.{record_id}&select={projection}&limit=2",
+                "GET",
+                prefer="return=representation",
+            )
         if capturing and (not isinstance(existing, list) or existing):
             raise RuntimeError("I1 mode capture requires a new Idea identity")
         if not isinstance(existing, list) or len(existing) > 1:
@@ -2009,7 +2032,8 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
             "payload": merged,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
-        profile_uuid = _profile_uuid(cfg, profile_id)
+        with _before_idea_write(saved):
+            profile_uuid = _profile_uuid(cfg, profile_id)
         if profile_uuid:
             body["content_profile_id"] = profile_uuid
         if capturing:
@@ -2029,11 +2053,12 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
             revision = row0.get("updated_at")
             if row0.get("airtable_record_id") != record_id or not revision:
                 raise RuntimeError("I1 Idea revision unavailable; reload")
-            receipt = _rest(
-                cfg, f"idea_candidates?airtable_record_id=eq.{quote(record_id, safe='')}"
-                f"&updated_at=eq.{quote(str(revision), safe='')}&select=airtable_record_id,updated_at",
-                "PATCH", body, prefer="return=representation",
-            )
+            with _before_idea_write(saved):
+                receipt = _rest(
+                    cfg, f"idea_candidates?airtable_record_id=eq.{quote(record_id, safe='')}"
+                    f"&updated_at=eq.{quote(str(revision), safe='')}&select=airtable_record_id,updated_at",
+                    "PATCH", body, prefer="return=representation",
+                )
             if (not isinstance(receipt, list) or len(receipt) != 1 or
                     receipt[0].get("airtable_record_id") != record_id or
                     not receipt[0].get("updated_at")):
@@ -2080,7 +2105,8 @@ def mirror_airtable_records(settings: dict | None, table_id: str, records: list[
             return commit_idea_candidates(settings, records or [], partial=partial)
         except Exception as error:
             logger.warning("supabase idea write-through failed: %s", error)
-            return {"ok": False, "kind": "ideas", "count": 0, "error": type(error).__name__}
+            return {"ok": False, "kind": "ideas", "count": 0, "error": type(error).__name__,
+                    "write_not_started": isinstance(error, IdeaWriteNotStarted)}
     if kind == "idea_batches":
         try:
             return commit_idea_batches(settings, records or [], partial=partial)

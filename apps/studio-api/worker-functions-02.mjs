@@ -1,3 +1,4 @@
+import { promotionReadAttempts, promotionHandoffNotStarted } from "./submitted-approval-recovery.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { recoverMiamiPartialFanout20261213, MIAMI_FANOUT_TARGET_20261213 } from "./miami-partial-fanout-recovery-20261213.mjs";
@@ -13656,7 +13657,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     // Manual path: wait briefly, do not resend I3. Autonomous path: I4 is not a
     // human Production Approve stop — wait long enough to attach the Content Item.
     const autonomous = skipsProductionApprove(f(requestRecord, "Production_Notes"));
-    ideaRecord = await waitForPromotionResult(env, ideaRecordId, autonomous ? 24 : 3, autonomous ? 1250 : 750);
+    ideaRecord = await waitForPromotionResult(env, ideaRecordId,
+      promotionReadAttempts(f(requestRecord, "Submitted_At"), autonomous ? 24 : 3), autonomous ? 1250 : 750);
     if (promotionCompleted(ideaRecord)) {
       const finalized = await finalizeProductionRequestPromotion(
         env, requestRecordId, ideaRecord, ctx, { recoveryHold: true, promotionReadbackRecovery: true }
@@ -13768,6 +13770,18 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
           });
         } catch {}
         throw new HttpError(503, "The production approval service is temporarily gated. Your saved platform choices and crops are intact.");
+      }
+      // The runner refused admission before I3's first write. Reopen only this
+      // exact submission so the ordinary Draft path can approve it again.
+      if (!reserveStamp && await promotionHandoffNotStarted({ rest: path => selectedVoRest(env, path),
+        requestId: requestRecordId, ideaId: ideaRecordId, submittedAt, error })) {
+        try {
+          requestRecord = await updateProductionRequestPromotionState(env, requestRecordId, {
+            Request_Status: "Draft", Submitted_At: null,
+          });
+        } catch {}
+        console.warn("I3_HANDOFF_NOT_STARTED", requestRecordId);
+        throw new HttpError(503, "The production runner was too busy to start this approval, so nothing was created. Your saved choices are intact and it can be approved again.");
       }
       // Ambiguous or partial I3 transaction: keep Submitted, don't fabricate
       // failure or rerun I3; subsequent read-only checks show the real state.
@@ -13990,7 +14004,10 @@ export async function fetchPromotionHandoff(env, webhook, requestRecordId) {
   extra.production_request_record_id = requestRecordId;
   const { response, payload } = await item4PulsePipelineStage(env, "i3", { extra }, "I3");
   if (!response.ok || payload?.status === "error") {
-    throw new HttpError(502, payload?.message || payload?.error || `Python I3 returned HTTP ${response.status}`);
+    const failure = new HttpError(502, payload?.message || payload?.error || `Python I3 returned HTTP ${response.status}`);
+    failure.handoffNotStarted = payload?.stage === "i3" && payload?.status === "error"
+      && payload?.details?.handoff_not_started === true;
+    throw failure;
   }
   const i4 = payload?.details?.run?.i4 || {};
   if (!/^rec[A-Za-z0-9]{14}$/.test(String(i4.content_item_id || ""))) {
