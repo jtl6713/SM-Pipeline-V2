@@ -1,3 +1,4 @@
+import {reconcileOverdueAccountability} from './recovery-overdue-accountability.mjs';
 import {sanitizeHistoricalPastDueHandoff} from './recovery-past-due-handoff.mjs';
 import {failedLegacyTransferReady} from './recovery-priority-failed-contract.mjs';
 import {sanitizeFailedPhotoRouteReceipt} from './recovery-failed-photo-route.mjs';
@@ -301,7 +302,16 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
    }
    if(s.inFlight.token!==claim.inFlight.token||s.inFlight.startedAt!==claim.inFlight.startedAt)
     return status('settlement_unconfirmed');
-   if(!await write(bucket,lane,{...s,inFlight:null,lastReceipt:receipt},current.etag))return status('settlement_unconfirmed');
+   let accountability=s.overdueAccountability;
+   if(lane==='past_due'&&actor==='agent'&&receipt.native?.historical){
+    const next=reconcileOverdueAccountability(accountability??[],receipt.native.historical,receipt.at);
+    // Preserve the prior ledger if the observation is invalid or exceeds its
+    // bounded capacity. Never infer resolution from a missing Home member.
+    if(next!==null)accountability=next;
+   }
+   const settled={...s,inFlight:null,lastReceipt:receipt,
+    ...(accountability!==undefined?{overdueAccountability:accountability}:{})};
+   if(!await write(bucket,lane,settled,current.etag))return status('settlement_unconfirmed');
    return completed();
   }catch{/* bounded reread; the callback is never invoked here */}
  }
