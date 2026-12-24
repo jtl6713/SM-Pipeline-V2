@@ -9,7 +9,7 @@ const id='rec00000000000001',row={id,name:'Chicago',ready_by_platform:{Facebook:
 const saved={rows:[row],at:Date.now()-20000,ideasAt:Date.now()-30000,complete:true,schemaVersion:6,readSource:'supabase',generation:'g'};
 test('single legacy section responds with only its fields, never starts a rebuild',async()=>{
  let reads=0;const route=make(saved,async()=>{reads++;return saved});
- for(const [section,keys] of Object.entries({scheduled:['ready_by_platform'],issues:['approved_calendar_slots','approved_missing_date','manual','failed'],pipeline:['ideas','approval']})){
+ for(const [section,keys] of Object.entries({scheduled:['ready_by_platform'],issues:['approved_calendar_slots','approved_missing_date','manual','failed','held_past_due','unconfirmed'],pipeline:['ideas','approval']})){
   const response=await route({url:'https://example.test/api/profiles/overview?section='+section},{},{},null,[id]);
   assert.equal(response.status,200);assert.equal(response.body.snapshot_at,saved.at);assert.equal(response.body.stale,true);
   assert.deepEqual(Object.keys(response.body.records[0]),['id','name','city_label',...keys]);

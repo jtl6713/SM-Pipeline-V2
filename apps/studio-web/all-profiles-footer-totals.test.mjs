@@ -93,7 +93,7 @@ test("production footer sums the four city rows instead of rendering zero", () =
 
 test("issues footer preserves totals and provides the all-profile owner action link", () => {
   const footer = totalsForSection(html, "Issues requiring attention");
-  assert.deepEqual(footer.values, ["0", "1", "6", "5", "12"]);
+  assert.deepEqual(footer.values, ["0", "1", "6", "5", "12", "—", "—"], "Total stays the sum of the four issue columns; parked counts are separate");
   assert.equal((footer.markup.match(/<button\b/g) || []).length, 1, "Only owner-action total is clickable");
 });
 
