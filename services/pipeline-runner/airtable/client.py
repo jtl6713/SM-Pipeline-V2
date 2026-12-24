@@ -284,7 +284,7 @@ class AirtableClient:
     def delete_record(self, table_id: str, record_id: str) -> dict[str, Any]:
         """DELETE must be confirmed by exactly one row returned from Supabase."""
         from urllib.parse import quote
-        from settings_store import settings_source
+        from settings_store import clear_stable_settings, settings_source
         from supabase_pipeline import _rest
         from supabase_reads import _supabase_table
 
@@ -309,6 +309,8 @@ class AirtableClient:
             or str(rows[0].get("airtable_record_id") or "") != record_id
         ):
             raise RuntimeError(f"Supabase delete not confirmed for {table_id}/{record_id}")
+        if source:
+            clear_stable_settings()
         return {"id": record_id, "deleted": True}
 
     def create_records(self, table_id: str, records: list[dict[str, Any]], *, typecast: bool = True) -> list[dict[str, Any]]:
