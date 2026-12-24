@@ -1,3 +1,4 @@
+import {withOverdueExecutionFence} from './recovery-overdue-execution-fence.mjs';
 import {readHistoricalPastDuePriority,orderHistoricalPastDueRows} from './recovery-past-due-handoff.mjs';
 /**
  * The guarded minute scheduler returns before the legacy light/heavy
@@ -471,6 +472,17 @@ export async function studioAlignPastDueClocks(env, options = {}) {
 }
 
 export async function studioFinishPastDueGuardedCreates(env, options = {}) {
+  // Exact scope validation and no-op behavior remain inside the adapter.
+  // Activation is deliberately gated until every overlapping caller is fenced.
+  if (env.STUDIO_OVERDUE_SHARED_FENCE !== "true") {
+    if (options.actor === "agent") return {pulsed:[], skipped:"overdue_fence_disabled"};
+    return finishPastDueGuardedCreates(env, options);
+  }
+  const result = await withOverdueExecutionFence(env.STUDIO_MEDIA, options.actor ?? "legacy",
+    () => finishPastDueGuardedCreates(env, options));
+  return result.status === "returned" ? result.result : {pulsed:[], skipped:result.status};
+}
+async function finishPastDueGuardedCreates(env, options = {}) {
   // Exact-cohort mode is a prerequisite for a fenced agent caller. It must
   // never widen into the legacy maintenance scans or touch unrelated outputs.
   const scoped = options.exactRecordIds !== undefined;
