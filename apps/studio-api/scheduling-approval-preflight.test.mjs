@@ -34,7 +34,7 @@ function output(overrides = {}) {
 // Hermetic PostgREST fixture projects only the requested JSON paths.
 function preflightResponse(uri, row) {
   const select = uri.searchParams.get("select");
-  if (!select?.includes("preflight_clips:")) return Response.json([row]);
+  if (!select?.includes("preflight_guard_0:")) return Response.json([row]);
   const projected = {};
   for (const column of select.split(",")) {
     const match = column.match(/^(\w+):(\w+)->(\w+)$/);
@@ -272,7 +272,7 @@ test("#2618: provisional date stays unchanged after actual Supabase CAS PATCH an
   );
   assert.equal(result.verified,1);
   assert.equal(patches,1,"dual scan must not double-write the same record");
-  assert.equal(reads,3,"both discovery windows plus exactly one admitted hydration");
+  assert.equal(reads,2,"one short discovery window plus exactly one admitted hydration");
   assert.equal(row.scheduled_post_date,proposed,"provisional date is untouched");
   assert.equal(row.review_status,"Review Sent");
   assert.equal(row.publish_status,null);
@@ -356,7 +356,7 @@ test("#5098 fresh oversized eligible row is verified and compactly written by bo
   assert.equal(await verifiedSchedulingPreflightCompact(row),true);
   const second=await sweepSchedulingApprovalPreflight(env,{limit:1,fetchImpl:mediaFetch});
   assert.equal(second.verified,0);
-  assert.equal(reads,5);assert.equal(parents,1);assert.equal(patches,1);
+  assert.equal(reads,3,"one short window per sweep plus one hydration");assert.equal(parents,1);assert.equal(patches,1);
   assert.equal(row.review_status,null);assert.equal(row.auto_publish_enabled,false);
 });
 
@@ -384,7 +384,7 @@ test("#5098 verified, held and malformed native candidates never hydrate; an eli
   const held = {...native,id:"h",error_messages:{Publish_Locked_At:stamp}};
   const malformed = {...native,id:"m",selected_assets:{selected_clips:[{url:"bad"},{url:CDN+"b.png"}]}};
   const rows=[verified,held,malformed,native];
-  let discoveries=0, hydrations=0, writes=0, parents=0, probes=0;
+  let discoveries=0, clipReads=0, hydrations=0, writes=0, parents=0, probes=0;
   t.mock.method(globalThis,"fetch",async (raw,init={})=>{
     const uri=new URL(raw);
     if(uri.pathname.endsWith("/content_items")) {parents++;return Response.json([{id:native.content_item_id,airtable_record_id:"recContent1234567"}]);}
@@ -395,6 +395,11 @@ test("#5098 verified, held and malformed native candidates never hydrate; an eli
       assert.deepEqual(patch.error_messages.Unrelated_Durable_Receipt,native.error_messages.Unrelated_Durable_Receipt);
       assert.equal(patch.error_messages[PREFLIGHT_KEY].publishing_authorized,false);
       return Response.json([{id:native.id,airtable_record_id:native.airtable_record_id}]);
+    }
+    if(uri.searchParams.get("select")==="id,preflight_clips:selected_assets->selected_clips") {
+      clipReads++;
+      assert.equal(uri.searchParams.get("id"),"in.(m,"+native.id+")","verified and held rows need no clips");
+      return Response.json([malformed,native].map(row=>({id:row.id,preflight_clips:row.selected_assets.selected_clips})));
     }
     if(uri.searchParams.has("id")) {
       hydrations++;
@@ -410,7 +415,7 @@ test("#5098 verified, held and malformed native candidates never hydrate; an eli
   const result=await sweepSchedulingApprovalPreflight({SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test"},{
     limit:1,fetchImpl:async url=>{probes++;return mediaFetch(url);}
   });
-  assert.deepEqual([discoveries,hydrations,parents,writes,probes],[2,1,1,1,4]);
+  assert.deepEqual([discoveries,clipReads,hydrations,parents,writes,probes],[1,1,1,1,1,4]);
   assert.equal(result.verified,1);
   assert.equal(result.skipped,3);
 });
