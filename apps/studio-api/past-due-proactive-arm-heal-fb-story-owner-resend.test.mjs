@@ -98,7 +98,8 @@ test("on-time Stories go first; gaps, rate limits and unconfirmed sends pause a 
   assert.equal(selectFbStoryOwnerResend([old], gone(2), NOW, wide), null);
   assert.equal(selectFbStoryOwnerResend([old], gone(3), NOW, wide), old);
   assert.equal(selectFbStoryOwnerResend([fresh], gone(1), NOW, wide), fresh);
-  assert.equal(selectFbStoryOwnerResend([old, story(8)], gone(5), NOW, wide), null);
+  assert.equal(selectFbStoryOwnerResend([old, story(8, { publish_status: "Ready to Publish" },
+    { Studio_Publish_Dispatch_Count: 0, [RECEIPT]: { at: "x" } })], gone(5), NOW, wide), null);
   const limited = story(12, { publish_next_retry_at: "2026-12-24T20:00:00Z" }, { Publish_Error_Stage: "FACEBOOK_STORY_RATE_LIMIT_368" });
   assert.equal(selectFbStoryOwnerResend([old, limited], [], NOW, wide), null);
 });
@@ -153,4 +154,14 @@ test("the proven-unsent Story is released once more, and only for its exact stam
   const after = { ...proven, ...fbStoryOwnerResendPatch(proven, NOW).body };
   assert.equal(after.error_messages[RECEIPT].proven_unsent_release.at, "2026-12-24T14:07:52.576Z");
   assert.equal(fbStoryOwnerResendCandidate(after, NOW), false);
+});
+
+test("a proven-unsent Story does not pause its own Page; an unconfirmed one does", () => {
+  const unsent = story(0, { airtable_record_id: FB_STORY_PROVEN_UNSENT.id }, {
+    Studio_Publish_Dispatch_At: FB_STORY_PROVEN_UNSENT.dispatch_at, [RECEIPT]: { at: "x" } });
+  const released = [{ id: unsent.airtable_record_id, profile: "p0", at: NOW - 4 * HOUR }];
+  assert.equal(selectFbStoryOwnerResend([unsent], released, NOW), unsent);
+  const other = story(IDS[4] === unsent.airtable_record_id ? 8 : 4);
+  const unconfirmed = { ...unsent, error_messages: { ...unsent.error_messages, Studio_Publish_Dispatch_At: "2026-12-24T15:00:00Z" } };
+  assert.equal(selectFbStoryOwnerResend([unconfirmed, other], released, NOW), null);
 });

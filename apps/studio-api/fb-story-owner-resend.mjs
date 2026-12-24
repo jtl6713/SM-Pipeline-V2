@@ -132,8 +132,12 @@ export function selectFbStoryOwnerResend(rows, released, nowMs, {
     if (row.platform === "Facebook" && /RATE_LIMIT/.test(text(bagOf(row).Publish_Error_Stage))
         && Date.parse(text(row.publish_next_retry_at)) > nowMs) paused.add(row.content_profile_id);
   }
-  // A released Story that is still open has not been confirmed yet.
-  for (const r of released) if (openIds.has(r.id) && nowMs - r.at < UNRESOLVED_PAUSE_MS) paused.add(r.profile);
+  // A released Story that is still open has not been confirmed yet. One that is
+  // again a candidate was provably never sent, so it does not pause its Page.
+  for (const r of released) {
+    if (openIds.has(r.id) && nowMs - r.at < UNRESOLVED_PAUSE_MS
+        && !fbStoryOwnerResendCandidate(openIds.get(r.id), nowMs, cohort)) paused.add(r.profile);
+  }
   const last = new Map();
   for (const r of released) last.set(r.profile, Math.max(last.get(r.profile) || 0, r.at));
   const ranked = rows.filter((row) => fbStoryOwnerResendCandidate(row, nowMs, cohort)).map((row) => {
