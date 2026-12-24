@@ -13,11 +13,54 @@ import {readHistoricalPastDuePriority,orderHistoricalPastDueRows} from './recove
  * Facebook Story stays unpublished.
  */
 import { readSupabaseShapedOutput, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { withSupabaseEgressLane } from "./supabase-egress-sample.mjs";
 import { instagramStoryReplyAllowsContinuation } from "./instagram-story-reconcile-reply.mjs";
 
-// Discovery uses the deployed Home receipt projection. Writes merge only the
-// keys this finish changed, so a lean scan cannot erase stored receipts.
-const LEAN_ERROR_MESSAGES = "error_messages:studio_home_overview_error_messages";
+// #5098: these scans run every minute and error_messages is ~25 KB per row, so
+// each reads only the receipt keys its decisions and writes use. Writes merge
+// only the keys this finish changed, so a lean scan cannot erase stored
+// receipts. A new bag key read below must be added to its scan's list
+// (past-due-guarded-finish-receipt-keys-5098.test.mjs enforces this).
+export const DEAD_STORY_RECEIPT_KEYS = Object.freeze([
+  "IG_Story_Container_ID", "IG_Story_Post_ID", "Platform_Post_ID",
+  "IG_Story_Response_JSON", "IG_Story_Error_Message", "IG_Story_Status",
+  "IG_Story_Last_Attempt_At", "Publish_Attempt_Count", "Studio_Publish_Dispatch_Note",
+]);
+export const CLOCK_ALIGN_RECEIPT_KEYS = Object.freeze([
+  "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Status", "TikTok_Draft_Publish_ID",
+  "YouTube_Upload_Job_ID", "YouTube_Video_ID", "YouTube_Stage",
+  "Platform_Post_ID", "Platform_Media_ID", "Publish_Error_Stage", "Publish_Error_Message",
+  "IG_Story_Container_ID", "IG_Story_Post_ID", "IG_Story_Error_Message",
+  "IG_Story_Response_JSON", "IG_Story_Status",
+]);
+export const GUARDED_CREATE_RECEIPT_KEYS = Object.freeze([
+  ...DEAD_STORY_RECEIPT_KEYS,
+  "Platform_Media_ID", "Publish_Error_Stage", "Publish_Asset_URL", "Studio_Preview_URL",
+  "Selected_Clip_1_URL", "Clip_1_URL",
+  "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Publish_ID", "TikTok_Draft_Status",
+  "Studio_Publish_Dispatch_Count", "Studio_Publish_Dispatch_At",
+  "Publish_Started_At", "Publish_Locked_By", "Publish_Locked_At",
+]);
+
+export function receiptKeySelect(keys) {
+  return keys.map((key) => `${key}:error_messages->${key}`).join(",");
+}
+
+/** Rebuild row.error_messages from the selected keys. Null and absent read alike. */
+export function foldReceiptKeys(rows, keys) {
+  if (!Array.isArray(rows)) return rows;
+  return rows.map((row) => {
+    const out = { ...row }, bag = {};
+    for (const key of keys) {
+      // PostgREST returns every selected key; a missing one is not a receipt fact.
+      if (!Object.hasOwn(out, key)) throw new Error("past_due_receipt_projection_incomplete");
+      if (out[key] !== null) bag[key] = out[key];
+      delete out[key];
+    }
+    out.error_messages = bag;
+    return out;
+  });
+}
 
 function leanBagDelta(before, after) {
   const prior = before && typeof before === "object" && !Array.isArray(before) ? before : {};
@@ -330,7 +373,7 @@ export async function studioClearDeadInstagramStoryContainers(env, options = {})
   const limit = Math.max(1, Math.min(4, Number(options.limit || 2)));
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const due = encodeURIComponent(new Date(nowMs).toISOString());
-  const rows = await supabaseRest(env,
+  const rows = foldReceiptKeys(await supabaseRest(withSupabaseEgressLane(env, "past_due_dead_story"),
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&auto_publish_enabled=eq.true"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
@@ -338,8 +381,8 @@ export async function studioClearDeadInstagramStoryContainers(env, options = {})
     + "&platform=eq.Instagram&platform_output_type=eq.Instagram%20Story"
     + "&publish_status=in.(Publishing," + quotedFilterValue("Ready to Publish") + ")"
     + "&scheduled_post_date=lte." + due
-    + "&select=airtable_record_id,output_number,publish_status," + LEAN_ERROR_MESSAGES
-    + "&order=scheduled_post_date.asc&limit=24");
+    + "&select=airtable_record_id,output_number,publish_status," + receiptKeySelect(DEAD_STORY_RECEIPT_KEYS)
+    + "&order=scheduled_post_date.asc&limit=24"), DEAD_STORY_RECEIPT_KEYS);
   if (!Array.isArray(rows)) throw new Error("dead_ig_story_container_inventory_unavailable");
   const cleared = [];
   for (const row of rows) {
@@ -437,7 +480,7 @@ export async function studioAlignPastDueClocks(env, options = {}) {
   const limit = Math.max(1, Math.min(16, Number(options.limit || 16)));
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const due = encodeURIComponent(new Date(nowMs).toISOString());
-  const rows = await supabaseRest(env,
+  const rows = foldReceiptKeys(await supabaseRest(withSupabaseEgressLane(env, "past_due_clock_align"),
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&auto_publish_enabled=eq.true"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
@@ -447,8 +490,8 @@ export async function studioAlignPastDueClocks(env, options = {}) {
     + ",publish_status.eq." + quotedFilterValue("Ready to Schedule") + ")"
     + "&select=airtable_record_id,output_number,platform,platform_output_type,publish_status,review_status,output_status,"
     + "do_not_publish,published_at,platform_post_url,publish_hold_reason,auto_publish_enabled,"
-    + "scheduled_post_date,studio_scheduled_at,tiktok_draft_status,youtube_stage," + LEAN_ERROR_MESSAGES
-    + "&order=publish_status.desc,studio_scheduled_at.asc.nullsfirst,scheduled_post_date.asc&limit=40");
+    + "scheduled_post_date,studio_scheduled_at,tiktok_draft_status,youtube_stage," + receiptKeySelect(CLOCK_ALIGN_RECEIPT_KEYS)
+    + "&order=publish_status.desc,studio_scheduled_at.asc.nullsfirst,scheduled_post_date.asc&limit=40"), CLOCK_ALIGN_RECEIPT_KEYS);
   if (!Array.isArray(rows)) throw new Error("past_due_clock_align_inventory_unavailable");
   const patched = [];
   const failed = [];
@@ -501,9 +544,11 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     "publish_next_retry_at", "publish_asset_url", "studio_preview_url",
     "tiktok_draft_status", "tiktok_draft_type",
     "image_output_selected", "image_count",
-    LEAN_ERROR_MESSAGES,
+    receiptKeySelect(GUARDED_CREATE_RECEIPT_KEYS),
   ].join(",");
-  const tiktokRows = await supabaseRest(env,
+  const createEnv = withSupabaseEgressLane(env, "past_due_guarded_create");
+  const readCreateRows = async (path) => foldReceiptKeys(await supabaseRest(createEnv, path), GUARDED_CREATE_RECEIPT_KEYS);
+  const tiktokRows = await readCreateRows(
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&auto_publish_enabled=eq.true"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
@@ -514,7 +559,7 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&platform=eq.TikTok"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=8");
-  const facebookStoryRows = await supabaseRest(env,
+  const facebookStoryRows = await readCreateRows(
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&auto_publish_enabled=eq.true"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
@@ -526,7 +571,7 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     + "&platform=eq.Facebook&platform_output_type=eq.Facebook%20Story"
     + "&select=" + select
     + "&order=scheduled_post_date.asc&limit=8");
-  const rows = await supabaseRest(env,
+  const rows = await readCreateRows(
     "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
     + "&auto_publish_enabled=eq.true"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
