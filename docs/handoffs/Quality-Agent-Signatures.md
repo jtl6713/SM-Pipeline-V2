@@ -780,3 +780,18 @@ Verify protected deployment, synthetic retry/negative fixtures and a controlled 
 
 
 Historical incident update: #2873 comments 7148848434 and 7150157528 record subsequent governed recovery and authenticated human approvals for #10853/#10854. The general upload UX and detection contract remain separate.
+
+## QA-FB-STORY-OWNER-RESEND: one-time owner exception (2026-12-24)
+
+The owner approved one more send for a frozen list of 464 Facebook Stories that
+were dispatched once or twice between 2026-10-18 and 2026-11-19 without a saved
+Meta media ID, accepting that some viewers may see a repeat. This is a policy
+exception for those exact IDs. It is not proof that the first dispatch failed,
+and it does not change QA-FB-STORY-REMOTE-IDENTITY for any other Story.
+
+- Code: `fb-story-owner-resend.mjs`, list: `fb-story-owner-resend-cohort.mjs`.
+- One-time guarantee: row receipt `Studio_FB_Story_Owner_Resend_20261224`, which
+  also keeps the original dispatch count, time, note and error stage.
+- Pacing: `studio/state/fb-story-owner-resend-20261224/v1.json` in R2.
+- Do not add IDs, clear receipts or reset counters to retry a later failure.
+- Excluded: Stories on hold, with eight attempts, or without a ready video.

@@ -103,6 +103,7 @@ import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
  */
 import { igStoryContainerIsDead } from "./past-due-guarded-finish.mjs";
 import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { FB_STORY_OWNER_RESEND_RECEIPT, releaseFbStoryOwnerResend } from "./fb-story-owner-resend.mjs";
 import { predueRecoverableMediaUrl } from "./predue-hygiene.mjs";
 import {
   normalizeTikTokDraftStatus,
@@ -149,6 +150,7 @@ export const PAST_DUE_ARM_BAG_KEYS = Object.freeze([
   "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Publish_ID", "TikTok_Draft_Response_JSON",
   "TikTok_Draft_Status", "TikTok_Draft_Type", "YouTube_Stage", "YouTube_Upload_Job_ID",
   "YouTube_Upload_Status", "YouTube_Video_ID", "Publish_Retry_Eligible",
+  FB_STORY_OWNER_RESEND_RECEIPT,
 ]);
 
 /** PostgREST projection of exactly PAST_DUE_ARM_BAG_KEYS, aliased b0..bN. */
@@ -2304,7 +2306,7 @@ async function healPastDueProactiveArm(env, options = {}) {
     "ig_carousel_next_retry_at", "ig_carousel_children_ready_count",
     "publish_next_retry_at", "publish_retry_eligible", "tiktok_draft_type",
     "tiktok_draft_status", "fb_publish_status", "image_output_selected",
-    "auto_publish_enabled",
+    "auto_publish_enabled", "content_profile_id",
   ].join(",");
   const scanLimit = Math.max(limit * 16, 320);
   const scope = "platform_outputs?test_run_id=is.null&do_not_publish=eq.false"
@@ -2360,7 +2362,39 @@ async function healPastDueProactiveArm(env, options = {}) {
   const deferredRemoteVerification = [];
   let deferredRemoteVerificationCount = 0;
   let matched = 0;
+  const writePatch = async (row, patch) => {
+    // Lean scan bags omit bulky Home receipts. Merge only changed keys so a
+    // PATCH of the lean bag cannot erase the stored error_messages document.
+    const columns = { ...(patch.body || {}) };
+    const nextBag = columns.error_messages;
+    delete columns.error_messages;
+    const delta = nextBag
+      ? pastDueArmErrorMessageDelta(bagOf(row), nextBag)
+      : { set: {}, remove: [] };
+    await supabaseRest(env, "rpc/studio_past_due_arm_write", {
+      method: "POST",
+      body: {
+        p_record_id: row.airtable_record_id,
+        p_columns: columns,
+        p_error_set: delta.set,
+        p_error_remove: delta.remove,
+      },
+    });
+  };
+  // Owner-approved one-time resend, at most one Story per run. A failure here
+  // leaves the row to the ordinary no-replay arm below.
+  let ownerResend = null;
+  try {
+    ownerResend = await releaseFbStoryOwnerResend(env, rows, { nowMs, write: writePatch });
+    if (ownerResend) {
+      dirtyIds.push(ownerResend.id);
+      healed.push({ key: "FB_STORY_OWNER_RESEND", id: ownerResend.id, output_id: ownerResend.output_id });
+    }
+  } catch (error) {
+    console.warn("Facebook Story owner resend not released", String(error?.message || error).slice(0, 180));
+  }
   for (const row of ordered) {
+    if (row.airtable_record_id === ownerResend?.id) continue;
     if (healed.length >= limit) break;
     let patch = null;
     try {
@@ -2408,23 +2442,7 @@ async function healPastDueProactiveArm(env, options = {}) {
       }
     }
     try {
-      // Lean scan bags omit bulky Home receipts. Merge only changed keys so a
-      // PATCH of the lean bag cannot erase the stored error_messages document.
-      const columns = { ...(patch.body || {}) };
-      const nextBag = columns.error_messages;
-      delete columns.error_messages;
-      const delta = nextBag
-        ? pastDueArmErrorMessageDelta(bagOf(row), nextBag)
-        : { set: {}, remove: [] };
-      await supabaseRest(env, "rpc/studio_past_due_arm_write", {
-        method: "POST",
-        body: {
-          p_record_id: row.airtable_record_id,
-          p_columns: columns,
-          p_error_set: delta.set,
-          p_error_remove: delta.remove,
-        },
-      });
+      await writePatch(row, patch);
       dirtyIds.push(row.airtable_record_id);
       healed.push({
         key: patch.key,
