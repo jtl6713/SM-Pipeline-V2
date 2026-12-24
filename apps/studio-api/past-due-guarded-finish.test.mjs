@@ -295,3 +295,22 @@ test("exact overdue cohort bounds every inventory read and ignores unrelated ret
     assert.deepEqual(result, {pulsed:[], clearedDead:[], alignedClocks:[]});
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test("agent-owned and held outputs are excluded in the query, before the row limit", async () => {
+  const owned = "rec" + "3".repeat(14), held = "rec" + "4".repeat(14);
+  const originalFetch = globalThis.fetch;
+  const creates = [];
+  try {
+    globalThis.fetch = async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.searchParams.get("order") === "scheduled_post_date.asc" && ["8", "48"].includes(parsed.searchParams.get("limit")) &&
+          parsed.searchParams.get("auto_publish_enabled") === "eq.true" && parsed.searchParams.has("platform")) {
+        creates.push(parsed.searchParams.get("airtable_record_id"));
+      }
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const base = { STUDIO_WRITE_SOURCE: "supabase", SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test-key" };
+    await studioFinishPastDueGuardedCreates(base, { excludeRecordIds: [owned], held: [held], nowMs: NOW, pulses: {} });
+    assert.equal(creates.filter((filter) => filter === "not.in.(" + owned + "," + held + ")").length, 3, JSON.stringify(creates));
+  } finally { globalThis.fetch = originalFetch; }
+});
