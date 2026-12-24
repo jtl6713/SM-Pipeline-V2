@@ -86,3 +86,38 @@ def test_ensure_public_mp4_streams_drive_file_to_put_file(tmp_path, monkeypatch)
         },
     }
     assert master_r2_key_from_record(record) == "studio/master-assets/recPR1/a.mp4"
+
+
+def test_photo_link_is_not_treated_as_a_staged_video(monkeypatch):
+    from ap0 import public_mp4
+    from ap0.eligibility import asset_plan, eligibility_reason
+
+    still = "https://media.chicagoshining.com/studio/previews/item4/recA/x-9x16-abc.jpg"
+    record = {"id": "rec3HXrgfOpkDjZqH", "fields": {
+        "Platform": "Instagram", "Platform_Output_Type": "Instagram Story", "Output_ID": 9639,
+        "Review_Status": "Approved", "Output_Status": "Approved for Publishing",
+        "Publish_Method": "Automated", "Auto_Publish_Enabled": True, "Publish_Status": "Ready to Publish",
+        "Final_File_URL": "https://drive.google.com/file/d/1oT4rEi-Wf8NqswQB2pdRNip-eLxMERwR/view",
+        "Publish_Asset_URL": still,
+    }}
+    plan = asset_plan(record)
+    record["fields"]["Publish_Asset_File_Name"] = plan["publish_asset_file_name"]
+    assert eligibility_reason(record) is None
+
+    calls = []
+    monkeypatch.setattr(public_mp4, "download_mp4_to_path", lambda c, r, p: calls.append("download"))
+
+    class Uploader:
+        def put_file(self, key, path, content_type):
+            calls.append(key)
+
+    monkeypatch.setattr("integrations.r2_upload.R2UploadClient", Uploader)
+    assert public_mp4.ensure_public_mp4_url(None, record, plan) == plan["publish_asset_url"]
+    assert calls == ["download", plan["r2_object_key"]]
+
+    # A real video link, with or without a file suffix, is still reused as is.
+    for video in (plan["publish_asset_url"], "https://media.chicagoshining.com/studio/previews/recA/jobs/job-1"):
+        record["fields"]["Publish_Asset_URL"] = video
+        assert public_mp4.ensure_public_mp4_url(None, record, plan) == video
+    record["fields"]["Publish_Asset_URL"] = plan["publish_asset_url"]
+    assert eligibility_reason(record) == "already_prepared"
