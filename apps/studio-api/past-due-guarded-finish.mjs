@@ -478,6 +478,9 @@ export async function studioFinishPastDueGuardedCreates(env, options = {}) {
     if (options.actor === "agent") return {pulsed:[], skipped:"overdue_fence_disabled"};
     return finishPastDueGuardedCreates(env, options);
   }
+  if (env.STUDIO_OVERDUE_AGENT_EXECUTION === "true" && (options.actor ?? "legacy") === "legacy") {
+    return {pulsed:[], skipped:"agent_owns_overdue_create"};
+  }
   const result = await withOverdueExecutionFence(env.STUDIO_MEDIA, options.actor ?? "legacy",
     () => finishPastDueGuardedCreates(env, options));
   return result.status === "returned" ? result.result : {pulsed:[], skipped:result.status};
