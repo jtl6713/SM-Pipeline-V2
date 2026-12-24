@@ -143,7 +143,7 @@ import {
 import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-home-heal.mjs";
 import { studioHealStaleMissingSlideshowSkip } from "./stale-missing-slideshow-heal.mjs";
 import { studioHealFbReelReadyPublic } from "./fb-reel-ready-public-heal.mjs";
-import {withOverdueExecutionFence} from './recovery-overdue-execution-fence.mjs';
+import {withOverdueExecutionFence,overdueNativeFenceEnabled,INTERRUPTED_AFTER_MS} from './recovery-overdue-execution-fence.mjs';
 import { studioHealPastDueProactiveArm } from "./past-due-proactive-arm-heal.mjs";
 import { studioAlignPastDueClocks, studioClearDeadInstagramStoryContainers, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
@@ -1620,7 +1620,7 @@ export default {
           // Previous release: 0.10.1395-stamped-photo-finalization-4874
           // Previous release: 0.10.1396-six-video-defaults-4874
           // Previous release: 0.10.1399-landmark-match-4874
-          version: "0.10.1431-facebook-story-verification-4874",
+          version: "0.10.1432-overdue-receipt-reconciliation-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -10883,35 +10883,37 @@ export {
 };
 
 
-// Cutover remains disabled until native lane fairness and outcome parity are verified.
-async function runFencedOverdueNative(env, execute) {
-  if (env.STUDIO_OVERDUE_SHARED_FENCE !== "true") return execute();
-  const result = await withOverdueExecutionFence(env.STUDIO_MEDIA, "legacy", execute);
+// Each lane has its own scope: these run together every minute and must never
+// defer one another. Per-output native claims remain the provider authority.
+async function runFencedOverdueNative(env, scope, execute) {
+  if (!overdueNativeFenceEnabled(env)) return execute();
+  const result = await withOverdueExecutionFence(env.STUDIO_MEDIA, "legacy", () => execute(),
+    { scope, interruptedAfterMs: INTERRUPTED_AFTER_MS });
   if (result.status !== "returned") {
-    console.info("4874 native recovery deferred", result.status);
+    console.info("4874 native recovery deferred", scope, result.status);
     return [];
   }
   return result.result;
 }
 
 function studioHealIgCarouselChildPollFailure(env, options) {
-  return runFencedOverdueNative(env, () => native_studioHealIgCarouselChildPollFailure(env, options));
+  return runFencedOverdueNative(env, "ig_child_poll", () => native_studioHealIgCarouselChildPollFailure(env, options));
 }
 function studioHealIgCarouselChildVerificationRace(env, options) {
-  return runFencedOverdueNative(env, () => native_studioHealIgCarouselChildVerificationRace(env, options));
+  return runFencedOverdueNative(env, "ig_child_race", () => native_studioHealIgCarouselChildVerificationRace(env, options));
 }
 function studioReconcilePublishingInstagramStories(env, options) {
-  return runFencedOverdueNative(env, () => native_studioReconcilePublishingInstagramStories(env, options));
+  return runFencedOverdueNative(env, "ig_story_poll", () => native_studioReconcilePublishingInstagramStories(env, options));
 }
 function studioReconcilePublishingInstagramReels(env, options) {
-  return runFencedOverdueNative(env, () => native_studioReconcilePublishingInstagramReels(env, options));
+  return runFencedOverdueNative(env, "ig_reel_poll", () => native_studioReconcilePublishingInstagramReels(env, options));
 }
 function studioHealAmbiguousInstagramReelFailure(env, options) {
-  return runFencedOverdueNative(env, () => native_studioHealAmbiguousInstagramReelFailure(env, options));
+  return runFencedOverdueNative(env, "ig_reel_ambiguous", () => native_studioHealAmbiguousInstagramReelFailure(env, options));
 }
 function studioReconcileFacebookReels(env, options) {
-  return runFencedOverdueNative(env, () => native_studioReconcileFacebookReels(env, options));
+  return runFencedOverdueNative(env, "fb_reel", () => native_studioReconcileFacebookReels(env, options));
 }
 function studioReconcileYoutubeUploadProcessing(env, options) {
-  return runFencedOverdueNative(env, () => native_studioReconcileYoutubeUploadProcessing(env, options));
+  return runFencedOverdueNative(env, "yt_upload", () => native_studioReconcileYoutubeUploadProcessing(env, options));
 }

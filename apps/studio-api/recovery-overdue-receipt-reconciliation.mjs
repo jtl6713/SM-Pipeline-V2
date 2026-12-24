@@ -1,0 +1,139 @@
+// #4874 closes overdue accountability with independent provider receipts.
+// Reads the canonical row, asks the provider, and writes only the private
+// ledger. It never edits an output, retries a provider operation, moves a
+// schedule or releases a hold; unfinished outputs stay with their native owner.
+import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
+import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
+import {savedPublicReceiptMatchesProvider} from './exception-recovery-actions.mjs';
+import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
+import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue} from './recovery-overdue-accountability.mjs';
+// Budget per five-minute tick: zero database reads when nothing is due, else one
+// projected primary-key read of at most 8 rows plus one per verified output.
+export const OVERDUE_RECEIPT_ROWS=8,OVERDUE_RECEIPT_PROVIDERS=3,OVERDUE_RECEIPT_BUDGET_MS=12000,OVERDUE_VERIFY_TIMEOUT_MS=10000;
+const DAY=86400000;
+// A slow provider is recorded as unverified and backed off, not retried blindly.
+const within=async(work,limit)=>{
+ let timer;
+ try{return await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve({verified:false,evidence:'provider_verifier_timeout'}),limit);})]);}
+ finally{clearTimeout(timer);}
+};
+export const OVERDUE_RECEIPT_KEYS=Object.freeze([
+ 'Platform_Post_ID','Platform_Media_ID','Manual_Published_URL','IG_Carousel_Published_Media_ID',
+ 'IG_Carousel_Parent_Container_ID','IG_Story_Post_ID','IG_Story_Container_ID','FB_Slideshow_Meta_Video_ID',
+ 'YouTube_Video_ID','YouTube_Upload_Job_ID','YouTube_Scheduled_Publish_At',
+ 'TikTok_Draft_Publish_ID','TikTok_Draft_Status','TikTok_Draft_Email_Sent_At',
+]);
+export const overdueReceiptQuery=ids=>'platform_outputs?airtable_record_id=in.('+ids.join(',')+')&select='
+ +'airtable_record_id,content_profile_id,platform,platform_output_type,output_status,publish_status,published_at,platform_post_url,'
+ +'scheduled_post_date,do_not_publish,publish_hold_reason,test_run_id,tiktok_draft_status,'+receiptKeySelect(OVERDUE_RECEIPT_KEYS)+'&limit='+ids.length;
+const text=v=>String(v??'').trim();
+const one=values=>{const ids=[...new Set(values.map(text).filter(Boolean))];return ids.length===1?ids[0]:ids.length?false:null;};
+
+/** The one saved provider identity for this output, or why there is none. */
+export function overdueProviderIdentity(row){
+ const b=row.error_messages??{},type=text(row.platform_output_type),story=/story/i.test(type);
+ const make=(kind,remoteId,session,pattern)=>remoteId===false?{reason:'conflicting_saved_remote_ids'}:
+  remoteId===null?null:!pattern.test(remoteId)?{reason:'saved_remote_id_invalid'}:{kind,remoteId,session:text(session)||null};
+ const number=/^\d{6,35}$/;
+ if(row.platform==='Instagram')return story
+  ?make('instagram_story',one([b.IG_Story_Post_ID,b.Platform_Post_ID]),b.IG_Story_Container_ID,number)
+  :make('instagram_media',one([b.Platform_Post_ID,b.IG_Carousel_Published_Media_ID]),b.IG_Carousel_Parent_Container_ID,number);
+ if(row.platform==='Facebook'){
+  if(story){
+   const media=text(b.Platform_Media_ID),post=text(b.Platform_Post_ID);
+   if(!media)return post?{reason:'story_upload_session_missing'}:null;
+   if(!number.test(media)||(post&&!number.test(post)))return {reason:'saved_remote_id_invalid'};
+   // Older rows copied the upload media ID into the post field.
+   return {kind:'facebook_story',remoteId:post&&post!==media?post:null,session:media};
+  }
+  if(/reel|video/i.test(type)||text(b.FB_Slideshow_Meta_Video_ID))
+   return make('facebook_reel',one([b.FB_Slideshow_Meta_Video_ID,b.Platform_Post_ID]),b.FB_Slideshow_Meta_Video_ID,number);
+  return make('facebook_post',one([b.Platform_Post_ID]),null,/^\d{6,30}_\d{6,30}$/);
+ }
+ if(row.platform==='YouTube')return make('youtube_video',one([b.YouTube_Video_ID,b.Platform_Post_ID]),b.YouTube_Upload_Job_ID,/^[A-Za-z0-9_-]{11}$/);
+ if(row.platform==='TikTok')return make('tiktok_draft',one([b.TikTok_Draft_Publish_ID]),b.TikTok_Draft_Publish_ID,/^[A-Za-z0-9._~-]{6,200}$/);
+ return {reason:'provider_not_supported'};
+}
+const canonicalPublished=row=>row.output_status==='Published'&&row.publish_status==='Published'&&Number.isFinite(Date.parse(row.published_at));
+
+/** Why an output without a usable provider identity is still open. */
+export function overdueOpenReason(entry,row,now,held=[]){
+ if(!row)return 'canonical_row_missing';
+ if(row.airtable_record_id!==entry.id||row.platform!==entry.platform||!PRODUCTION_PROFILE_UUIDS[entry.profileId]||
+    row.content_profile_id!==PRODUCTION_PROFILE_UUIDS[entry.profileId]||row.test_run_id)return 'canonical_identity_mismatch';
+ const identity=overdueProviderIdentity(row);
+ if(identity?.reason)return identity.reason;
+ if(identity)return null;
+ if(held.includes(entry.id))return 'interrupted_create_outcome_unknown';
+ if(row.output_status==='Published'||row.publish_status==='Published'||row.published_at)return 'published_without_provider_identity';
+ if(row.do_not_publish===true||text(row.publish_hold_reason))return 'owner_or_safety_hold';
+ return Date.parse(row.scheduled_post_date)>now?'rescheduled_without_publication':'no_saved_provider_identity';
+}
+
+/** Pure decision: does this receipt settle this exact overdue output? */
+export function decideOverdueReceipt(entry,row,identity,receipt,checkedAt){
+ const open=reason=>({id:entry.id,reason});
+ if(receipt?.verified!==true)return open(text(receipt?.evidence)||'provider_unverified');
+ if(identity.remoteId?receipt.remoteId!==identity.remoteId:identity.kind!=='facebook_story'||!text(receipt.remoteId))return open('provider_remote_id_mismatch');
+ const tiktok=entry.platform==='TikTok';
+ if(receipt.disposition==='delivered_to_inbox'?!tiktok:receipt.disposition!=='published')return open('provider_disposition_unsupported');
+ if(!tiktok){
+  if(!Number.isFinite(receipt.publishedAt)||receipt.publishedAt>checkedAt)return open('provider_publication_time_invalid');
+  if(receipt.publishedAt<entry.dueAt-DAY)return open('publication_predates_schedule');
+  // Every saved link must be the same post. Stories have no comparable link.
+  if(!/story|post/.test(identity.kind))for(const url of [row.platform_post_url,row.error_messages?.Manual_Published_URL].map(text).filter(Boolean))
+   if(!url.includes(identity.remoteId)&&!savedPublicReceiptMatchesProvider({fields:{Platform_Post_URL:url}},{permalink:receipt.permalink,platform:entry.platform}))
+    return open('conflicting_saved_permalink');
+ }
+ // The provider has it, but the native owner has not finished our record. Keep
+ // responsibility until both agree; never write the status from here.
+ if(!(canonicalPublished(row)||(tiktok&&isTikTokEmailedManualHandoff(row))))
+  return open(tiktok?'delivered_handoff_not_finalized':'published_canonical_not_finalized');
+ return {id:entry.id,resolution:{id:entry.id,profileId:entry.profileId,platform:entry.platform,disposition:receipt.disposition,
+  kind:identity.kind,remoteId:receipt.remoteId,session:identity.session,accountId:receipt.accountId??null,postId:receipt.postId??null,
+  permalink:receipt.permalink??null,publishedAt:receipt.publishedAt??null,canonicalPublishedAt:row.published_at??null,
+  evidence:receipt.evidence,checkedAt}};
+}
+
+export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],healthy=()=>true,now=Date.now,budgetMs=OVERDUE_RECEIPT_BUDGET_MS,verifyTimeoutMs=OVERDUE_VERIFY_TIMEOUT_MS}){
+ const started=now(),live=()=>healthy()&&now()-started<budgetMs;
+ let ledger;
+ try{({ledger}=await readOverdueLedger(bucket,started));}catch{return {status:'unavailable'};}
+ const due=overdueEntriesDue(ledger,started,OVERDUE_RECEIPT_ROWS);
+ if(!due.length)return {status:'idle',open:ledger?.entries.length??0};
+ if(!live())return {status:'deferred',open:ledger.entries.length};
+ const read=async ids=>{
+  const rows=foldReceiptKeys(await readRows(overdueReceiptQuery(ids)),OVERDUE_RECEIPT_KEYS);
+  if(!Array.isArray(rows)||rows.length>ids.length||rows.some(r=>!ids.includes(r.airtable_record_id)))throw Error('overdue_canonical_read_unverified');
+  return new Map(rows.map(r=>[r.airtable_record_id,r]));
+ };
+ const outcomes=[];
+ let providers=0;
+ try{
+  const rows=await read(due.map(e=>e.id));
+  for(const entry of due){
+   const row=rows.get(entry.id),reason=overdueOpenReason(entry,row,now(),held);
+   if(reason){outcomes.push({id:entry.id,reason});continue;}
+   // Out of budget: leave the entry untouched so it is first next tick.
+   if(providers>=OVERDUE_RECEIPT_PROVIDERS||!live())continue;
+   providers++;
+   const identity=overdueProviderIdentity(row);
+   let receipt;
+   try{receipt=await within(verify(entry,row,identity),verifyTimeoutMs);}catch{receipt={verified:false,evidence:'provider_verifier_unavailable'};}
+   let outcome=decideOverdueReceipt(entry,row,identity,receipt,now());
+   if(outcome.resolution){
+    const latest=(await read([entry.id])).get(entry.id);
+    outcome=overdueOpenReason(entry,latest,now(),held)||JSON.stringify(overdueProviderIdentity(latest))!==JSON.stringify(identity)
+     ?{id:entry.id,reason:'canonical_changed_during_verification'}:decideOverdueReceipt(entry,latest,identity,receipt,now());
+   }
+   outcomes.push(outcome);
+  }
+ }catch{
+  // Database trouble: keep what is already proven, change nothing else.
+  if(!outcomes.length)return {status:'unavailable',open:ledger.entries.length};
+ }
+ const applied=await applyOverdueOutcomes(bucket,outcomes,now());
+ return {status:applied.status,checked:outcomes.length,providers,open:applied.open??ledger.entries.length,
+  resolved:applied.resolved.map(r=>r.id),
+  reasons:outcomes.filter(o=>o.reason).reduce((n,o)=>({...n,[o.reason]:(n[o.reason]??0)+1}),{})};
+}

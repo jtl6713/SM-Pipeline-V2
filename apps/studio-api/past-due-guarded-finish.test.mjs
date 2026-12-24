@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
+import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 
 const NOW = Date.parse("2026-12-13T05:50:00.000Z");
 const MP4 = "https://media.chicagoshining.com/studio/previews/jobs/job.mp4";
@@ -283,7 +283,7 @@ test("exact overdue cohort bounds every inventory read and ignores unrelated ret
       const parsed = new URL(String(url));
       assert.equal(parsed.searchParams.get("airtable_record_id"), "in.(" + exact + ")");
       reads.push(parsed.pathname);
-      return new Response(JSON.stringify([row({airtable_record_id: unrelated})]), {
+      return new Response(JSON.stringify([row({airtable_record_id: unrelated, ...Object.fromEntries(GUARDED_CREATE_RECEIPT_KEYS.map((key) => [key, null]))})]), {
         status: 200, headers: {"content-type":"application/json"}
       });
     };

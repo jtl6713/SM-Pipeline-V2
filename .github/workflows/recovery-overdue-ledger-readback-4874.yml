@@ -1,0 +1,38 @@
+name: Recovery 4874 Overdue Ledger Readback
+# Read-only evidence for #4874: three fixed R2 keys and the active Worker
+# version. It cannot write, deploy, query the database or call a provider.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-overdue-ledger-readback-4874.yml'
+      - 'repair/scripts/overdue-ledger-readback-4874.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: recovery-overdue-ledger-readback-4874-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 repair/scripts/overdue-ledger-readback-4874.py --self-test
+  readback:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Read fixed overdue recovery keys
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 repair/scripts/overdue-ledger-readback-4874.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: overdue-ledger-readback-4874
+          path: overdue-ledger-readback-4874.json
+          if-no-files-found: warn

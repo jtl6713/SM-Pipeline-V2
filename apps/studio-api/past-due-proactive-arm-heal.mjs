@@ -1,4 +1,4 @@
-import {withOverdueExecutionFence} from './recovery-overdue-execution-fence.mjs';
+import {withOverdueExecutionFence,overdueNativeFenceEnabled,INTERRUPTED_AFTER_MS} from './recovery-overdue-execution-fence.mjs';
 import {readHistoricalPastDuePriority,historicalPastDueRank} from "./recovery-past-due-handoff.mjs";
 import {fbPhotoRequiresReconciliation} from "./fb-photo-reconciliation.mjs";
 import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
@@ -2278,9 +2278,9 @@ export function pastDueArmMovesSchedule(row, patch) {
 }
 
 export async function studioHealPastDueProactiveArm(env, options = {}) {
-  if (env.STUDIO_OVERDUE_SHARED_FENCE !== "true") return healPastDueProactiveArm(env, options);
+  if (!overdueNativeFenceEnabled(env)) return healPastDueProactiveArm(env, options);
   const result = await withOverdueExecutionFence(env.STUDIO_MEDIA, "legacy",
-    () => healPastDueProactiveArm(env, options));
+    () => healPastDueProactiveArm(env, options), { scope: "arm", interruptedAfterMs: INTERRUPTED_AFTER_MS });
   return result.status === "returned" ? result.result :
     {dirtyIds:[], healed:[], failed:[], scanned:0, matched:0, skipped:result.status};
 }
