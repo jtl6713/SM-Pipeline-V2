@@ -18,7 +18,12 @@ from i3.decisions import (
 from i3.html import carousel_form, confirmation, video_form
 from idea.chain import trigger_next
 from idea.mapping import first_value, route_for_payload
+from supabase_pipeline import IdeaWriteNotStarted
 from production_mode_guard import explicit_manual_idea, verify_manual_submitted_owner
+
+
+class HandoffNotStarted(RuntimeError):
+    """This I3 approval sent no write and never reached I4."""
 
 
 def _trigger_i4(record_id: str, payload: dict[str, Any], *, trigger: bool,
@@ -150,7 +155,12 @@ def process_request(
         fields = quick_approve_fields()
         message = "Candidate approved. Existing Production_* fields were preserved."
 
-    client.update_record(SOURCE_CANDIDATES_TABLE, candidate["id"], fields, typecast=True)
+    try:
+        client.update_record(SOURCE_CANDIDATES_TABLE, candidate["id"], fields, typecast=True)
+    except IdeaWriteNotStarted as error:
+        # Only I3's own first write. The same refusal inside I4 can follow a
+        # committed Content Item, so it must never carry this name.
+        raise HandoffNotStarted(str(error)) from error
     next_result = _trigger_i4(candidate["id"], payload, trigger=trigger_i4,
                               **({"trusted_production_request_id": trusted_production_request_id}
                                  if trusted_production_request_id else {}))
