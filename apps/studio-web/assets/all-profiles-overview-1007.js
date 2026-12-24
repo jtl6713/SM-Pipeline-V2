@@ -29,6 +29,11 @@
     publicationHealth: null,
   };
 
+  // Parked posts are shown beside the issue Total and never added to it.
+  // Older saved snapshots do not carry them; unknown is a dash, not zero.
+  const parkedFields = ["held_past_due", "unconfirmed"];
+  const parkedCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+
   function approvedCalendarCounts(row, now = Date.now()) {
     const byPlatform = {};
     let future = 0, pastDue = 0;
@@ -321,6 +326,8 @@
       approved_missing_date: 0,
       awaiting_final_by_platform: Object.fromEntries(platformOrder.map((p) => [p, 0])),
       manual: 0, failed: 0, approval: 0, production: 0, ideas: 0,
+      ...Object.fromEntries(parkedFields.map((field) => [field,
+        state.rows.every((row) => row[field] != null) ? state.rows.reduce((sum, row) => sum + row[field], 0) : null])),
     };
     for (const row of state.rows) {
       for (const p of platformOrder) {
@@ -359,7 +366,9 @@
           <td data-label="Approved no date" class="overview-tone-${tone(calendar.missingDate, "failed")}">${actionCount(totalRow ? null : r, "approved_missing_date", "approved with no date", calendar.missingDate)}</td>
           <td data-label="Manual action required" class="overview-tone-${tone(r.manual, "manual")}">${actionCount(totalRow ? null : r, "manual", "manual action", r.manual)}</td>
           <td data-label="Failed" class="overview-tone-${tone(r.failed, "failed")}">${actionCount(totalRow ? null : r, "failed", "failed", r.failed)}</td>
-          <td data-label="Total issue conditions"><strong>${calendar.pastDue + calendar.missingDate + r.manual + r.failed}</strong></td></tr>`;
+          <td data-label="Total issue conditions"><strong>${calendar.pastDue + calendar.missingDate + r.manual + r.failed}</strong></td>
+          <td data-label="On hold, not in Total">${r.held_past_due ?? "—"}</td>
+          <td data-label="Unconfirmed, not in Total">${r.unconfirmed ?? "—"}</td></tr>`;
       }).join(""),
       pipeline: profiles.map((r, i) => {
         const totalRow = i === state.rows.length;
@@ -444,7 +453,7 @@
           ])}
         </section>
         <section class="home-dashboard-section" aria-label="Issues requiring attention">
-          <div class="home-dashboard-section-heading"><h2>Issues requiring attention</h2>${sectionControl("issues")}<p>Click a count to inspect the affected outputs.</p></div>
+          <div class="home-dashboard-section-heading"><h2>Issues requiring attention</h2>${sectionControl("issues")}<p>Click a count to inspect the affected outputs. On hold and Unconfirmed are parked posts, not included in Total.</p></div>
           <p class="home-publication-health overview-tone-failed" role="alert"${publicationWarning?"":" hidden"}>${esc(publicationWarning)}</p>
           ${table("issues", [
             ["Approved · Past due", "Approved but unpublished after scheduled date"],
@@ -452,6 +461,8 @@
             ["Manual action", "Platform outputs requiring human intervention"],
             ["Failed", "Unpublished outputs in a failed state"],
             ["Total", "Total condition flags in this row (an output can have more than one condition)"],
+            ["On hold", "Approved posts past their date that are parked on purpose or waiting on a repair. Not in Total"],
+            ["Unconfirmed", "Sent before, but there is no saved proof that they posted. Not in Total"],
           ])}
         </section>
         <section class="home-dashboard-section" aria-label="Production pipeline">
@@ -544,6 +555,7 @@
       approved_future_by_platform: row.approved_future_by_platform,
       approved_calendar_slots: row.approved_calendar_slots,
       ideas: Number(row.ideas) || 0,
+      ...Object.fromEntries(parkedFields.map((field) => [field, parkedCount(row[field])])),
     }));
   }
 

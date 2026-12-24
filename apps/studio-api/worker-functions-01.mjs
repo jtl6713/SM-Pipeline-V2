@@ -1,3 +1,4 @@
+import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
 import { producerOwnsMetaGallery4522, completedMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { automaticIdeaRouteDefaults } from "./idea-auto-selected-admission.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
@@ -12421,7 +12422,7 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
   if (status === "Submitted" && (phase === "auto" || phase === "promote")) {
     const ideaId = studioFirstLinkedId(f(record, "Idea_Candidate"));
     if (ideaId) {
-      const ideaNow = await waitForPromotionResult(env, ideaId, 24, 1250);
+      const ideaNow = await waitForPromotionResult(env, ideaId, promotionReadAttempts(f(record, "Submitted_At"), 24), 1250);
       if (promotionCompleted(ideaNow)) {
         await finalizeProductionRequestPromotion(env, requestId, ideaNow);
         record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);

@@ -18,6 +18,34 @@ export function submittedApprovalAge(submittedAt, nowMs = Date.now()) {
   return Number.isFinite(ms) && nowMs >= ms ? nowMs - ms : null;
 }
 
+/** An old Submitted request sends nothing when it is resumed, so repeated
+ * reads seconds apart cannot see a result. Read once; the next pass rechecks. */
+export function promotionReadAttempts(submittedAt, attempts, nowMs = Date.now()) {
+  const age = submittedApprovalAge(submittedAt, nowMs);
+  return age !== null && age >= SUBMITTED_RECOVERY_GRACE_MS ? 1 : attempts;
+}
+
+/** True only when the runner attests that its I3 approval sent no write, and the
+ * database still shows this exact submission with no Content Item. A missing
+ * attestation or any changed or unreadable evidence leaves it Submitted. */
+export async function promotionHandoffNotStarted({ rest, requestId, ideaId, submittedAt, error }) {
+  if (error?.handoffNotStarted !== true || !validId(requestId) || !validId(ideaId)) return false;
+  try {
+    const rows = await rest("production_requests?airtable_record_id=eq." + encodeURIComponent(requestId)
+      + "&select=id,request_status,promoted_content_item_id,submitted_at:publish_status->>Submitted_At,"
+      + "idea:idea_candidates!inner(airtable_record_id,promoted:payload->>Promoted_Content_Record_ID)&limit=2");
+    const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+    if (!row?.id || row.request_status !== "Submitted" || row.promoted_content_item_id !== null
+      || !row.submitted_at || Date.parse(row.submitted_at) !== Date.parse(submittedAt)
+      || row.idea?.airtable_record_id !== ideaId || row.idea.promoted) return false;
+    const [parents, sources] = await Promise.all([
+      rest("content_items?production_request_id=eq." + encodeURIComponent(row.id) + "&select=id&limit=1"),
+      rest("content_items?extras=cs." + encodeURIComponent(JSON.stringify({ Source_Candidate: [ideaId] })) + "&select=id&limit=1"),
+    ]);
+    return Array.isArray(parents) && parents.length === 0 && Array.isArray(sources) && sources.length === 0;
+  } catch { return false; }
+}
+
 export function verifySubmittedPromotionOwnership({
   requestId, requestStatus, requestIdeaIds, requestParentIds, submittedAt,
   ideaId, ideaContentIds, ideaPromotedContentId, ideaRequestIds,

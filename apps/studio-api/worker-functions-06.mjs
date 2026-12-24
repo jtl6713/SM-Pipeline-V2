@@ -1,3 +1,4 @@
+import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
 import { selectedCommittedRoute, photoReadyCommittedContinuation, ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
@@ -1679,7 +1680,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     await promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx);
     let after = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
     if (String(f(after, "Request_Status") || "").trim() === "Submitted") {
-      let ideaNow = await waitForPromotionResult(env, idea.id, 24, 1250);
+      let ideaNow = await waitForPromotionResult(env, idea.id, promotionReadAttempts(f(after, "Submitted_At"), 24), 1250);
       if (promotionCompleted(ideaNow)) {
         await finalizeProductionRequestPromotion(env, requestId, ideaNow);
         after = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
