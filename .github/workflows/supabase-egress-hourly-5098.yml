@@ -120,14 +120,15 @@ jobs:
             watched = ["past_due_dead_story", "past_due_clock_align", "past_due_guarded_create",
                        "scheduling_preflight", "request_with_job"]
             lines += ["", "**Reads already cut (same hour)**", "",
-                      "| lane | MB/min | responses | rows | B/row |", "|---|---:|---:|---:|---:|"]
+                      "| lane | MB/min | responses | rows | B/row | by status |", "|---|---:|---:|---:|---:|---|"]
             for lane in watched:
               gs = [g for g in latest["groups"] if g["lane"] == lane]
               if not gs:
-                lines.append(f"| {lane} | not seen | | | |")
+                lines.append(f"| {lane} | not seen | | | | |")
                 continue
               b, n, rows = (sum(g[k] for g in gs) for k in ("decoded_utf8_lower_bound", "completed_responses", "returned_array_rows"))
-              lines.append(f"| {lane} | {b/60/1e6:.4f} | {n} | {rows} | {round(b/max(rows,1))} |")
+              by = ", ".join(f'{g["status"]}: {g["completed_responses"]}' for g in gs)
+              lines.append(f"| {lane} | {b/60/1e6:.4f} | {n} | {rows} | {round(b/max(rows,1))} | {by} |")
           open("/tmp/report.md", "w").write("\n".join(lines) + "\n")
           PY
           cat /tmp/report.md >> "$GITHUB_STEP_SUMMARY"
