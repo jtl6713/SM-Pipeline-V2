@@ -98,7 +98,8 @@ test("on-time Stories go first; gaps, rate limits and unconfirmed sends pause a 
   assert.equal(selectFbStoryOwnerResend([old], gone(2), NOW, wide), null);
   assert.equal(selectFbStoryOwnerResend([old], gone(3), NOW, wide), old);
   assert.equal(selectFbStoryOwnerResend([fresh], gone(1), NOW, wide), fresh);
-  assert.equal(selectFbStoryOwnerResend([old, story(8)], gone(5), NOW, wide), null);
+  assert.equal(selectFbStoryOwnerResend([old, story(8, { publish_status: "Ready to Publish" },
+    { Studio_Publish_Dispatch_Count: 0, [RECEIPT]: { at: "x" } })], gone(5), NOW, wide), null);
   const limited = story(12, { publish_next_retry_at: "2026-12-24T20:00:00Z" }, { Publish_Error_Stage: "FACEBOOK_STORY_RATE_LIMIT_368" });
   assert.equal(selectFbStoryOwnerResend([old, limited], [], NOW, wide), null);
 });
