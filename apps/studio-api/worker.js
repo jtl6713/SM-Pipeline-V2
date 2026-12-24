@@ -821,10 +821,10 @@ import {
   studioHealTtdProcessingMissingPublishId,
   studioHealFacebookRateLimitRearm,
   studioHealFailedStatuses,
-  studioHealAmbiguousInstagramReelFailure,
+  studioHealAmbiguousInstagramReelFailure as native_studioHealAmbiguousInstagramReelFailure,
   studioHealIgCarouselTooManyChildren,
-  studioHealIgCarouselChildVerificationRace,
-  studioHealIgCarouselChildPollFailure,
+  studioHealIgCarouselChildVerificationRace as native_studioHealIgCarouselChildVerificationRace,
+  studioHealIgCarouselChildPollFailure as native_studioHealIgCarouselChildPollFailure,
   studioHealIgCarouselRateLimit,
   studioEnsureNativePublishSlides,
   studioSupabaseWriteThroughAirtableMutation,
@@ -973,7 +973,7 @@ import {
   healStaleManualFlagsOnPublishedRecord,
   healYoutubeManualWithLiveVideoRecord,
   studioReconcileYoutubePublishes,
-  studioReconcileYoutubeUploadProcessing,
+  studioReconcileYoutubeUploadProcessing as native_studioReconcileYoutubeUploadProcessing,
   studioReconcileTiktokDrafts,
   studioReconcileTiktokProcessing,
   studioReconcileFacebookPhotos,
@@ -988,12 +988,12 @@ import {
   studioReconcileApprovedPublishes,
   studioQualityAuditApprovedPastDue,
   studioReconcileFacebookVideoCovers,
-  studioReconcilePublishingInstagramStories,
-  studioReconcilePublishingInstagramReels,
+  studioReconcilePublishingInstagramStories as native_studioReconcilePublishingInstagramStories,
+  studioReconcilePublishingInstagramReels as native_studioReconcilePublishingInstagramReels,
   studioCheckStaleInstagramReelContainers,
   studioRecoverFencedIgStaleUpload,
   studioReconcileFacebookSlideshows,
-  studioReconcileFacebookReels,
+  studioReconcileFacebookReels as native_studioReconcileFacebookReels,
   startScheduleRegenJob,
   getScheduleRegenJobStatus,
   getStudioScheduleSettings,
@@ -5457,12 +5457,12 @@ export default {
           // #4038 1145: AP2C EXPIRED/child-count heals lived only on the legacy
           // light/heavy branch the guarded scheduler never reaches (8128/1076).
           // Keep too-many-children heavy-gated (post-publish-release contract).
-          ctx.waitUntil(runFencedOverdueNative(env, () => studioHealIgCarouselChildPollFailure(env, { limit: 4 }))
+          ctx.waitUntil(studioHealIgCarouselChildPollFailure(env, { limit: 4 })
             .then((pulses) => console.info("3159 guarded IG AP2C child-poll heal",
               JSON.stringify({ count: Array.isArray(pulses) ? pulses.length : 0, pulses })))
             .catch((error) => console.warn("3159 guarded IG AP2C child-poll heal failed",
               String(error?.message || error))));
-          ctx.waitUntil(runFencedOverdueNative(env, () => studioHealIgCarouselChildVerificationRace(env, { limit: 4 }))
+          ctx.waitUntil(studioHealIgCarouselChildVerificationRace(env, { limit: 4 })
             .then((pulses) => console.info("3159 guarded IG AP1C verify-race heal",
               JSON.stringify({ count: Array.isArray(pulses) ? pulses.length : 0 })))
             .catch((error) => console.warn("3159 guarded IG AP1C verify-race heal failed",
@@ -5518,7 +5518,7 @@ export default {
               String(error?.message || error))));
           // Existing-container IG Story poll lived only on the light cron, which
           // this minute tick returns before. Poll does not create a container.
-          ctx.waitUntil(runFencedOverdueNative(env, () => studioReconcilePublishingInstagramStories(env, { limit: 4 }))
+          ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 4 })
             .then((results) => console.info("3159 guarded IG Story poll", JSON.stringify({
               checked: results.length, results, new_containers: 0,
             })))
@@ -5526,7 +5526,7 @@ export default {
               String(error?.message || error))));
           // Reel continuation lived only on the legacy light cron, which this
           // minute tick returns before. 8426 had a live container and never resumed.
-          ctx.waitUntil(runFencedOverdueNative(env, () => studioReconcilePublishingInstagramReels(env, { limit: 1 }))
+          ctx.waitUntil(studioReconcilePublishingInstagramReels(env, { limit: 1 })
             .then((results) => console.info("3159 guarded IG Reel poll", JSON.stringify({
               checked: results.length, results, new_containers: 0,
             })))
@@ -5534,7 +5534,7 @@ export default {
               String(error?.message || error))));
           // Failed-status heal lives on the heavy cron, which this return
           // never reaches. One ambiguous Reel: poll the saved media id first.
-          ctx.waitUntil(runFencedOverdueNative(env, () => studioHealAmbiguousInstagramReelFailure(env, { limit: 1 }))
+          ctx.waitUntil(studioHealAmbiguousInstagramReelFailure(env, { limit: 1 })
             .then((results) => console.info("3159 guarded ambiguous IG Reel", JSON.stringify(results)))
             .catch((error) => console.warn("3159 guarded ambiguous IG Reel failed",
               String(error?.message || error))));
@@ -5552,7 +5552,7 @@ export default {
           // reconcile itself skips rate-limit parks and rows without a
           // public URL. Kept separate from the public-URL heal so a scan
           // error cannot skip the create.
-          ctx.waitUntil(runFencedOverdueNative(env, () => studioReconcileFacebookReels(env, { limit: 4 }))
+          ctx.waitUntil(studioReconcileFacebookReels(env, { limit: 4 })
             .then((results) => console.info("3159 guarded FBS3", JSON.stringify({
               checked: Array.isArray(results) ? results.length : 0, results,
             })))
@@ -5960,7 +5960,7 @@ export default {
                 return results;
               });
             }
-            await task("existing_youtube_uploads", () => runFencedOverdueNative(env, () => studioReconcileYoutubeUploadProcessing(env, { limit: 2 })));
+            await task("existing_youtube_uploads", () => studioReconcileYoutubeUploadProcessing(env, { limit: 2 }));
             if (!fastMaintenance) await task("idea_resume", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: true }));
           }
           if (maintenance !== "daily") {
@@ -6460,7 +6460,7 @@ export default {
     // heavy maintenance. Confirm the EXACT saved job ID; never upload again.
     // Light-only, bounded and independent of the heavy YTS1 pipeline sweep.
     if (!cadence.heavy && airtableCooldownWaitMs() <= AIRTABLE_SLOT_FAIL_FAST_MS) {
-      ctx.waitUntil(runFencedOverdueNative(env, () => studioReconcileYoutubeUploadProcessing(env, { limit: 3 }))
+      ctx.waitUntil(studioReconcileYoutubeUploadProcessing(env, { limit: 3 })
         .then((results) => console.info("YTS1 existing-upload light cron", JSON.stringify({
           checked: results.length,
           video_ids_reconciled: results.filter((x) => x.status === "video_id_reconciled").length,
@@ -6496,7 +6496,7 @@ export default {
     // exact saved container only; no new container or hold release.
     // The heavy invocation was removed to prevent two concurrent publishers.
     if (!cadence.heavy && airtableCooldownWaitMs() <= AIRTABLE_SLOT_FAIL_FAST_MS) {
-      ctx.waitUntil(runFencedOverdueNative(env, () => studioReconcilePublishingInstagramStories(env, { limit: 4 }))
+      ctx.waitUntil(studioReconcilePublishingInstagramStories(env, { limit: 4 })
         .then((results) => console.info("Instagram saved-Story continuation", JSON.stringify({
           checked: results.length,
           published: results.filter((x) => x.status === "story_published").length,
@@ -6531,7 +6531,7 @@ export default {
           new_containers: 0,
         })))
         .catch((error) => console.warn("Instagram stale container check failed", error)));
-      ctx.waitUntil(runFencedOverdueNative(env, () => studioReconcilePublishingInstagramReels(env, { limit: 1 }))
+      ctx.waitUntil(studioReconcilePublishingInstagramReels(env, { limit: 1 })
         .then(results => console.info("Instagram saved-Reel continuation", JSON.stringify({
           checked: results.length,
           pending: results.filter(r => !r.post_id).length,
@@ -6950,12 +6950,12 @@ export default {
         console.warn("studio IG carousel child-count heal failed", error);
       }
       try {
-        await runFencedOverdueNative(env, () => studioHealIgCarouselChildVerificationRace(env, { limit: 4 }));
+        await studioHealIgCarouselChildVerificationRace(env, { limit: 4 });
       } catch (error) {
         console.warn("studio IG AP1C verification-race heal failed", error);
       }
       try {
-        await runFencedOverdueNative(env, () => studioHealIgCarouselChildPollFailure(env, { limit: 4 }));
+        await studioHealIgCarouselChildPollFailure(env, { limit: 4 });
       } catch (error) {
         console.warn("studio IG AP2C child-poll heal failed", error);
       }
@@ -7000,12 +7000,12 @@ export default {
         console.warn("facebook slideshow reconcile cron failed", error);
       }
       try {
-        await runFencedOverdueNative(env, () => studioReconcileFacebookReels(env, { limit: 4 }));
+        await studioReconcileFacebookReels(env, { limit: 4 });
       } catch (error) {
         console.warn("facebook reel priority reconcile cron failed", error);
       }
       try {
-        await runFencedOverdueNative(env, () => studioReconcileFacebookReels(env));
+        await studioReconcileFacebookReels(env);
       } catch (error) {
         console.warn("facebook reel reconcile cron failed", error);
       }
@@ -10892,4 +10892,26 @@ async function runFencedOverdueNative(env, execute) {
     return [];
   }
   return result.result;
+}
+
+function studioHealIgCarouselChildPollFailure(env, options) {
+  return runFencedOverdueNative(env, () => native_studioHealIgCarouselChildPollFailure(env, options));
+}
+function studioHealIgCarouselChildVerificationRace(env, options) {
+  return runFencedOverdueNative(env, () => native_studioHealIgCarouselChildVerificationRace(env, options));
+}
+function studioReconcilePublishingInstagramStories(env, options) {
+  return runFencedOverdueNative(env, () => native_studioReconcilePublishingInstagramStories(env, options));
+}
+function studioReconcilePublishingInstagramReels(env, options) {
+  return runFencedOverdueNative(env, () => native_studioReconcilePublishingInstagramReels(env, options));
+}
+function studioHealAmbiguousInstagramReelFailure(env, options) {
+  return runFencedOverdueNative(env, () => native_studioHealAmbiguousInstagramReelFailure(env, options));
+}
+function studioReconcileFacebookReels(env, options) {
+  return runFencedOverdueNative(env, () => native_studioReconcileFacebookReels(env, options));
+}
+function studioReconcileYoutubeUploadProcessing(env, options) {
+  return runFencedOverdueNative(env, () => native_studioReconcileYoutubeUploadProcessing(env, options));
 }
