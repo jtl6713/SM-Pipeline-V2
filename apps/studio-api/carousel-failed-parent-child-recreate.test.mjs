@@ -5,6 +5,8 @@ import {
   carouselFailedParentChildRecreateCandidate,
   carouselFailedParentChildRecreatePatch,
   carouselFailedParentChildSlidePatch,
+  exactOutputSlides,
+  studioHealIgCarouselFailedParentChildRecreate,
   FAILED_PARENT_CHILD_RECREATE_RECEIPT,
 } from "./carousel-failed-parent-child-recreate.mjs";
 import { FAILED_PARENT_RECREATE_RECEIPT } from "./carousel-failed-parent-recreate.mjs";
@@ -112,4 +114,32 @@ test("child recreate scan includes the lean receipt fence columns", () => {
     { ...patch.body, error_messages: undefined },
   );
   assert.equal(expected.publish_retry_eligible, false);
+});
+
+test("without a projected slide list the complete exact slide set is proven before any write", async () => {
+  const { "Carousel Slides": _, ...bag } = tip().error_messages;
+  const row = tip({ error_messages: bag });
+  assert.equal(carouselFailedParentChildRecreateCandidate(row, NOW), true);
+  const slide = (n, patch = {}) => ({
+    airtable_record_id: "recSlide" + String(n).padStart(9, "0"), current_order: n, updated_at: "2026-12-19T00:00:00Z",
+    ig_child_container_id: "1813996547278311" + n,
+    fields: { "Platform Output": [row.airtable_record_id], PO_Output_ID: [row.output_number], IG_Public_Asset_Status: "Ready",
+      IG_Public_Asset_URL: "https://media.chicagoshining.com/a/" + n + ".jpg", IG_Child_Container_Status: "FINISHED" },
+    ...patch,
+  });
+  const full = [1, 2, 3, 4].map((n) => slide(n));
+  assert.equal(exactOutputSlides(row, full).length, 4);
+  const wrongOwner = full.with(2, slide(3, { fields: { ...full[2].fields, "Platform Output": ["recOther000000000"] } }));
+  for (const slides of [full.slice(0, 3), full.with(3, slide(3)), full.toReversed(), wrongOwner]) {
+    assert.equal(exactOutputSlides(row, slides), null);
+    const calls = [];
+    const env = { STUDIO_WRITE_SOURCE: "supabase", SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test-key" };
+    const result = await studioHealIgCarouselFailedParentChildRecreate(env, {
+      nowMs: NOW,
+      rest: async (path, init) => { calls.push([init?.method || "GET", path]); return path.startsWith("platform_outputs") ? [row] : slides; },
+    });
+    assert.deepEqual(result, { healed: [] });
+    assert.ok(calls.every(([method]) => method === "GET"), "no write on an unproven set");
+    assert.match(calls[0][1], /Child_Recreate_v1=is\.null/);
+  }
 });

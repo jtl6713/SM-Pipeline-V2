@@ -6,7 +6,7 @@
  * images. Never publishes, never changes the schedule, and never repeats.
  */
 import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
-import { FAILED_PARENT_RECREATE_RECEIPT } from "./carousel-failed-parent-recreate.mjs";
+import { FAILED_PARENT_RECREATE_RECEIPT, FAILED_PARENT_FILTER, carouselParentProviderFailed } from "./carousel-failed-parent-recreate.mjs";
 
 export const FAILED_PARENT_CHILD_RECREATE_RECEIPT = "Studio_Carousel_Failed_Parent_Child_Recreate_v1";
 
@@ -41,13 +41,30 @@ export function carouselFailedParentChildRecreateCandidate(row, nowMs = Date.now
   const parent = String(bag.IG_Carousel_Parent_Container_ID || "").trim();
   const original = String(prior.failed_parent_container_id || "").trim();
   if (!parent || !original || parent === original) return false;
-  if (String(bag.IG_Carousel_Parent_Status || "").trim().toUpperCase() !== "ERROR") return false;
+  if (!carouselParentProviderFailed(row)) return false;
   const evidence = `${bag.IG_Carousel_Parent_Response_JSON || ""}\n${bag.IG_Carousel_Error_Message || ""}\n${bag.IG_Carousel_Publish_Response_JSON || ""}`;
   if (!/2207032/.test(evidence)) return false;
-  const slides = slideIdsOf(bag);
   const children = Number(row.ig_carousel_child_count || 0);
-  if (slides.length < 2 || children < 2 || slides.length !== children) return false;
-  return true;
+  if (!Number.isSafeInteger(children) || children < 2 || children > 10) return false;
+  // The scanned projection can omit the slide list (10734). The run then has to
+  // prove the complete set from the slides themselves before any write.
+  if (bag["Carousel Slides"] == null) return Number.isSafeInteger(row.output_number) && row.output_number > 0;
+  return slideIdsOf(bag).length === children;
+}
+
+/** The complete live slide set of this exact output, in order, or null. */
+export function exactOutputSlides(row, slides) {
+  const children = Number(row?.ig_carousel_child_count || 0);
+  if (!Array.isArray(slides) || slides.length !== children) return null;
+  const ids = new Set();
+  for (let index = 0; index < slides.length; index++) {
+    const slide = slides[index], fields = slide?.fields || {};
+    if (!RECORD.test(String(slide?.airtable_record_id || "")) || Number(slide.current_order) !== index + 1) return null;
+    if (JSON.stringify(fields["Platform Output"]) !== JSON.stringify([row.airtable_record_id])) return null;
+    if (JSON.stringify(fields.PO_Output_ID) !== JSON.stringify([row.output_number])) return null;
+    ids.add(slide.airtable_record_id);
+  }
+  return ids.size === children ? [...ids] : null;
 }
 
 export function carouselFailedParentChildSlidePatch(slide) {
@@ -119,6 +136,7 @@ export async function studioHealIgCarouselFailedParentChildRecreate(env, options
     "publish_status", "publish_hold_reason", "publish_retry_eligible", "ig_carousel_status",
     "ig_carousel_child_count", "ig_carousel_children_ready_count",
     "error_messages:studio_home_overview_error_messages",
+    "parent_publish_attempts:error_messages->>IG_Carousel_Publish_Attempt_Count",
   ].join(",");
   const scanned = await rest(
     "platform_outputs?test_run_id=is.null&published_at=is.null&platform_post_url=is.null"
@@ -128,8 +146,10 @@ export async function studioHealIgCarouselFailedParentChildRecreate(env, options
     + "&output_status=eq." + encodeURIComponent("Approved for Publishing")
     + "&auto_publish_enabled=eq.true"
     + "&scheduled_post_date=lte." + due
-    + "&error_messages->>IG_Carousel_Parent_Status=eq.ERROR"
-    + "&error_messages->>IG_Carousel_Parent_Container_ID=not.is.null"
+    + FAILED_PARENT_FILTER
+    // Only rows with the first recreate used and this one still unused.
+    + "&error_messages->" + FAILED_PARENT_RECREATE_RECEIPT + "=not.is.null"
+    + "&error_messages->" + FAILED_PARENT_CHILD_RECREATE_RECEIPT + "=is.null"
     + "&select=" + select
     + "&order=scheduled_post_date.asc"
     + "&limit=" + limit);
@@ -138,13 +158,18 @@ export async function studioHealIgCarouselFailedParentChildRecreate(env, options
   for (const row of scanned) {
     if (!carouselFailedParentChildRecreateCandidate(row, nowMs)) continue;
     const bag = bagOf(row);
-    const ids = slideIdsOf(bag);
+    let ids = slideIdsOf(bag);
+    const listed = bag["Carousel Slides"] != null;
     const slides = await rest(
-      "carousel_slides?airtable_record_id=in.(" + ids.map(encodeURIComponent).join(",") + ")"
+      "carousel_slides?" + (listed
+        ? "airtable_record_id=in.(" + ids.map(encodeURIComponent).join(",") + ")"
+        : "fields->PO_Output_ID=cs." + encodeURIComponent(JSON.stringify([row.output_number])))
       + "&deleted_from_carousel=eq.false"
-      + "&select=airtable_record_id,current_order,ig_child_container_id,fields,updated_at&limit=20",
+      + "&select=airtable_record_id,current_order,ig_child_container_id,fields,updated_at"
+      + "&order=current_order.asc&limit=20",
     );
-    if (!Array.isArray(slides) || slides.length !== ids.length) continue;
+    if (!listed) ids = exactOutputSlides(row, slides);
+    if (!ids || !Array.isArray(slides) || slides.length !== ids.length) continue;
     const byId = new Map(slides.map((slide) => [String(slide.airtable_record_id || ""), slide]));
     const patches = [];
     for (const id of ids) {

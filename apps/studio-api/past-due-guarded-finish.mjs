@@ -552,10 +552,13 @@ async function finishPastDueGuardedCreates(env, options = {}) {
     throw new Error("past_due_exact_scope_invalid");
   }
   if (scoped && !ids.length) return { pulsed: [], clearedDead: [], alignedClocks: [] };
-  const exactFilter = scoped ? "&airtable_record_id=in.(" + ids.join(",") + ")" : "";
-  const exactIds = scoped ? new Set(ids) : null;
   // Held: an interrupted create whose provider outcome is still unknown.
   const excluded = new Set([...(options.excludeRecordIds ?? []), ...(options.held ?? [])]);
+  // Excluded rows are filtered in the query: they are the oldest, so dropping
+  // them after the row limit would hide every ordinary due output behind them.
+  const exactFilter = scoped ? "&airtable_record_id=in.(" + ids.join(",") + ")"
+    : excluded.size ? "&airtable_record_id=not.in.(" + [...excluded].join(",") + ")" : "";
+  const exactIds = scoped ? new Set(ids) : null;
 
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
     return { pulsed: [], skipped: "supabase_unavailable" };
