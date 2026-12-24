@@ -795,3 +795,12 @@ and it does not change QA-FB-STORY-REMOTE-IDENTITY for any other Story.
 - Pacing: `studio/state/fb-story-owner-resend-20261224/v1.json` in R2.
 - Do not add IDs, clear receipts or reset counters to retry a later failure.
 - Excluded: Stories on hold, with eight attempts, or without a ready video.
+
+## QA-TT-OWNER-HANDOFF: delivered drafts belong to the owner (2026-12-24)
+
+A TikTok draft that reached the owner's inbox is finished automated work. It is
+shown only under Manual action, never Past Due, Failed or On hold, and agents
+must not retry, reschedule, re-arm, repair or list it as outstanding work. Test
+with `isTikTokEmailedManualHandoff`; skip parked rows with
+`tiktokOwnerHandoffSettled`. Only the owner completes it by posting in TikTok
+and entering the public URL.
