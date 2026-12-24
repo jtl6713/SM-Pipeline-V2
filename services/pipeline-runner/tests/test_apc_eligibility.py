@@ -107,6 +107,8 @@ def test_asset_and_caption_helpers():
     assert saved_public_url("https://x/plain.jpg", "https://generated") == "https://generated"
     assert publish_caption(_record(Output_Caption="Hello", Output_Hashtags="#Chicago")) == "Hello\n\n#Chicago"
     assert publish_caption(_record(Output_Caption="Hello")) == "Hello"
+    assert publish_caption(_record(Output_Caption="Hello\n\n#Chicago #Loop", Output_Hashtags="#Chicago #Loop")) == "Hello\n\n#Chicago #Loop"
+    assert publish_caption(_record(Output_Caption="Hello #Chicago", Output_Hashtags="#Loop")) == "Hello #Chicago\n\n#Loop"
     assert reconcile_caption(_record(Output_Caption="Hello", Output_Hashtags="#Chicago")) == "Hello\n\n#Chicago"
     assert expected_child_count(_record(IG_Carousel_Child_Count=3), 3) == 3
     assert expected_child_count(_record(), 4) == 4

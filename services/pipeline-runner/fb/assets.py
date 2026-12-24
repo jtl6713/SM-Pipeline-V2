@@ -56,6 +56,7 @@ def slide_formula(output_id: str, *, output_record_id: str | None = None) -> str
     owner = _slide_owner_clause(output_id, output_record_id=output_record_id)
     return (
         f'AND({owner},'
+        '{Deleted From Carousel}=0,'
         '{Shared_Asset_Approved}=1,{Asset_4x5_Public_Status}="Ready",{Asset_4x5_Public_URL}!=BLANK())'
     )
 
@@ -241,6 +242,10 @@ def _sort_key(record: dict[str, Any]) -> tuple[int, int]:
     )
 
 
+def is_deleted_slide(slide: dict[str, Any]) -> bool:
+    return str(field(slide, "Deleted From Carousel") or "").strip().lower() in {"true", "1"}
+
+
 def list_ready_slides(
     client: AirtableClient,
     output_id: str,
@@ -251,6 +256,7 @@ def list_ready_slides(
     formula = slide_formula(output_id, output_record_id=output_record_id)
     # +1 ensures a surplus beyond the allowed cardinality cannot look complete.
     rows = client.list_records(CAROUSEL_SLIDES_TABLE, formula=formula, max_records=max_photos + 1)
+    rows = [slide for slide in rows if not is_deleted_slide(slide)]
     record_id = str(output_record_id or "").strip()
     if record_id:
         rows = [
@@ -412,7 +418,9 @@ def _manifest_location_mismatch(output: dict[str, Any], clips: list[dict[str, An
     ).lower()
     for clip in clips:
         source_place = _named_place(str(clip.get("assetName") or clip.get("asset_name") or ""))
-        if source_place and source_place != title_place and source_place not in context:
+        # "chicago river bridge" and "river bridge" name the same place.
+        same = source_place.endswith(" " + title_place) or title_place.endswith(" " + source_place)
+        if source_place and source_place != title_place and not same and source_place not in context:
             return True
     return False
 

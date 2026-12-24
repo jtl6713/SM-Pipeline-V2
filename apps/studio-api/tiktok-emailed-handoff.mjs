@@ -3,9 +3,14 @@
  * dispatch obligation, NOT proof of a public TikTok post.
  *
  * The customer tracks publication in the separate Manual Needed view.
- * Suppress only Past Due / missing-schedule classifications once both the
- * draft-delivered state and durable email-sent timestamp exist. Never set
+ * Suppress only Past Due / missing-schedule classifications once the
+ * draft-delivered state and durable delivery proof exist. Never set
  * Published, infer a confirmation URL, or bypass failures/holds.
+ *
+ * Owner rule 2026-12-24: a draft that reached the owner's TikTok inbox belongs
+ * to the owner. It shows only under Manual action, and no agent works on it.
+ * Delivery proof is the notification email, or TikTok's saved publish ID with a
+ * delivered time when that email was never recorded (#11540).
  */
 const read=(row,normalized,airtable)=>row?.[normalized] ?? row?.[airtable]
   ?? row?.fields?.[airtable] ?? row?.fields?.[normalized] ?? null;
@@ -40,7 +45,19 @@ export function isTikTokEmailedManualHandoff(row) {
       ?? bag(row)?.TikTok_Draft_Email_Sent_At
       ?? "",
   ).trim();
-  return platform==="TikTok" && Boolean(emailSent) && TIKTOK_EMAILED_DRAFT_STATUS_KEYS.includes(status);
+  const saved=(column,key)=>String(read(row,column,key) ?? bag(row)?.[key] ?? "").trim();
+  const inboxProof=Boolean(saved("tiktok_draft_publish_id","TikTok_Draft_Publish_ID")
+    && saved("tiktok_draft_delivered_at","TikTok_Draft_Delivered_At"));
+  return platform==="TikTok" && (Boolean(emailSent) || inboxProof) && TIKTOK_EMAILED_DRAFT_STATUS_KEYS.includes(status);
+}
+/**
+ * Delivered, and already parked where the owner finishes it. Automated passes
+ * must skip it: no clock, status, retry, schedule or send change.
+ */
+export function tiktokOwnerHandoffSettled(row) {
+  if (!isTikTokEmailedManualHandoff(row)) return false;
+  return /^Manual Publish Required$/i.test(String(read(row,"publish_status","Publish_Status")||"").trim())
+    || Boolean(String(read(row,"publish_hold_reason","Publish_Hold_Reason")||"").trim());
 }
 export const TIKTOK_NOT_EMAILED_HANDOFF_AIRTABLE_FORMULA =
   'NOT(AND({Platform}="TikTok",{TikTok_Draft_Email_Sent_At}!=BLANK(),'

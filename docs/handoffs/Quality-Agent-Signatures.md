@@ -795,3 +795,27 @@ and it does not change QA-FB-STORY-REMOTE-IDENTITY for any other Story.
 - Pacing: `studio/state/fb-story-owner-resend-20261224/v1.json` in R2.
 - Do not add IDs, clear receipts or reset counters to retry a later failure.
 - Excluded: Stories on hold, with eight attempts, or without a ready video.
+
+## QA-TT-OWNER-HANDOFF: delivered drafts belong to the owner (2026-12-24)
+
+A TikTok draft that reached the owner's inbox is finished automated work. It is
+shown only under Manual action, never Past Due, Failed or On hold, and agents
+must not retry, reschedule, re-arm, repair or list it as outstanding work. Test
+with `isTikTokEmailedManualHandoff`; skip parked rows with
+`tiktokOwnerHandoffSettled`. Only the owner completes it by posting in TikTok
+and entering the public URL.
+
+## QA-STORY-SHORT-VERSION-APPROVAL: the owner approves a shortened Story first (2026-12-24)
+
+Shortened copies of #11088 and #11148 were posted before the owner saw them. He
+directed that #10740, #10825 and #10727 stay on hold until he approves a short
+version of each.
+
+- Do not attach, stage or post a shortened video for these three before his approval.
+- Do not lift their hold. The owner releases it in Administration > Publishing holds.
+
+## QA-OWNER-PHOTO-HOLD: #10096 and #9823 wait for new photos (2026-12-24)
+
+The owner held both. #10096 needs DUMBO street photos or a new title and caption.
+#9823 needs a new cover, a New York photo for slide 7 and a rights check on slide
+2. Do not post, rebook or lift the hold until he approves the changes.

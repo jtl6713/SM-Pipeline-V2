@@ -50,6 +50,12 @@ def is_public_publish_url(url: str) -> bool:
     return path.startswith("publish/") or path.startswith("studio/previews/")
 
 
+def is_public_still_url(url: str) -> bool:
+    """A photo link is not a finished video, even on our own public host."""
+    path = str(url or "").strip().split("?", 1)[0].split("#", 1)[0].lower()
+    return path.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic"))
+
+
 def master_r2_key_from_url(url: str) -> str:
     href = str(url or "").strip()
     if not href:
@@ -104,7 +110,7 @@ def ensure_public_mp4_url(
     from integrations.r2_upload import R2UploadClient
 
     existing = field_str(record, "Publish_Asset_URL")
-    if is_public_publish_url(existing) and not force_final_master:
+    if is_public_publish_url(existing) and not is_public_still_url(existing) and not force_final_master:
         return existing
     if force_final_master and not field_str(record, "Final_File_ID"):
         raise RuntimeError("TikTok immutable publish staging requires an authoritative Drive Final_File_ID")

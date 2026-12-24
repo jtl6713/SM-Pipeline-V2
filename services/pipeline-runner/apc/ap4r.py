@@ -6,7 +6,7 @@ from typing import Any
 
 from airtable.client import AirtableClient
 from airtable.constants import PLATFORM_OUTPUTS_TABLE
-from apc.common import preview, reconcile_caption, response_json, retry_at, setting_int, unlock_fields, valid_record_id
+from apc.common import preview, publish_caption, reconcile_caption, response_json, retry_at, setting_int, unlock_fields, valid_record_id
 from apc.constants import (
     DEFAULT_POLL_DELAY_MINUTES,
     DEFAULT_RECONCILE_MAX_ATTEMPTS,
@@ -80,7 +80,8 @@ def process_request(
     settings = PipelineSettings(client)
     delay = setting_int(settings, "IG_CONTAINER_POLL_DELAY_MINUTES", DEFAULT_POLL_DELAY_MINUTES)
     max_attempts = setting_int(settings, "IG_PUBLISH_RECONCILE_MAX_ATTEMPTS", DEFAULT_RECONCILE_MAX_ATTEMPTS)
-    expected = reconcile_caption(output)
+    # Posts sent before the single-hashtag fix carry the older doubled caption.
+    expected = {publish_caption(output).strip(), reconcile_caption(output)}
     try:
         graph = InstagramCarouselClient(**load_instagram_settings(settings, output, client=client))
         status_code, payload = graph.list_recent_media()
@@ -108,7 +109,7 @@ def process_request(
         for row in rows
         if isinstance(row, dict)
         and str(row.get("media_type") or "").strip() == "CAROUSEL_ALBUM"
-        and str(row.get("caption") or "").strip() == expected
+        and str(row.get("caption") or "").strip() in expected
         and str(row.get("id") or "").strip()
     ]
     if matches:

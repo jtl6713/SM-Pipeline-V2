@@ -173,3 +173,30 @@ def test_foreign_location_manifest_guard_blocks_every_fb_stage(monkeypatch):
             assert "Publish_Locked_By" not in client.updates[0]
         else:
             assert client.updates == []
+
+
+def test_longer_name_for_the_same_place_is_not_a_location_mismatch():
+    def record(title, *names):
+        return {"fields": {"Output_Title": title, "Output_Caption": "Chicago’s river bridges have stories.",
+                           "Render_Clip_List_JSON": json.dumps([{"assetName": name} for name in names])}}
+
+    same = record("River Bridge Secrets", "Winter-in-Downtown-Chicago-5__4x5.jpg", "Chicago-River-Bridge-10__4x5.jpg")
+    assert assets.manifest_location_mismatch(same) is False
+    other = record("River Bridge Secrets", "Brooklyn-Bridge-2__4x5.jpg")
+    assert assets.manifest_location_mismatch(other) is True
+
+
+def test_retired_duplicate_slides_are_not_counted():
+    def slide(n, deleted):
+        return {"id": f"recSlide{n:02d}{int(deleted)}", "fields": {"Platform Output": [OUTPUT_REC], "Current Order": n,
+                "Slide Number": n, "Deleted From Carousel": deleted}}
+
+    class Slides:
+        def list_records(self, _table, *, formula, max_records):
+            # The database leaves deleted rows out; one that slips through is still dropped.
+            assert "{Deleted From Carousel}=0" in formula
+            return ([slide(9, True)] + [slide(n, False) for n in range(1, 9)])[:max_records]
+
+    kept = assets.list_ready_slides(Slides(), "10459", output_record_id=OUTPUT_REC, max_photos=11)
+    assert [x["fields"]["Current Order"] for x in kept] == list(range(1, 9))
+    assert not any(x["fields"]["Deleted From Carousel"] for x in kept)
