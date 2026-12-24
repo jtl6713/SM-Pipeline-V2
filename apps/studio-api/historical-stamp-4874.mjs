@@ -27,10 +27,32 @@ export function historicalStamp(idea,request,lease){
   idea.fields?.Candidate_Status===c.status && lease.job.idea_id===c.idea &&
   lease.job.production_request_id===request.id && lease.job.prior_stage==="awaiting_i4_parent");
 }
-export async function reserveHistoricalStamp({idea,request,lease,rest,bucket,readClaim,renew,input}){
- requireProof(historicalStamp(idea,request,lease),"owner");
+const receiptKey=c=>"recovery/4874/submitted-stamp/"+c.job+".json";
+// The ready-production queue has never claimed this one request since it was
+// submitted. Only it may use the same one-time handoff from the resume pass.
+const RESUME_REQUEST="recVG66r761XO8yZ9";
+export function resumeStamp(idea,request){
+ const c=request?.id===RESUME_REQUEST?cases.get(RESUME_REQUEST):null;
+ return Boolean(c && c.idea===idea?.id && request.fields?.Request_Status==="Submitted" &&
+  idea.fields?.Candidate_Status===c.status);
+}
+/** One guarded resend from the resume pass. Returns false, with nothing sent,
+ * when it does not apply, was already used, or another worker owns the Idea.
+ * The Runner lease uses the queue's own Idea key, so both cannot run at once. */
+export async function resumeHistoricalStamp({idea,request,bucket,rest,readClaim,lease,promote}){
+ if(!resumeStamp(idea,request) || await bucket.head(receiptKey(cases.get(request.id))))return false;
+ const token=crypto.randomUUID();
+ if((await lease("claim",token))?.admitted!==true)return false;
+ try{
+  await promote((fresh,record,input)=>reserveHistoricalStamp({idea:fresh,request:record,input,bucket,rest,readClaim,
+   resume:true,renew:()=>lease("renew",token)}));
+  return true;
+ }finally{ await lease("release",token); }
+}
+export async function reserveHistoricalStamp({idea,request,lease,rest,bucket,readClaim,renew,input,resume=false}){
+ requireProof(resume===true?resumeStamp(idea,request):historicalStamp(idea,request,lease),"owner");
  const id=request.id,c=cases.get(id),i=idea.fields,r=request.fields;
- const key="recovery/4874/submitted-stamp/"+c.job+".json";
+ const key=receiptKey(c);
  requireProof(!(await bucket.head(key)),"already_reserved");
  requireProof(i.Studio_Production_Mode==="automatic"&&i.Studio_Production_Source==="idea"&&
   !i.Studio_Hold_At&&!i.Test_Run_ID&&!i.Studio_Selected_VO_Pending&&!i.Promoted_Content_Record_ID&&!i["Content Items"]?.length&&
@@ -64,8 +86,12 @@ export async function reserveHistoricalStamp({idea,request,lease,rest,bucket,rea
  requireProof(matches(dest)&&dest.every(x=>x.enabled===true&&x.content_item_id===null&&x.platform_output_id===null)&&
   Array.isArray(sources)&&sources.length===0&&Array.isArray(parents)&&parents.length===0,"destinations_or_parent");
  const live=await readClaim();
- requireProof(lease.job.claim_id&&live?.claim_id===lease.job.claim_id&&live.status==="running"&&live.owner===lease.owner&&
-  live.lease_expires_ms>Date.now()+30000&&(await renew())?.admitted===true,"lease");
+ // The resume pass holds only the Runner lease, so no queue claim may be live.
+ const owned=resume===true
+  ? live===null||(live?.idea_id===c.idea&&live.status!=="running"&&!live.owner&&!(live.lease_expires_ms>Date.now()))
+  : lease.job.claim_id&&live?.claim_id===lease.job.claim_id&&live.status==="running"&&live.owner===lease.owner&&
+    live.lease_expires_ms>Date.now()+30000;
+ requireProof(owned&&(await renew())?.admitted===true,"lease");
  // Reserve once before crossing the network. An ambiguous outcome never refunds this key.
  const won=await bucket.put(key,JSON.stringify({request:id,idea:c.idea,job:c.job,at:new Date().toISOString()}),{onlyIf:{etagDoesNotMatch:"*"}});
  requireProof(won,"concurrent");
