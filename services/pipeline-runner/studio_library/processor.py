@@ -14,9 +14,9 @@ from asset.helpers import drive_video_duration_seconds
 from branding.watermark import brand_watermark_bytes, profile_requires_watermark, watermark_media_bytes
 from integrations.google_drive import GoogleDriveClient
 from asset.visual_screen import (
-    screen_asset, screening_note, eligible_official_mark_review,
-    review_existing_photo_official_mark, OFFICIAL_CHICAGO_MARK_DRIVE_ID,
-    OFFICIAL_CHICAGO_MARK_SHA256,
+    screen_asset, screening_note, review_existing_photo_overlay,
+    eligible_official_mark_review, review_existing_photo_official_mark,
+    OFFICIAL_CHICAGO_MARK_DRIVE_ID, OFFICIAL_CHICAGO_MARK_SHA256,
 )
 
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
@@ -298,6 +298,11 @@ def watermark_existing_drive_asset(
         except Exception:
             # Missing/changed reference is not permission to use the source.
             pass
+    elif screen["decision"] == "review":
+        # Crop review may clear a non-logo hold. An official-mark review that
+        # stays held must not fall through to this looser second look.
+        screen = review_existing_photo_overlay(content=content, filename=filename,
+            mime_type=effective_mime, profile_name=profile_name, initial=screen)
     if screen["decision"] != "clean":
         raise ValueError(
             f"Asset held for third-party overlay review ({screen['decision']}): "
