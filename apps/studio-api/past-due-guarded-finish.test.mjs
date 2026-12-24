@@ -289,7 +289,7 @@ test("exact overdue cohort bounds every inventory read and ignores unrelated ret
     };
     const result = await studioFinishPastDueGuardedCreates({
       STUDIO_WRITE_SOURCE:"supabase", SUPABASE_URL:"https://example.supabase.co",
-      SUPABASE_SERVICE_ROLE_KEY:"test-key"
+      SUPABASE_SERVICE_ROLE_KEY:"test-key", STUDIO_OVERDUE_SHARED_FENCE:"false"
     }, {exactRecordIds:[exact], nowMs:NOW, pulses:{}});
     assert.equal(reads.length, 3);
     assert.deepEqual(result, {pulsed:[], clearedDead:[], alignedClocks:[]});
@@ -309,7 +309,7 @@ test("agent-owned and held outputs are excluded in the query, before the row lim
       }
       return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
     };
-    const base = { STUDIO_WRITE_SOURCE: "supabase", SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test-key" };
+    const base = { STUDIO_WRITE_SOURCE: "supabase", SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test-key", STUDIO_OVERDUE_SHARED_FENCE: "false" };
     await studioFinishPastDueGuardedCreates(base, { excludeRecordIds: [owned], held: [held], nowMs: NOW, pulses: {} });
     assert.equal(creates.filter((filter) => filter === "not.in.(" + owned + "," + held + ")").length, 3, JSON.stringify(creates));
   } finally { globalThis.fetch = originalFetch; }
