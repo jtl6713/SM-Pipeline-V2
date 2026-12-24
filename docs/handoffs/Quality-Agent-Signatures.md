@@ -804,3 +804,12 @@ must not retry, reschedule, re-arm, repair or list it as outstanding work. Test
 with `isTikTokEmailedManualHandoff`; skip parked rows with
 `tiktokOwnerHandoffSettled`. Only the owner completes it by posting in TikTok
 and entering the public URL.
+
+## QA-STORY-SHORT-VERSION-APPROVAL: the owner approves a shortened Story first (2026-12-24)
+
+Shortened copies of #11088 and #11148 were posted before the owner saw them. He
+directed that #10740, #10825 and #10727 stay on hold until he approves a short
+version of each.
+
+- Do not attach, stage or post a shortened video for these three before his approval.
+- Do not lift their hold. The owner releases it in Administration > Publishing holds.
