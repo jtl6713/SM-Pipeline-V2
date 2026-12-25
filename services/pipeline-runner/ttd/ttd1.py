@@ -17,6 +17,7 @@ from ttd.client import (
     TikTokDraftClient,
     TikTokDraftError,
     is_capacity_error,
+    is_pending_share_refusal,
     load_tiktok_settings,
     publish_id_from,
 )
@@ -318,12 +319,17 @@ def _init_failure(
         result["auth_failure"] = True
         return {"processed": True, "terminal": True, **result}
 
+    # TikTok is full, not failing. Give the try back so the hourly retry goes on
+    # until there is room, and add no note each hour. The Studio scheduler
+    # requires a count above zero. Every other failure still uses up a try.
+    refused = capacity and is_pending_share_refusal(status_code, body)
     client.update_record(
         PLATFORM_OUTPUTS_TABLE,
         record_id,
         {
             **unlock_fields(),
-            "Output_Notes": append_note(output, f"{stage} runtime failure at {stamp_minutes()}."),
+            **({"Publish_Attempt_Count": max(attempt - 1, 1)} if refused
+               else {"Output_Notes": append_note(output, f"{stage} runtime failure at {stamp_minutes()}.")}),
             "Publish_Status": PUBLISH_STATUS_FAILED,
             "Publish_Error_Stage": stage,
             "TikTok_Draft_Status": STATUS_RETRY,
