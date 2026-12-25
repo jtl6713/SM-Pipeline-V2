@@ -141,6 +141,16 @@ test("the first four settle before the rest, one per lane each minute", async ()
   assert.equal(total, 12);
 });
 
+test("started sends at the front never stop the posts behind them", async () => {
+  const other = "63c2e81b-0cd1-423d-a033-11366e69bdee";
+  const rows = ids.slice(0, 16).map((id, i) => post(id, { content_profile_id: i % 2 ? UUID : other,
+    scheduled_post_date: i < 8 ? `2026-12-24T22:0${i}:00+00:00` : `2026-12-26T12:0${i - 8}:00+00:00` }));
+  const h = harness(rows);
+  for (const row of rows.slice(0, 8)) h.env.fence.add(row.airtable_record_id);
+  for (let minute = 0; minute < 60; minute += 1) await h.run(NOW + minute * 60000);
+  assert.deepEqual(h.patches.map((p) => p.id).sort(), rows.slice(8).map((r) => r.airtable_record_id).sort());
+});
+
 test("switch and expiry stop it", async () => {
   const h = harness([post()]);
   assert.deepEqual(await h.run(OUTAGE_MOVE_EXPIRES), []);
