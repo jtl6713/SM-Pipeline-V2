@@ -221,10 +221,41 @@ jobs:
           if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-10 CT — #4403 adaptive three dispatch compatibility' >/dev/null; then exit 0; fi
           curl -fsS --max-time 15 'https://pipeline.chicagoshining.com/health' | jq -e '.ok==true and .studio_concurrent_render_trial==true and .studio_concurrent_render_claim_protocol==1 and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .workload_governor_enabled==true and .recovery_read_only==false and .recovery_producer_only_enabled==false' >/dev/null
           curl -fsS --max-time 15 'https://render.chicagoshining.com/health' | jq -e '.ok==true and .remotionMaxConcurrent==2 and .remotionExecutionCapacity.configured==2 and .remotionExecutionCapacity.enabled==true and .admissionFence.admissionClosed==false' >/dev/null
+      # One release only (#4874): the owner approved, on 2026-12-24, publishing the
+      # outage move while the production PC is offline. Remove with that move.
+      - name: Determine one-time offline PC release exception (4874)
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(date -u +%s)" -ge "$(date -u -d 2026-12-27T14:00:00Z +%s)" ]]; then exit 0; fi
+          git fetch --quiet --depth=1 origin "$BEFORE_SHA"
+          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-24 ET — 0.10.1452-outage-release-4874: ' >/dev/null; then exit 0; fi
+          grep -Fq 'version: "0.10.1452-outage-release-4874"' apps/studio-api/worker.js
+          # The release may contain this exception and nothing else.
+          printf '%s\n' .github/workflows/deploy-cloudflare-worker-production.yml \
+            apps/studio-api/outage-release-exception-4874.test.mjs \
+            apps/studio-api/worker.js deploy/cloudflare-worker-production.txt | sort > /tmp/4874-allowed.txt
+          test "$(git diff --name-only "$BEFORE_SHA" HEAD | sort)" = "$(cat /tmp/4874-allowed.txt)"
+          # Only Cloudflare's "origin unreachable" counts. If the PC answers in any
+          # way, every ordinary PC check below still applies.
+          code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' 'https://pipeline.chicagoshining.com/health' || true)
+          echo "offline_pc_probe_http=$code"
+          if [[ "$code" != "530" ]]; then exit 0; fi
+          echo 'OFFLINE_PC_RELEASE_4874=true' >> "$GITHUB_ENV"
+          echo '::warning::Production PC offline: its two live checks are skipped for this owner-approved release only (#4874).'
       - name: Fail closed unless active runner exposes shared Worker admission broker
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "${OFFLINE_PC_RELEASE_4874:-}" == true ]]; then
+            node --test apps/studio-api/ready-production-release-readback.test.mjs
+            node --test apps/studio-api/worker-shared-admission.test.mjs
+            echo 'shared_runner_broker_live_check=SKIPPED_PC_OFFLINE_4874'
+            exit 0
+          fi
           # Deliberately omit the shared secret: HTTP 401 proves the new
           # authenticated route is live. No lease / job is created.
           status=$(curl -sS --max-time 20 -o /tmp/shared-workload-auth.json -w '%{http_code}' \
@@ -270,6 +301,11 @@ jobs:
           set -euo pipefail
           node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; import {qualityNativeManualCanary} from "./apps/studio-api/quality-native-manual-canary.mjs"; assert.deepEqual(qualityNativeManualCanary,JSON.parse(fs.readFileSync("deploy/quality-native-rebuild-canary.json","utf8")));'
           if ! jq -e '.enabled==true' deploy/quality-native-rebuild-canary.json >/dev/null; then exit 0; fi
+          if [[ "${OFFLINE_PC_RELEASE_4874:-}" == true ]]; then
+            node --test apps/studio-api/quality-native-media-rebuild.test.mjs apps/studio-api/quality-factory-handoff-cron.test.mjs apps/studio-api/quality-native-review-repair.test.mjs
+            echo 'quality_native_runner_live_check=SKIPPED_PC_OFFLINE_4874'
+            exit 0
+          fi
           code=$(curl -sS --max-time 20 -o /tmp/qa-native-route-denied.json -w '%{http_code}' \
             -X POST 'https://pipeline.chicagoshining.com/internal/quality/native-media-rebuild' \
             -H 'Content-Type: application/json' --data '{}')
