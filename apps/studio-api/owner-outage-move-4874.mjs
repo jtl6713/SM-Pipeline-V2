@@ -525,7 +525,8 @@ export async function applyOwnerOutageMove(env, {
     && moved.every((row) => nowMs - ms(row.planned_at) >= OUTAGE_MOVE_CANARY_SETTLE_MS);
   if (!settled && moved.length >= OUTAGE_MOVE_CANARY) return [];
   // Skip posts whose time is arriving, then take the next post in each lane.
-  // Which one rotates by minute, so a post that cannot move never blocks its lane.
+  // Which one rotates by minute through the whole lane, so posts that cannot move
+  // (for example several started sends in a row) never block the ones behind them.
   const lanes = new Map();
   for (const row of waiting) {
     const due = ms(row.scheduled_post_date);
@@ -534,7 +535,7 @@ export async function applyOwnerOutageMove(env, {
     lanes.set(key, [...(lanes.get(key) || []), row.airtable_record_id]);
   }
   const minute = Math.floor(nowMs / 60000);
-  let picks = [...lanes.values()].map((ids) => ids[minute % Math.min(ids.length, 3)]);
+  let picks = [...lanes.values()].map((ids) => ids[minute % ids.length]);
   if (!settled) picks = picks.slice(0, OUTAGE_MOVE_CANARY - moved.length);
   return Promise.all(picks.map(async (id) => {
     try {

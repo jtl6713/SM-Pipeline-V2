@@ -10,6 +10,7 @@ const deploy = readFileSync(new URL(`../../${WORKFLOW}`, import.meta.url), "utf8
 const NOTE = "deploy/cloudflare-worker-production.txt";
 const WORKER = "apps/studio-api/worker.js";
 const SELF = "apps/studio-api/outage-release-exception-4874.test.mjs";
+const MOVE = ["apps/studio-api/owner-outage-move-4874.mjs", "apps/studio-api/owner-outage-move-4874.test.mjs"];
 
 function script(name) {
   const block = deploy.split(`      - name: ${name}\n`)[1].split(/\n      - name: /)[0];
@@ -26,13 +27,13 @@ function decide({ http = "530", now = "2026-12-25T04:00:00Z", note = true, versi
     git("init", "-q");
     git("remote", "add", "origin", dir);
     git("config", "uploadpack.allowAnySHA1InWant", "true");
-    for (const path of [WORKFLOW, NOTE, WORKER]) put(path, "old\n");
+    for (const path of [WORKFLOW, NOTE, WORKER, SELF, ...MOVE]) put(path, "old\n");
     git("add", "."); git("commit", "-qm", "before");
     const before = git("rev-parse", "HEAD");
     put(WORKFLOW, "new\n");
-    put(SELF, "new\n");
-    put(NOTE, `old\n${note ? "2026-12-24 ET — 0.10.1452-outage-release-4874: x" : "another release"}\n`);
-    put(WORKER, version ? 'version: "0.10.1452-outage-release-4874",\n' : "new\n");
+    for (const path of [SELF, ...MOVE]) put(path, "new\n");
+    put(NOTE, `old\n${note ? "2026-12-24 ET — 0.10.1453-outage-move-rotation-4874: x" : "another release"}\n`);
+    put(WORKER, version ? 'version: "0.10.1453-outage-move-rotation-4874",\n' : "new\n");
     if (extra) put("apps/studio-api/other.mjs", "x\n");
     git("add", "."); git("commit", "-qm", "after");
     const bin = join(dir, ".git", "fakebin");

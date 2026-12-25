@@ -232,11 +232,12 @@ jobs:
           set -euo pipefail
           if [[ "$(date -u +%s)" -ge "$(date -u -d 2026-12-27T14:00:00Z +%s)" ]]; then exit 0; fi
           git fetch --quiet --depth=1 origin "$BEFORE_SHA"
-          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-24 ET — 0.10.1452-outage-release-4874: ' >/dev/null; then exit 0; fi
-          grep -Fq 'version: "0.10.1452-outage-release-4874"' apps/studio-api/worker.js
+          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-24 ET — 0.10.1453-outage-move-rotation-4874: ' >/dev/null; then exit 0; fi
+          grep -Fq 'version: "0.10.1453-outage-move-rotation-4874"' apps/studio-api/worker.js
           # The release may contain this exception and nothing else.
           printf '%s\n' .github/workflows/deploy-cloudflare-worker-production.yml \
             apps/studio-api/outage-release-exception-4874.test.mjs \
+            apps/studio-api/owner-outage-move-4874.mjs apps/studio-api/owner-outage-move-4874.test.mjs \
             apps/studio-api/worker.js deploy/cloudflare-worker-production.txt | sort > /tmp/4874-allowed.txt
           test "$(git diff --name-only "$BEFORE_SHA" HEAD | sort)" = "$(cat /tmp/4874-allowed.txt)"
           # Only Cloudflare's "origin unreachable" counts. If the PC answers in any
