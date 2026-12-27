@@ -24,6 +24,12 @@ logger = logging.getLogger("pipeline-runner.workload-governor")
 DISPATCH_INTERVAL = 2.0
 MAX_REQUEUE_DELAY_SECONDS = 15 * 60
 MAX_CONSECUTIVE_YIELDS = 8
+# A resumed job used to go first every time. A stuck one, or one waiting on a
+# render (which adds no yield), then kept ready families waiting for hours. A
+# head start still moves it up, but nothing can be passed forever (#5787).
+RESUME_HEAD_START_SECONDS = 30 * 60
+QUEUE_ORDER = ("available_at - CASE WHEN resume_requested=1 AND consecutive_yields=0 "
+               f"THEN {RESUME_HEAD_START_SECONDS} ELSE 0 END, enqueued_at, request_id")
 DOWNSTREAM_WAIT_POLL_SECONDS = 60
 MAX_DOWNSTREAM_WAIT_SECONDS = 90 * 60
 HEARTBEAT_INTERVAL = 30.0
@@ -732,20 +738,17 @@ def claim_next() -> tuple[str, str] | None:
             return None
         target = producer_only_recovery_target() if producer_only_recovery_enabled() else "ALL"
         if target == "ALL":
-            # An explicit resume jumps ahead of older stamp waits, once. After
-            # its first yield it rejoins at its delayed available_at like any
-            # other job: a resumed job that could not finish otherwise kept
-            # going first and starved ready families (#4874, Dec 27 2026).
+            # An explicit resume gets a bounded head start over older waits.
             # Retain original enqueued_at for age and deterministic ties.
             row = db.execute(
                 "SELECT request_id FROM producer_jobs WHERE state='queued' AND available_at<=? "
-                "ORDER BY (resume_requested=1 AND consecutive_yields=0) DESC, available_at, enqueued_at, request_id LIMIT 1", (now,)
+                "ORDER BY " + QUEUE_ORDER + " LIMIT 1", (now,)
             ).fetchone()
         else:
             # Never drain unrelated persisted requests during an exact-ID canary.
             row = db.execute(
                 "SELECT request_id FROM producer_jobs WHERE state='queued' AND available_at<=? "
-                "AND request_id=? ORDER BY (resume_requested=1 AND consecutive_yields=0) DESC, available_at, enqueued_at, request_id LIMIT 1", (now, target)
+                "AND request_id=? ORDER BY " + QUEUE_ORDER + " LIMIT 1", (now, target)
             ).fetchone()
         if not row:
             db.commit()

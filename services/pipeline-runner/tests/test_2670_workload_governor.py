@@ -204,11 +204,29 @@ def test_resume_is_claimed_before_an_older_queued_job(isolated_governor):
             "UPDATE producer_jobs SET state='paused', available_at=0, enqueued_at=0 "
             "WHERE request_id='recRender'"
         )
-        db.execute("UPDATE producer_jobs SET available_at=0, enqueued_at=0 WHERE request_id='recStamp'")
+        db.execute("UPDATE producer_jobs SET available_at=?, enqueued_at=0 WHERE request_id='recStamp'",
+                   (time.time() - 20 * 60,))
     assert g.enqueue("recRender", resume=True) is False
     claim = g.claim_next()
     assert claim and claim[0] == "recRender"
     assert g.claimed_resume_requested(*claim) is True
+
+
+def test_resumed_job_waiting_on_a_render_cannot_starve_an_older_one(isolated_governor):
+    g = isolated_governor
+    assert g.enqueue("recOld")
+    assert g.enqueue("recResumed", resume=True)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET available_at=? WHERE request_id='recOld'", (time.time() - 10 * 60,))
+    first = g.claim_next()
+    assert first and first[0] == "recResumed"
+    # A render wait adds no yield, so the flag alone cannot decide the order.
+    g.finish_job(*first, requeue=True, downstream_wait=True)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET available_at=? WHERE request_id='recOld'", (time.time() - 40 * 60,))
+        db.execute("UPDATE producer_jobs SET available_at=? WHERE request_id='recResumed'", (time.time(),))
+    second = g.claim_next()
+    assert second and second[0] == "recOld"
 
 
 def test_resumed_job_that_yields_rejoins_the_line(isolated_governor):
@@ -219,12 +237,12 @@ def test_resumed_job_that_yields_rejoins_the_line(isolated_governor):
     assert g.enqueue("recStuck", resume=True) is False
     assert g.enqueue("recReady")
     with g._connect() as db:
-        db.execute("UPDATE producer_jobs SET available_at=1 WHERE request_id='recReady'")
+        db.execute("UPDATE producer_jobs SET available_at=? WHERE request_id='recReady'", (time.time() - 10 * 60,))
     first = g.claim_next()
     assert first and first[0] == "recStuck"
     g.finish_job(*first, requeue=True)
     with g._connect() as db:
-        db.execute("UPDATE producer_jobs SET available_at=2 WHERE request_id='recStuck'")
+        db.execute("UPDATE producer_jobs SET available_at=? WHERE request_id='recStuck'", (time.time() - 1,))
     # The ready job has waited longer, so the stuck one no longer goes first.
     second = g.claim_next()
     assert second and second[0] == "recReady"
