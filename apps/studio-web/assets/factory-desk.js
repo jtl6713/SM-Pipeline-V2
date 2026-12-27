@@ -3523,6 +3523,20 @@
       && !["scheduled", "publishing", "published", "uploading", "platform processing", "draft delivered"].includes(publish);
   }
 
+  // UI prefilter only. The exact authenticated API independently checks all
+  // provider, reservation, permission, lifecycle and revision evidence.
+  function canRetireFactoryOutput(card) {
+    return card?.kind === "output" && card.do_not_publish === true &&
+      card.auto_publish_enabled === false && card.publish_status === "Not Ready" &&
+      ["Ready for Review","Changes Requested","In Production"].includes(card.output_status) &&
+      ["Native Photo Route","Rendered"].includes(card.render_status) &&
+      ["","Review Sent","Pending Review","Pending","Changes Requested"].includes(String(card.review_status||"")) &&
+      !card.scheduled_post_date && !card.studio_scheduled_at && !card.youtube_scheduled_publish_at &&
+      !card.published_at && !card.platform_post_url && !card.remotion_job_id &&
+      !card.review_hold_active && !card.safety_hold_active && !card.creative_qa_hold &&
+      !card.publish_hold_reason && !card.publish_hold_source;
+  }
+
   function renderCard(card, { pile = false, candidate = false, lane = "" } = {}) {
     const actions = [];
     actions.push(`<button type="button" class="text-button" data-factory-open="${esc(card.id)}" aria-label="Open ${esc(card.output_id ? `output number ${card.output_id}` : cardLabel(card))}">${card.meta_repair_required === true ? "Open output" : "Open"}</button>`);
@@ -3575,6 +3589,9 @@
     }
     if (attentionOutput && !isProductionRecoveryHold(card)) {
       actions.push(`<button type="button" class="primary-button" data-factory-make-ready="${esc(card.id)}" title="Open the exact output in Pipeline to correct its blocking condition. Does not bypass holds or approve publishing.">Fix / Make Ready</button>`);
+    }
+    if (!pile && !candidate && canRetireFactoryOutput(card)) {
+      actions.push(`<button type="button" class="secondary-button" data-factory-retire="${esc(card.id)}" title="Retire this exact output; preserve all original media and publishing history.">Retire Output</button>`);
     }
     if (canDelete(card, { candidate })) {
       actions.push(`<button type="button" class="secondary-button factory-delete" data-factory-delete="${esc(card.id)}">Delete</button>`);
@@ -5129,6 +5146,35 @@
                 production_request_id: card.production_request_id || null,
               },
         });
+      });
+    });
+    root.querySelectorAll("[data-factory-retire]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const card=byId.get(button.getAttribute("data-factory-retire"));
+        if(!canRetireFactoryOutput(card)) { setStatus("Retirement unavailable for this output.",true); return; }
+        const reason=window.prompt("Reason for retiring "+cardLabel(card)+" (5–500 characters). Original media and history will remain.");
+        if(reason===null)return;
+        if(reason.trim().length<5||reason.trim().length>500){setStatus("Enter a retirement reason of 5–500 characters.",true);return;}
+        if(!window.confirm("Retire only "+cardLabel(card)+"? This removes it from active Factory queues without deleting media, approving, scheduling or publishing."))return;
+        button.disabled=true;
+        setStatus("Verifying exact retirement…");
+        let receipt;
+        try {
+          receipt=await fetchJson("/api/factory/desk",{method:"POST",timeoutMs:90000,body:JSON.stringify({
+            action:"retire_output",kind:"output",id:card.id,reason:reason.trim(),confirm_retirement:true,request_id:crypto.randomUUID()
+          })});
+          if(receipt?.ok!==true||receipt.result?.retired!==true||receipt.result?.verified!==true||receipt.result?.id!==card.id||
+             receipt.result?.receipt?.publishing_authorized!==false)throw new Error("Retirement receipt was not verified.");
+        } catch(error) {
+          // A lost acknowledgement might have committed. Keep the button disabled
+          // until a fresh Desk read; never automatically replay the mutation.
+          setStatus((error.message||String(error))+" Refresh Factory before any further action.",true);return;
+        }
+        state.selectedOutputs.delete(card.id);
+        closeFactoryPreview();
+        setStatus(receipt.message||"Retirement verified.");
+        try { await loadFactoryDesk(true); } catch {}
+        setStatus((receipt.message||"Retirement verified.")+" Refresh if the row is still visible.");
       });
     });
     root.querySelectorAll("[data-factory-delete]").forEach((button) => {
