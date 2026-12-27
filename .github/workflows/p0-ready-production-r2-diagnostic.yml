@@ -44,7 +44,7 @@ jobs:
           npm install --no-save --prefix /tmp/p0-diagnostic wrangler@4.123.0 >/tmp/wrangler-install.log 2>&1
           BUCKET=$(cat /tmp/r2-bucket.txt)
           mkdir -p /tmp/ready-jobs
-          for id in recnviDYIh1G5o4ba rec4k3Jevbal4GphK recDRsvCYnlpGNPZc recjeoGFgKv5GnUrQ rec50va78ELDGH2v1 recpTy1IPsSfLCxBv recI69eD9p2wFhOLx recPHwvlpgCq4GRFc rec3SdYyP422Aw9q2 recBOkvjPo7peqpsq recDW9veIC4ckWmDH; do
+          for id in rec0dOQCoXXu6YSKw recjO4PHCzDh6qtIC recISFzyS4luhOLYO recNTK5mmocvq0pDN rechrE0UZOEjLmKhh receCL2GytiP81QSv recf3qZOik0THcJ5r recltVgU4Dh9dB2Qi recDW45Kwt2Abhi1e rec2TMb8Dvh7z4CVr recffbbAbPPTVieM9 recC8xzRZU6qF5kbY recR7ffGgKmnmflCE recSLnn3sBe5qe8NO recBeCrm4m2MubzCz recT3vggSqhdKlZ16 recUq2dzEX3bmPQoD recPBv5vrgnQFx9D2 recM155sQaIbYsUSk recpQnYUZ2ErBv4Vu recpjZiY33LYXrVxa recAjt2zQyZxh3EfC reczDTiec8bLodmCH recYtyz8AgwOiI17D recjGuWpLX6ZJ3m5N; do
             KEY="studio/state/ready-production/v1/jobs/$id.json"
             if /tmp/p0-diagnostic/node_modules/.bin/wrangler r2 object get "$BUCKET/$KEY" --remote --file="/tmp/ready-jobs/$id.json" >/tmp/ready-job-command.log 2>&1; then
               echo "r2_job_read=$id:success"
@@ -85,6 +85,7 @@ jobs:
                 'status':job.get('status'),
                 'stage':job.get('stage'),
                 'attempts':job.get('attempts'),
+                'owner':bool(job.get('owner')),'prior_stage':job.get('prior_stage'),'completed_reason':job.get('completed_reason'),'deferrals':job.get('consecutive_admission_deferrals'),'request':job.get('production_request_id'),
                 'last_error':str(job.get('last_error') or '')[:220],
                 'updated_at':job.get('updated_at'),
                 'next_attempt_ms':job.get('next_attempt_ms'),
