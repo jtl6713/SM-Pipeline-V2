@@ -4,6 +4,7 @@ import {
   SCHEDULE_RESERVATION_INDEX_PREFIX,
   SCHEDULE_RESERVATION_QUEUE_WARN_MS,
   SCHEDULE_RESERVATION_STATES,
+  SCHEDULE_RESERVATION_SUPERSEDED_MS,
 } from "./schedule-reservation-authority.mjs";
 import {
   MAE_SCHEDULE_GAP_MS,
@@ -451,7 +452,7 @@ export function stillHeldSeedDriftCandidate(record){
  * The authoritative observation is a bounded one-row read; never replay a
  * write, guess an outcome, clear a lane, or retry an ambiguous transaction.
  */
-export async function recoverFactoryDeleteReservation({ lane, readLane, readOutput, reconcile }) {
+export async function recoverFactoryDeleteReservation({ lane, readLane, readOutput, reconcile, nowMs = Date.now() }) {
   const state = await readLane(lane);
   const lock = state?.lock, active = state?.active_reservation, quarantine = state?.quarantine;
   if (state?.ok !== true || !quarantine || !lock || !active ||
@@ -474,8 +475,14 @@ export async function recoverFactoryDeleteReservation({ lane, readLane, readOutp
   const clocks = [fields.Scheduled_Post_Date,fields.YouTube_Scheduled_Publish_At,fields.Studio_Scheduled_At]
     .filter(v=>v !== null && v !== undefined && String(v).trim() !== "");
   if (clocks.some(v=>!iso(v)) || new Set(clocks.map(iso)).size > 1) return false;
-  const observation = scheduleReservationRecoveryObservation(state,scheduleReservationAuthoritativeIso(row));
-  if (observation.observation === "ambiguous") return false;
+  let observation = scheduleReservationRecoveryObservation(state,scheduleReservationAuthoritativeIso(row));
+  if (observation.observation === "ambiguous") {
+    // A day-old write cannot still land. If the post now has another date, the
+    // reservation was replaced; the authority checks the age and dates again.
+    const started = Date.parse(active.commit_started_timestamp || "");
+    if (!observation.authoritative_iso || !(nowMs - started >= SCHEDULE_RESERVATION_SUPERSEDED_MS)) return false;
+    observation = { ...observation, observation: "superseded" };
+  }
   const result = await reconcile({
     ...lane, recovery_operation_id: ("factory-delete-recovery:"+active.reservation_id).slice(0,180),
     expected_reservation_id:active.reservation_id,

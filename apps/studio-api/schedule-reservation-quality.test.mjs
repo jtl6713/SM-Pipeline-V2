@@ -293,6 +293,13 @@ test("Factory Delete recovers only the exact quarantined reservation with canoni
   assert.equal(await recoverFactoryDeleteReservation({ ...args, readOutput: async id => ({ id, fields: { Scheduled_Post_Date: original.active_reservation.selected_iso, Studio_Scheduled_At: "2026-10-19T10:30:00Z" } }) }), false);
   assert.equal(writes.length, 0);
   assert.equal(await recoverFactoryDeleteReservation({ ...args, reconcile: async () => ({ ok: true, reconciled: false }) }), false);
+  // A third date counts only once the old write is a day old.
+  const started = "2026-10-17T15:00:00.000Z", aged = { ...state, active_reservation: { ...state.active_reservation, commit_started_timestamp: started } };
+  const moved = { ...args, readLane: async () => aged, readOutput: async id => ({ id, fields: { Scheduled_Post_Date: "2026-10-22T10:30:00Z" } }) };
+  assert.equal(await recoverFactoryDeleteReservation({ ...moved, nowMs: Date.parse(started) + 23 * 3600000 }), false);
+  assert.equal(writes.length, 0);
+  assert.equal(await recoverFactoryDeleteReservation({ ...moved, nowMs: Date.parse(started) + 25 * 3600000 }), true);
+  assert.equal(writes[0].observation, "superseded"); assert.equal(writes[0].authoritative_iso, "2026-10-22T10:30:00.000Z");
 });
 
 test("guarded Quality owner restores only bounded quarantined reconciliation before its return",()=>{

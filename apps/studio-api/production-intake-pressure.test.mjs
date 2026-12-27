@@ -46,6 +46,16 @@ test("pressure is bounded and reopens when active inventory drains",async()=>{
   n=4;
   assert.equal((await readProductionPressure(env,"recProfile",read)).defer,false);
 });
+test("only families that moved in the last six hours use capacity",async()=>{
+  const paths=[],read=async path=>{paths.push(path);return path.startsWith("content_profiles?")?[{id:P1}]:[];};
+  const nowMs=Date.parse("2026-12-27T18:03:00Z");
+  assert.equal((await readProductionPressure({},"recProfile",read,{nowMs})).defer,false);
+  // Inner joins: without them a filtered embed would keep the parked output.
+  assert.match(paths[1],/parent:content_items!inner\(.*_fkey!inner\(id,/);
+  assert.match(paths[1],/&parent\.producer\.updated_at=gte\.2026-12-27T12%3A00%3A00\.000Z&/);
+  await readProductionPressure({},"recProfile",read,{nowMs:nowMs+60000});
+  assert.equal(paths[1],paths[4]);
+});
 test("unknown inventory is never an all-clear, off avoids reads",async()=>{
   const bad=async()=>{throw Error("unavailable");};
   assert.equal((await readProductionPressure({STUDIO_4632_BACKPRESSURE_MODE:"enforce"},"recProfile",bad)).defer,true);
@@ -318,7 +328,7 @@ test("count only exact partially materialized links already in the physical inve
      return [asPressureRow(request)];
    },{observePending:value=>{observed=value}});
    assert.equal(paths.length,3);
-   assert.match(paths[1],/parent:content_items\(request:production_request_id,producer:production_requests!content_items_production_request_id_fkey\(id,request_status,step:production_job->>step\)\)/);
+   assert.match(paths[1],/parent:content_items!inner\(request:production_request_id,producer:production_requests!content_items_production_request_id_fkey!inner\(id,request_status,step:production_job->>step\)\)/);
    assert.equal(observed.families[0].reservedDestinations,res.committedBudget);
    return res;
  };
