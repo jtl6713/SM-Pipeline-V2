@@ -130,3 +130,34 @@ test("missing source URL exception cannot release silent, stale, unrendered or o
   const f=fixture(patch);await assert.rejects(releaseFactoryHoldInSupabase({},id,auth,f.ops));assert.equal(f.writes.length,0);
  }
 });
+
+const recoveryReason="Recovery fanout requires separate safety verification before publishing.";
+function recoveredVideoFixture(){
+ const row=missingNarrationFixture(),bag=row.error_messages,proof=JSON.parse(bag.Studio_Media_Contract_Receipt_JSON),claimId="0d02b860-63f9-4b7b-936b-31b21b7b4d54";
+ proof.renderer_terminal_proof.claim_id=claimId;
+ return {...row,publish_hold_reason:recoveryReason,error_messages:{...bag,Publish_Hold_Reason:undefined,Studio_Media_Contract_Receipt_JSON:JSON.stringify(proof),
+  Studio_Selected_Photo_R5_Artifact_Reservation:{job_id:row.remotion_job_id},
+  Studio_Selected_Photo_Render_Claim:{schema:"studio.selected-photo.render-claim.1",state:"attached",claim_id:claimId,job_id:row.remotion_job_id}}};
+}
+test("owner can release a recovered selected-photo video once its exact render is proven",async()=>{
+ const f=fixture(recoveredVideoFixture());assert.equal(formalReleaseBlock(f.row),null);
+ const result=await releaseFactoryHoldInSupabase({},id,auth,f.ops);
+ assert.deepEqual([result.released,result.approved,result.scheduled,result.published],[true,false,false,false]);
+ assert.equal(f.writes.length,1);assert.match(f.writes[0].opts.body.publish_hold_release_note,/exact recovered video render verified/);
+ assert.equal(f.writes[0].opts.body.auto_publish_enabled,false);
+});
+test("recovery hold stays for unproven, mismatched, ordinary or otherwise protected videos",async()=>{
+ const row=recoveredVideoFixture(),bag=row.error_messages,claim=bag.Studio_Selected_Photo_Render_Claim,proof=JSON.parse(bag.Studio_Media_Contract_Receipt_JSON);
+ const withBag=x=>({...row,error_messages:{...bag,...x}}),withProof=x=>withBag({Studio_Media_Contract_Receipt_JSON:JSON.stringify({...proof,...x})});
+ const cases=[
+  {...row,render_status:"Ready for Render"},{...row,remotion_job_id:"job-other"},{...row,final_file_url:null},{...row,studio_preview_url:"old"},
+  {...row,publish_hold_reason:recoveryReason+" "},{...row,test_run_id:"t"},{...row,scheduled_post_date:"2026-12-30"},
+  withBag({Studio_Selected_Photo_Render_Claim:undefined}),withBag({Studio_Selected_Photo_Render_Claim:{...claim,state:"claimed"}}),
+  withBag({Studio_Selected_Photo_Render_Claim:{...claim,claim_id:"other"}}),withBag({Studio_Selected_Photo_Render_Claim:{...claim,job_id:"job-other"}}),
+  withBag({Studio_Media_Contract_Receipt_JSON:"not json"}),withBag({Studio_Media_Contract_Receipt_JSON:undefined}),
+  withProof({sha256:"c".repeat(64)}),withProof({encoded:{...proof.encoded,audio_streams:0}}),withProof({renderer_terminal_proof:{...proof.renderer_terminal_proof,status:"failed"}}),
+  withBag({Publish_Hold_Reason:"Rights review"}),withBag({Copyright_Hold:true}),withBag({Studio_Render_Review_Hold_Active:true}),
+  withBag({SM_2618_Creative_QA_Hold:{publishing_permitted:false}}),withBag({IG_Story_Container_ID:"old"})];
+ for(const patch of cases){const f=fixture(patch);await assert.rejects(releaseFactoryHoldInSupabase({},id,auth,f.ops));assert.equal(f.writes.length,0,JSON.stringify(patch).slice(0,200));}
+ const denied=fixture(row);await assert.rejects(releaseFactoryHoldInSupabase({},id,{...auth,permissions:{outputs_review:true}},denied.ops));assert.equal(denied.writes.length,0);
+});

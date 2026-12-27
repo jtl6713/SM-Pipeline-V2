@@ -87,6 +87,7 @@ jobs:
             apps/studio-web/factory-content-toggle.test.mjs \
             apps/studio-web/factory-profile-filter-fast.test.mjs \
             apps/studio-web/factory-desk.test.mjs \
+            apps/studio-web/factory-owner-retirement.test.mjs \
             apps/studio-web/factory-remove-manual-crop-2876.test.mjs \
             apps/studio-web/unified-platform-outputs.test.mjs \
             apps/studio-web/all-profiles-load.test.mjs \
@@ -308,6 +309,23 @@ jobs:
             exit 1
           fi
           echo "idea_mode_media_worker_verified=$worker_sha"
+
+      - name: Require exact verified Factory owner-retirement Worker before Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq '0.6.1235-factory-owner-retirement-4630' apps/studio-web/index.html; then exit 0; fi
+          worker_sha=1d6a35c4e0089192f24545efdfde6db77d0ca668
+          git fetch --no-tags --depth=1 origin "$worker_sha"
+          if ! git diff --quiet "$worker_sha" "$GITHUB_SHA" -- apps/studio-api; then
+            echo "Worker source changed since the exact Factory retirement release; refusing Pages upload." >&2
+            exit 1
+          fi
+          state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$worker_sha/status" --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
+          test "$state" = success
+          echo "factory_owner_retirement_worker_verified=$worker_sha"
 
       - name: Deploy staged files to existing Pages production branch
         shell: bash
@@ -691,6 +709,15 @@ jobs:
               cmp "apps/studio-web/assets/$asset" "/tmp/custom-$asset"
             done
             echo "home_section_refresh_custom_domain_assets=PASS"
+          fi
+          if [[ "$EXPECTED_LABEL" == "0.6.1235" ]]; then
+            url=$(grep -oE '/assets/factory-desk\.js\?v=0\.6\.1235-factory-owner-retirement-4630[^"[:space:]]*' apps/studio-web/index.html | head -n 1)
+            test -n "$url"
+            require_match "$url" /tmp/custom-index.html "Factory retirement cache-busted asset"
+            curl -fsS "${ACCESS_HEADERS[@]}" "$CUSTOM_URL$url" -o /tmp/custom-factory-retirement.js
+            cmp apps/studio-web/assets/factory-desk.js /tmp/custom-factory-retirement.js
+            require_match 'action:"retire_output"' /tmp/custom-factory-retirement.js "Factory explicit retirement action"
+            echo "factory_owner_retirement_custom_domain_exact_bytes=PASS"
           fi
           echo "custom_domain_verified_ui=$EXPECTED_LABEL"
           echo "custom_domain_verified_build_id=$EXPECTED_BUILD_ID"

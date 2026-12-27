@@ -21,7 +21,7 @@ from idea.chain import trigger_next
 from idea.constants import DEFAULT_CONTENT_PROFILE_ID
 from idea.mapping import parse_int
 from idea.prompt import build_i1_prompt
-from studio_produce.creative_guidance import load_profile_creative_guidance, creative_prompt_suffix
+from studio_produce.creative_guidance import SEASONAL_GUIDANCE, load_profile_creative_guidance, creative_prompt_suffix
 from render.fields import field, field_str
 
 
@@ -248,6 +248,7 @@ def process_request(
         client, {"fields": {"Content_Profile": [preview["profile_record_id"]]}},
     )
     prompt += creative_prompt_suffix(creative, mode="ideas")
+    prompt += SEASONAL_GUIDANCE
     prompt += (
         "\n\nDURABLE I1 CANDIDATE POOL: The user requested only "
         f"{remaining} saved idea(s). Return {pool_size} distinct candidates "

@@ -1,3 +1,4 @@
+import { seasonalWindow } from "./seasonal-schedule.mjs";
 import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
@@ -164,6 +165,7 @@ import {
 import { factoryHeldReviewDecision } from "./factory-held-review.mjs";
 import { releaseFactoryHoldInSupabase } from "./factory-hold-release.mjs";
 import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryReview} from "./factory-review-resolve.mjs";
+import {retireFactoryOutput} from "./factory-owner-retirement.mjs";
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
 import { originalFactoryIntent, originalIntentCoversGallery, originalIntentCoversSupabaseOutage, isOriginalIntentFailure } from "./factory-original-intent.mjs";
@@ -1892,9 +1894,10 @@ export async function studioHealApprovedMissingScheduleAtomic(env, row) {
         };
       }
 
+      const window = seasonalWindow(authoritative, timeZone, horizonDays);
       studioInvalidateOccupiedScheduleCache();
       const occupied = await studioOccupiedSchedulesOrEmpty(env, {
-        excludeIds: [row.id],
+        excludeIds: [row.id], calendarStartMs: window.calendarStartMs,
         profile, requireComplete: true });
       const laneOccupied = studioOccupiedForLane(occupied, platform, outputType).slice();
       const platformOccupied = studioOccupiedForPlatform(occupied, platform).slice();
@@ -1912,7 +1915,7 @@ export async function studioHealApprovedMissingScheduleAtomic(env, row) {
       let selectedIso = "";
       let storyCompanion = false;
 
-      if (isStory) {
+      if (isStory && !window.deferred) {
         const resolved = await studioResolveStoryPublishIso(env, authoritative, {
           occupiedMs: lane,
           timeZone,
@@ -1934,7 +1937,7 @@ export async function studioHealApprovedMissingScheduleAtomic(env, row) {
           timeZone,
           laneOccupiedMs: lane,
           platformOccupiedMs: platformLane,
-          horizonDays,
+          horizonDays, ...window,
         });
         if (!picked.ok) throw new HttpError(409, picked.error || "No scheduling capacity available");
         selectedIso = picked.iso;
@@ -3162,7 +3165,7 @@ export async function studioReconcileFacebookReels(env, options = {}) {
     try {
       ready = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
         limit,
-        filterFormula: 'AND({Platform}="Facebook",{Platform_Output_Type}="Facebook Reel",{Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Publish_Error_Stage}!="FBS3_RATE_LIMIT",{Publish_Error_Stage}!="FB_GRAPH_RATE_LIMIT",OR({Publish_Next_Retry_At}=BLANK(),IS_BEFORE({Publish_Next_Retry_At},NOW())),OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW())),OR(AND({FB_Slideshow_Status}="Video Ready",{FB_Slideshow_Public_URL}!=""),AND({FB_Slideshow_Status}="Retry Pending",OR(FIND("FBS3",UPPER({Publish_Error_Stage}&""))>0,FIND("RATE_LIMIT",UPPER({Publish_Error_Stage}&""))>0))))',
+        filterFormula: 'AND({Platform}="Facebook",{Platform_Output_Type}="Facebook Reel",{Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Publish_Status}!="Published",{Publish_Error_Stage}!="FBS3_RATE_LIMIT",{Publish_Error_Stage}!="FB_GRAPH_RATE_LIMIT",OR({Publish_Next_Retry_At}=BLANK(),IS_BEFORE({Publish_Next_Retry_At},NOW())),OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW())),OR(AND({FB_Slideshow_Status}="Video Ready",{FB_Slideshow_Public_URL}!=""),AND({FB_Slideshow_Status}="Retry Pending",OR(FIND("FBS3",UPPER({Publish_Error_Stage}&""))>0,FIND("RATE_LIMIT",UPPER({Publish_Error_Stage}&""))>0))))',
         sortField: "Scheduled_Post_Date",
         sortDirection: "asc",
       });
@@ -3335,10 +3338,11 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
     plan: async ({ occupied_reservations: durableReservations }) => {
       checkpoint("slot_search_started");
       // Fresh occupancy except for fenced immediate release.
+      const window = publishNowImmediate ? {} : seasonalWindow(record, timeZone, horizonDays);
       const heldNow = publishNowImmediate && options.deferPublishUntilGroupRelease === true;
       if (!heldNow) studioInvalidateOccupiedScheduleCache();
       const occupied = heldNow ? {} : await studioOccupiedSchedulesOrEmpty(env, {
-        excludeIds: [id], profile, platform, requireComplete: true });
+        excludeIds: [id], calendarStartMs: window.calendarStartMs, profile, platform, requireComplete: true });
       const laneOccupied = studioOccupiedForLane(occupied, platform, outputType).slice();
       const platformOccupied = studioOccupiedForPlatform(occupied, platform).slice();
 
@@ -3358,7 +3362,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
           timeZone,
           laneOccupiedMs: lane,
           platformOccupiedMs: platformLane,
-          horizonDays,
+          horizonDays, ...window,
         });
         if (!picked.ok) throw new HttpError(409, picked.error || capacityMessage);
         return picked.iso;
@@ -3372,6 +3376,9 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
         requestedRaw = "immediate";
       } else if (payload?.manual_schedule_override === true && rawIn) {
         requestedRaw = rawIn;
+        exactOverride = true;
+      } else if (window.season && (window.deferred || !isStory)) {
+        requestedRaw = pickLaneIso();
         exactOverride = true;
       } else if (markerIso && !recheckBestSlot) {
         requestedRaw = markerIso;
@@ -3615,14 +3622,15 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   const profile = reservationProfile || await item4ProductionProfileRecord(env, record).catch(() => null);
   const horizonDays = options.horizonDays
     || await studioScheduleHorizonDays(env).catch(() => MAE_SUGGEST_HORIZON_DAYS);
-  let occupiedMs = Array.isArray(options.occupiedMs) ? options.occupiedMs.slice() : null;
-  if (!occupiedMs) {
-    const occupied = await studioOccupiedSchedulesOrEmpty(env, {
-      excludeIds: [id],
-      profile, requireComplete: true });
-    occupiedMs = studioOccupiedForLane(occupied, platform, outputType);
-  }
   const timeZone = options.timeZone || await studioScheduleTimeZoneForRecord(env, record, payload);
+  const window = seasonalWindow(record, timeZone, horizonDays);
+  let occupiedMs = Array.isArray(options.occupiedMs) ? options.occupiedMs.slice() : null;
+  if (!occupiedMs || window.season) {
+    const occupied = await studioOccupiedSchedulesOrEmpty(env, {
+      excludeIds: [id], calendarStartMs: window.calendarStartMs,
+      profile, requireComplete: true });
+    occupiedMs = window.season ? studioOccupiedForPlatform(occupied, platform) : studioOccupiedForLane(occupied, platform, outputType);
+  }
   const isStory = /story/i.test(outputType);
   const markerIso = String(f(record, "Studio_Scheduled_At") || "").trim();
   const existingScheduleIso = String(
@@ -3646,7 +3654,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     const picked = maeScheduleNextSlot({
       timeZone,
       occupiedMs: lane || [],
-      horizonDays,
+      horizonDays, ...window,
     });
     if (!picked.ok) throw new HttpError(409, picked.error || capacityMessage);
     return picked.iso;
@@ -3655,6 +3663,9 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     requestedRaw = "immediate";
   } else if (payload?.manual_schedule_override === true && rawIn) {
     requestedRaw = rawIn;
+    exactOverride = true;
+  } else if (window.season && (window.deferred || !isStory)) {
+    requestedRaw = pickLaneIso(occupiedMs);
     exactOverride = true;
   } else if (markerIso && !recheckBestSlot) {
     requestedRaw = markerIso;
@@ -3994,6 +4005,7 @@ export async function studioAtomicApplyScheduleRegenEntry(env, {
     },
     plan: async ({ occupied_reservations: durableReservations }) => {
       studioInvalidateOccupiedScheduleCache();
+      const window = seasonalWindow(record, timeZone, horizonDays);
       const regenExclusions = Array.isArray(combo?.eligible_ids) && combo.eligible_ids.length
         ? combo.eligible_ids.map(String).filter(Boolean)
         : [outputId];
@@ -4001,7 +4013,7 @@ export async function studioAtomicApplyScheduleRegenEntry(env, {
         // Other outputs in this regeneration lane are being replaced too. Their
         // superseded times are planning residue, not protected capacity. Earlier
         // atomic commits are reintroduced below from the durable reservation ledger.
-        excludeIds: regenExclusions,
+        excludeIds: window.season ? [outputId] : regenExclusions, calendarStartMs: window.calendarStartMs,
         profile, requireComplete: true });
       const laneOccupied = studioOccupiedForLane(fresh, platform, outputType).slice();
       const platformOccupied = studioOccupiedForPlatform(fresh, platform).slice();
@@ -4019,7 +4031,7 @@ export async function studioAtomicApplyScheduleRegenEntry(env, {
         timeZone,
         laneOccupiedMs: laneMs,
         platformOccupiedMs: platformMs,
-        horizonDays,
+        horizonDays, ...window,
       });
       if (!picked.ok) {
         throw new HttpError(409, picked.error || `Capacity failure for ${platform} ${outputType}`);
@@ -11372,6 +11384,32 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
   try { payload = await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
   const action = String(payload?.action || "").trim().toLowerCase();
   const actor = authorization?.user?.email || authorization?.email || null;
+  // Exact owner retirement is isolated from legacy Delete and unrelated Desk reads.
+  if (action === "retire_output") {
+    if (studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
+      throw new HttpError(503,"Retirement requires canonical Supabase; nothing changed.");
+    requirePermission(authorization,"outputs_review");
+    requireAnyPermission(authorization,["publishing_control","tenant_admin"]);
+    const id=String(payload?.id||"").trim();
+    const scoped=await resolveFactoryReviewResolveAuthorization(env,authorization);
+    let resultExtra;
+    try {
+      resultExtra=await retireFactoryOutput({id,payload,authorization:scoped,
+        rest:(path,options)=>supabaseRest(env,path,options),
+        withLock:(outputId,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,outputId,fn),
+        verifyFence:async outputId=>!!env.STUDIO_MEDIA && await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+outputId+".json")===null,
+        verifyLane:async(profile,platform,outputId)=>{
+          if(!scheduleReservationLaneEnabled(env,profile,platform))return false;
+          const lane=await readScheduleReservationLane(env,{content_profile_id:profile,platform});
+          return lane?.ok===true && lane.lane?.content_profile_id===profile &&
+            String(lane.lane?.platform||"").toLowerCase()===String(platform||"").toLowerCase() &&
+            !lane.quarantine && !lane.lock?.owner_operation_id && !lane.active_reservation &&
+            Array.isArray(lane.recent_reservations) && !lane.recent_reservations.some(r=>r.platform_output_record_id===outputId);
+        },
+      });
+    } catch(error) { throw new HttpError(error?.status||409,String(error?.message||error)); }
+    return respond(request,env,{ok:true,page:"factory-desk",action,result:resultExtra,message:resultExtra.message,refresh_required:true});
+  }
   // Exact gallery review must not depend on unrelated Desk control reads.
   if (action === "review_resolve") {
     const id = String(payload?.id || "").trim();

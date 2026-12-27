@@ -34,7 +34,7 @@ from p1.eligibility import (
     require_active,
 )
 from p1.openai_package import generate_package
-from studio_produce.creative_guidance import load_profile_creative_guidance, creative_prompt_suffix
+from studio_produce.creative_guidance import SEASONAL_GUIDANCE, load_profile_creative_guidance, creative_prompt_suffix
 from render.fields import field, field_str, first_linked_id
 
 
@@ -205,6 +205,7 @@ def _process_one(
     # JSON schema / factual requirements from the active P1 prompt.
     context += creative_prompt_suffix(guidance, mode="thumbnail")
     context += creative_prompt_suffix(guidance, mode="narration")
+    context += SEASONAL_GUIDANCE
     generated = generate_package(prompt, context)
     parsed = generated.get("parsed") or {}
     if not _package_complete(parsed):

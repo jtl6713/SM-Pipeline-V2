@@ -43,9 +43,7 @@ on:
       - 'apps/studio-api/rendering-review-producer-bridge.*'
       - 'apps/studio-api/rendering-review-producer-persist.*'
       - 'apps/studio-api/rendering-review-ig-dispatch-claim.*'
-      - 'services/pipeline-runner/publish/review_dispatch_claim.py'
       - 'services/pipeline-runner/ap1_ig/processor.py'
-      - 'services/pipeline-runner/tests/test_review_dispatch_claim.py'
       - 'apps/studio-api/worker.js'
       - 'apps/studio-web/rendering-review-ui.test.mjs'
       - 'apps/studio-web/rendering-review-queue.test.mjs'
@@ -121,8 +119,8 @@ jobs:
           node --test apps/studio-api/rendering-review-watermark-policy.test.mjs apps/studio-api/rendering-review-factory-handoff.test.mjs apps/studio-api/rendering-review-factory-entry-gate.test.mjs
       - name: Chicago pilot lifecycle and safety contracts
         run: node --test apps/studio-api/rendering-review-factory-accept-held.test.mjs apps/studio-api/rendering-review-held-redo.test.mjs apps/studio-api/rendering-review-audio-qa-repair.test.mjs apps/studio-api/rendering-review-approval-http.test.mjs apps/studio-api/rendering-review-completion-http.test.mjs apps/studio-api/rendering-review-launch-ledger.test.mjs apps/studio-api/rendering-review-job-claim.test.mjs apps/studio-api/rendering-review-outbox-airtable.test.mjs apps/studio-api/rendering-review-attempt-outbox.test.mjs apps/studio-api/rendering-review-plan-preflight.test.mjs apps/studio-api/rendering-review-plan-persist.test.mjs apps/studio-api/rendering-review-policy.test.mjs apps/studio-api/rendering-review-coordinator.test.mjs apps/studio-api/rendering-review-airtable.test.mjs apps/studio-api/rendering-review-workspace.test.mjs apps/studio-api/rendering-review-attempt-video.test.mjs apps/studio-api/rendering-review-feedback.test.mjs apps/studio-api/rendering-review-feedback-http.test.mjs apps/studio-api/rendering-review-schedule-owner.test.mjs apps/studio-api/rendering-review-enrollment-http.test.mjs apps/studio-api/rendering-review-enrollment-wiring.test.mjs apps/studio-api/rendering-review-enrollment-route.test.mjs apps/studio-api/rendering-review-producer-bridge.test.mjs apps/studio-api/rendering-review-producer-persist.test.mjs apps/studio-api/rendering-review-ig-dispatch-claim.test.mjs
-      - name: Python AP1-IG common owner fail-closed contracts
-        run: PYTHONPATH=services/pipeline-runner python -m unittest discover -s services/pipeline-runner/tests -p 'test_review_dispatch_claim.py' -v
+      - name: Python AP1-IG review hold and publication contracts
+        run: PYTHONPATH=services/pipeline-runner python -m unittest discover -s services/pipeline-runner/tests -p 'test_rendering_review_publication.py' -v
       - name: Protected render ledger HTTP bridge tests
         run: PYTHONPATH=services/pipeline-runner python -m unittest discover -s services/pipeline-runner/tests -p 'test_rendering_review_remote_ledger.py' -v
       - name: Bounded Runner outbox claim stage (OFF by default)
