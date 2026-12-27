@@ -7942,6 +7942,11 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     && !studioIsFinishedPassthrough(requestRecord) && !studioIsAzFinishedVideo(requestRecord)
     && !effective.recovery_media_issue && sourcePackage?.status === "Ready"
     && clips.length>0 && (remotionReady || nativeReady);
+  // Owner decision 2026-12-27: rebuilding an output is not a reason to hold it.
+  // It is still unapproved, unscheduled and disarmed below, so Factory approval
+  // remains the gate. Unresolved media and test runs keep their hold.
+  const recoveryNeedsHold = !ordinaryPromotionReadback && options.recoveryReviewOnly !== true
+    && (Boolean(effective.recovery_media_issue) || Boolean(String(f(requestRecord,"Test_Run_ID") || "").trim()));
   const snapshot = {
     production_request_record_id: requestRecord.id,
     production_request_output_record_id: outputRow.id,
@@ -8094,12 +8099,9 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
         Render_Status: "Blocked",
         Asset_Selection_Notes: effective.recovery_media_issue,
       } : {}),
-      // Ordinary zero-output recovery is a production/readiness state, not
-      // a discretionary publishing hold. Omit the field on newly created
-      // review-only rows; legacy fenced recovery remains unchanged.
-      ...(ordinaryPromotionReadback ? {} : (options.recoveryReviewOnly === true ? {} : { Do_Not_Publish: true })),
-      ...(!ordinaryPromotionReadback && options.recoveryReviewOnly !== true ? {
-        Publish_Hold_Reason: effective.recovery_media_issue || "Recovery fanout requires separate safety verification before publishing.",
+      ...(recoveryNeedsHold ? {
+        Do_Not_Publish: true,
+        Publish_Hold_Reason: effective.recovery_media_issue || "Test output: permanently blocked from publishing.",
       } : {}),
       Auto_Publish_Enabled: false,
       Output_Status: "In Production",
@@ -11972,11 +11974,8 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     // Ordinary library readback can deliberately omit a hold; a brand-new
     // still-unapproved output in that narrow path likewise needs no vacate.
     const freshOrdinaryPreapproval=seed.Do_Not_Publish!==true
-      && options.promotionReadbackRecovery===true
-      && /^origin=autonomous cited_trend=library$/m.test(String(f(requestRecord,"Production_Notes")||""))
-      && ["Ready","Submitted"].includes(f(requestRecord,"Request_Status"))
-      && ["Studio_Master_Asset_Status","Studio_Output_Plan_Status","Studio_Variant_Status"].every(k=>f(requestRecord,k)==="Ready")
-      && sourcePackage?.status==="Ready"&&!effective.recovery_media_issue
+      && options.recoveryHold===true
+      && !effective.recovery_media_issue
       && seed.Output_Status==="In Production"&&seed.Review_Status==="Pending Review"
       && seed.Publish_Status==="Not Ready"&&!seed.Publish_Hold_Reason;
     if (atomicSeedHasScheduleMutation && atomicSeedVacate
@@ -13029,7 +13028,10 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
             "Last_Publish_Attempt_At"].every(field=>!f(row,field))
           && Number(f(row,"Publish_Attempt_Count")||0)===0
           && Number(f(row,"Studio_Publish_Dispatch_Count")||0)===0)
-          : (f(row,"Do_Not_Publish")===true && f(row,"Auto_Publish_Enabled")!==true))
+          : ((f(row,"Do_Not_Publish")===true || (f(row,"Output_Status")==="In Production"
+            && f(row,"Review_Status")==="Pending Review" && f(row,"Publish_Status")==="Not Ready"
+            && !f(row,"Published_At") && !f(row,"Platform_Post_URL")))
+            && f(row,"Auto_Publish_Enabled")!==true))
           && !f(row,"Scheduled_Post_Date") && !f(row,"Studio_Scheduled_At")
           && !f(row,"YouTube_Scheduled_Publish_At"));
       const needsMedia=real.some(row=>String(f(row,"Render_Status")||"")==="Blocked");
