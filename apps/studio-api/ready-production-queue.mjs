@@ -324,7 +324,10 @@ export async function readyProductionEnqueue(bucket, options) {
   // Attach evidence once after ordinary recovery logic. Existing retry_wait
   // jobs also retain the original clock without resetting their retry deadline.
   const attachable=value=>["queued","retry_wait"].includes(value.status) && !value.owner &&
-    value.lease_expires_ms===0 && !value.handoff_clock && validHandoffClock(job.handoff_clock,value);
+    value.lease_expires_ms===0 && !value.handoff_entry && validHandoffClock(job.handoff_clock,value) &&
+    (!value.handoff_clock || (options.canonicalIdeaDiscovery===true && job.handoff_clock.source!=="selected_vo_acceptance" &&
+      value.handoff_clock.source===job.handoff_clock.source && value.handoff_clock.selection_revision!==job.handoff_clock.selection_revision &&
+      Date.parse(job.handoff_clock.armed_at)>Date.parse(value.handoff_clock.armed_at)));
   if (job.handoff_clock && attachable(prior.value)) {
     const enriched=await cas(bucket,key,value=>attachable(value)?{...value,handoff_clock:job.handoff_clock}:null);
     return {job:enriched,created:false};
