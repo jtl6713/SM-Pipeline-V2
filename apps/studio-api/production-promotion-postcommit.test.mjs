@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import {selectedVoHandoffClock,buildHandoffEntry} from "./idea-production-handoff-sla.mjs";
+import {selectedVoHandoffClock,ideaHandoffClock,genericHandoffRequestMatches,buildHandoffEntry} from "./idea-production-handoff-sla.mjs";
 import {selectedVoDeliveryRequestMatches} from "./selected-voiceover-intake.mjs";
 
 const moduleSource = readFileSync(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
@@ -34,7 +34,7 @@ function harness({ writeFails = false, cleanupFails = false, selectedFixture=fal
   const result = { enabled_output_count: 6, routed_count: 6, blocked_count: 0, remaining: 0 };
   const context = {
     Date, Number, Boolean,
-    selectedVoHandoffClock,buildHandoffEntry,selectedVoDeliveryRequestMatches,
+    selectedVoHandoffClock,ideaHandoffClock,genericHandoffRequestMatches,buildHandoffEntry,selectedVoDeliveryRequestMatches,
     console: {
       info: (...args) => events.push(args),
       warn: (...args) => warnings.push(args),
