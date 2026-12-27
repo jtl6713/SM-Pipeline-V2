@@ -153,6 +153,7 @@ import { studioHealIgCarouselFailedParentChildRecreate } from "./carousel-failed
 import { applyOwnerCarouselApprovals } from "./owner-carousel-approval-4874.mjs";
 import { applyOwnerLongStoryHolds } from "./owner-long-story-hold-4874.mjs";
 import { applyOwnerOutageMove } from "./owner-outage-move-4874.mjs";
+import { applyOwnerPastDueClear } from "./owner-past-due-clear-4874.mjs";
 import { applyOwnerCarouselSlides } from "./owner-carousel-slides-4874.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
@@ -5408,6 +5409,16 @@ export default {
                 records: ids.map((id) => ({ id })) });
             })
             .catch((error) => console.warn("4874 owner outage move failed", String(error?.message || error))));
+          // One-time owner release of six verified past-due posts; remove when complete.
+          ctx.waitUntil(applyOwnerPastDueClear(env)
+            .then(async (results) => {
+              if (!results.length) return;
+              console.info("4874 owner past due clear", JSON.stringify(results));
+              const ids = results.filter((row) => row.outcome === "moved").map((row) => row.id);
+              if (ids.length) await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: ids.map((id) => ({ id })) });
+            })
+            .catch((error) => console.warn("4874 owner past due clear failed", String(error?.message || error))));
           if (collectorMinute % 5 === 0) ctx.waitUntil(applyOwnerCarouselSlides(env)
             .then((results) => results.length && console.info("4874 owner carousel slides", JSON.stringify(results)))
             .catch((error) => console.warn("4874 owner carousel slides failed", String(error?.message || error))));

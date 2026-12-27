@@ -121,4 +121,6 @@
 
 2026-12-27 ET — 0.10.1457-fb-reel-no-repost-4874: Never send a Facebook Reel that is already recorded as posted. Reels published directly during the PC outage kept Video Ready, so the Runner posted 11336, 14049 and 14413 again when it came back. The create scan now excludes Published rows and the create step re-reads the row and stops if it has already been published. No schedule, approval or retry change.
 
+2026-12-27 ET — 0.10.1458-owner-past-due-clear-4874: One-time owner release of six verified, approved past-due posts (12936, 13173, 13176, 13378, 13379, 13547) that leftover recovery wording kept from publishing. Clears only that wording, turns their auto-publish back on and moves them to Dec 28-29 daytime slots through the slot reservation. Skips anything with send evidence or another hold. No other post is touched.
+
 2026-12-27 ET — 0.10.1458-factory-release-recovered-video-4874: The Factory release button accepts the recovery publishing hold on a selected-photo video once that exact render, file and audio are proven. It still needs an authorized person to click it, and approves, schedules and publishes nothing.
