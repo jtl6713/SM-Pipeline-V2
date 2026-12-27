@@ -3,6 +3,7 @@ import {supabaseRest,airtableShapedOutputFromSupabase,airtableShapedIdeaFromSupa
 import {mapOutput,mapIdea} from './worker-functions-01.mjs';
 import {ideaPriorityTriage} from './recovery-shadow-idea-triage.mjs';
 import {failedPhotoRouteHint} from './recovery-failed-photo-route.mjs';
+import {failedMetadataRepairHint} from './recovery-failed-metadata-repairs.mjs';
 import {productionRouting} from './production-mode-policy.mjs';
 import {readDashboardAnalytics,dashboardPublicationEvidence} from './home-dashboard-analytics.mjs';
 import {productionModeCaptureEnabled,ideaProductionModeSelect} from './production-mode-capture.mjs';
@@ -68,7 +69,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  const get=path=>read(path,{signal,headers:{Prefer:'count=none'}});
  const profiles=await get('content_profiles?airtable_record_id=in.('+authorizedIds.join(',')+')&select=id,airtable_record_id&limit='+authorizedIds.length);
  if(!Array.isArray(profiles)||profiles.length!==authorizedIds.length||new Set(profiles.map(p=>p.id)).size!==profiles.length||new Set(profiles.map(p=>p.airtable_record_id)).size!==profiles.length||profiles.some(p=>!uuid(p.id)||!authorizedIds.includes(p.airtable_record_id)))throw new Error('Incomplete authorized profile resolution');
- const outputRows=[],ideas=[],priorityIdeas=Object.create(null),priorityIdeaRevisions=Object.create(null),failedPhotoRouteHints=Object.create(null),modeById=new Map(),updateById=new Map(),requestEvidenceById=new Map();
+ const outputRows=[],ideas=[],priorityIdeas=Object.create(null),priorityIdeaRevisions=Object.create(null),failedPhotoRouteHints=Object.create(null),failedMetadataRepairHints=Object.create(null),modeById=new Map(),updateById=new Map(),requestEvidenceById=new Map();
  const selectedOutputFields=productionModeCaptureEnabled(env)?outputSelect.replace(legacyOwnerEmbed,'content_item_id,'+ownerSelect):outputSelect;
  const rowCache=makeDashboardRowCache(env);let sourceVisibilityComplete=true;
  // Sequential profiles and two concurrent queries avoid unbounded DB fan-out.
@@ -83,6 +84,8 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
   for(const row of out){
    const failedHint=failedPhotoRouteHint(row,p.airtable_record_id);
    if(failedHint)failedPhotoRouteHints[row.airtable_record_id]=failedHint;
+   const failedMetaHint=failedMetadataRepairHint(row,p.airtable_record_id);
+   if(failedMetaHint)failedMetadataRepairHints[row.airtable_record_id]=failedMetaHint;
    modeById.set(row.airtable_record_id,dashboardOutputMode(row));
    updateById.set(row.airtable_record_id,row.updated_at||null);
    requestEvidenceById.set(row.airtable_record_id,dashboardRequestEvidence(row));
@@ -112,5 +115,5 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  };
  const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect,ownerVersionPart:selectedOutputFields===outputSelect?'':ownerVersionSelect}).catch(()=>null);
  if(analytics?.publication)analytics.publication=analytics.publication.map(row=>({...row,publicationEvidence:dashboardPublicationEvidence({...row,output_status:row.recorded_output_status,publish_status:row.recorded_publish_status},analytics.from,analytics.to)}));
- return {source:'supabase',sourceVisibilityComplete:sourceVisibilityComplete&&analytics?.sourceVisibilityComplete===true,outputs,ideas,analytics,priorityIdeas,priorityIdeaRevisions,failedPhotoRouteHints,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
+ return {source:'supabase',sourceVisibilityComplete:sourceVisibilityComplete&&analytics?.sourceVisibilityComplete===true,outputs,ideas,analytics,priorityIdeas,priorityIdeaRevisions,failedPhotoRouteHints,failedMetadataRepairHints,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
 }
