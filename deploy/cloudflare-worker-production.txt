@@ -120,3 +120,5 @@
 2026-12-24 ET — 0.10.1454-photo-post-review-4874: Give TikTok slideshows and single-photo posts the review-only recovery-hold check that carousels and videos already have. Verifies owner, source photos and public image bytes, two posts every 20 minutes on the existing quality lease. Clears the leftover hold wording on verified posts still waiting for approval. No approval, schedule or publishing authority.
 
 2026-12-27 ET — 0.10.1457-fb-reel-no-repost-4874: Never send a Facebook Reel that is already recorded as posted. Reels published directly during the PC outage kept Video Ready, so the Runner posted 11336, 14049 and 14413 again when it came back. The create scan now excludes Published rows and the create step re-reads the row and stops if it has already been published. No schedule, approval or retry change.
+
+2026-12-27 ET — 0.10.1458-factory-release-recovered-video-4874: The Factory release button accepts the recovery publishing hold on a selected-photo video once that exact render, file and audio are proven. It still needs an authorized person to click it, and approves, schedules and publishes nothing.

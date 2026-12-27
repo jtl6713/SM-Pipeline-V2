@@ -18,8 +18,26 @@ const MISSING_NARRATION_REASON="Voiceover URL missing; repair before rendering."
 function renderedNarrationSourceHold(row){
   const bag=row?.error_messages||{};
   if(row?.publish_hold_source!=="pipeline"||row.publish_hold_reason!==MISSING_NARRATION_REASON||
-    row.render_status!=="Rendered"||row.test_run_id||
     (bag.Publish_Hold_Reason&&bag.Publish_Hold_Reason!==MISSING_NARRATION_REASON))return false;
+  return renderedVideoProven(row);
+}
+// Studio's automatic release reads the ordinary render ledger, which a
+// selected-photo video never enters. Recognize that exact recovery hold only
+// when this output's own attached claim and finished file are proven.
+const RECOVERY_REASON="Recovery fanout requires separate safety verification before publishing.";
+function recoveredSelectedPhotoVideo(row){
+  const bag=row?.error_messages||{},claim=bag.Studio_Selected_Photo_Render_Claim;
+  if(row?.publish_hold_source!=="pipeline"||row.publish_hold_reason!==RECOVERY_REASON||
+    (bag.Publish_Hold_Reason&&bag.Publish_Hold_Reason!==RECOVERY_REASON)||
+    claim?.schema!=="studio.selected-photo.render-claim.1"||claim.state!=="attached"||
+    !claim.claim_id||!claim.job_id||claim.job_id!==row.remotion_job_id||!renderedVideoProven(row))return false;
+  let proof=bag.Studio_Media_Contract_Receipt_JSON;
+  if(typeof proof==="string")proof=JSON.parse(proof);
+  return proof.renderer_terminal_proof.claim_id===claim.claim_id;
+}
+function renderedVideoProven(row){
+  const bag=row?.error_messages||{};
+  if(row?.render_status!=="Rendered"||row.test_run_id)return false;
   let proof=bag.Studio_Media_Contract_Receipt_JSON;
   try{if(typeof proof==="string")proof=JSON.parse(proof);}catch{return false;}
   const digest=proof?.sha256,bytes=proof?.size_bytes,job=row.remotion_job_id,drive=proof?.drive_file_id;
@@ -51,8 +69,9 @@ export function formalReleaseBlock(row) {
   // human review release. All other protected markers and dispatch evidence
   // are still evaluated by the existing classifier. No source URL is required.
   const staleNarration=renderedNarrationSourceHold(row);
-  const decision=classifyAdminPublishingHold(staleNarration?{
-    ...row,error_messages:Object.fromEntries(Object.entries(bag).filter(([k])=>k!=="Publish_Hold_Reason"))
+  const recovered=recoveredSelectedPhotoVideo(row);
+  const decision=classifyAdminPublishingHold(staleNarration||recovered?{
+    ...row,...(recovered?{publish_hold_source:null,publish_hold_reason:null}:{}),error_messages:Object.fromEntries(Object.entries(bag).filter(([k])=>k!=="Publish_Hold_Reason"))
   }:row);
   if(row.publish_hold_source==="pipeline"&&row.publish_hold_reason===MISSING_NARRATION_REASON&&!staleNarration)
     return "Current rendered narration evidence is unavailable; verify the exact finished video before release";
@@ -117,6 +136,8 @@ export async function releaseFactoryHoldInSupabase(env,id,auth,{
   const stamp=new Date().toISOString();
   const note=renderedNarrationSourceHold(row)
     ?"Factory owner review: exact rendered audio artifact supersedes missing narration source URL. No approval, schedule or publication authorized."
+    :recoveredSelectedPhotoVideo(row)
+    ?"Factory owner review: exact recovered video render verified. No approval, schedule or publication authorized."
     :"Factory formal-review release. No approval, schedule or publication authorized.";
   const selector="platform_outputs?"+[
     eq("id",row.id),eq("airtable_record_id",id),eq("updated_at",row.updated_at),eq("publish_hold_set_at",row.publish_hold_set_at),
