@@ -1,3 +1,4 @@
+import { validHandoffClock } from "./idea-production-handoff-sla.mjs";
 import { interruptedStampTurn, committedStampReceipt } from "./historical-stamp-4874.mjs";
 import { WORKER_CLAIM_DENIALS } from "./worker-shared-admission.mjs";
 import { formalFactoryApprovalReady, factoryApprovalHoldReleaseEligibility } from "./review-package-readiness.mjs";
@@ -125,14 +126,16 @@ function selectedPhotoJobMatches(job,identity,profileId) {
   return validSelectedPhotoIdentity(identity) && job.selected_photo_revision===identity.selection_revision &&
     job.production_request_id===identity.production_request_id && job.profile_id===profileId;
 }
-export function readyProductionBuildJob({ ideaId, profileId = null, createdAt = null, now = new Date().toISOString(), selectedPhotoIdentity = null }) {
+export function readyProductionBuildJob({ ideaId, profileId = null, createdAt = null, now = new Date().toISOString(), selectedPhotoIdentity = null, handoffClock = null }) {
   const id = String(ideaId || "").trim();
   const profile = String(profileId || "").trim() || null;
   readyProductionJobKey(id);
   if (profile && !ID.test(profile)) throw Error("Invalid Ready-to-produce profile ID");
   if (selectedPhotoIdentity && (!profile || !validSelectedPhotoIdentity(selectedPhotoIdentity))) throw Error("Invalid selected-photo delivery identity");
+  const identity={idea_id:id,profile_id:profile,production_request_id:selectedPhotoIdentity?.production_request_id,selected_photo_revision:selectedPhotoIdentity?.selection_revision};
   return {
     schema: READY_PRODUCTION_SCHEMA,
+    ...(validHandoffClock(handoffClock,identity)?{handoff_clock:handoffClock}:{}),
     idea_id: id,
     profile_id: profile,
     status: "queued",
@@ -182,7 +185,7 @@ export async function readyProductionEnqueue(bucket, options) {
           (value.profile_id&&value.profile_id!==job.profile_id) ||
           (value.production_request_id&&value.production_request_id!==job.production_request_id)) return null;
       return {...value,profile_id:job.profile_id,production_request_id:job.production_request_id,
-        selected_photo_revision:job.selected_photo_revision,status:"queued",stage:"rediscovered",
+        selected_photo_revision:job.selected_photo_revision,...(job.handoff_clock?{handoff_clock:job.handoff_clock}:{}),status:"queued",stage:"rediscovered",
         next_attempt_ms:0,owner:null,lease_expires_ms:0,updated_at:job.updated_at,last_error:null,completed_reason:null};
     });
     if (!selectedPhotoJobMatches(adopted,options.selectedPhotoIdentity,job.profile_id))
@@ -317,6 +320,14 @@ export async function readyProductionEnqueue(bucket, options) {
       completed_reason: null,
     }; });
     return { job: revived, created: false, revived: revived.status==="queued" && revived.stage==="rediscovered" };
+  }
+  // Attach evidence once after ordinary recovery logic. Existing retry_wait
+  // jobs also retain the original clock without resetting their retry deadline.
+  const attachable=value=>["queued","retry_wait"].includes(value.status) && !value.owner &&
+    value.lease_expires_ms===0 && !value.handoff_clock && validHandoffClock(job.handoff_clock,value);
+  if (job.handoff_clock && attachable(prior.value)) {
+    const enriched=await cas(bucket,key,value=>attachable(value)?{...value,handoff_clock:job.handoff_clock}:null);
+    return {job:enriched,created:false};
   }
   return { job: prior.value, created: false };
 }
@@ -643,6 +654,14 @@ export function readyProductionSelectJobs(jobs, {
   // This is ordering only: canonical eligibility, holds, owner/revision,
   // governor and the same claim/lease remain binding.
   const firstHandoffSince = job => {
+    // Canonical deadline never resets on a retry. The existing due filter
+    // still enforces backoff and no lease is shortened.
+    if (validHandoffClock(job.handoff_clock,job) && !job.handoff_entry &&
+        ["queued","retry_wait"].includes(job.status) && !job.owner &&
+        job.lease_expires_ms===0 &&
+        ["discovered","rediscovered","retry","waiting_variants","production_backpressure","selected_media_changed"].includes(job.stage)) {
+      return Date.parse(job.handoff_clock.eligible_at);
+    }
     if (job.status!=="queued" || job.owner!==null ||
         !["discovered","rediscovered"].includes(job.stage) || job.attempts!==0 ||
         job.lease_expires_ms!==0 || !Number.isSafeInteger(job.next_attempt_ms) ||
