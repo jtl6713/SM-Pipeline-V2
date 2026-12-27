@@ -14392,6 +14392,13 @@ export async function studioPulseFbs3(env, record) {
       || f(latest, "Platform_Output_Type") !== "Facebook Reel")) {
     return { ok: false, skipped: "wrong-facebook-reel-output", target: "FBS3" };
   }
+  // #4874: a Reel posted outside the Runner (direct Graph during an outage) can
+  // keep FB_Slideshow_Status=Video Ready. A recorded publication is final here:
+  // FBS3 creates a new Reel, so it must never run for one that is already live.
+  if (latest?.id === recordId && (String(f(latest, "Publish_Status") || "").trim() === "Published"
+      || String(f(latest, "Published_At") || "").trim())) {
+    return { ok: false, skipped: "already-published", target: "FBS3" };
+  }
   if (!latest?.id || latest.id !== recordId
       || f(latest, "Do_Not_Publish") === true
       || String(f(latest, "Publish_Error_Stage") || "") === "FBS3_RATE_LIMIT"
