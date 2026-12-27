@@ -1,5 +1,5 @@
 /**
- * One-time owner release of six past-due posts (#4874, Dec 27 2026).
+ * One-time owner release of past-due posts (#4874, Dec 27 2026).
  *
  * Each was verified and approved, but the old recovery wording stayed in
  * publish_hold_reason, so the publisher refused it and the past-due pass turned
@@ -9,6 +9,9 @@
  * Only that exact released wording is cleared, in the same reserved write that
  * sets the new date. A post with any other hold, or any sign of an earlier
  * send, is left exactly as it is. Adds no hold, limit or standing rule.
+ * Second list, owner decision Dec 27 11:04 CT: post the photo mismatches as they
+ * are. It adds three posts and gives new slots to two Instagram posts the first
+ * run never moved. A refusal is saved once on the row, so its cause is readable.
  * Temporary: remove this file and its worker.js call once complete.
  */
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
@@ -16,19 +19,19 @@ import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
 import { studioSupabaseConfigured, studioWriteSource, supabaseRest } from "./supabase-pipeline-reads.mjs";
 
-export const PAST_DUE_CLEAR_EXPIRES = Date.parse("2026-12-28T12:00:00Z");
+export const PAST_DUE_CLEAR_EXPIRES = Date.parse("2026-12-29T12:00:00Z");
 export const PAST_DUE_CLEAR_RECEIPT = "Studio_Owner_Past_Due_Clear_20261227";
 export const RELEASED_WORDING = "Recovery fanout requires separate safety verification before publishing.";
 const ARM_NOTE = "past-due-arm: safety hold stays unpublished";
 const RELEASERS = ["quality-agent-3094", "pipeline-native-gallery-4522"];
 const COLLISION_MS = 5 * 60 * 1000;
+export const PAST_DUE_CLEAR_BLOCKED = "Studio_Owner_Past_Due_Clear_Blocked_20261227";
 export const PAST_DUE_CLEAR_PLAN = Object.freeze({
-  recCUACACcPlxcICD: Object.freeze({ number: 13378, was: "2026-12-21T02:34:00.000Z", at: "2026-12-28T16:00:00.000Z" }),
-  recgVI4QPmQzSbS87: Object.freeze({ number: 13379, was: "2026-12-20T20:45:00.000Z", at: "2026-12-28T16:00:00.000Z" }),
-  recEP6crAYFno27Gf: Object.freeze({ number: 13547, was: "2026-12-22T03:01:00.000Z", at: "2026-12-28T19:00:00.000Z" }),
-  recWKNBScf37bzlfe: Object.freeze({ number: 12936, was: "2026-12-18T01:05:00.000Z", at: "2026-12-28T20:00:00.000Z" }),
-  recOxeHS0jSPrtP3L: Object.freeze({ number: 13173, was: "2026-12-18T02:38:00.000Z", at: "2026-12-29T16:00:00.000Z" }),
-  recQSGEorZR8IEpdT: Object.freeze({ number: 13176, was: "2026-12-19T01:33:00.000Z", at: "2026-12-29T16:00:00.000Z" }),
+  recxbJG72eWsHroKC: Object.freeze({ number: 12924, was: "2026-12-19T04:01:00.000Z", at: "2026-12-29T21:00:00.000Z" }),
+  recSvCEkT61pIXylv: Object.freeze({ number: 13169, was: "2026-12-19T04:01:00.000Z", at: "2026-12-30T20:00:00.000Z" }),
+  recFVNiNB1x5PHNhS: Object.freeze({ number: 11811, was: "2026-12-12T20:00:00.000Z", at: "2026-12-31T19:00:00.000Z" }),
+  recOxeHS0jSPrtP3L: Object.freeze({ number: 13173, was: "2026-12-18T02:38:00.000Z", at: "2026-12-30T16:00:00.000Z" }),
+  recCUACACcPlxcICD: Object.freeze({ number: 13378, was: "2026-12-21T02:34:00.000Z", at: "2027-01-02T16:00:00.000Z" }),
 });
 const enc = encodeURIComponent;
 const ms = (value) => Date.parse(String(value || ""));
@@ -50,7 +53,7 @@ export function pastDueClearBlock(row, nowMs = Date.now()) {
   if (ms(row.scheduled_post_date) !== ms(plan.was)) return "date_changed";
   if (row.published_at || row.platform_post_url) return "sent";
   if (row.output_status !== "Approved for Publishing" || row.review_status !== "Approved"
-    || row.publish_method !== "Automated" || row.publish_status !== "Ready to Schedule") return "not_approved";
+    || row.publish_method !== "Automated" || !["Ready to Schedule", "Ready to Publish"].includes(row.publish_status)) return "not_approved";
   if (row.do_not_publish !== false || row.publish_hold_reason !== RELEASED_WORDING || !row.publish_hold_released_at
     || !(ms(row.publish_hold_released_at) >= ms(row.publish_hold_set_at))
     || !RELEASERS.includes(row.publish_hold_release_actor)) return "different_hold";
@@ -65,7 +68,7 @@ export function pastDueClearBlock(row, nowMs = Date.now()) {
 /** The exact row change for one post. */
 export function pastDueClearPatch({ row, profileId, profileTimeZone }, nowMs = Date.now()) {
   const plan = PAST_DUE_CLEAR_PLAN[row.airtable_record_id];
-  const { Publish_Hold_Reason: _reason, Publish_Hold_Source: _source, ...bag } = bagOf(row);
+  const { Publish_Hold_Reason: _reason, Publish_Hold_Source: _source, [PAST_DUE_CLEAR_BLOCKED]: _blocked, ...bag } = bagOf(row);
   const factory = bag.SM_Factory_Supabase_Approval_Receipt;
   return {
     scheduled_post_date: plan.at, studio_scheduled_at: plan.at,
@@ -98,7 +101,7 @@ async function clearOne(env, id, { nowMs, rest, read, atomic }) {
     const patch = pastDueClearPatch(entry, nowMs);
     const result = await atomic(env, {
       content_profile_id: entry.profileId, platform: row.platform, output_type: row.platform_output_type,
-      platform_output_record_id: id, content_item_id: row.content_item_airtable_id || null, operation_id: `past-due-clear-20261227:${id}`,
+      platform_output_record_id: id, content_item_id: row.content_item_airtable_id || null, operation_id: `past-due-clear-20261227-v2:${id}`,
     }, {
       legacy() { throw new Error("past_due_clear_requires_slot_reservation"); },
       async plan({ occupied_reservations: held = [] }) {
@@ -127,6 +130,17 @@ async function clearOne(env, id, { nowMs, rest, read, atomic }) {
   });
 }
 
+/** Saves why a post was refused, only when the reason changes. Touches nothing else. */
+async function saveRefusal(id, reason, { env, rest, read }) {
+  const row = (await read(id))?.row;
+  if (!row || bagOf(row)[PAST_DUE_CLEAR_BLOCKED] === reason) return;
+  await rest(env, `platform_outputs?airtable_record_id=eq.${id}&updated_at=eq.${enc(row.updated_at)}`
+    + `&publish_hold_reason=eq.${enc(RELEASED_WORDING)}&published_at=is.null`, {
+    method: "PATCH", headers: { Prefer: "return=minimal" },
+    body: { error_messages: { ...bagOf(row), [PAST_DUE_CLEAR_BLOCKED]: reason } },
+  });
+}
+
 /** Two posts per run at most; one small read when nothing is left. */
 export async function applyOwnerPastDueClear(env, {
   nowMs = Date.now(), rest = supabaseRest, atomic = runAtomicScheduleTransaction,
@@ -143,8 +157,15 @@ export async function applyOwnerPastDueClear(env, {
   const results = [];
   for (const id of picks) {
     const number = PAST_DUE_CLEAR_PLAN[id].number;
-    try { results.push({ id, number, outcome: await clearOne(env, id, { nowMs, rest, read, atomic }) }); }
-    catch (error) { results.push({ id, number, outcome: "error", error: String(error?.message || error).slice(0, 160) }); }
+    let result;
+    try { result = { id, number, outcome: await clearOne(env, id, { nowMs, rest, read, atomic }) }; }
+    catch (error) {
+      result = { id, number, outcome: "error", error: [error?.code, error?.schedule_reservation_phase, error?.message || error]
+        .filter(Boolean).join(": ").slice(0, 200) };
+    }
+    results.push(result);
+    if (result.outcome !== "moved") await saveRefusal(id, result.error || result.outcome, { env, rest, read })
+      .catch((error) => console.warn("4874 past due refusal not saved", id, String(error?.message || error)));
   }
   return results;
 }
