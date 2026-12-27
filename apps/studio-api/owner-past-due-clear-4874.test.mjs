@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { applyOwnerPastDueClear, pastDueClearBlock, pastDueClearPatch, PAST_DUE_CLEAR_EXPIRES, PAST_DUE_CLEAR_PLAN,
+import { applyOwnerPastDueClear, pastDueClearBlock, pastDueClearPatch, PAST_DUE_CLEAR_BLOCKED, PAST_DUE_CLEAR_EXPIRES, PAST_DUE_CLEAR_PLAN,
   PAST_DUE_CLEAR_RECEIPT, RELEASED_WORDING } from "./owner-past-due-clear-4874.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
 
-const NOW = Date.parse("2026-12-27T09:30:00Z"), ids = Object.keys(PAST_DUE_CLEAR_PLAN);
+const NOW = Date.parse("2026-12-27T17:30:00Z"), ids = Object.keys(PAST_DUE_CLEAR_PLAN);
 const PROFILE = "recT2rbKX3MF7cVFU", UUID = "3d0d5221-9e53-4513-972c-67b70963a97d";
 const post = (id = ids[0], over = {}) => ({ airtable_record_id: id, output_number: PAST_DUE_CLEAR_PLAN[id].number, platform: "Instagram",
   platform_output_type: "Instagram Carousel", output_status: "Approved for Publishing", review_status: "Approved",
@@ -19,7 +19,7 @@ const post = (id = ids[0], over = {}) => ({ airtable_record_id: id, output_numbe
 const entry = (row) => ({ row, profileId: PROFILE, profileUuid: UUID, profileTimeZone: "America/Chicago" });
 
 function harness(rows, { neighbour = false, race = false, reserved = false } = {}) {
-  const objects = new Map(), fence = new Set(), patches = []; let etag = 0;
+  const objects = new Map(), fence = new Set(), patches = [], refusals = []; let etag = 0;
   const env = { STUDIO_WRITE_SOURCE: "supabase", SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "k", STUDIO_MEDIA: {
     async get(key) { const o = objects.get(key); return o && { etag: o.etag, text: async () => o.body }; },
     async put(key, body) { const o = { body, etag: String(etag += 1) }; objects.set(key, o); return o; },
@@ -27,6 +27,10 @@ function harness(rows, { neighbour = false, race = false, reserved = false } = {
     async head(key) { return [...fence].some((id) => key.includes(id)) ? {} : null; } } };
   const rest = async (_env, query, options) => {
     const id = /airtable_record_id=eq\.(\w+)/.exec(query)?.[1], row = rows.find((r) => r.airtable_record_id === id);
+    if (options?.method === "PATCH" && Object.keys(options.body).join() === "error_messages") {
+      assert.match(query, /updated_at=eq\..*publish_hold_reason=eq\..*published_at=is\.null/);
+      Object.assign(row, options.body); refusals.push(id); return [];
+    }
     if (options?.method === "PATCH") {
       assert.match(query, /updated_at=eq\..*published_at=is\.null&platform_post_url=is\.null&do_not_publish=eq\.false&publish_hold_reason=eq\./);
       if (race) return [];
@@ -41,15 +45,15 @@ function harness(rows, { neighbour = false, race = false, reserved = false } = {
       ? [{ platform_output_record_id: "recOTHER", scheduled_iso: PAST_DUE_CLEAR_PLAN[args.platform_output_record_id].at }] : [] });
     await steps.write(plan, {}); assert.equal(await steps.verify(), plan.selectedIso); return {};
   };
-  return { env, fence, patches, run: (at = NOW) => applyOwnerPastDueClear(env, { nowMs: at, rest, atomic,
+  return { env, fence, patches, refusals, run: (at = NOW) => applyOwnerPastDueClear(env, { nowMs: at, rest, atomic,
     read: async (id) => entry({ ...rows.find((r) => r.airtable_record_id === id) }) }) };
 }
 
-test("six posts, daytime Central, within two days", () => {
-  assert.deepEqual(Object.values(PAST_DUE_CLEAR_PLAN).map((p) => p.number).sort(), [12936, 13173, 13176, 13378, 13379, 13547]);
+test("five posts, daytime Central, within a week", () => {
+  assert.deepEqual(Object.values(PAST_DUE_CLEAR_PLAN).map((p) => p.number).sort(), [11811, 12924, 13169, 13173, 13378]);
   for (const { at } of Object.values(PAST_DUE_CLEAR_PLAN)) {
     const hour = new Date(at).getUTCHours() - 6;
-    assert.ok(hour >= 9 && hour <= 20 && Date.parse(at) < Date.parse("2026-12-30T00:00:00Z"));
+    assert.ok(hour >= 9 && hour <= 20 && Date.parse(at) < Date.parse("2027-01-03T00:00:00Z"));
   }
 });
 
@@ -82,7 +86,7 @@ test("anything sent, changed or held for another reason is left alone", () => {
     [{ error_messages: { ...bag, Studio_Publish_Dispatch_Note: "dispatched" } }, "send_evidence"],
     [{ platform_publish_response: { id: 1 } }, "send_evidence"],
   ]) assert.equal(pastDueClearBlock({ ...row, ...over }, NOW), reason, JSON.stringify(over));
-  assert.equal(pastDueClearBlock(row, Date.parse("2026-12-28T15:30:00Z")), "new_time_passed");
+  assert.equal(pastDueClearBlock(row, Date.parse("2027-01-02T15:30:00Z")), "new_time_passed");
 });
 
 test("clears and moves every post once, two per run, then stops", async () => {
@@ -110,6 +114,19 @@ test("a busy slot, a started send or a concurrent change moves nothing", async (
   const h = harness([post(id)]); h.fence.add(id);
   assert.equal((await h.run())[0].outcome, "send_started"); assert.equal(h.patches.length, 0);
   assert.deepEqual(await harness([post(id)]).run(PAST_DUE_CLEAR_EXPIRES), []);
+});
+
+test("a refusal is saved once on the row and removed when the post moves", async () => {
+  const id = ids[0], row = post(id), h = harness([row], { reserved: true });
+  await h.run(); await h.run(NOW + 60000);
+  assert.deepEqual(h.refusals, [id]); assert.match(row.error_messages[PAST_DUE_CLEAR_BLOCKED], /slot_reserved/);
+  assert.equal(row.scheduled_post_date, PAST_DUE_CLEAR_PLAN[id].was); assert.equal(row.publish_hold_reason, RELEASED_WORDING);
+  assert.equal(PAST_DUE_CLEAR_BLOCKED in pastDueClearPatch(entry(row), NOW).error_messages, false);
+});
+
+test("Ready to Publish is accepted, Failed is not", () => {
+  assert.equal(pastDueClearBlock(post(ids[0], { publish_status: "Ready to Publish" }), NOW), null);
+  assert.equal(pastDueClearBlock(post(ids[0], { publish_status: "Failed" }), NOW), "not_approved");
 });
 
 test("connected once to the scheduled worker", () => {

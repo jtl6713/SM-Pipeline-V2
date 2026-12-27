@@ -1626,7 +1626,7 @@ export default {
           // Previous release: 0.10.1395-stamped-photo-finalization-4874
           // Previous release: 0.10.1396-six-video-defaults-4874
           // Previous release: 0.10.1399-landmark-match-4874
-          version: "0.10.1465-ready-queue-turns-4874",
+          version: "0.10.1466-overdue-five-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5400,7 +5400,7 @@ export default {
           if (collectorMinute % 5 === 0) ctx.waitUntil(applyOwnerLongStoryHolds(env)
             .then((results) => results.length && console.info("4874 owner long Story hold", JSON.stringify(results)))
             .catch((error) => console.warn("4874 owner long Story hold failed", String(error?.message || error))));
-          // One-time owner release of six verified past-due posts; remove when complete.
+          // One-time owner release of listed past-due posts; remove when complete.
           ctx.waitUntil(applyOwnerPastDueClear(env)
             .then(async (results) => {
               if (!results.length) return;

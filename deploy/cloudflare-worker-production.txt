@@ -136,3 +136,5 @@
 2026-12-27 CT — 0.10.1464-retire-recovery-hold-4874: Owner decision. Rebuilding an output no longer adds the generic recovery publishing hold. Rebuilt outputs stay unapproved, unscheduled and disarmed until Factory approval. Unresolved media and test runs are still held. Existing held outputs are unchanged by this release.
 
 2026-12-27 CT — 0.10.1465-ready-queue-turns-4874: When a profile has both a due new Idea and an overdue render check, they now take turns for its one slot. Checks won every time, so 23 approved NYC Ideas were never picked up. Also retries a photo crop that failed because its saved library record could not be read back. Same slots, leases, eligibility and approvals; no hold, pause or limit.
+
+2026-12-27 CT — 0.10.1466-overdue-five-4874: Owner decision. Moves five approved past-due posts (11811, 12924, 13169, 13173, 13378) to free daytime slots through the slot reservation and clears the retired recovery wording. Saves a refusal reason once on the row. No new hold, limit or provider call.
