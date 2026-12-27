@@ -164,6 +164,7 @@ import {
 import { factoryHeldReviewDecision } from "./factory-held-review.mjs";
 import { releaseFactoryHoldInSupabase } from "./factory-hold-release.mjs";
 import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryReview} from "./factory-review-resolve.mjs";
+import {retireFactoryOutput} from "./factory-owner-retirement.mjs";
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
 import { originalFactoryIntent, originalIntentCoversGallery, originalIntentCoversSupabaseOutage, isOriginalIntentFailure } from "./factory-original-intent.mjs";
@@ -11372,6 +11373,32 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
   try { payload = await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
   const action = String(payload?.action || "").trim().toLowerCase();
   const actor = authorization?.user?.email || authorization?.email || null;
+  // Exact owner retirement is isolated from legacy Delete and unrelated Desk reads.
+  if (action === "retire_output") {
+    if (studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
+      throw new HttpError(503,"Retirement requires canonical Supabase; nothing changed.");
+    requirePermission(authorization,"outputs_review");
+    requireAnyPermission(authorization,["publishing_control","tenant_admin"]);
+    const id=String(payload?.id||"").trim();
+    const scoped=await resolveFactoryReviewResolveAuthorization(env,authorization);
+    let resultExtra;
+    try {
+      resultExtra=await retireFactoryOutput({id,payload,authorization:scoped,
+        rest:(path,options)=>supabaseRest(env,path,options),
+        withLock:(outputId,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,outputId,fn),
+        verifyFence:async outputId=>!!env.STUDIO_MEDIA && await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+outputId+".json")===null,
+        verifyLane:async(profile,platform,outputId)=>{
+          if(!scheduleReservationLaneEnabled(env,profile,platform))return false;
+          const lane=await readScheduleReservationLane(env,{content_profile_id:profile,platform});
+          return lane?.ok===true && lane.lane?.content_profile_id===profile &&
+            String(lane.lane?.platform||"").toLowerCase()===String(platform||"").toLowerCase() &&
+            !lane.quarantine && !lane.lock?.owner_operation_id && !lane.active_reservation &&
+            Array.isArray(lane.recent_reservations) && !lane.recent_reservations.some(r=>r.platform_output_record_id===outputId);
+        },
+      });
+    } catch(error) { throw new HttpError(error?.status||409,String(error?.message||error)); }
+    return respond(request,env,{ok:true,page:"factory-desk",action,result:resultExtra,message:resultExtra.message,refresh_required:true});
+  }
   // Exact gallery review must not depend on unrelated Desk control reads.
   if (action === "review_resolve") {
     const id = String(payload?.id || "").trim();
