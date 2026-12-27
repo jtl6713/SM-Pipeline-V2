@@ -146,14 +146,16 @@ export async function queueApprovedStoryFirst({idea,verifyStory,listRequests,loa
   if(draft&&(hasStoryHandoffApproval(draft)||String(val(draft,"Request_Status"))==="Submitted"||prior)) {
     // A retry cannot overwrite an active/previously accepted storyboard.
     if(!hasStoryHandoffApproval(draft)||!storyHandoffMatches(draft,approved))throw new Error("Existing Production job must be reconciled before storyboard handoff");
+    let acceptedIdea=idea;
     if(state!=="Approved") {
-      const accepted=await commitIdeaAcceptance(idea,approved);
+      const accepted=await commitIdeaAcceptance(idea,approved,draft);
+      acceptedIdea=accepted;
       if(accepted?.id!==idea.id||val(accepted,"Candidate_Status")!=="Approved")
         throw new Error("Storyboard Idea acceptance could not be verified");
     }
     // Never claim a blocked/terminal prior receipt is queued, and do not
     // blindly revive an existing durable job or erase an operator hold.
-    const job=prior||await enqueue(idea.id,approved.story.profile_id);
+    const job=prior||await enqueue(idea.id,approved.story.profile_id,acceptedIdea);
     if(job?.idea_id&&job.idea_id!==idea.id || job?.profile_id&&job.profile_id!==approved.story.profile_id ||
        job?.production_request_id&&job.production_request_id!==draft.id)
       throw new Error("Existing Production queue identity needs reconciliation");
@@ -174,10 +176,10 @@ export async function queueApprovedStoryFirst({idea,verifyStory,listRequests,loa
   const saved=await commitRequestApproval(draft,notes);
   if(!ownerMatches(saved,idea)||val(saved,"Production_Notes")!==notes||!hasStoryHandoffApproval(saved))
     throw new Error("Storyboard approval receipt could not be verified");
-  const accepted=await commitIdeaAcceptance(idea,approved);
+  const accepted=await commitIdeaAcceptance(idea,approved,saved);
   if(accepted?.id!==idea.id||val(accepted,"Candidate_Status")!=="Approved")
     throw new Error("Storyboard Idea acceptance could not be verified");
-  const job=await enqueue(idea.id,approved.story.profile_id);
+  const job=await enqueue(idea.id,approved.story.profile_id,accepted);
   if(!job)throw new Error("Storyboard handoff saved but durable queue needs reconciliation");
   return {queued:true,idea_id:idea.id,production_request_id:saved.id,
     job_status:job.status||null,publishing:false,requires_factory_approval:true};
