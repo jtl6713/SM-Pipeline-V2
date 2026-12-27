@@ -102,5 +102,6 @@ export async function readCommittedPromotionFanout(env, requestRecordId, content
     supabaseRest(env, `production_request_outputs?production_request_id=eq.${encodeURIComponent(request.id)}&enabled=eq.true&select=id,enabled,production_request_id,content_item_id,platform_output_id,platform,output_type&limit=${cap}`),
     supabaseRest(env, `platform_outputs?content_item_id=eq.${encodeURIComponent(content.id)}&select=id,airtable_record_id,output_number,content_item_id,content_profile_id,platform,studio_output_type,output_status,do_not_publish,publish_status,review_status,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,platform_publish_response,remotion_job_id,render_status,final_file_url,publish_asset_url,error_messages&limit=${retiredCap}`),
   ]);
-  return verifyPromotionReadback({ request, content, plans, outputs, expected });
+  const verified = verifyPromotionReadback({ request, content, plans, outputs, expected });
+  return verified.ok ? {...verified, exact_owner:content.production_request_id===request.id} : verified;
 }
