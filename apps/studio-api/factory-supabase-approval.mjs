@@ -1,3 +1,4 @@
+import { seasonalWindow } from "./seasonal-schedule.mjs";
 import { reviewFactoryOutputCopy, factoryOutageCopyRequiresReview } from "./factory-copy-alignment.mjs";
 import { committedItem4FamilyIssue } from "./quality-committed-fanout-20261213.mjs";
 /**
@@ -513,9 +514,11 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
   if (!["Instagram", "Facebook", "YouTube", "TikTok"].includes(String(row.platform || ""))) {
     throw Error("Cannot approve: no supported automated publisher for this platform");
   }
-  const now = new Date();
   const zone = maeNormalizeTimeZone(entry.profileTimeZone);
-  const until = new Date(now.getTime() + (MAE_SUGGEST_HORIZON_DAYS + 2) * 86400000);
+  const clock = new Date();
+  const window = seasonalWindow(row, zone, MAE_SUGGEST_HORIZON_DAYS, clock);
+  const now = window.now || clock;
+  const until = new Date(now.getTime() + ((window.horizonDays ?? MAE_SUGGEST_HORIZON_DAYS) + 2) * 86400000);
   await onTiming("mae_occupancy_started");
   const occupancy = [];
   const pageSize = 500;
@@ -541,7 +544,7 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
   await onTiming("mae_slot_calculation_started");
   const slot = maeScheduleNextSlot({
     timeZone: zone, now, occupiedMs: occupancy, platformOccupiedMs: occupancy,
-    horizonDays: MAE_SUGGEST_HORIZON_DAYS,
+    horizonDays: window.horizonDays ?? MAE_SUGGEST_HORIZON_DAYS,
   });
   await onTiming("mae_slot_calculation_finished");
   const at = Date.parse(String(slot.iso || ""));
