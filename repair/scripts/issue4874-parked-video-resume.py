@@ -93,6 +93,8 @@ def main(mode, name):
     os.chdir(RUNNER)
     sys.path.insert(0, str(RUNNER))
     load_dotenv(RUNNER / ".env", override=False)
+    # Ops starts scripts with a blank PORT; Runner settings need a number.
+    os.environ["PORT"] = "3350"
     need(os.getenv("SUPABASE_URL", "").rstrip("/") == PROJECT, "wrong_project")
     from airtable.client import AirtableClient
     from studio_produce import workload_governor as g
