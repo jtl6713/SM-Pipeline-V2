@@ -142,3 +142,12 @@ test('Scoped Home production verification checks actual route and exact prior Wo
  assert.match(workflow,/819e373518621e624c76d22c2b0746179979dc49/);
  assert.match(workflow,/git diff --quiet "\$worker_sha" "\$GITHUB_SHA" -- apps\/studio-api/);
 });
+
+
+test("Factory owner retirement Pages requires previously verified exact Worker",()=>{
+ const start=workflow.indexOf("Require exact verified Factory owner-retirement Worker before Pages");
+ const end=workflow.indexOf("Deploy staged files to existing Pages production branch",start);
+ assert.ok(start>=0&&end>start);const gate=workflow.slice(start,end);
+ assert.match(gate,/0\.6\.1235-factory-owner-retirement-4630/);assert.match(gate,/1d6a35c4e0089192f24545efdfde6db77d0ca668/);assert.match(gate,/git diff --quiet/);assert.match(gate,/production\/studio-api-worker/);assert.match(gate,/test "\$state" = success/);
+ assert.match(workflow,/apps\/studio-web\/factory-owner-retirement\.test\.mjs/);\n assert.match(workflow,/factory_owner_retirement_custom_domain_exact_bytes=PASS/);
+});
