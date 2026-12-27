@@ -23,7 +23,7 @@ export const PAST_DUE_CLEAR_EXPIRES = Date.parse("2026-12-29T12:00:00Z");
 export const PAST_DUE_CLEAR_RECEIPT = "Studio_Owner_Past_Due_Clear_20261227";
 export const RELEASED_WORDING = "Recovery fanout requires separate safety verification before publishing.";
 const ARM_NOTE = "past-due-arm: safety hold stays unpublished";
-const RELEASERS = ["quality-agent-3094", "pipeline-native-gallery-4522"];
+const RELEASERS = ["quality-agent-3094", "pipeline-native-gallery-4522", "owner-authorized-recovery-3094"];
 const COLLISION_MS = 5 * 60 * 1000;
 export const PAST_DUE_CLEAR_BLOCKED = "Studio_Owner_Past_Due_Clear_Blocked_20261227";
 export const PAST_DUE_CLEAR_PLAN = Object.freeze({
@@ -31,6 +31,8 @@ export const PAST_DUE_CLEAR_PLAN = Object.freeze({
   recSvCEkT61pIXylv: Object.freeze({ number: 13169, was: "2026-12-19T04:01:00.000Z", at: "2026-12-30T20:00:00.000Z" }),
   recFVNiNB1x5PHNhS: Object.freeze({ number: 11811, was: "2026-12-12T20:00:00.000Z", at: "2026-12-31T19:00:00.000Z" }),
   recOxeHS0jSPrtP3L: Object.freeze({ number: 13173, was: "2026-12-18T02:38:00.000Z", at: "2026-12-30T16:00:00.000Z" }),
+  // Owner, Dec 27 17:13 CT: release Free Day Bayfront Loop with its Miami caption.
+  recPjxlbAjy0rPZT2: Object.freeze({ number: 11921, was: "2026-12-23T03:06:00.000Z", at: "2026-12-29T19:00:00.000Z" }),
   recCUACACcPlxcICD: Object.freeze({ number: 13378, was: "2026-12-21T02:34:00.000Z", at: "2027-01-02T16:00:00.000Z" }),
 });
 const enc = encodeURIComponent;

@@ -326,7 +326,9 @@ def main(mode, raw=""):
         for rid in ids:
             health()
             job, state = job_state(read_job(load_request(client, rid)) or {}), queue(rid)
-            if state != "parked" or job != "ready":
+            # A job at a working step that fell out of the queue has no owner
+            # either; the Runner's endpoint admits it once (#4874).
+            if state not in ("parked", "not_in_queue") or job != "ready":
                 say("PARKED_JOB", {"request": rid, "queue": state, "job": job, "result": "left_alone"})
                 continue
             res = session.post(LOCAL + "/jobs/studio-produce/resume", headers=headers,
