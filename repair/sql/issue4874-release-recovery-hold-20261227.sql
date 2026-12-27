@@ -3,7 +3,7 @@
 -- automatic publishing stays off and every output still needs Factory approval.
 -- Left out on purpose: 11837 (Ready to Publish with a date) and 13304 (already approved),
 -- and 13386 and 13387 (marked ready for review, but their slides were never built).
--- An output that changed, is rendering, or has any other hold is skipped and
+-- An output that changed, has an unsettled render claim, or has any other hold is skipped and
 -- reported, never forced. Safe to run again: released outputs no longer match.
 BEGIN;
 SET LOCAL lock_timeout='5s';
@@ -38,7 +38,10 @@ WITH target(output_number,record_id) AS (VALUES
     AND p.publish_hold_reason='Recovery fanout requires separate safety verification before publishing.'
     AND coalesce(p.error_messages->>'Publish_Hold_Reason',p.publish_hold_reason)=p.publish_hold_reason
     AND p.output_status IN ('In Production','Ready for Review')
-    AND coalesce(p.render_status,'')<>'Rendering'
+    -- A selected-photo render cannot be saved while held, so an attached one is
+    -- finished work waiting on this release. Any other active render is skipped.
+    AND (coalesce(p.render_status,'')<>'Rendering'
+      OR p.error_messages->'Studio_Selected_Photo_Render_Claim'->>'state'='attached')
     AND coalesce(p.review_status,'') IN ('','Pending Review','Review Sent')
     AND p.publish_status='Not Ready'
     AND p.auto_publish_enabled IS FALSE
