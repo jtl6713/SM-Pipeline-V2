@@ -8,6 +8,7 @@ import {projectRecoveryShadowInventory,SHADOW_MAX_AGE_MS} from './recovery-shado
 import {makePostIncidentIdeaHead,readPostIncidentIdeaHead} from './recovery-ideas-incident-4874.mjs';
 import {makePreDueMembershipHead,readPreDueMembershipHead} from './recovery-predue-head.mjs';
 import {FAILED_ROUTE_HINT_MAX,makeFailedPhotoRouteHead,readFailedPhotoRouteHead} from './recovery-failed-photo-route.mjs';
+import {makeFailedMetadataRepairHead,readFailedMetadataRepairHead} from './recovery-failed-metadata-repairs.mjs';
 import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS,readScheduledDashboardSource} from './home-dashboard-refresh-policy.mjs';
 // #3289: durable private dashboard cache. No operational record writes.
 import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
@@ -81,8 +82,13 @@ export function makeDashboardIndex(source,profiles,observedAt,base){
  const failedPhotoRouteHints=source.failedPhotoRouteHints&&typeof source.failedPhotoRouteHints==='object'?
   (members['attention.failed']||[]).filter(id=>Object.hasOwn(source.failedPhotoRouteHints,id)).map(id=>source.failedPhotoRouteHints[id]):null;
  const priorityFailedPhotoRoutes=failedPhotoRouteHints&&failedPhotoRouteHints.length<=FAILED_ROUTE_HINT_MAX?failedPhotoRouteHints:null;
+ const failedMetadataRepairHints=source.failedMetadataRepairHints&&typeof source.failedMetadataRepairHints==='object'?
+  (members['attention.failed']||[]).filter(id=>Object.hasOwn(source.failedMetadataRepairHints,id)).map(id=>source.failedMetadataRepairHints[id]):
+  source.failedMetadataRepairHints===undefined?undefined:null;
+ const priorityFailedMetadataRepairs=failedMetadataRepairHints===undefined?undefined:
+  failedMetadataRepairHints&&failedMetadataRepairHints.length<=FAILED_ROUTE_HINT_MAX?failedMetadataRepairHints:null;
  const homePastDueCount=homeApprovedCalendarCounts(source.outputs,observedAt).past_due;
- return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,priorityIdeaRevisions,priorityFailedPhotoRoutes,recoveryProfileMap:source.recoveryProfileMap??null};
+ return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,priorityIdeaRevisions,priorityFailedPhotoRoutes,...(priorityFailedMetadataRepairs!==undefined?{priorityFailedMetadataRepairs}:{}),recoveryProfileMap:source.recoveryProfileMap??null};
 }
 export function projectDashboardIndex(index,f,panelId=''){
  if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
@@ -153,7 +159,7 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  await bucket.put(indexKey(key,base),JSON.stringify(index),meta);
  const previous=await readJson(bucket,key+'/head.json');
  if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
- const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence,priorityFailedPhotoRoutes:makeFailedPhotoRouteHead(index,aggregate),priorityPreDueMembership:makePreDueMembershipHead(index,aggregate),priorityPostIncidentIdeas:makePostIncidentIdeaHead(index,aggregate)}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
+ const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,visibilityFence,priorityFailedPhotoRoutes:makeFailedPhotoRouteHead(index,aggregate),...(index.priorityFailedMetadataRepairs!==undefined?{priorityFailedMetadataRepairs:makeFailedMetadataRepairHead(index,aggregate)}:{}),priorityPreDueMembership:makePreDueMembershipHead(index,aggregate),priorityPostIncidentIdeas:makePostIncidentIdeaHead(index,aggregate)}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
  return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
 }
 
@@ -192,6 +198,16 @@ export async function readRecoveryFailedPhotoRouteHints(bucket,profiles,clock=Da
  const current=await readDashboardHead(bucket,profiles,clock());
  if(!current||current.base!==head.base||current.observedAt!==head.observedAt||clock()-head.observedAt>=SHADOW_MAX_AGE_MS)
   throw Error('failed_route_home_changed');
+ return hints;
+}
+
+export async function readRecoveryFailedMetadataRepairHints(bucket,profiles,clock=Date.now){
+ const at=clock(),head=await readDashboardHead(bucket,profiles,at);
+ if(!head)throw Error('failed_metadata_home_unavailable');
+ const hints=readFailedMetadataRepairHead(head,profiles);
+ const current=await readDashboardHead(bucket,profiles,clock());
+ if(!current||current.base!==head.base||current.observedAt!==head.observedAt||clock()-head.observedAt>=SHADOW_MAX_AGE_MS)
+  throw Error('failed_metadata_home_changed');
  return hints;
 }
 

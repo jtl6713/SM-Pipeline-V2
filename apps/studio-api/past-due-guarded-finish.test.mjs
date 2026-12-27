@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
+import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, pastDueStoryVideoStageCandidate, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
 
 const NOW = Date.parse("2026-12-13T05:50:00.000Z");
 const MP4 = "https://media.chicagoshining.com/studio/previews/jobs/job.mp4";
@@ -313,4 +313,20 @@ test("agent-owned and held outputs are excluded in the query, before the row lim
     await studioFinishPastDueGuardedCreates(base, { excludeRecordIds: [owned], held: [held], nowMs: NOW, pulses: {} });
     assert.equal(creates.filter((filter) => filter === "not.in.(" + owned + "," + held + ")").length, 3, JSON.stringify(creates));
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("past-due Instagram Reel with Drive final and no CDN video stages via AP0 while fencing containers and CDN reels", () => {
+  const driveReel = row({
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    publish_asset_url: null,
+    studio_preview_url: null,
+    final_file_url: "https://drive.google.com/file/d/1aS0OwooNJY5cmoCK-z6T8gpxzRcD-fux/view",
+    render_total_frames: null,
+  });
+  assert.equal(pastDueStoryVideoStageCandidate(driveReel, NOW), true);
+  assert.equal(pastDueStoryVideoStageCandidate({ ...driveReel, publish_asset_url: MP4 }, NOW), false);
+  assert.equal(pastDueStoryVideoStageCandidate({ ...driveReel, studio_preview_url: MP4 }, NOW), false);
+  assert.equal(pastDueStoryVideoStageCandidate({ ...driveReel, error_messages: { Platform_Media_ID: "1791" } }, NOW), false);
+  assert.equal(pastDueStoryVideoStageCandidate({ ...driveReel, final_file_url: null }, NOW), false);
 });

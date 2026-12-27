@@ -7,9 +7,10 @@ import {resumeRepairedStamp} from './repaired-stamp-4874.mjs';
 import {PRIORITY_OWNERS} from './recovery-priority-admission.mjs';
 import {repairPreDue,runPreDueNativeRepair,preDueReadinessEntrySafe,pastDueTransferProtocolAllowed,unarmedPastDueDenial} from './recovery-prevention.mjs';
 import {notifyStudioProfileSummary} from './profile-summary-controller.mjs';
-import {readRecoveryPreDueInventory,readRecoveryPostIncidentIdeaIds,readRecoveryFailedPhotoRouteHints} from './home-dashboard-cache.mjs';
+import {readRecoveryPreDueInventory,readRecoveryPostIncidentIdeaIds,readRecoveryFailedPhotoRouteHints,readRecoveryFailedMetadataRepairHints} from './home-dashboard-cache.mjs';
 import {failedTransferProtocolAllowed,unarmedFailedDenial,failedLegacyTransferReady} from './recovery-priority-failed-contract.mjs';
-import {runFailedPhotoRouteTick} from './recovery-failed-photo-route.mjs';
+import {FAILED_ROUTE_HINT_MAX,runFailedPhotoRouteTick} from './recovery-failed-photo-route.mjs';
+import {runFailedMetadataRepairTick,repairFailedMetadataCandidate} from './recovery-failed-metadata-repairs.mjs';
 import {repairApprovedPhotoRoute} from './quality-approved-photo-route-repair.mjs';
 import {validPredueObservation} from './recovery-shadow-predue.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
@@ -248,12 +249,28 @@ export async function runRecoveryPriorityFailed(env,scheduledAt,{actor='agent',t
   }
  }catch{return {status:'unavailable'};}
  const admission=await runPriorityAdmission(bucket,'failed',actor,scheduledAt,async()=>{
-  let hints;
-  try{hints=await readRecoveryFailedPhotoRouteHints(bucket,PROFILES.split(',').map(id=>({id})));}
+  const scopedProfiles=PROFILES.split(',').map(id=>({id}));
+  let hints,metaHints;
+  try{
+   hints=await readRecoveryFailedPhotoRouteHints(bucket,scopedProfiles);
+   metaHints=await readRecoveryFailedMetadataRepairHints(bucket,scopedProfiles);
+  }
   catch{return {status:'scope_or_health_unverified'};}
-  return runFailedPhotoRouteTick({bucket,hints,scheduledAt,healthy,
-   verifyScope:async()=>healthy()&&await exactAgentScope(env)&&healthy(),
+  const verifyScope=async()=>healthy()&&await exactAgentScope(env)&&healthy();
+  const photoResult=await runFailedPhotoRouteTick({bucket,hints,scheduledAt,healthy,verifyScope,
    repair:h=>repairApprovedPhotoRoute(env,h.id,{expectedRevision:h.revision,expectedProfile:h.profileId,failedOnly:true,healthy})});
+  if(photoResult?.status!=='checked'||photoResult.attempted>0||!metaHints.length)return photoResult;
+  const metaResult=await runFailedMetadataRepairTick({bucket,hints:metaHints,scheduledAt,healthy,verifyScope,
+   examineBudget:Math.max(0,8-photoResult.examined),
+   repair:h=>repairFailedMetadataCandidate(env,h,{healthy})});
+  if(metaResult?.status!=='checked')return metaResult;
+  return {
+   status:'checked',
+   eligible:Math.min(FAILED_ROUTE_HINT_MAX,photoResult.eligible+metaResult.eligible),
+   examined:photoResult.examined+metaResult.examined,
+   attempted:photoResult.attempted+metaResult.attempted,
+   metadataRepaired:[...photoResult.metadataRepaired,...metaResult.metadataRepaired],
+  };
  },{healthy,guardedFailed:actor==='agent'});
  console.info('4874 Failed route admission',JSON.stringify({slot:Math.floor(scheduledAt/60000),status:admission.status}));
  return admission;

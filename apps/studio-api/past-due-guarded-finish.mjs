@@ -219,20 +219,29 @@ const STORY_MAX_FRAMES = 1800; // Instagram Stories stop at 60 seconds (30 fps).
  */
 export function pastDueStoryVideoStageCandidate(row, nowMs = Date.now()) {
   if (!approvedDue(row, nowMs)) return false;
-  if (row.platform !== "Instagram" || !/Story/i.test(`${row.platform_output_type || ""}`)) return false;
+  const type = `${row.platform_output_type || ""}`;
+  const isStory = /Story/i.test(type);
+  const isReel = /Reel/i.test(type);
+  if (row.platform !== "Instagram" || (!isStory && !isReel)) return false;
   const bag = bagOf(row);
   if (["IG_Story_Container_ID", "IG_Story_Post_ID", "Platform_Post_ID", "Platform_Media_ID"]
     .some((key) => String(bag[key] || "").trim())) return false;
-  if (!CDN_STILL.test(String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim())) return false;
+  const pubUrl = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+  if (isStory) {
+    if (!CDN_STILL.test(pubUrl)) return false;
+    const frames = Number(row.render_total_frames);
+    if (!(frames > 0 && frames <= STORY_MAX_FRAMES)) return false;
+  } else if (cdnVideo(pubUrl)) {
+    return false;
+  }
   if (cdnVideo(row.studio_preview_url || bag.Studio_Preview_URL)) return false;
   if (!/^https:\/\/drive\.google\.com\//i.test(String(row.final_file_url || "").trim())) return false;
-  const frames = Number(row.render_total_frames);
-  if (!(frames > 0 && frames <= STORY_MAX_FRAMES)) return false;
   const last = Date.parse(String(bag[STORY_VIDEO_STAGE_RECEIPT]?.at || ""));
   return !(Number.isFinite(last) && nowMs - last < STORY_STAGE_RETRY_MS);
 }
 
 async function stagePastDueStoryVideo(env, row, pulse, nowMs) {
+  const isReel = /Reel/i.test(String(row.platform_output_type || ""));
   const base = { lane: "ig_story_stage", id: row.airtable_record_id, output_number: row.output_number ?? null };
   try {
     // The receipt is written first, so a slow or failed copy cannot loop.
@@ -243,7 +252,7 @@ async function stagePastDueStoryVideo(env, row, pulse, nowMs) {
       p_error_remove: [],
     } });
     const shaped = await readSupabaseShapedOutput(env, row.airtable_record_id);
-    if (!shaped || shapedBlocked(shaped, "ig_story_create")) return { ...base, skipped: "reread" };
+    if (!shaped || shapedBlocked(shaped, isReel ? "ig_reel_create" : "ig_story_create")) return { ...base, skipped: "reread" };
     const result = await pulse(env, shaped);
     return { ...base, ok: result?.ok !== false, skipped: result?.skipped || null,
       message: result?.message ? String(result.message).slice(0, 120) : null };

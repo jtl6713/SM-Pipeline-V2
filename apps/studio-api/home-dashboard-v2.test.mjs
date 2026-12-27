@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
-import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,readRecoveryFailedPhotoRouteHints,readRecoveryPreDueInventory,readRecoveryPostIncidentIdeaIds,MAX_AGE_MS} from './home-dashboard-cache.mjs';
+import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,readRecoveryShadowInventory,readRecoveryFailedPhotoRouteHints,readRecoveryFailedMetadataRepairHints,readRecoveryPreDueInventory,readRecoveryPostIncidentIdeaIds,MAX_AGE_MS} from './home-dashboard-cache.mjs';
 import {preDueRiskPlan,preventionPlan} from './recovery-prevention.mjs';
 import {PRE_DUE_KEY} from './predue-readiness.mjs';
 import {postIncidentIdeaIds,makePostIncidentIdeaHead,readPostIncidentIdeaHead} from './recovery-ideas-incident-4874.mjs';
@@ -362,6 +362,20 @@ test('Failed route hints reuse pinned Home membership, never leak to dashboard d
 
  assert.equal(scans,1); // existing warm only, no extra query or refresh
  await assert.rejects(readRecoveryFailedPhotoRouteHints(env.STUDIO_MEDIA,four,()=>now+600000),/stale|changed/);
+ // Pre-upgrade head without priorityFailedMetadataRepairs returns [] cleanly
+ assert.deepEqual(await readRecoveryFailedMetadataRepairHints(env.STUDIO_MEDIA,four,()=>now),[]);
+
+ const metaHint={id:rowId,profileId:chicago,revision,kind:'fb_package_revision'};
+ const metaUnmatched={id:notFailed,profileId:chicago,revision,kind:'fb_package_revision'};
+ const metaSource={...source,failedMetadataRepairHints:{[rowId]:metaHint,[notFailed]:metaUnmatched}};
+ const metaIndex=makeDashboardIndex(metaSource,four,now,String(now)+'-00000000-0000-4000-8000-000000000002');
+ assert.deepEqual(metaIndex.priorityFailedMetadataRepairs,[metaHint]);
+ assert.equal(Object.hasOwn(metaIndex.records[rowId],'priorityFailedMetadataRepairs'),false);
+ assert.equal(Object.hasOwn(projectDashboardIndex(metaIndex,{profileId:'',platform:'',outputType:'',mode:'',days:7}),'priorityFailedMetadataRepairs'),false);
+ const env2={STUDIO_MEDIA:bucketFixture()};
+ await refreshDashboardCache(env2,four,{clock:()=>now,readSource:async()=>metaSource});
+ assert.deepEqual(await readRecoveryFailedMetadataRepairHints(env2.STUDIO_MEDIA,four,()=>now),[metaHint]);
+ await assert.rejects(readRecoveryFailedMetadataRepairHints(env2.STUDIO_MEDIA,four,()=>now+600000),/stale|changed/);
 });
 
 test('Past Due prevention reuses the sealed exact Home membership and structural receipt; no index, family/Ideas read or extra warm',async()=>{
