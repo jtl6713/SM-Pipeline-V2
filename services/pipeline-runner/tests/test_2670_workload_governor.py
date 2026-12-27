@@ -211,6 +211,29 @@ def test_resume_is_claimed_before_an_older_queued_job(isolated_governor):
     assert g.claimed_resume_requested(*claim) is True
 
 
+def test_resumed_job_that_yields_rejoins_the_line(isolated_governor):
+    g = isolated_governor
+    assert g.enqueue("recStuck")
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused', available_at=0 WHERE request_id='recStuck'")
+    assert g.enqueue("recStuck", resume=True) is False
+    assert g.enqueue("recReady")
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET available_at=1 WHERE request_id='recReady'")
+    first = g.claim_next()
+    assert first and first[0] == "recStuck"
+    g.finish_job(*first, requeue=True)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET available_at=2 WHERE request_id='recStuck'")
+    # The ready job has waited longer, so the stuck one no longer goes first.
+    second = g.claim_next()
+    assert second and second[0] == "recReady"
+    g.finish_job(*second)
+    third = g.claim_next()
+    assert third and third[0] == "recStuck"
+    assert g.claimed_resume_requested(*third) is True
+
+
 def test_governed_start_never_mutates_before_claim(isolated_governor, monkeypatch):
     from studio_produce import processor
     class Client:
