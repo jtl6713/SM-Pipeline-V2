@@ -31,6 +31,8 @@ export const SCHEDULE_RESERVATION_QUEUE_WARN_MS = 2 * 60 * 1000;
  */
 export const SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS = 5 * 60 * 1000;
 export const SCHEDULE_RESERVATION_RECOVERY_STABLE_MS = 30 * 1000;
+/** External writes are bounded to a minute. After a day the old one cannot land. */
+export const SCHEDULE_RESERVATION_SUPERSEDED_MS = 24 * 60 * 60 * 1000;
 export const SCHEDULE_RESERVATION_RECENT_LIMIT = 512;
 export const SCHEDULE_RESERVATION_WAITER_LIMIT = 32;
 
@@ -994,8 +996,8 @@ export class ScheduleReservationLane {
     if (!recoveryOperationId) throw authorityError(400, "missing_recovery_operation", "Recovery operation ID is required");
     const authoritativeIso = payload.authoritative_iso ? normalizeIso(payload.authoritative_iso) : "";
     const observation = clean(payload.observation || "", 32).toLowerCase();
-    if (!["committed", "not_committed", "ambiguous"].includes(observation)) {
-      throw authorityError(400, "invalid_recovery_observation", "Recovery observation must be committed, not_committed, or ambiguous");
+    if (!["committed", "not_committed", "superseded", "ambiguous"].includes(observation)) {
+      throw authorityError(400, "invalid_recovery_observation", "Recovery observation must be committed, not_committed, superseded, or ambiguous");
     }
     const result = await this._transaction(async (storage) => {
       const meta = await this._readMeta(storage);
@@ -1111,7 +1113,14 @@ export class ScheduleReservationLane {
         && probeAge >= SCHEDULE_RESERVATION_RECOVERY_STABLE_MS
         && settleAge >= SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS;
 
-      if (maySafelyAbandon) {
+      // The post has since been given a third date, so neither the selected nor
+      // the previous one will ever match again. Without this the lane stays
+      // locked for good and refuses every other post on the account.
+      const superseded = observation === "superseded" && Boolean(authoritativeIso)
+        && authoritativeIso !== expected && authoritativeIso !== previous
+        && settleAge >= SCHEDULE_RESERVATION_SUPERSEDED_MS;
+
+      if (maySafelyAbandon || superseded) {
         const reconciled = {
           ...reservation,
           owner_operation_id: recoveryOperationId,
@@ -1120,7 +1129,9 @@ export class ScheduleReservationLane {
           committed: false,
           authoritative_iso: authoritativeIso || null,
           reconciled_timestamp: nowIso(nowMs),
-          recovery_reason: "two stable authoritative reads after ambiguity settle window show no external commit",
+          recovery_reason: superseded
+            ? "a later authoritative schedule replaced this reservation"
+            : "two stable authoritative reads after ambiguity settle window show no external commit",
           updated_at: nowIso(nowMs),
         };
         await this._writeReservation(storage, reconciled);
@@ -1149,7 +1160,7 @@ export class ScheduleReservationLane {
         };
       }
 
-      const reason = observation === "ambiguous"
+      const reason = observation === "ambiguous" || observation === "superseded"
         ? "authoritative scheduling result remains ambiguous"
         : observation === "committed"
           ? "authoritative schedule does not match the selected reservation"

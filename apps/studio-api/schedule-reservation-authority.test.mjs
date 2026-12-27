@@ -5,6 +5,7 @@ import {
   SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS,
   SCHEDULE_RESERVATION_RECOVERY_STABLE_MS,
   SCHEDULE_RESERVATION_STATES,
+  SCHEDULE_RESERVATION_SUPERSEDED_MS,
   scheduleReservationAuthorityEnabled,
   scheduleReservationLaneKey,
   scheduleReservationId,
@@ -230,6 +231,25 @@ test("stale owner cannot commit after a recovery generation fences it", async ()
   });
   assert.equal(stale.status, 409);
   assert.equal(stale.body.code, "fenced_owner");
+});
+
+test("a lane locked by a replaced date reopens after a day, never sooner or on a matching date", async () => {
+  const start = Date.parse("2026-12-14T09:35:59.000Z");
+  const { lane, setNow } = makeLane(start);
+  const a = op("recOutA", "op-a"), selected = "2026-12-14T10:30:00.000Z", later = "2026-12-18T09:35:53.019Z";
+  await post(lane, "/acquire", { ...a, lease_ms: 30_000 });
+  await post(lane, "/reserve", { ...a, fencing_generation: 1, selected_iso: selected });
+  await post(lane, "/begin-verify", { ...a, fencing_generation: 1, lease_ms: 30_000 });
+  await post(lane, "/fail", { ...a, fencing_generation: 1, error: "schedule_miss_cas_miss" });
+  const heal = (authoritative_iso) => post(lane, "/reconcile", { ...base, recovery_operation_id: "qa-recovery-1", observation: "superseded", authoritative_iso });
+  setNow(start + SCHEDULE_RESERVATION_SUPERSEDED_MS - 60_000);
+  assert.equal((await heal(later)).status, 423);
+  setNow(start + SCHEDULE_RESERVATION_SUPERSEDED_MS + 60_000);
+  assert.equal((await heal(selected)).status, 423);
+  assert.equal((await heal("")).status, 423);
+  const healed = await heal(later);
+  assert.equal(healed.status, 200); assert.equal(healed.body.reconciled, true); assert.equal(healed.body.committed, false);
+  assert.equal((await post(lane, "/acquire", { ...op("recOutB", "op-b"), lease_ms: 30_000 })).status, 200);
 });
 
 test("ambiguous no-write recovery needs a settle window and two stable reads", async () => {
