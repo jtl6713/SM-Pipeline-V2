@@ -1,0 +1,93 @@
+name: Approve DTLA Broadway Theatres posts once
+
+# One-time exception to the human-approval rule in AGENTS.md. The owner gave it
+# in chat on 2026-12-27 for outputs 14465, 14464 and 14466 only.
+# Remove this file and its three scripts after the run.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/approve-dtla-broadway-once.yml'
+      - 'repair/scripts/approve-dtla-broadway-once*'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/approve-dtla-broadway-once.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: approve-dtla-broadway-once
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test repair/scripts/approve-dtla-broadway-once.test.mjs
+
+  approve:
+    if: github.event_name == 'push' && github.run_attempt == 1 && !github.event.deleted
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BRIDGE_WORKER: smv2-approve-dtla-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Create the temporary bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          token=$(openssl rand -hex 32)
+          echo "::add-mask::$token"
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          auth="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          jq -n --arg t "$token" '{main_module:"bridge.mjs",compatibility_date:"2026-08-02",bindings:[
+            {type:"service",name:"STUDIO_API",service:"chicagoshining-studio-api"},
+            {type:"secret_text",name:"BRIDGE_TOKEN",text:$t}]}' > "$RUNNER_TEMP/meta.json"
+          curl -sS -o "$RUNNER_TEMP/upload.json" -X PUT "$api/workers/scripts/$BRIDGE_WORKER" -H "$auth" \
+            -F "metadata=@$RUNNER_TEMP/meta.json;type=application/json" \
+            -F "bridge.mjs=@repair/scripts/approve-dtla-broadway-once-bridge.mjs;type=application/javascript+module;filename=bridge.mjs"
+          rm -f "$RUNNER_TEMP/meta.json"
+          jq -e '.success==true' "$RUNNER_TEMP/upload.json" >/dev/null || { jq -c '.errors' "$RUNNER_TEMP/upload.json"; exit 1; }
+          curl -fsS -X POST "$api/workers/scripts/$BRIDGE_WORKER/subdomain" -H "$auth" -H 'Content-Type: application/json' \
+            --data '{"enabled":true,"previews_enabled":false}' | jq -e '.success==true' >/dev/null
+          subdomain=$(curl -fsS "$api/workers/subdomain" -H "$auth" | jq -er '.result.subdomain')
+          echo "BRIDGE_URL=https://$BRIDGE_WORKER.$subdomain.workers.dev/$token" >> "$GITHUB_ENV"
+      - name: Wait for the bridge (read only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 40); do
+            if curl -sS --max-time 30 -H 'Content-Type: application/json' -d '{"op":"health"}' "$BRIDGE_URL" 2>/dev/null \
+              | jq -e '.status==200 and .body.ok==true' >/dev/null 2>&1; then echo "bridge_ready attempt=$i"; exit 0; fi
+            sleep 3
+          done
+          echo "bridge_not_ready"; exit 1
+      - name: Check all three posts, then approve them
+        run: node repair/scripts/approve-dtla-broadway-once.mjs
+      - name: Delete the temporary bridge
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$BRIDGE_WORKER?force=true" \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
+            if [[ "$code" == 200 || "$code" == 404 ]]; then echo "bridge_deleted http=$code"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::bridge delete failed http=$code"; exit 1
