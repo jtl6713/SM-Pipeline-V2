@@ -6,15 +6,19 @@ to the Runner's own resume endpoint, which requeues the ORIGINAL job at its
 checkpoint. The Runner keeps its own claim checks, so a render or voiceover that
 already started is never started twice; it parks again if it cannot continue.
 
+`explain` is read-only. It takes output ids whose render was claimed but never
+attached, and names the first check that keeps the Runner from continuing.
+
 It never edits the queue, Supabase, media, holds, approvals or schedules, and
 never repeats a POST.
 """
-import json, os, re, sys, sqlite3
+import hashlib, json, os, re, sys, sqlite3
 from pathlib import Path
 
 RUNNER = Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
 PROJECT = "https://vkwvscgisqsbuwagdvtb.supabase.co"
 LOCAL = "http://127.0.0.1:3350"
+RENDERER = Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\Remotion_Renderer")
 REQUEST = re.compile(r"rec[A-Za-z0-9]{14}")
 MAX_RESUME = 6
 FENCES = {"database_circuit", "database_probe", "maintenance", "admission_paused", "preparation_owned"}
@@ -56,7 +60,64 @@ def job_state(job):
     return "job_stopped" if str(job.get("step") or "") in STOPPED else "ready"
 
 
+def canonical(value):
+    """The renderer's own payload digest form (selected-photo-render-admission.js)."""
+    if isinstance(value, dict):
+        return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + canonical(value[k]) for k in sorted(value)) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(canonical(x) for x in value) + "]"
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def receipt(root, folder, key):
+    path = root / folder / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 4096:
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def explain(client, oid, root, health):
+    """Repeat the Runner's reconcile checks without sending anything."""
+    from r4.processor import render_snapshot_identity
+    from render.fields import field_str
+    from studio_produce import selected_photo_r4_launch as launch
+    from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
+    from studio_produce.selected_photo_render import KEY, current_render_identity, render_identity_error
+    row = client.get_record(PLATFORM_OUTPUTS_TABLE, oid)
+    snap = row.get("_selected_photo_output_snapshot") or {}
+    claim, props = launch.launch_claim(row), snap.get("remotion_props") or {}
+    marker = props.get(launch.ADMISSION) or {}
+    claim = claim if isinstance(claim, dict) else {}
+    identity, now = None, render_snapshot_identity(row)
+    try:
+        identity = current_render_identity(client, row)
+        problem = render_identity_error(client, row, identity, require_saved=True)
+    except Exception as exc:
+        problem = type(exc).__name__
+    cid = str(claim.get("claim_id") or "")
+    body = {**{k: v for k, v in props.items() if k not in {KEY, launch.ADMISSION}}, "artifactLifecycle": 1}
+    ledger = receipt(root, "selected-photo-render-admission-v1", cid) if cid else None
+    job = (ledger or {}).get("jobId")
+    end = receipt(root, "selected-photo-terminal-journal-v1", job) if job else None
+    live = [x.get("status") for x in health.get("remotionJobs") or [] if job and x.get("jobId") == job]
+    return {"output": oid, "attached": bool(field_str(row, "Remotion_Job_ID")), "state": str(claim.get("state")),
+            "claim_matches": bool(cid) and marker.get("claim_id") == cid,
+            "identity_matches": bool(identity) and claim.get("identity") == identity,
+            "identity_problem": re.sub(r"[^A-Za-z0-9_ ]", " ", str(problem or "none"))[:90],
+            "package_unchanged": marker.get("snapshot_sha256") == launch.snapshot_digest(now),
+            "package_filled": ",".join(str(i) for i, v in enumerate(now) if v),
+            "renderer_ready": health.get("ok") is True and health.get("selectedPhotoAdmissionV1") is True,
+            "receipt": bool(ledger),
+            "payload_unchanged": bool(ledger) and ledger.get("digest") == hashlib.sha256(canonical(body).encode()).hexdigest(),
+            "attempts": sum(bool(ledger and receipt(root, "selected-photo-render-admission-v1", f"execution-v1:{cid}:attempt-{n}")) for n in (1, 2, 3)),
+            "render_started": bool(ledger and receipt(root, "selected-photo-render-admission-v1", f"execution-v1:{cid}:render-start")),
+            "finished": str((end or {}).get("status") or "no_record"), "live": str(live[0]) if live else "not_listed"}
+
+
 def selftest():
+    assert canonical({"b": [1.0, 0.6, None, True], "a": "é"}) == '{"a":"é","b":[1,0.6,null,true]}'
     a, b = "recGiZIybgyaCvSSr", "recTaRHSeIrTf6VjA"
     assert request_ids(a + "," + b) == [a, b]
     for bad in ("", "x", a + "," + a, a + ";" + b, ",".join("rec%014d" % i for i in range(7))):
@@ -83,8 +144,8 @@ def selftest():
 
 
 def main(mode, raw=""):
-    need(mode in ("list", "resume"), "scope")
-    ids = request_ids(raw) if mode == "resume" else []
+    need(mode in ("list", "resume", "explain"), "scope")
+    ids = [] if mode == "list" else request_ids(raw)
     import requests
     from dotenv import load_dotenv
     need((RUNNER / ".env").is_file(), "runner_env_missing")
@@ -122,6 +183,14 @@ def main(mode, raw=""):
     client = AirtableClient()
     need(studio_write_source(client._settings) == "supabase", "canonical_authority")
     headers = {"X-Pipeline-Secret": os.environ["PIPELINE_RUNNER_SHARED_SECRET"]}
+    if mode == "explain":
+        with requests.Session() as session:
+            session.trust_env = False
+            res = session.get("http://127.0.0.1:3333/health", timeout=10, allow_redirects=False)
+            res.raise_for_status()
+        for oid in ids:
+            say("PARKED_JOB", explain(client, oid, RENDERER, res.json()))
+        return say("PARKED_JOBS_DONE", {"mode": mode, "count": len(ids)})
     with requests.Session() as session:
         session.trust_env = False
 
