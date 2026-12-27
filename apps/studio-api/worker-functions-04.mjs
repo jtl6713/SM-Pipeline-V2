@@ -1,3 +1,4 @@
+import { selectedVoHandoffClock, jobHandoffSla } from "./idea-production-handoff-sla.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
 import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
@@ -12117,6 +12118,9 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   if (delivery.blocked) return delivery.result;
   let requestRecord = delivery.requestRecord;
   if (requestRecord && String(f(requestRecord, "Request_Status") || "").trim() === "Promoted") {
+    const clock=selectedVoHandoffClock(idea);
+    const entry=requestRecord.fields?.Studio_Production_Handoff_Receipt;
+    const handoffEvidence=clock && entry ? {handoff_clock:clock,handoff_entry:entry} : {};
     const monitored = await monitorReadyProductionRequest(env, requestRecord);
     if (monitored.complete) {
       return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
@@ -12124,6 +12128,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         stage: "awaiting_final_approval",
         completed_reason: "awaiting_final_approval",
         production_request_id: requestRecord.id,
+        ...handoffEvidence,
         output_count: monitored.output_count,
         expected_output_count: monitored.expected_output_count,
         plan_check_reason: monitored.plan_check_reason,
@@ -12136,6 +12141,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         stage: "human_revision",
         completed_reason: monitored.reason,
         production_request_id: requestRecord.id,
+        ...handoffEvidence,
         output_count: monitored.output_count,expected_output_count: monitored.expected_output_count,
         plan_check_reason: monitored.plan_check_reason,
         missing_output_routes: monitored.missing_output_routes,pending_output_routes: monitored.pending_output_routes,
@@ -12145,6 +12151,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       status: "awaiting_review",
       stage: "production_render_qa",
       production_request_id: requestRecord.id,
+        ...handoffEvidence,
       output_count: monitored.output_count,
       expected_output_count: monitored.expected_output_count,
       plan_check_reason: monitored.plan_check_reason,
@@ -12436,6 +12443,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
+        handoffClock:selectedVoHandoffClock(idea),
         canonicalIdeaDiscovery:studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
         nativeSelectionIdentity:nativeSelectionIdentity(nativeCandidate),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
@@ -12590,6 +12598,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         ideaId,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
+        handoffClock:selectedVoHandoffClock(idea),
         createdAt: f(idea, "Create_Date") || idea.createdTime || f(draft, "Created_At") || null,
       });
       if (result.created || result.revived) {
@@ -12882,6 +12891,7 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
       if (!job) return { idea_id: id, found: false };
       return {
         idea_id: id, found: true, status: job.status || null, stage: job.stage || null,
+        handoff_sla:jobHandoffSla(job),
         attempts: Number(job.attempts || 0),
         consecutive_admission_deferrals: Number(job.consecutive_admission_deferrals || 0),
         consecutive_pressure_deferrals: Number(job.consecutive_pressure_deferrals || 0),
