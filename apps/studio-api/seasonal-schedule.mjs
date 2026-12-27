@@ -22,7 +22,7 @@ export function publicationSeason(record) {
   const caption = String(fields.Output_Caption || fields.output_caption || "");
   const copy = (title + " " + caption).replace(/[’]/g, "'").replace(/\s+/g, " ");
   // Optional internal line for other subjects, including winter seasons.
-  const tag = String(fields.Output_Notes || "").match(/^\s*Season:\s*(\d\d-\d\d)\.\.(\d\d-\d\d)\s*$/im);
+  const tag = String(fields.Output_Notes || fields.error_messages?.Output_Notes || "").match(/^\s*Season:\s*(\d\d-\d\d)\.\.(\d\d-\d\d)\s*$/im);
   const rule = rules.find(([pattern]) => pattern.test(copy));
   if (!tag && !rule) return null;
   const retrospective = /\b(?:look(?:ing)? back|throwback|archiv(?:al|e) footage|footage from last (?:summer|winter|season)|flashback)\b/i;

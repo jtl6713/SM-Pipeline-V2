@@ -3338,11 +3338,11 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
     plan: async ({ occupied_reservations: durableReservations }) => {
       checkpoint("slot_search_started");
       // Fresh occupancy except for fenced immediate release.
-      const window = seasonalWindow(record, timeZone, horizonDays);
+      const window = publishNowImmediate ? {} : seasonalWindow(record, timeZone, horizonDays);
       const heldNow = publishNowImmediate && options.deferPublishUntilGroupRelease === true;
       if (!heldNow) studioInvalidateOccupiedScheduleCache();
       const occupied = heldNow ? {} : await studioOccupiedSchedulesOrEmpty(env, {
-        excludeIds: [id], profile, platform, calendarStartMs: window.calendarStartMs, requireComplete: true });
+        excludeIds: [id], calendarStartMs: window.calendarStartMs, profile, platform, requireComplete: true });
       const laneOccupied = studioOccupiedForLane(occupied, platform, outputType).slice();
       const platformOccupied = studioOccupiedForPlatform(occupied, platform).slice();
 
