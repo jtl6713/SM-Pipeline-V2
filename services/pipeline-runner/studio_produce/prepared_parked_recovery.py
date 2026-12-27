@@ -118,6 +118,28 @@ def scoped_job(request, job):
     scope = SCOPE.get(request.get("id"))
     return bool(scope and job.get("job_id") == scope[0])
 
+def holds_lifted(client, ctx):
+    """True once none of the family is held; it then finishes normally.
+
+    These scopes render one audited part and wait for the held rest. After the
+    owner released the holds they waited forever (#5787). The ordinary route
+    keeps every claim, narration and approval check. Families under a separate
+    content correction (Claremont, Governors) keep their own route.
+    """
+    from studio_produce import queued_governors_recovery as governors
+    request, job = ctx["request"], ctx.get("job") or {}
+    if claremont_scoped(request,job) or governors.scoped_job(request,job) or job.get("step")!="render":
+        return False
+    def held(row):
+        return (field(row,"Do_Not_Publish") is True or field_str(row,"Publish_Hold_Reason")
+            or field_str(row,"Studio_Review_Hold_ID") or field_str(row,"Studio_Render_Review_Hold_ID")
+            or field(row,"Studio_Render_Review_Hold_Active") is True)
+    rows = ctx.get("outputs") or []
+    if not rows or any(held(row) for row in rows):
+        return False
+    # A hold placed since the family was loaded still counts.
+    return not any(held(client.get_record(PLATFORM_OUTPUTS_TABLE,row["id"])) for row in rows)
+
 def _target_identity(row, parent, expected):
     number, platform, kind = expected
     return (field_str(row,"Output_ID")==str(number)

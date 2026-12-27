@@ -113,6 +113,20 @@ def test_completed_cohort_never_claims_held_family_done(monkeypatch):
     with pytest.raises(steps.PreparedRecoveryWait,match="held siblings preserved"):
         steps.step_render(Mock(),ctx)
 
+def test_family_without_holds_finishes_on_the_ordinary_route(monkeypatch):
+    request,job,parent,rows=family();job["step"]="render"
+    client=Mock();client.get_record.side_effect=lambda _,oid:next(r for r in rows if r["id"]==oid)
+    ctx={"request":request,"job":job,"parent":parent,"outputs":rows,"producer_lease_valid":lambda:True}
+    special=Mock(side_effect=steps.PreparedRecoveryWait("special"));monkeypatch.setattr(p,"advance_render",special)
+    ordinary=Mock(side_effect=steps.StepWait("ordinary"));monkeypatch.setattr(steps,"_require_committed_destinations",ordinary)
+    for row in rows[1:-1]:row["fields"].update(Do_Not_Publish=False,Publish_Hold_Reason="")
+    with pytest.raises(steps.PreparedRecoveryWait,match="special"):steps.step_render(client,ctx)
+    ordinary.assert_not_called()
+    rows[-1]["fields"].update(Do_Not_Publish=False,Publish_Hold_Reason="")
+    with pytest.raises(steps.StepWait,match="ordinary"):steps.step_render(client,ctx)
+    stale=deepcopy(rows);rows[-1]["fields"]["Do_Not_Publish"]=True;ctx["outputs"]=stale
+    with pytest.raises(steps.PreparedRecoveryWait,match="special"):steps.step_render(client,ctx)
+
 def test_scanner_rearms_original_job_once_and_rechecks_family(tmp_path,monkeypatch):
     import supabase_pipeline
     monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED","true")
