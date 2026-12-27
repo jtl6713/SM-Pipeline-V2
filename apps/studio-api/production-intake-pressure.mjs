@@ -70,14 +70,18 @@ function committedReservation(row,reserve,physical=null){
 // destination reconciliation. No age-based release or durable state change.
 // A truncated inventory cannot prove room, even if its first page is idle.
 const IDLE_EXCEPTION_BUDGET=8;
-// Only work that is moving uses capacity. The producer updates its request at
-// every step, so a family untouched for this long is parked, escalated or
+// Only work that is moving uses capacity. A family counts when its request row
+// or its own job clock moved: selected-photo checkpoints write only the job, so
+// the row date alone missed them (Dec 27 2026: 3 counted, 86 in play).
+// A family untouched for this long is parked, escalated or
 // abandoned: it holds no render slot. Counting those kept all new Ideas out
 // (Dec 27 2026: 156 unfinished outputs, 8 of them moving, limit 20). A resumed
 // family counts again at its first step. The physical render cap is separate.
 export const PRODUCTION_ACTIVE_WINDOW_MS=6*60*60*1000;
 // Rounded so identical reads within one dispatch still share one request.
-const activeSince=nowMs=>new Date(Math.floor(nowMs/300000)*300000-PRODUCTION_ACTIVE_WINDOW_MS).toISOString();
+const activeSince=nowMs=>new Date(Math.floor(nowMs/300000)*300000-PRODUCTION_ACTIVE_WINDOW_MS).toISOString().replace(".000Z","Z");
+// Both clocks are UTC ISO text, so the job clock compares correctly as text.
+const activeFamily=since=>`&parent.producer.or=(updated_at.gte.${since},production_job->>updated_at.gte.${since})`;
 function idleException(row){
   if(!canonicalUuid(row.id) || row.remotion_job_id!==null ||
      !Array.isArray(row.open_claims) || row.open_claims.length!==0 ||
@@ -225,7 +229,7 @@ export async function readProductionPressure(env,profileRecordId,read,{observePe
     // Open claims and incomplete evidence always consume capacity.
     const rows=await read("platform_outputs?select=content_profile_id,id,platform,studio_output_type,parent:content_items!inner(request:production_request_id,producer:production_requests!content_items_production_request_id_fkey!inner(id,request_status,step:production_job->>step)),"
       +"output_status,render_status,remotion_job_id,open_claims:studio_render_claims_4403!studio_render_claims_4403_output_id_fkey(state)&open_claims.state=in.(claimed,attached)"
-      +"&parent.producer.updated_at=gte."+encodeURIComponent(activeSince(nowMs))
+      +activeFamily(encodeURIComponent(activeSince(nowMs)))
       +"&test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null"
       +"&and=(or(review_status.is.null,review_status.in.(Review%20Sent,Pending,Pending%20Review)),or(output_status.eq.In%20Production,and(output_status.eq.Ready%20for%20Review,or(output_caption.is.null,output_caption.eq.))))"
       +"&limit="+(config.globalLimit+IDLE_EXCEPTION_BUDGET+1));

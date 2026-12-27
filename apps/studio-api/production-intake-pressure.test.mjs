@@ -52,7 +52,7 @@ test("only families that moved in the last six hours use capacity",async()=>{
   assert.equal((await readProductionPressure({},"recProfile",read,{nowMs})).defer,false);
   // Inner joins: without them a filtered embed would keep the parked output.
   assert.match(paths[1],/parent:content_items!inner\(.*_fkey!inner\(id,/);
-  assert.match(paths[1],/&parent\.producer\.updated_at=gte\.2026-12-27T12%3A00%3A00\.000Z&/);
+  assert.match(paths[1],/&parent\.producer\.or=\(updated_at\.gte\.2026-12-27T12%3A00%3A00Z,production_job->>updated_at\.gte\.2026-12-27T12%3A00%3A00Z\)&/);
   await readProductionPressure({},"recProfile",read,{nowMs:nowMs+60000});
   assert.equal(paths[1],paths[4]);
 });
