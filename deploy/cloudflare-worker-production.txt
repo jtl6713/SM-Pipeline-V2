@@ -144,3 +144,5 @@
 2026-12-27 CT — 0.10.1468-youtube-retry-scope-4874: Four YouTube repair scans wrote filters as column.op.value, which PostgREST ignores, so every run picked up unrelated posts. The manual-publish retry marked unapproved Stories and Reels Ready to Publish while they rendered, and the finished render could then not be saved. The scans now read only YouTube posts, and the retry checks the post itself first. No new hold or limit.
 
 2026-12-27 CT — 0.10.1469-intake-job-clock-4874: Corrects 0.10.1467. The intake count read only the request row date, which selected-photo jobs do not refresh, so it saw 3 posts while 86 were in play and let more than 20 in. It now also reads the job's own clock. Same limits as before; nothing already admitted is stopped.
+
+2026-12-27 CT — 0.10.1470-ready-handoff-sla-5787: prioritize existing due unowned zero-attempt Ready Production claims after 25 minutes from the persisted queue update or eligible retry clock, ahead of fresh first turns but behind committed I4 work. Retain exact canonical admission, existing capacity/lease and holds, and no added database calls. This prioritization is not proof of the full 30-minute SLA.
