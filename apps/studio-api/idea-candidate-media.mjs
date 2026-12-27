@@ -1,3 +1,4 @@
+import { canonicalArmingReceipt } from "./idea-production-handoff-sla.mjs";
 import {existingLibraryNativeSelection,existingLibraryNarratedSelection} from './existing-library-auto-selection.mjs';
 import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseOpenProductionRequestRefsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
@@ -80,6 +81,8 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
   const next = uploaded ? [...new Set([...candidateMediaIds(fields), ...selected])] : selected;
   if (next.length > 50) throw fail(400, "Candidate media is limited to 50 assets");
   const patch = {Production_Config_Notes: mergeIdeaProductionNotes(fields.Production_Config_Notes, undefined, next), Studio_Candidate_Auto_Assigned_Ids: null};
+  if (fields.Studio_Idea_Arming_Receipt && JSON.stringify(candidateMediaIds(fields)) !== JSON.stringify(next))
+    patch.Studio_Idea_Arming_Receipt=null;
   // A changed selection invalidates prior verified catalog evidence. The
   // existing qualification owner will stamp it again once the minimum is met.
   if (Array.isArray(fields.Verified_Library_Asset_IDs) &&
@@ -435,7 +438,11 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
         const chosen=selectionPolicy(fields,matches,profileId,{rejectReason:existingLibraryRejectReason,now});
         if(chosen&&healthy()&&typeof validateExistingAssignment==='function'){
           const proposed={...candidateMediaPatch(fields,chosen),...verifiedExistingPhotoAttributes(chosen),Studio_Candidate_Auto_Assigned_Ids:chosen};
-          if(validateExistingAssignment({...fields,...proposed})&&await authorizeExistingAssignment(profileId))mediaPatch=proposed;
+          if(validateExistingAssignment({...fields,...proposed})&&await authorizeExistingAssignment(profileId)){
+            const arming=canonicalArmingReceipt(record,{source:"library_selection_ready",ids:chosen});
+            if(arming)proposed.Studio_Idea_Arming_Receipt=arming;
+            mediaPatch=proposed;
+          }
         }
       }
     } catch {status="error";errors++;}
