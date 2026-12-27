@@ -4506,7 +4506,7 @@ export function deskHealOutputFilter(kind, options = {}) {
     const pub = ["Failed", "Manual Publish Required", "Ready to Publish"]
       .map(encodeDeskFilterValue).join(",");
     const uploadFailed = `error_messages->>YouTube_Upload_Status.eq.Failed`;
-    return `${quiet}&platform.eq.YouTube&output_status.eq.${encodeDeskFilterValue("Approved for Publishing")}`
+    return `${quiet}&platform=eq.YouTube&output_status=eq.${encodeDeskFilterValue("Approved for Publishing")}`
       + `&${blankVideo}&or=(${terminal},and(${yt1},or(publish_status.in.(${pub}),${uploadFailed})))`;
   }
   if (kind === "youtube_cover_quota") {
@@ -4522,7 +4522,7 @@ export function deskHealOutputFilter(kind, options = {}) {
       "error_messages->>YouTube_Error_Message.ilike.*failed 403*",
       "error_messages->>Publish_Error_Message.ilike.*quota*",
     ].join(",");
-    return `${quiet}&platform.eq.YouTube&publish_status.neq.Published&or=(${stages})&or=(${quota})`;
+    return `${quiet}&platform=eq.YouTube&publish_status=neq.Published&or=(${stages})&or=(${quota})`;
   }
   if (kind === "youtube_manual_live") {
     const manual = encodeDeskFilterValue("Manual Publish Required");
@@ -4530,9 +4530,9 @@ export function deskHealOutputFilter(kind, options = {}) {
     const hasVideo = "error_messages->>YouTube_Video_ID.not.is.null";
     const hasUrl = "and(platform_post_url.not.is.null,platform_post_url.neq.)";
     const hasPostId = "and(error_messages->>Platform_Post_ID.not.is.null,error_messages->>Platform_Post_ID.neq.)";
-    return `${quiet}&platform.eq.YouTube`
-      + `&publish_status.neq.Published&publish_status.neq.${encodeDeskFilterValue("Published Privately")}`
-      + `&output_status.neq.Published`
+    return `${quiet}&platform=eq.YouTube`
+      + `&publish_status=neq.Published&publish_status=neq.${encodeDeskFilterValue("Published Privately")}`
+      + `&output_status=neq.Published`
       + `&or=(publish_status.eq.${manual},error_messages->>Manual_Fallback_Required.eq.true,error_messages->>Manual_Completion_Status.eq.${required})`
       + `&or=(${hasVideo},${hasUrl},${hasPostId})`;
   }
@@ -4540,8 +4540,8 @@ export function deskHealOutputFilter(kind, options = {}) {
     const manual = encodeDeskFilterValue("Manual Publish Required");
     const blankVideo = "or=(error_messages->>YouTube_Video_ID.is.null,error_messages->>YouTube_Video_ID.eq.)";
     const retryDue = "or=(publish_next_retry_at.is.null,publish_next_retry_at.lte.now())";
-    return `${quiet}&platform.eq.YouTube&publish_status.eq.${manual}`
-      + `&publish_retry_eligible.eq.true&${blankVideo}&${retryDue}`;
+    return `${quiet}&platform=eq.YouTube&publish_status=eq.${manual}`
+      + `&publish_retry_eligible=eq.true&${blankVideo}&${retryDue}`;
   }
   // #4038: YT1 upload continuation (2885). Flat filters only. PostgREST needs
   // column=op.value (not column.op.value) or the clause is ignored and the

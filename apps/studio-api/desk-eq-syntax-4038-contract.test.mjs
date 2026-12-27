@@ -4,6 +4,7 @@
  * Past Due tips (2885 / 10944 / 11045 / 10906) never pulsed under 0.10.1143.
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 import { deskHealOutputFilter } from "./supabase-pipeline-reads.mjs";
 
@@ -128,4 +129,33 @@ test("instagram_story_container_poll selects a Publishing container with no post
   assert.match(f, /publish_hold_reason\.is\.null/);
   assert.match(f, /AP1_IGS_PUBLISHED_UNVERIFIED/);
   assert.match(f, /IG_Story_Last_Attempt_At\.lt\./);
+});
+
+test("#4874 YouTube repair scans never read other platforms", () => {
+  for (const kind of ["youtube_private_source", "youtube_cover_quota", "youtube_manual_live", "youtube_manual_rearm"]) {
+    const f = deskHealOutputFilter(kind);
+    assertColumnEqForm(f, kind);
+    assert.match(f, /&platform=eq\.YouTube&/);
+  }
+  const rearm = deskHealOutputFilter("youtube_manual_rearm");
+  assert.match(rearm, /publish_status=eq\.[^&]*Manual%20Publish%20Required/);
+  assert.match(rearm, /publish_retry_eligible=eq\.true/);
+});
+
+test("#4874 the manual-publish retry skips a post that is not a parked YouTube post", async () => {
+  const source = fs.readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
+  const start = source.indexOf("async function studioRearmDueYoutubeManualPublishes(");
+  const body = source.slice(start, source.indexOf("/*__STUDIO_WORKER_END:studioRearmDueYoutubeManualPublishes__*/", start));
+  const row = (id, Platform, Publish_Status) => ({ id, fields: { Platform, Publish_Status } });
+  const rows = [row("story", "Instagram", "Not Ready"), row("short", "YouTube", "Not Ready"),
+    row("reel", "Facebook", "Manual Publish Required"), row("parked", "YouTube", "Manual Publish Required")];
+  const changed = [];
+  const run = new Function("studioWriteSource", "studioSupabaseConfigured", "listSupabaseDeskHealOutputs", "f",
+    "airtableFetch", "studioPulseYtRecord", `return (${body.trim()});`)(
+    () => "supabase", () => true, async () => rows, (r, k) => r.fields[k],
+    async (_env, _table, id, init) => { if (init?.method === "PATCH") changed.push(id); return rows.find((r) => r.id === id); },
+    async () => ({ ok: true }));
+  const results = await run({}, {});
+  assert.deepEqual(changed, ["parked"]);
+  assert.deepEqual(results.map((r) => r.id), ["parked"]);
 });

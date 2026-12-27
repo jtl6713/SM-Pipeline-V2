@@ -1049,6 +1049,10 @@ export async function studioRearmDueYoutubeManualPublishes(env, options = {}) {
   }
   const results = [];
   for (const row of rows) {
+    // #4874: a scan that ignored its own filter once let this rewrite Stories,
+    // Reels and unfinished renders. Check the row itself before any change.
+    if (String(f(row, "Platform") || "") !== "YouTube"
+      || String(f(row, "Publish_Status") || "") !== "Manual Publish Required") continue;
     try {
       const fields = {
         Publish_Status: "Ready to Publish",
