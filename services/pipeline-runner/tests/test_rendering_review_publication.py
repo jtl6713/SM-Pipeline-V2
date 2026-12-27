@@ -1,7 +1,9 @@
 import unittest
 import ast
 import copy
+import os
 from pathlib import Path
+from unittest.mock import patch
 from publish.rendering_review import (REVIEW_MARKERS, rendering_review_reason,
     verify_before_reel_creation, verify_before_reel_publication)
 
@@ -143,7 +145,6 @@ class ProcessorBoundaryTests(unittest.TestCase):
     def exercise(self, after_poll, *, before_create=None, new_container=False,
                  after_lock=None, before_lock=None, location_failure=False,
                  after_location_failure=None, fail_at_read=None,
-                 shared_claim=False, shared_claim_error=None,
                  airtable_serialization=False):
         # Execute the real processor function with fixture transports. No
         # provider, Airtable, mirror, media, or scheduling service is contacted.
@@ -197,20 +198,9 @@ class ProcessorBoundaryTests(unittest.TestCase):
             def media_meta(self, media_id):
                 return {"permalink": "https://example.test/fixture"}
         field = lambda record, key: record["fields"].get(key)
-        class ClaimError(Exception):
-            pass
-        def fake_claim(output):
-            if shared_claim_error:
-                raise ClaimError("publisher_shared_claim_unverified")
-            counters["shared_claim"] = counters.get("shared_claim", 0) + 1
-            return {"ok": True}
         namespace = {
-            "shared_dispatch_claim_required": lambda _output_id=None: shared_claim,
             "ig_publish_lease_required": lambda: False,
             "IgPublishLeaseError": type("IgPublishLeaseError", (Exception,), {}),
-            "ReviewDispatchClaimError": ClaimError,
-            "is_chicago_reel": lambda _client, _output: True,
-            "claim_chicago_dispatch": fake_claim,
             "Any": object, "AirtableClient": lambda: client, "RECORD_ID_PREFIX": "rec",
             "PLATFORM_OUTPUTS_TABLE": "outputs", "field": field,
             "field_str": lambda r, k: str(field(r, k) or ""),
@@ -316,20 +306,18 @@ class ProcessorBoundaryTests(unittest.TestCase):
         self.assertEqual(calls["create"], 1)
         self.assertEqual(calls["publish"], 0)
 
-    def test_shared_claim_denial_blocks_graph_before_python_lock_patch(self):
-        result, calls, _ = self.exercise(
-            None, new_container=True, shared_claim=True, shared_claim_error=True)
-        self.assertEqual(result["reason"], "publisher_shared_claim_unverified")
-        self.assertEqual(calls["create"], 0)
-        self.assertEqual(calls["publish"], 0)
-        self.assertEqual(calls["writes"], 0)
-
-    def test_verified_chicago_shared_claim_allows_existing_graph_flow(self):
-        result, calls, _ = self.exercise(None, new_container=True, shared_claim=True)
+    def test_retired_october_pilot_no_longer_blocks_its_reel(self):
+        # #4874: the PC still carries the pilot's settings for output 8447.
+        with patch.dict(os.environ, {
+            "RENDERING_REVIEW_IG_DISPATCH_CLAIM_REQUIRED": "true",
+            "RENDERING_REVIEW_EXACT_OUTPUT_ID": "rec0uVrVeiUM6shp9",
+        }):
+            result, calls, _ = self.exercise(None, new_container=True)
         self.assertTrue(result["processed"])
-        self.assertEqual(calls["shared_claim"], 1)
         self.assertEqual(calls["create"], 1)
         self.assertEqual(calls["publish"], 1)
+        source = (Path(__file__).parents[1] / "ap1_ig" / "processor.py").read_text()
+        self.assertNotIn("dispatch_claim", source)
 
     def test_unheld_new_reel_can_still_create_and_publish(self):
         result, calls, _ = self.exercise(None, new_container=True)
