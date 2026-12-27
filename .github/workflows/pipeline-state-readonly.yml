@@ -1,0 +1,51 @@
+name: Pipeline state (read-only)
+
+# Shows locked scheduling lanes and the ready-production queue. Changes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      ideas:
+        description: Optional idea record ids to look up, separated by commas (60 at most)
+        type: string
+        default: ''
+  pull_request:
+    branches: [main]
+    paths:
+      - 'repair/scripts/pipeline-state-readonly.py'
+      - '.github/workflows/pipeline-state-readonly.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-state-readonly
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python repair/scripts/pipeline-state-readonly.py --self-test
+
+  read:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read lanes and queue
+        env:
+          IDEAS: ${{ inputs.ideas }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python repair/scripts/pipeline-state-readonly.py
