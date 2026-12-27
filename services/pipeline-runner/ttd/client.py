@@ -177,3 +177,8 @@ def public_post_ids_from(payload: dict[str, Any]) -> list[str]:
 
 def is_capacity_error(payload: Any) -> bool:
     return "pending" in str(payload or "").casefold()
+
+
+def is_pending_share_refusal(status_code: int, payload: Any) -> bool:
+    """TikTok's explicit "too many unposted drafts" refusal: no draft was created."""
+    return 400 <= status_code < 500 and "spam_risk_too_many_pending_share" in str(payload or "")
