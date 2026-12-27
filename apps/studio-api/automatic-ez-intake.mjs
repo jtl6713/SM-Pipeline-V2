@@ -250,12 +250,14 @@ export async function queueAcceptedAutomaticEz({idea,draft,listRequests,commitDr
   if(prior&&(prior.idea_id!==idea.id||prior.profile_id!==context.profileId||
       (prior.production_request_id&&prior.production_request_id!==draft.id)))
     throw new Error("Existing queue job does not match the accepted intake");
+  let acceptedIdea=idea;
   if(idea.fields.Candidate_Status!=="Approved") {
-    const saved=await commitIdea(idea,draft);
+    const saved=await commitIdea(idea,draft,context);
+    acceptedIdea=saved;
     if(saved?.id!==idea.id||saved.fields?.Candidate_Status!=="Approved"||!automaticEzAcceptedContext(draft,saved))
       throw new Error("Automatic EZ Idea acceptance could not be verified");
   }
-  const job=prior||await enqueue(idea.id,context.profileId);
+  const job=prior||await enqueue(idea.id,context.profileId,acceptedIdea);
   if(!job||job.idea_id!==idea.id||job.profile_id!==context.profileId||
       (job.production_request_id&&job.production_request_id!==draft.id))throw new Error("Acceptance saved; durable queue needs reconciliation");
   return {queued:true,idea_id:idea.id,production_request_id:draft.id,job_status:job.status||null,
