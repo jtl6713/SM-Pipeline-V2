@@ -636,6 +636,21 @@ export function readyProductionSelectJobs(jobs, {
     (job.stage==="discovered" || job.stage==="rediscovered") && job.attempts===0 &&
     job.lease_expires_ms===0 && Number.isSafeInteger(job.next_attempt_ms) &&
     job.next_attempt_ms>=0 && readyProductionDueSince(job)<=nowMs-15*60_000;
+  // #5787: reserve a fair first-claim turn before the 30-minute handoff
+  // objective expires. The R2 enqueue/rediscovery update is the earliest
+  // verified queue observation; the source Idea's creation date is not an
+  // arming timestamp. A fresh capacity denial moves the deadline forward.
+  // This is ordering only: canonical eligibility, holds, owner/revision,
+  // governor and the same claim/lease remain binding.
+  const firstHandoffSince = job => {
+    if (job.status!=="queued" || job.owner!==null ||
+        !["discovered","rediscovered"].includes(job.stage) || job.attempts!==0 ||
+        job.lease_expires_ms!==0 || !Number.isSafeInteger(job.next_attempt_ms) ||
+        job.next_attempt_ms<0) return Number.POSITIVE_INFINITY;
+    const queuedAt=Date.parse(job.updated_at||"");
+    return Number.isFinite(queuedAt) ? Math.max(queuedAt,job.next_attempt_ms) : Number.POSITIVE_INFINITY;
+  };
+  const approachingHandoffSla = job => firstHandoffSince(job)<=nowMs-25*60_000;
   // #4874: an independently verified, still-unclaimed incident key receives
   // one first-admission turn, on par with accepted first narration. The
   // caller supplies only the expiring exact cohort; original committed I4,
@@ -644,7 +659,7 @@ export function readyProductionSelectJobs(jobs, {
   const exactFirstTurn = job => exactFirst.has(job.idea_id) && priority.has(job.idea_id) &&
     job.status==="queued" && job.stage==="discovered" && job.attempts===0 && job.owner===null &&
     job.lease_expires_ms===0 && job.next_attempt_ms===0 && !job.consecutive_admission_deferrals;
-  const rank = job => committed(job) ? 4 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
+  const rank = job => committed(job) ? 4 : approachingHandoffSla(job) ? 3.5 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
     (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedFirstClaim(job) || agedRetry(job) || continuingDraft(job) || agedScheduleReconciliation(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
@@ -656,7 +671,9 @@ export function readyProductionSelectJobs(jobs, {
   // global slots and block new photo-ready planning indefinitely.
   const oldestDue=(left,right)=>readyProductionDueSince(left)-readyProductionDueSince(right);
   const planning = available.filter((job) => job.status !== "awaiting_review")
-    .sort((left, right) => rank(right)-rank(left)||oldestDue(left,right));
+    .sort((left, right) => rank(right)-rank(left) ||
+      (approachingHandoffSla(left) && approachingHandoffSla(right)
+        ? firstHandoffSince(left)-firstHandoffSince(right) : oldestDue(left,right)));
   const monitoring = available.filter((job) => job.status === "awaiting_review").sort(oldestDue);
   const take = (candidates, quota) => {
     let taken = 0;

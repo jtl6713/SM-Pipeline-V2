@@ -1489,3 +1489,31 @@ test("#4874 exact zero-attempt incident key gets one fair first turn without dis
   assert.deepEqual(pick({},[dueMonitor]),["same-profile-review","monitor"]);
   assert.deepEqual(pick({},[],{maxConcurrency:1}),["first"]);
 });
+
+
+test("#5787 first production handoff nearing 30 minutes cannot starve behind newly accepted first turns",()=>{
+  const nowMs=Date.parse("2026-12-27T20:00:00Z");
+  const ts=minutes=>new Date(nowMs-minutes*60_000).toISOString();
+  const waiting={idea_id:"waiting",profile_id:"ny",status:"queued",stage:"discovered",attempts:0,
+    owner:null,lease_expires_ms:0,next_attempt_ms:0,created_at:ts(120),updated_at:ts(25)};
+  const fresh={...waiting,idea_id:"fresh",created_at:ts(240),updated_at:ts(1),
+    production_request_id:"recReadyReq000001",selected_photo_revision:"bc95ff59-9c38-4795-9934-eb7e2b709771"};
+  const monitor={idea_id:"monitor",profile_id:"la",status:"awaiting_review"};
+  const pick=(patch={},extra=[],opts={})=>readyProductionSelectJobs([fresh,{...waiting,...patch},monitor,...extra],{
+    nowMs,maxConcurrency:2,maxPerProfile:1,...opts}).map(j=>j.idea_id);
+  assert.deepEqual(pick(),["waiting","monitor"]);
+  assert.deepEqual(pick({stage:"rediscovered"}),["waiting","monitor"]);
+  // Creation date cannot make a newly enqueued old Idea an SLA breach.
+  for(const patch of [{updated_at:ts(24)},{updated_at:undefined},{updated_at:"bad"},{updated_at:ts(-1)},
+    {next_attempt_ms:nowMs+1},{next_attempt_ms:nowMs-60_000,consecutive_admission_deferrals:1},
+    {lease_expires_ms:nowMs+1,owner:"active"},{owner:"active"},{status:"blocked"},{status:"completed"},
+    {stage:"waiting_assets"},{attempts:1}]) assert.deepEqual(pick(patch),["fresh","monitor"]);
+  // Actual enqueue/deadline age wins among urgent jobs, not Idea title or age.
+  const older={...waiting,idea_id:"older",created_at:ts(30),updated_at:ts(28)};
+  assert.deepEqual(pick({},[older]),["older","monitor"]);
+  const committed={...waiting,idea_id:"committed",status:"retry_wait",stage:"awaiting_i4",
+    attempts:1,production_request_id:"recReadyReq000002",next_attempt_ms:nowMs-1};
+  assert.deepEqual(pick({},[committed]),["committed","monitor"]);
+  assert.deepEqual(pick({},[],{maxConcurrency:1}),["waiting"]);
+  assert.deepEqual(pick({},[],{maxConcurrency:0}),[]);
+});
