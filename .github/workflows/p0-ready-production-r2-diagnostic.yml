@@ -94,3 +94,48 @@ jobs:
             except Exception as exc:
               print(f'R2_JOB_PARSE_ERROR {file.stem}: {type(exc).__name__}')
           PY
+      - name: Watch the scan position and count queue entries without mutation
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUCKET=$(cat /tmp/r2-bucket.txt)
+          cat > /tmp/watch.py <<'PY'
+          import json,os,time,urllib.parse,urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+          base=f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CLOUDFLARE_ACCOUNT_ID']}/r2/buckets/{os.environ['BUCKET']}/objects"
+          head={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']}
+          def get(url):
+            with urllib.request.urlopen(urllib.request.Request(url,headers=head),timeout=30) as r: return r.read()
+          root='studio/state/ready-production/v1/'
+          def obj(k): return json.loads(get(base+'/'+urllib.parse.quote(k,safe='')))
+          keys=[];cur=None
+          while True:
+            q={'prefix':root+'jobs/','per_page':'1000'}
+            if cur:q['cursor']=cur
+            d=json.loads(get(base+'?'+urllib.parse.urlencode(q)))
+            keys+=[o['key'] for o in d['result']]
+            info=d.get('result_info') or {};cur=info.get('cursor')
+            if not cur or not info.get('is_truncated'):break
+          keys.sort();print('queue_entries',len(keys))
+          def load(k):
+            try:return obj(k)
+            except Exception as e:return {'status':'read_'+type(e).__name__}
+          with ThreadPoolExecutor(12) as ex: jobs=list(ex.map(load,keys))
+          import collections
+          now=time.time()*1000
+          act=[(i,j) for i,j in enumerate(jobs) if j.get('status') in ('queued','retry_wait','running','awaiting_review')]
+          print('status',collections.Counter(j.get('status') for j in jobs))
+          print('active_stage',collections.Counter((j.get('status'),j.get('stage')) for _,j in act).most_common(25))
+          due=[(i,j) for i,j in act if (j.get('next_attempt_ms') or 0)<=now and (j.get('lease_expires_ms') or 0)<=now]
+          print('due_by_profile',collections.Counter(j.get('profile_id') for _,j in due))
+          for i,j in due: print('DUE',i,j.get('idea_id'),j.get('profile_id'),j.get('status'),j.get('stage'),j.get('attempts'),j.get('created_at'),j.get('updated_at'),bool(j.get('completion_receipt_only_4874')))
+          import base64
+          for n in range(9):
+            c=obj(root+'scan-cursor.json');l=obj(root+'last-run.json');cur=c.get('cursor') or ''
+            try: at=urllib.parse.unquote(base64.b64decode(cur.split('-',1)[1]+'==').decode())
+            except Exception: at=cur[:40]
+            pos=sum(k<=(json.loads(at).get('startAfter','') if at.startswith('{') else '') for k in keys)
+            print('scan',c.get('updated_at'),'position',pos,'scanned',c.get('scanned'),'| run',l.get('started_at'),l.get('status'),l.get('stage'),'queue_only',l.get('queue_only'),'selected',l.get('selected'),'claimed',l.get('claimed'),str(l.get('results'))[:200],str(l.get('deferred_by_governor') or l.get('deferredByGovernor') or '')[:200],str(l.get('error') or '')[:160])
+            if n<8: time.sleep(31)
+          PY
+          BUCKET="$BUCKET" python /tmp/watch.py
