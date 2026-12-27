@@ -56,7 +56,7 @@ test("failed or ambiguous network completion preserves Submitted until readback"
     source.indexOf("/*__STUDIO_WORKER_END:platformOutputSeedFields__*/"));
   assert.match(promote,/promotionHandoff = \{ recoveryHold: true, promotionReadbackRecovery: true \}/);
   assert.match(seed,/ordinaryPromotionReadback = options\.promotionReadbackRecovery === true/);
-  assert.match(seed,/ordinaryPromotionReadback \? \{\} : \(options\.recoveryReviewOnly === true \? \{\} : \{ Do_Not_Publish: true \}\)/);
+  assert.match(seed,/\.\.\.\(recoveryNeedsHold \? \{\s*Do_Not_Publish: true,/);
   assert.match(seed,/Auto_Publish_Enabled: false/);
   assert.match(seed,/Publish_Status: "Not Ready"/);
   assert.doesNotMatch(promote,/recoveryReviewOnly/);

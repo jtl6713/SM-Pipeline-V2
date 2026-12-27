@@ -40,7 +40,8 @@ test("root repair is per-profile, exact-plan and zero-output only",()=>{
  assert.match(body,/reviewOnlyRequestId === sampled\.id/);
  assert.match(body,/recoveryHold:true,skipDirectiveSync:true,recoveryReviewOnly,/);
  assert.match(body,/recoveryReviewOnly \? \(f\(row,"Do_Not_Publish"\)===false/);
- assert.match(body,/f\(row,"Do_Not_Publish"\)===true && f\(row,"Auto_Publish_Enabled"\)!==true/);
+ assert.match(body,/f\(row,"Do_Not_Publish"\)===true \|\| \(f\(row,"Output_Status"\)==="In Production"/);
+ assert.match(body,/&& f\(row,"Auto_Publish_Enabled"\)!==true\)\)/);
  for (const field of ["Output_Status","Review_Status","Publish_Status","Auto_Publish_Enabled","Review_Decision_At","Published_At","Platform_Post_URL","YouTube_Video_ID","Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"]) {
    assert.ok(body.includes('f(row,"'+field+'")'), "recovery verifies "+field);
  }
@@ -59,7 +60,8 @@ test("media source failure cannot block creation of user-editable recovery outpu
  assert.match(effect,/effective\.recovery_media_issue/);
  assert.match(seed,/Render_Status: "Blocked"/);
  assert.match(seed,/Asset_Selection_Notes: effective\.recovery_media_issue/);
- assert.match(seed,/options\.recoveryReviewOnly === true \? \{\} : \{ Do_Not_Publish: true \}/);
+ assert.match(seed,/\.\.\.\(recoveryNeedsHold \? \{\s*Do_Not_Publish: true,/);
+ assert.doesNotMatch(seed,/Recovery fanout requires separate safety verification/);
  assert.match(seed,/productionRequestRevisionOpen\(requestRecord\)/);
  assert.match(seed,/Test_Run_ID/);
  assert.match(seed,/Review-only recovery requires a new non-test output/);
@@ -159,20 +161,30 @@ test("execute real seed: ordinary recovery cannot arm publication; legacy and te
  const receiptRow=mapAirtableOutputToSupabase({id:"rec00000000000001",fields:receiptSeed},context);
  assert.equal(receiptRow.do_not_publish,false);
  assert.equal(assessFreshSupabasePublish(airtableShapedOutputFromSupabase(receiptRow)).reason,"auto_publish_disabled");
+ // Rebuilding an output is not itself a reason to hold it. Every rebuilt
+ // output still needs Factory approval before the publish gate can open.
  for(const [req,eff,pack,opts,p] of [
    [autoRequest,readyEffective,complete,{recoveryHold:true},parent],
-   [autoRequest,{...readyEffective,recovery_media_issue:"Music source unavailable"},complete,opt,parent],
    [autoRequest,readyEffective,{...complete,status:"Pending"},opt,parent],
-   [{...autoRequest,fields:{...autoRequest.fields,Test_Run_ID:"test"}},readyEffective,complete,opt,parent],
    [{...autoRequest,fields:{...autoRequest.fields,revision:true}},readyEffective,complete,opt,parent],
    [autoRequest,readyEffective,complete,opt,{...parent,fields:{Do_Not_Produce:true}}],
    [{...autoRequest,fields:{...autoRequest.fields,Production_Notes:"origin=manual"}},readyEffective,complete,opt,parent],
  ]) {
-   const guarded=seed(p,req,output,eff,pack,opts);
-   assert.equal(guarded.Do_Not_Publish,true);
-   assert.ok(guarded.Publish_Hold_Reason);
-   assert.equal(guarded.Auto_Publish_Enabled,false);
+   const rebuilt=seed(p,req,output,eff,pack,opts);
+   assert.notEqual(rebuilt.Do_Not_Publish,true);
+   assert.equal(Object.hasOwn(rebuilt,"Publish_Hold_Reason"),false);
+   for(const [key,value] of Object.entries({Output_Status:"In Production",Review_Status:"Pending Review",Publish_Status:"Not Ready",
+     Auto_Publish_Enabled:false,Scheduled_Post_Date:null,Studio_Scheduled_At:null,YouTube_Scheduled_Publish_At:null})) assert.equal(rebuilt[key],value,key);
+   const row=mapAirtableOutputToSupabase({id:"rec00000000000001",fields:rebuilt},context);
+   assert.equal(assessFreshSupabasePublish(airtableShapedOutputFromSupabase(row)).reason,"auto_publish_disabled");
  }
+ // A real media problem, or a test run, still holds the output.
+ const media=seed(parent,autoRequest,output,{...readyEffective,recovery_media_issue:"Music source unavailable"},complete,opt);
+ assert.equal(media.Do_Not_Publish,true);
+ assert.equal(media.Publish_Hold_Reason,"Music source unavailable");
+ const tested=seed(parent,{...autoRequest,fields:{...autoRequest.fields,Test_Run_ID:"test"}},output,readyEffective,complete,opt);
+ assert.equal(tested.Do_Not_Publish,true);
+ assert.match(tested.Publish_Hold_Reason,/Test output/);
  const legacy=seed(parent,request,output,effective,pkg,{recoveryHold:true});
  assert.equal(legacy.Do_Not_Publish,true);
  assert.equal(legacy.Auto_Publish_Enabled,false);
