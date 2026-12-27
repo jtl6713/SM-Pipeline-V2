@@ -32,22 +32,55 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: |
+          python repair/scripts/ideas-to-production-command.py 0000000000000000000000000000000000000000 /tmp/command.json
+          pwsh -NoProfile -Command '$e=$null;[void][System.Management.Automation.Language.Parser]::ParseInput((Get-Content /tmp/command.json -Raw | ConvertFrom-Json).command,[ref]$null,[ref]$e);if($e){$e;exit 1}'
       - run: node --test repair/scripts/ideas-to-production.test.mjs
 
   send:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Check every idea, then send the batch
+      - name: Check every idea, then send the batch from the Runner host
+        shell: bash
         env:
-          SUPABASE_URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: node repair/scripts/ideas-to-production.mjs
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          token=''
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then token="$candidate"; break; fi
+          done
+          test -n "$token" || { echo "Operations did not answer. Nothing was sent."; exit 1; }
+          python repair/scripts/ideas-to-production-command.py "$GITHUB_SHA" /tmp/command.json
+          idle=false
+          for _ in $(seq 1 30); do
+            curl -fsS --max-time 10 -H "Authorization: Bearer $token" "$BASE/api/status" -o /tmp/status.json || true
+            if jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/status.json >/dev/null 2>&1; then idle=true; break; fi
+            sleep 10
+          done
+          [[ "$idle" == true ]] || { echo "Operations stayed busy. Nothing was sent."; exit 1; }
+          # One submission only. An unclear answer is never retried.
+          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-binary @/tmp/command.json || true)
+          [[ "$code" == 202 ]] || { echo "Operations answered $code"; exit 1; }
+          job=$(jq -er '.job.id' /tmp/start.json)
+          state=running
+          for _ in $(seq 1 110); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $token" "$BASE/api/jobs/$job" -o /tmp/job.json || true
+            state=$(jq -r '.job.status // "running"' /tmp/job.json 2>/dev/null || echo running)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          # Only the script's own lines are shown.
+          jq -r '.job.log // ""' /tmp/job.json | tr -d '\r' | grep -E '^IDEAS [ -~]{1,240}$' || true
+          [[ "$state" == ok ]] && jq -r '.job.log' /tmp/job.json | grep -qE '^IDEAS done: sent=[0-9]+'

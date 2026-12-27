@@ -16,7 +16,7 @@ const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.le
 
 export function validateBatch(batch) {
   const ideas = batch?.ideas;
-  if (!batch?.batch || !batch.approval || !/^[^@\s]+@[^@\s]+$/.test(batch.approved_by || "")) throw new Error("batch needs a name, an approver and the approval");
+  if (!batch?.batch || !batch.approval || !ID.test(batch.approved_by || "")) throw new Error("batch needs a name, an approver's Studio user id and the approval");
   if (!Array.isArray(ideas) || !ideas.length || ideas.length > MAX_IDEAS) throw new Error(`batch needs 1 to ${MAX_IDEAS} ideas`);
   if (new Set(ideas.map((i) => i.id)).size !== ideas.length) throw new Error("batch repeats an idea");
   for (const idea of ideas) {
@@ -33,8 +33,9 @@ export async function run({ batch, env, rest, shape, openRequests, authorize, de
   validateBatch(batch);
   const authorization = await authorize(batch.approved_by);
   if (!authorization?.authorized || !authorization.permissions?.ideas_promote || !authorization.permissions?.production_configure) {
-    throw new Error("approver cannot send ideas to Production");
+    throw new Error(`approver cannot send ideas to Production: ${authorization?.authorization_error || "permission missing"}`);
   }
+  if (authorization.user?.record_id !== batch.approved_by) throw new Error("approver identity does not match");
   const ready = [];
   for (const want of batch.ideas) {
     const rows = await rest(env, `idea_candidates?airtable_record_id=eq.${want.id}&select=${PENDING_SELECT}&limit=2`);
@@ -67,9 +68,10 @@ export async function run({ batch, env, rest, shape, openRequests, authorize, de
   return ready.length;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+async function main() {
   const batch = JSON.parse(readFileSync(new URL("../../deploy/ideas-to-production.json", import.meta.url), "utf8"));
   const env = { SUPABASE_URL: process.env.SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) throw new Error("database key is missing");
   const reads = await import("../../apps/studio-api/supabase-pipeline-reads.mjs");
   const { ROLE_PERMISSIONS } = await import("../../apps/studio-api/worker.js");
   const { loadAuthorizationFromSupabase } = await import("../../apps/studio-api/supabase-auth-mirror.mjs");
@@ -77,9 +79,25 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const count = await run({
     batch, env, rest: reads.supabaseRest, shape: reads.airtableShapedIdeaFromSupabase,
     openRequests: reads.listSupabaseOpenProductionRequestRefsForIdea,
-    authorize: (email) => loadAuthorizationFromSupabase(env, email, { email, source: "github-ideas-to-production" }, { rolePermissions: ROLE_PERMISSIONS }),
-    defaults: productionRequestDefaultsFromIdea,
+    authorize: async (userId) => {
+      const users = await reads.supabaseRest(env, `studio_users?airtable_record_id=eq.${userId}&select=email&limit=2`);
+      if (users?.length !== 1 || !users[0].email) throw new Error("approver not verified");
+      const email = users[0].email;
+      return loadAuthorizationFromSupabase(env, email, { email, source: "github-ideas-to-production" }, { rolePermissions: ROLE_PERMISSIONS });
+    },
+    defaults: productionRequestDefaultsFromIdea, log: (line) => console.log(`IDEAS ${line}`),
   });
-  console.log(`IDEAS_TO_PRODUCTION=PASS sent=${count}`);
-  process.exit(0);
+  console.log(`IDEAS done: sent=${count}`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await main();
+    process.exit(0);
+  } catch (error) {
+    // GitHub logs are public: one short line, with no address or link in it.
+    const reason = String(error?.message || error).replace(/\S+@\S+|https?:\S+/g, "[hidden]").replace(/[^\x20-\x7e]/g, " ").slice(0, 200);
+    console.log(`IDEAS stopped: ${reason}`);
+    process.exit(1);
+  }
 }

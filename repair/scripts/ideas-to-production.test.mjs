@@ -8,8 +8,8 @@ import { productionRequestDefaultsFromIdea } from "../../apps/studio-api/worker-
 import { selectedVoIntentMatches } from "../../apps/studio-api/selected-voiceover-pending.mjs";
 
 const batch = JSON.parse(readFileSync(new URL("../../deploy/ideas-to-production.json", import.meta.url), "utf8"));
-const auth = { authorized: true, email: batch.approved_by, permissions: ROLE_PERMISSIONS.Owner,
-  user: { record_id: "recAAAAAAAAAAAAAA" }, organization: { record_id: "recBBBBBBBBBBBBBB" } };
+const auth = { authorized: true, email: "owner@example.com", permissions: ROLE_PERMISSIONS.Owner,
+  user: { record_id: batch.approved_by }, organization: { record_id: "recBBBBBBBBBBBBBB" } };
 const PROFILE = "recCCCCCCCCCCCCCC";
 
 function world(edit = () => {}, overrides = {}) {
@@ -74,7 +74,8 @@ for (const [name, edit] of Object.entries({
 
 test("stops for an open request or an approver without permission", async () => {
   for (const o of [{ openRequests: async () => [{ id: "recDDDDDDDDDDDDDD" }] }, { openRequests: async () => null },
-    { authorize: async () => ({ ...auth, permissions: ROLE_PERMISSIONS.Viewer }) }]) {
+    { authorize: async () => ({ ...auth, permissions: ROLE_PERMISSIONS.Viewer }) },
+    { authorize: async () => ({ ...auth, user: { record_id: "recEEEEEEEEEEEEEE" } }) }]) {
     const w = world(undefined, o);
     await assert.rejects(w.go());
     assert.equal(w.calls.length, 0);
