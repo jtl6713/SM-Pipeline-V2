@@ -6,13 +6,15 @@ to the Runner's own resume endpoint, which requeues the ORIGINAL job at its
 checkpoint. The Runner keeps its own claim checks, so a render or voiceover that
 already started is never started twice; it parks again if it cannot continue.
 
+`queue` is read-only. It shows running and queued jobs, the Runner's admission
+state, and compares two ways of counting unfinished posts for the intake limit.
 `explain` is read-only. It takes output ids whose render was claimed but never
 attached, and names the first check that keeps the Runner from continuing.
 
 It never edits the queue, Supabase, media, holds, approvals or schedules, and
 never repeats a POST.
 """
-import hashlib, json, os, re, sys, sqlite3
+import hashlib, json, os, re, sys, sqlite3, time
 from pathlib import Path
 
 RUNNER = Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
@@ -116,7 +118,21 @@ def explain(client, oid, root, health):
             "finished": str((end or {}).get("status") or "no_record"), "live": str(live[0]) if live else "not_listed"}
 
 
+INTAKE = ("platform_outputs?select=id,parent:content_items!inner(producer:production_requests!content_items_production_request_id_fkey!inner(id))"
+          "{filter}&test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null"
+          "&output_status=eq.In%20Production&limit=300")
+
+
+def intake_filters(since):
+    """The live filter, and the corrected one that also reads the job's own clock."""
+    stamp = since.replace(":", "%3A")
+    return {"by_row": "&parent.producer.updated_at=gte." + stamp,
+            "by_row_or_job": f"&parent.producer.or=(updated_at.gte.{stamp},production_job->>updated_at.gte.{stamp})",
+            "impossible": "&parent.producer.or=(updated_at.gte.2099-01-01T00%3A00%3A00Z,production_job->>updated_at.gte.2099-01-01T00%3A00%3A00Z)"}
+
+
 def selftest():
+    assert "production_job->>updated_at.gte.2026-12-27T12%3A00%3A00Z" in intake_filters("2026-12-27T12:00:00Z")["by_row_or_job"]
     assert canonical({"b": [1.0, 0.6, None, True], "a": "é"}) == '{"a":"é","b":[1,0.6,null,true]}'
     a, b = "recGiZIybgyaCvSSr", "recTaRHSeIrTf6VjA"
     assert request_ids(a + "," + b) == [a, b]
@@ -144,8 +160,8 @@ def selftest():
 
 
 def main(mode, raw=""):
-    need(mode in ("list", "resume", "explain"), "scope")
-    ids = [] if mode == "list" else request_ids(raw)
+    need(mode in ("list", "resume", "explain", "queue"), "scope")
+    ids = [] if mode in ("list", "queue") else request_ids(raw)
     import requests
     from dotenv import load_dotenv
     need((RUNNER / ".env").is_file(), "runner_env_missing")
@@ -183,6 +199,32 @@ def main(mode, raw=""):
     client = AirtableClient()
     need(studio_write_source(client._settings) == "supabase", "canonical_authority")
     headers = {"X-Pipeline-Secret": os.environ["PIPELINE_RUNNER_SHARED_SECRET"]}
+    if mode == "queue":
+        now = time.time()
+        with sqlite3.connect(g.database_path().resolve().as_uri() + "?mode=ro", uri=True, timeout=5) as db:
+            found = db.execute("SELECT request_id,state,available_at,enqueued_at,consecutive_yields,resume_requested FROM producer_jobs "
+                               "WHERE state IN ('running','queued') ORDER BY state DESC,available_at LIMIT 100").fetchall()
+        for rid, state, ready, since, yields, asked in found:
+            say("PARKED_JOB", {"request": rid, "queue": state, "ready_in_s": round(ready - now), "waiting_min": round((now - since) / 60),
+                               "yields": yields, "resume": asked})
+        with requests.Session() as session:
+            session.trust_env = False
+            res = session.get(LOCAL + "/admin/workload", headers={"X-Pipeline-Secret": os.environ["PIPELINE_RUNNER_SHARED_SECRET"]}, timeout=25, allow_redirects=False)
+            res.raise_for_status()
+        w = res.json()
+        say("PARKED_JOB", {k: w.get(k) if isinstance(w.get(k), (bool, int)) else str(w.get(k)) for k in (
+            "active_jobs", "active_worker_heavy", "queued_jobs", "runnable_queued_jobs", "paused_jobs", "max_jobs",
+            "admission_paused", "exact_preparation_wait_reason", "database_circuit_phase")})
+        from supabase_pipeline import _rest
+        settings = AirtableClient()._settings
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 6 * 3600))
+        for name, text in intake_filters(since).items():
+            try:
+                count = len(_rest(settings, INTAKE.replace("{filter}", text), "GET"))
+            except Exception as exc:
+                count = type(exc).__name__
+            say("PARKED_JOB", {"intake": name, "posts": count})
+        return say("PARKED_JOBS_DONE", {"mode": mode, "count": len(found)})
     if mode == "explain":
         with requests.Session() as session:
             session.trust_env = False
