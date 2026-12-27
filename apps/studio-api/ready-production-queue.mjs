@@ -546,6 +546,17 @@ function readyProductionDueSince(job) {
   return Number.isFinite(time)?time:Number.POSITIVE_INFINITY;
 }
 
+// #4874: when one profile has both a due new Idea and an overdue render check,
+// they share its single slot by turns. Checks used to win every time, so a
+// profile with many finished videos never started another Idea. The turn comes
+// from the minute, mixed so it cannot line up with the rotating 100-job scan.
+export function readyProductionMonitorTurn(nowMs = Date.now()) {
+  let mixed = Math.floor(Number(nowMs) / 60_000) | 0;
+  mixed = Math.imul(mixed ^ (mixed >>> 15), 0x2c1b3c6d);
+  mixed = Math.imul(mixed ^ (mixed >>> 12), 0x297a2d39);
+  return ((mixed ^ (mixed >>> 15)) & 1) === 1;
+}
+
 export function readyProductionSelectJobs(jobs, {
   nowMs = Date.now(),
   maxConcurrency = READY_PRODUCTION_MAX_CONCURRENCY,
@@ -663,10 +674,10 @@ export function readyProductionSelectJobs(jobs, {
     // With the normal one-claim-per-profile cap, planning first could starve
     // a due QA/Factory continuation of the same profile indefinitely. Give
     // one demonstrably overdue monitor its turn (then plan other profiles),
-    // but never preempt an exact committed I4 handoff. A successful monitor
+    // on alternating turns so new Ideas also keep moving, but never preempt an exact committed I4 handoff. A successful monitor
     // receives its existing next deadline, allowing planning to resume.
     const firstPlan=planning[0];
-    const blockedMonitor=profileCap===1 && !committed(firstPlan) && monitoring.find(job=>
+    const blockedMonitor=profileCap===1 && !committed(firstPlan) && readyProductionMonitorTurn(nowMs) && monitoring.find(job=>
       String(job.profile_id||"unscoped")===String(firstPlan.profile_id||"unscoped") &&
       Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
       readyProductionDueSince(job)<=nowMs-15*60_000);
