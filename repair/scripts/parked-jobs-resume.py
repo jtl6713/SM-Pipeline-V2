@@ -10,6 +10,8 @@ already started is never started twice; it parks again if it cannot continue.
 state, and compares two ways of counting unfinished posts for the intake limit.
 `explain` is read-only. It takes output ids whose render was claimed but never
 attached, and names the first check that keeps the Runner from continuing.
+`voiceovers` is read-only. It takes Story output ids and says whether ElevenLabs
+history holds the voiceover their earlier attempt asked for. It makes no audio.
 
 It never edits the queue, Supabase, media, holds, approvals or schedules, and
 never repeats a POST.
@@ -131,7 +133,48 @@ def intake_filters(since):
             "impossible": "&parent.producer.or=(updated_at.gte.2099-01-01T00%3A00%3A00Z,production_job->>updated_at.gte.2099-01-01T00%3A00%3A00Z)"}
 
 
+def history_summary(items, text, voice, model, start, end):
+    """Count exact takes of this sentence, and those made during the attempt."""
+    same = [x for x in items if x.get("text") == text and x.get("voice_id") == voice and x.get("model_id") == model]
+    return {"takes": len(same), "takes_in_attempt": sum(start - 60 <= int(x.get("date_unix") or 0) <= end + 300 for x in same)}
+
+
+def voiceover(client, session, oid):
+    """Look up the exact sentence of one Story. GET only."""
+    from datetime import datetime
+    from config import load_settings
+    from p2.constants import ELEVENLABS_MODEL_ID
+    from p2.elevenlabs_client import resolve_content_voice_id
+    from render.fields import field, field_str, first_linked_id
+    from studio_produce import story_voiceover as sv
+    from studio_produce.constants import CONTENT_ITEMS_TABLE, PLATFORM_OUTPUTS_TABLE
+    from supabase_pipeline import _rest
+    row = client.get_record(PLATFORM_OUTPUTS_TABLE, oid)
+    parent = client.get_record(CONTENT_ITEMS_TABLE, first_linked_id(field(row, "Content_Item")))
+    voice, text = resolve_content_voice_id(parent, client=client), sv.story_text_for_output(row, parent)
+    digest = sv.fingerprint(parent["id"], voice, text, sv.story_seconds(row))
+    claims = _rest(client._settings, "studio_story_narration_claims?content_record_id=eq." + parent["id"]
+                   + "&fingerprint=eq." + digest + "&limit=2", "GET")
+    out = {"output": oid, "render": field_str(row, "Render_Status"), "words": len(text.split()), "letters": len(text),
+           "attempt": str(claims[0].get("state")) if claims else "none",
+           "receipt": bool(claims and claims[0].get("provider_receipt"))}
+    unix = lambda v: datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    start, end = (unix(claims[0]["created_at"]), unix(claims[0]["updated_at"])) if claims else (0, 0)
+    key = str(load_settings().get("elevenlabs_api_key") or "").strip().strip("\"'")
+    need(key, "voice_key_missing")
+    res = session.get("https://api.elevenlabs.io/v1/history", headers={"xi-api-key": key, "Accept": "application/json"},
+                      params={"voice_id": voice, "source": "TTS", "search": text, "page_size": 100}, timeout=30, allow_redirects=False)
+    if res.status_code != 200:
+        return {**out, "history": "http_" + str(res.status_code)}
+    page = res.json()
+    return {**out, "history": "partial" if page.get("has_more") else "complete",
+            **history_summary(page.get("history") or [], text, voice, ELEVENLABS_MODEL_ID, start, end)}
+
+
 def selftest():
+    take = {"text": "Hi.", "voice_id": "v", "model_id": "m", "date_unix": 1000}
+    assert history_summary([take, {**take, "date_unix": 5}, {**take, "text": "No."}], "Hi.", "v", "m", 990, 1010) == {"takes": 2, "takes_in_attempt": 1}
+    assert history_summary([], "Hi.", "v", "m", 0, 0) == {"takes": 0, "takes_in_attempt": 0}
     assert "production_job->>updated_at.gte.2026-12-27T12%3A00%3A00Z" in intake_filters("2026-12-27T12:00:00Z")["by_row_or_job"]
     assert canonical({"b": [1.0, 0.6, None, True], "a": "é"}) == '{"a":"é","b":[1,0.6,null,true]}'
     a, b = "recGiZIybgyaCvSSr", "recTaRHSeIrTf6VjA"
@@ -160,7 +203,7 @@ def selftest():
 
 
 def main(mode, raw=""):
-    need(mode in ("list", "resume", "explain", "queue"), "scope")
+    need(mode in ("list", "resume", "explain", "queue", "voiceovers"), "scope")
     ids = [] if mode in ("list", "queue") else request_ids(raw)
     import requests
     from dotenv import load_dotenv
@@ -225,6 +268,15 @@ def main(mode, raw=""):
                 count = type(exc).__name__
             say("PARKED_JOB", {"intake": name, "posts": count})
         return say("PARKED_JOBS_DONE", {"mode": mode, "count": len(found)})
+    if mode == "voiceovers":
+        with requests.Session() as session:
+            session.trust_env = False
+            for oid in ids:
+                try:
+                    say("PARKED_JOB", voiceover(client, session, oid))
+                except Exception as exc:
+                    say("PARKED_JOB", {"output": oid, "history": "unavailable", "why": type(exc).__name__})
+        return say("PARKED_JOBS_DONE", {"mode": mode, "count": len(ids)})
     if mode == "explain":
         with requests.Session() as session:
             session.trust_env = False
