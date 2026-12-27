@@ -1,3 +1,4 @@
+import { publicationSeason, inSeason } from "./seasonal-schedule.mjs";
 import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
 import { producerOwnsMetaGallery4522, completedMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { automaticIdeaRouteDefaults } from "./idea-auto-selected-admission.mjs";
@@ -9107,8 +9108,8 @@ export function studioOccupiedMsFromRow(row, now = Date.now()) {
 }
 /*__STUDIO_WORKER_END:studioOccupiedMsFromRow__*/
 
-export async function studioLoadOccupiedScheduleRows(env, { profile = null, requireComplete = false, platform = "" } = {}) {
-  const now = Date.now();
+export async function studioLoadOccupiedScheduleRows(env, { calendarStartMs, profile = null, requireComplete = false, platform = "" } = {}) {
+  const now = calendarStartMs ?? Date.now();
   const fetchRows = () => {
     if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env) && profile?.id) {
       return listSupabaseOccupiedScheduleRows(env, {
@@ -9200,10 +9201,10 @@ export async function studioLoadOccupiedScheduleRows(env, { profile = null, requ
 }
 /*__STUDIO_WORKER_END:studioLoadOccupiedScheduleRows__*/
 
-export async function studioLoadOccupiedSchedules(env, { excludeIds = [], profile = null, requireComplete = false, platform = "" } = {}) {
+export async function studioLoadOccupiedSchedules(env, { calendarStartMs, excludeIds = [], profile = null, requireComplete = false, platform = "" } = {}) {
   const skip = new Set((excludeIds || []).filter(Boolean));
-  const rows = await studioLoadOccupiedScheduleRows(env, { profile, requireComplete, platform });
-  const now = Date.now();
+  const rows = await studioLoadOccupiedScheduleRows(env, { profile, requireComplete, platform, calendarStartMs });
+  const now = calendarStartMs ?? Date.now();
   const byLane = {};
   for (const row of rows || []) {
     if (skip.has(row.id)) continue;
@@ -9255,6 +9256,9 @@ export function studioPublishScheduleFields(payload = {}, record = null, options
         timeZone,
       }) || resolvedIso;
     }
+  }
+  if (!inSeason(publicationSeason(record), new Date(resolvedIso), timeZone)) {
+    throw new HttpError(409, "Outside the seasonal window. Choose an in-season date or explicitly frame a preview or look back.");
   }
   const bumped = Date.parse(resolvedIso) - Date.parse(requestedIso) >= 60 * 1000;
   if (immediate && !bumped && !options.forceWrite) return {};
