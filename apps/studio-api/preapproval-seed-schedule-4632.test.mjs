@@ -83,5 +83,7 @@ test("fresh ordinary autonomous library preapproval can remain unscheduled witho
   assert.equal(ok.reads,1);
   for(const row of [{...rowChanges,Publish_Hold_Reason:"owner hold"},{...rowChanges,Auto_Publish_Enabled:true},{...rowChanges,Scheduled_Post_Date:"2027-01-01"}])
     assert.equal((await run({changes,rowChanges:row})).needsSchedule,true);
-  assert.equal((await run({changes:{...changes,sourcePackage:null},rowChanges})).needsSchedule,true);
+  // Any clean recovery seed qualifies, whatever its origin note; unresolved media does not.
+  assert.equal((await run({changes:{...changes,options:{recoveryHold:true},requestRecord:{fields:{Production_Notes:"origin=autonomous"}}},rowChanges})).needsSchedule,false);
+  assert.equal((await run({changes:{...changes,effective:{...{platform:"Facebook",output_type:"Reel"},recovery_media_issue:"Music source unavailable"}},rowChanges})).needsSchedule,true);
 });
