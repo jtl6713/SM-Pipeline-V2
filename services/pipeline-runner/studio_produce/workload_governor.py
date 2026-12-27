@@ -732,18 +732,20 @@ def claim_next() -> tuple[str, str] | None:
             return None
         target = producer_only_recovery_target() if producer_only_recovery_enabled() else "ALL"
         if target == "ALL":
-            # An explicit resume jumps ahead of older stamp waits. A yielded
-            # job still rejoins at its delayed available_at. Retain original
-            # enqueued_at for age and deterministic ties.
+            # An explicit resume jumps ahead of older stamp waits, once. After
+            # its first yield it rejoins at its delayed available_at like any
+            # other job: a resumed job that could not finish otherwise kept
+            # going first and starved ready families (#4874, Dec 27 2026).
+            # Retain original enqueued_at for age and deterministic ties.
             row = db.execute(
                 "SELECT request_id FROM producer_jobs WHERE state='queued' AND available_at<=? "
-                "ORDER BY resume_requested DESC, available_at, enqueued_at, request_id LIMIT 1", (now,)
+                "ORDER BY (resume_requested=1 AND consecutive_yields=0) DESC, available_at, enqueued_at, request_id LIMIT 1", (now,)
             ).fetchone()
         else:
             # Never drain unrelated persisted requests during an exact-ID canary.
             row = db.execute(
                 "SELECT request_id FROM producer_jobs WHERE state='queued' AND available_at<=? "
-                "AND request_id=? ORDER BY resume_requested DESC, available_at, enqueued_at, request_id LIMIT 1", (now, target)
+                "AND request_id=? ORDER BY (resume_requested=1 AND consecutive_yields=0) DESC, available_at, enqueued_at, request_id LIMIT 1", (now, target)
             ).fetchone()
         if not row:
             db.commit()
