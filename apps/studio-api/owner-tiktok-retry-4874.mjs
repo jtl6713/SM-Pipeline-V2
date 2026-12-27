@@ -74,9 +74,13 @@ export function tiktokRetryPatch(row, nowMs = Date.now()) {
 export async function applyOwnerTikTokRetry(env, { nowMs = Date.now(), rest = supabaseRest, lock = withOutputApprovalLock } = {}) {
   if (env?.STUDIO_OWNER_TIKTOK_RETRY === "false" || nowMs >= TIKTOK_RETRY_EXPIRES || !env?.STUDIO_MEDIA
     || studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) return [];
-  // One exact-key read; empty once all three are rearmed.
+  // One exact-key, ID-only read; empty once all three are rearmed. The full
+  // error bag is required only under the per-output lease, where it is preserved
+  // in the receipt CAS. Every 5 minutes until Jan 3 or kill switch; max 3 IDs,
+  // 3 detail reads, 3 claim reads, 3 ID-only CAS responses (10 calls total).
+  // Shared supabaseRest provides 20s per-call timeout, egress telemetry and circuit.
   const pending = await rest(env, `platform_outputs?airtable_record_id=in.(${Object.keys(TIKTOK_RETRY_PLAN).join(",")})`
-    + `&tiktok_draft_status=eq.Retry%20Pending&error_messages->${TIKTOK_RETRY_RECEIPT}=is.null&select=${SELECT}`);
+    + `&tiktok_draft_status=eq.Retry%20Pending&error_messages->${TIKTOK_RETRY_RECEIPT}=is.null&select=airtable_record_id&limit=3`);
   if (!Array.isArray(pending)) throw new Error("tiktok_retry_read_unavailable");
   const results = [];
   for (const { airtable_record_id: id } of pending) {

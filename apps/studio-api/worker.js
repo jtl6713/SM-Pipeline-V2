@@ -64,6 +64,7 @@ import {
   readClaimQualityPreview,
 } from "./quality-factory-handoff-cron.mjs";
 import {inspectNextSettledRender,sharedRenderQaPreferred} from "./quality-render-claim-4403.mjs";
+import {runPhotoPostReviewPass} from "./photo-post-hold-release-4874.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
@@ -153,6 +154,7 @@ import { applyOwnerCarouselApprovals } from "./owner-carousel-approval-4874.mjs"
 import { applyOwnerLongStoryHolds } from "./owner-long-story-hold-4874.mjs";
 import { applyOwnerOutageMove } from "./owner-outage-move-4874.mjs";
 import { applyOwnerTikTokRetry } from "./owner-tiktok-retry-4874.mjs";
+import { applyOwnerPastDueClear } from "./owner-past-due-clear-4874.mjs";
 import { applyOwnerCarouselSlides } from "./owner-carousel-slides-4874.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
@@ -1625,7 +1627,7 @@ export default {
           // Previous release: 0.10.1395-stamped-photo-finalization-4874
           // Previous release: 0.10.1396-six-video-defaults-4874
           // Previous release: 0.10.1399-landmark-match-4874
-          version: "0.10.1455-owner-tiktok-retry-4874",
+          version: "0.10.1460-owner-tiktok-retry-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5408,6 +5410,16 @@ export default {
                 records: ids.map((id) => ({ id })) });
             })
             .catch((error) => console.warn("4874 owner outage move failed", String(error?.message || error))));
+          // One-time owner release of six verified past-due posts; remove when complete.
+          ctx.waitUntil(applyOwnerPastDueClear(env)
+            .then(async (results) => {
+              if (!results.length) return;
+              console.info("4874 owner past due clear", JSON.stringify(results));
+              const ids = results.filter((row) => row.outcome === "moved").map((row) => row.id);
+              if (ids.length) await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: ids.map((id) => ({ id })) });
+            })
+            .catch((error) => console.warn("4874 owner past due clear failed", String(error?.message || error))));
           // One-time owner retry of three refused LA TikTok drafts; remove when delivered.
           if (collectorMinute % 5 === 0) ctx.waitUntil(applyOwnerTikTokRetry(env)
             .then((results) => results.length && console.info("4874 owner TikTok retry", JSON.stringify(results)))
@@ -5912,6 +5924,7 @@ export default {
                 ...renderClaimQaOptions,
               });
               console.info("QA_CONCURRENT_RENDER_4403",JSON.stringify(receipt));
+              await runPhotoPostReviewPass({rest:(p,o)=>adminHoldSupabaseRest(env,p,o),receipt,scheduledAt,healthy:renderClaimQaHealthy});
             }
             const result=await studioRecoverEmptyPlatformOutputCron(env,ctx);
             // The guarded return bypasses the legacy reservation Quality sweep.

@@ -23,7 +23,9 @@ const gate = (value, at) => existingScheduledTikTokGate({ profileId: PROFILE, ro
 
 function harness(rows, { claims = [], race = false } = {}) {
   const writes = [];
+  const calls = [];
   const rest = async (_env, path, options) => {
+    calls.push({ path, method: options?.method || "GET" });
     if (path.startsWith("tiktok_handoff_claims")) return claims;
     if (options?.method === "PATCH") {
       if (race) return [];
@@ -32,14 +34,18 @@ function harness(rows, { claims = [], race = false } = {}) {
       Object.assign(target, options.body); writes.push(options.body);
       return [{ airtable_record_id: target.airtable_record_id }];
     }
-    if (path.includes("airtable_record_id=in.")) return rows.filter((value) => !value.error_messages[TIKTOK_RETRY_RECEIPT]);
+    if (path.includes("airtable_record_id=in.")) {
+      assert.match(path, /&select=airtable_record_id&limit=3$/);
+      return rows.filter((value) => !value.error_messages[TIKTOK_RETRY_RECEIPT])
+        .map(({ airtable_record_id }) => ({ airtable_record_id }));
+    }
     return rows.filter((value) => path.includes(`eq.${value.airtable_record_id}&`));
   };
   const env = { STUDIO_MEDIA: {}, STUDIO_WRITE_SOURCE: "supabase", STUDIO_PHASE6_WRITE_SOURCE: "supabase",
     SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test" };
   const run = (extraEnv = {}, nowMs = NOW) => applyOwnerTikTokRetry({ ...env, ...extraEnv },
     { nowMs, rest, lock: (_bucket, _id, work) => work() });
-  return { writes, run };
+  return { writes, calls, run };
 }
 
 test("rearms the three once, at three different times, and keeps saved history", async () => {
@@ -48,7 +54,9 @@ test("rearms the three once, at three different times, and keeps saved history",
   assert.deepEqual((await h.run()).map((value) => value.outcome), ["rearmed", "rearmed", "rearmed"]);
   assert.equal(new Set(rows.map((value) => value.publish_next_retry_at)).size, 3);
   assert.ok(rows.every((value) => value.error_messages.Kept === "yes" && value.scheduled_post_date === DUE));
+  assert.equal(h.calls.length, 10);
   assert.deepEqual(await h.run(), []);
+  assert.equal(h.calls.length, 11); // idle pass is only the ID-only selector
   assert.equal(h.writes.length, 3);
 });
 
@@ -89,4 +97,15 @@ test("kill switch and expiry do nothing", async () => {
   assert.deepEqual(await h.run({ STUDIO_OWNER_TIKTOK_RETRY: "false" }), []);
   assert.deepEqual(await h.run({}, TIKTOK_RETRY_EXPIRES), []);
   assert.equal(h.writes.length, 0);
+});
+
+test("idle selector is one ID-only exact-key read; disabled and expired cost nothing", async () => {
+  const h = harness([]);
+  assert.deepEqual(await h.run(), []);
+  assert.equal(h.calls.length, 1);
+  assert.match(h.calls[0].path, /airtable_record_id=in\.\(/);
+  assert.match(h.calls[0].path, /&select=airtable_record_id&limit=3$/);
+  assert.deepEqual(await h.run({ STUDIO_OWNER_TIKTOK_RETRY: "false" }), []);
+  assert.deepEqual(await h.run({}, TIKTOK_RETRY_EXPIRES), []);
+  assert.equal(h.calls.length, 1);
 });
