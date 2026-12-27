@@ -1,3 +1,4 @@
+import { canonicalArmingReceipt } from "./idea-production-handoff-sla.mjs";
 import {automaticNarratedCandidate} from './automatic-narrated-idea-readiness.mjs';
 import { qualifyNativePhotoSelection } from "./idea-photo-source-readiness.mjs";
 import { ideaAutoListenContentType, ideaManagePhotoPauseActive, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
@@ -200,6 +201,8 @@ export async function recordVerifiedNativeSelection(env,idea,selectedAdmission,q
     if(unlinked)actual={...unlinked,request_id:selectedAdmission.request_id};
   }
   if(nativeSelectionIdentity(actual)!==nativeSelectionIdentity(selectedAdmission))throw Error("Verified native selection changed");
+  const arming=canonicalArmingReceipt({id:idea.id,fields:{...fresh,Content_Profile:idea.fields.Content_Profile}},{source:"native_selected_ready",requestId:selectedAdmission.request_id||null,ids});
+  if(arming)attributes.Studio_Idea_Arming_Receipt=arming;
   const saved=await rest(env,scope+"&content_profile_id=eq."+encodeURIComponent(row.content_profile_id)+"&select=airtable_record_id,updated_at,payload",{
     method:"PATCH",body:{payload:{...row.payload,...attributes},updated_at:new Date().toISOString()},headers:{Prefer:"return=representation"},
   });
