@@ -69,3 +69,26 @@ def test_i1_idea_prompt_includes_owner_and_profile_but_not_thumbnail_only_text()
     assert "Specific local places" in prompt
     assert "Big 3D cover lettering" not in prompt
     assert "Spoken outro" not in prompt
+
+
+def test_seasonal_accuracy_does_not_depend_on_saved_settings():
+    from its1.prompt import build_creative_first_prompt
+
+    subject = dict(title="Buckingham Fountain", summary="Winter look back",
+                   location="Grant Park", market="Chicago")
+    for settings in (None, {"shared_direction": "Use a local voice"}):
+        prompts = (
+            build_creative_first_prompt(**subject, creative_guidance=settings),
+            build_timed_script_prompt(**subject, catalog=[], creative_guidance=settings),
+            build_themer_prompt(title="Centennial Fountain", covered_text="", needed=2,
+                                total=2, creative_guidance=settings),
+            build_finished_thumbnail_prompt({}, None, creative_guidance=settings),
+        )
+        for prompt in prompts:
+            assert prompt.count("SEASONAL ACCURACY") == 1
+            assert "intended publication date" in prompt
+            assert "confirmed in-season date" in " ".join(prompt.split())
+            assert "look back or preview" in prompt
+            assert "current official confirmation" in prompt
+            assert "Label earlier footage as archival" in prompt
+            assert "May" not in prompt
