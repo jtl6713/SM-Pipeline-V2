@@ -162,13 +162,36 @@ def voiceover(client, session, oid):
     start, end = (unix(claims[0]["created_at"]), unix(claims[0]["updated_at"])) if claims else (0, 0)
     key = str(load_settings().get("elevenlabs_api_key") or "").strip().strip("\"'")
     need(key, "voice_key_missing")
-    res = session.get("https://api.elevenlabs.io/v1/history", headers={"xi-api-key": key, "Accept": "application/json"},
-                      params={"voice_id": voice, "source": "TTS", "search": text, "page_size": 100}, timeout=30, allow_redirects=False)
-    if res.status_code != 200:
-        return {**out, "history": "http_" + str(res.status_code)}
-    page = res.json()
-    return {**out, "history": "partial" if page.get("has_more") else "complete",
-            **history_summary(page.get("history") or [], text, voice, ELEVENLABS_MODEL_ID, start, end)}
+    head = {"xi-api-key": key, "Accept": "application/json"}
+
+    def pages(**window):
+        """Up to five pages; `complete` is False when more were left unread."""
+        items, after = [], None
+        for _ in range(5):
+            res = session.get("https://api.elevenlabs.io/v1/history", headers=head, timeout=30, allow_redirects=False,
+                              params={"page_size": 1000, "voice_id": voice, **window, **({"start_after_history_item_id": after} if after else {})})
+            need(res.status_code == 200, "history_http_" + str(res.status_code))
+            page = res.json()
+            items += page.get("history") or []
+            after = page.get("last_history_item_id")
+            if not page.get("has_more") or not after:
+                return items, True
+        return items, False
+
+    if claims:
+        near, whole = pages(date_after_unix=int(start) - 60, date_before_unix=int(end) + 300)
+        out.update(window_entries=len(near), window_complete=whole, **history_summary(near, text, voice, ELEVENLABS_MODEL_ID, start, end))
+    found, _ = pages(search=text, source="TTS")
+    out["take_times"] = ",".join(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(x.get("date_unix") or 0)))
+                                 for x in found if x.get("text") == text)[:90]
+    item = str(((claims[0].get("provider_receipt") or {}) if claims else {}).get("history_item_id") or "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{8,128}", item):
+        res = session.get("https://api.elevenlabs.io/v1/history/" + item, headers=head, timeout=30, allow_redirects=False)
+        out["receipt_http"] = res.status_code
+        if res.status_code == 200:
+            kept = res.json()
+            out.update(receipt_same_text=kept.get("text") == text, receipt_same_voice=kept.get("voice_id") == voice)
+    return out
 
 
 def selftest():
