@@ -1517,3 +1517,43 @@ test("#5787 first production handoff nearing 30 minutes cannot starve behind new
   assert.deepEqual(pick({},[],{maxConcurrency:1}),["waiting"]);
   assert.deepEqual(pick({},[],{maxConcurrency:0}),[]);
 });
+
+test("#5787 verified original handoff clock survives retry, but never bypasses due time or I4",()=>{
+  const nowMs=Date.parse("2026-12-27T20:00:00Z"),ts=m=>new Date(nowMs-m*60_000).toISOString();
+  const idea_id="rec00000000000001",profile_id="rec00000000000002",production_request_id="rec00000000000003",
+    selected_photo_revision="bc95ff59-9c38-4795-9934-eb7e2b709771";
+  const clock={schema:"studio.idea-handoff-clock.1",source:"selected_vo_acceptance",idea_id,profile_id,
+    request_id:production_request_id,selection_revision:selected_photo_revision,approved_at:ts(31),armed_at:ts(30),
+    eligible_at:ts(30),deadline_at:ts(0)};
+  const waiting={idea_id,profile_id,production_request_id,selected_photo_revision,handoff_clock:clock,
+    status:"retry_wait",stage:"production_backpressure",attempts:2,owner:null,lease_expires_ms:0,
+    next_attempt_ms:nowMs-1,updated_at:ts(1)};
+  const fresh={...waiting,idea_id:"fresh",profile_id:"ny",status:"queued",stage:"discovered",attempts:0,
+    handoff_clock:null,next_attempt_ms:0};
+  const pick=(patch={},extra=[])=>readyProductionSelectJobs([fresh,{...waiting,...patch},...extra],{nowMs,maxConcurrency:1}).map(x=>x.idea_id);
+  assert.deepEqual(pick(),[idea_id]);
+  assert.deepEqual(pick({next_attempt_ms:nowMs+1}),["fresh"]);
+  assert.deepEqual(pick({handoff_clock:{...clock,request_id:"rec00000000000004"}}),["fresh"]);
+  assert.deepEqual(pick({owner:"active",lease_expires_ms:nowMs+1}),["fresh"]);
+  assert.deepEqual(pick({},[{...fresh,idea_id:"committed",status:"retry_wait",stage:"awaiting_i4",attempts:1,next_attempt_ms:nowMs-1}]),["committed"]);
+});
+
+test("#5787 existing exact-revision retry receives original SLA clock once without changing backoff",async()=>{
+  const bucket=new FakeR2(),ideaId="rec00000000000001",profileId="rec00000000000002";
+  const selectedPhotoIdentity={selection_revision:"aabbccdd-1234-4abc-8abc-123456789012",production_request_id:"rec00000000000003"};
+  const opts={ideaId,profileId,selectedPhotoIdentity};
+  const handoffClock={schema:"studio.idea-handoff-clock.1",source:"selected_vo_acceptance",idea_id:ideaId,profile_id:profileId,
+    request_id:selectedPhotoIdentity.production_request_id,selection_revision:selectedPhotoIdentity.selection_revision,
+    approved_at:"2026-12-27T12:00:00.000Z",armed_at:"2026-12-27T12:01:00.000Z",eligible_at:"2026-12-27T12:01:00.000Z",deadline_at:"2026-12-27T12:31:00.000Z"};
+  await readyProductionEnqueue(bucket,opts);
+  const claim=await readyProductionClaim(bucket,ideaId,"owner-a",1000,5000);
+  assert.equal((await readyProductionEnqueue(bucket,{...opts,handoffClock})).job.handoff_clock,undefined);
+  const retry=await readyProductionFinishClaim(bucket,claim,{status:"retry_wait",retry_delay_ms:1000},2000);
+  const observed=(await readyProductionEnqueue(bucket,{...opts,handoffClock})).job;
+  assert.deepEqual(observed.handoff_clock,handoffClock);
+  assert.equal(observed.next_attempt_ms,retry.next_attempt_ms);
+  assert.equal(observed.updated_at,retry.updated_at);
+  const version=bucket.version;
+  await readyProductionEnqueue(bucket,{...opts,handoffClock});
+  assert.equal(bucket.version,version);
+});

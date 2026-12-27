@@ -1989,6 +1989,7 @@ export function airtableShapedProductionRequestFromSupabase(row) {
       Updated_At: bag.Updated_At || row.updated_at || null,
       Test_Run_ID: bag.Test_Run_ID || null,
       Submitted_At: bag.Submitted_At || null,
+      Studio_Production_Handoff_Receipt: bag.Studio_Production_Handoff_Receipt || null,
       Studio_Approval_Recovery_Error: bag.Studio_Approval_Recovery_Error || null,
       Studio_Approval_Recovery_Last_Attempt_At: bag.Studio_Approval_Recovery_Last_Attempt_At || null,
     },
@@ -8075,7 +8076,7 @@ function productionRequestPublishStatusPatch(fields) {
   if ("Test_Run_ID" in fields) bag.Test_Run_ID = fields.Test_Run_ID || null;
   // Persist the Submitted recovery ledger in the authoritative Supabase bag.
   // These diagnostic writes never modify approval state or schedule/publish media.
-  for (const key of ["Submitted_At", "Studio_Approval_Recovery_Error", "Studio_Approval_Recovery_Last_Attempt_At"]) {
+  for (const key of ["Submitted_At", "Studio_Approval_Recovery_Error", "Studio_Approval_Recovery_Last_Attempt_At", "Studio_Production_Handoff_Receipt"]) {
     if (Object.prototype.hasOwnProperty.call(fields, key)) bag[key] = fields[key] ?? null;
   }
   if ("Created_By" in fields) {

@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import {selectedVoHandoffClock,buildHandoffEntry} from "./idea-production-handoff-sla.mjs";
+import {selectedVoDeliveryRequestMatches} from "./selected-voiceover-intake.mjs";
 
 const moduleSource = readFileSync(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
 const entrySource = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
@@ -10,9 +12,16 @@ const end = moduleSource.indexOf("/*__STUDIO_WORKER_END:finalizeProductionReques
 assert.ok(start >= 0 && end > start, "production promotion finalizer should be extracted");
 const finalizeSource = moduleSource.slice(start, end).replace(/^export /, "");
 
-function harness({ writeFails = false, cleanupFails = false } = {}) {
-  const requestId = "recREQUEST00000001";
-  const contentId = "recCONTENT00000001";
+function harness({ writeFails = false, cleanupFails = false, selectedFixture=false, exactOwner=true, alreadyPromoted=false } = {}) {
+  const requestId = selectedFixture?"rec00000000000003":"recREQUEST00000001";
+  const contentId = selectedFixture?"rec00000000000007":"recCONTENT00000001";
+  const profileId="rec00000000000002",ideaId="rec00000000000001",ids=["rec00000000000005","rec00000000000006"];
+  const revision="bc95ff59-9c38-4795-9934-eb7e2b709771";
+  const armedAt=new Date(Date.now()-60_000).toISOString();
+  const idea={id:ideaId,fields:{Candidate_Status:"Promoted",Content_Profile:[profileId],Studio_Production_Mode:"automatic",
+    Studio_Production_Source:"idea",Approved_At:armedAt,Studio_Photo_Wait_Status:"Not Needed",Studio_Matched_Media_Assets:ids,
+    Studio_Selected_VO_Receipt:{schema:"studio.selected-vo.1",request_id:requestId,actor_id:"rec00000000000004",
+      accepted_at:armedAt,selection_revision:revision,selected_ids:ids}}};
   const events = [];
   const warnings = [];
   const waiters = [];
@@ -25,6 +34,7 @@ function harness({ writeFails = false, cleanupFails = false } = {}) {
   const result = { enabled_output_count: 6, routed_count: 6, blocked_count: 0, remaining: 0 };
   const context = {
     Date, Number, Boolean,
+    selectedVoHandoffClock,buildHandoffEntry,selectedVoDeliveryRequestMatches,
     console: {
       info: (...args) => events.push(args),
       warn: (...args) => warnings.push(args),
@@ -36,7 +46,9 @@ function harness({ writeFails = false, cleanupFails = false } = {}) {
       id,
       fields: table === "content_table"
         ? { Production_Request: [requestId] }
-        : { Request_Status: "Submitted", Production_Notes: "" },
+        : selectedFixture ? {Request_Status:alreadyPromoted?"Promoted":"Submitted",Idea_Candidate:[ideaId],Content_Profile:[profileId],
+            Production_Notes:"[selected-vo-intake.1] "+ids.join(",")+"\n[selected-vo-revision.1] "+revision}
+          : { Request_Status: "Submitted", Production_Notes: "" },
     }),
     f: (record, field) => record?.fields?.[field],
     // Ordinary production fixture: it must never enter finished-upload owner binding.
@@ -57,19 +69,20 @@ function harness({ writeFails = false, cleanupFails = false } = {}) {
       assert.equal(id, requestId);
       assert.equal(parent, contentId);
       assert.equal(expected, 6);
-      return { ok: true, enabled: 6, committed: 6, linked: 6 };
+      return { ok: true, enabled: 6, committed: 6, linked: 6, exact_owner:exactOwner };
     },
     productionRequestRevisionOpen: () => false,
     updateProductionRequestPromotionState: async (_env, id, fields) => {
-      events.push(["airtable_write", fields.Request_Status]);
+      events.push(["airtable_write", fields.Request_Status, fields]);
       if (writeFails) throw new Error("Airtable write failed");
-      return { id, fields: { Request_Status: fields.Request_Status, Production_Notes: "" } };
+      return { id, fields: { ...fields, Production_Notes: "" } };
     },
     cancelSiblingProductionRequestsForIdea: () => cleanupFails ? Promise.reject(new Error("sibling unavailable")) : cleanup,
   };
   const finalize = vm.runInNewContext(finalizeSource + "\nfinalizeProductionRequestPromotion", context);
   return {
     requestId,
+    idea,
     events,
     warnings,
     waiters,
@@ -157,4 +170,22 @@ test("selected soundtrack is checked before the first irreversible promotion wri
   });
   await assert.rejects(check({}, {id:"recRequest",fields:{Background_Music_Mode:"Yes",Selected_Music_Asset:["recMusic"]}}), /duration is not verified/);
   await check({}, {id:"recRequest",fields:{Background_Music_Mode:"No",Selected_Music_Asset:["recMusic"]}});
+});
+
+test("#5787 only exact first committed promotion stamps entry in the same authoritative write",async()=>{
+  for(const [opts,expected] of [[{selectedFixture:true},true],[{selectedFixture:true,exactOwner:false},false],[{selectedFixture:true,alreadyPromoted:true},false]]){
+    const h=harness(opts);
+    const output=await h.finalize(h.env,h.requestId,h.idea,h.ctx);
+    const write=h.events.find(args=>args[0]==="airtable_write");
+    assert.equal(write[1],"Promoted");
+    const receipt=write[2].Studio_Production_Handoff_Receipt;
+    assert.equal(Boolean(receipt),expected);
+    if(expected){
+      assert.equal(receipt.request_id,h.requestId);
+      assert.equal(receipt.content_item_id,output.contentItemId);
+      assert.equal(receipt.output_count,6);
+      assert.equal(output.requestRecord.fields.Studio_Production_Handoff_Receipt,receipt);
+    }
+    h.release();await Promise.all(h.waiters);
+  }
 });
