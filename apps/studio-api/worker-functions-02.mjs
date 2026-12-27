@@ -1,3 +1,5 @@
+import { selectedVoHandoffClock, buildHandoffEntry, measureHandoffSla } from "./idea-production-handoff-sla.mjs";
+import { selectedVoDeliveryRequestMatches } from "./selected-voiceover-intake.mjs";
 import { promotionReadAttempts, promotionHandoffNotStarted } from "./submitted-approval-recovery.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -13260,6 +13262,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
   }
   let directiveBridge = null;
   let outputFanout = null;
+  let handoffEntry = null;
 
   if (contentItemId) {
     // Platform Pipeline routing is authoritative for a successful promotion.
@@ -13304,6 +13307,13 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       throw new HttpError(409,
         `Platform Output creation has not been verified in Supabase (${reason}). Production remains in progress; publishing is not authorized.`);
     }
+    const clock=selectedVoHandoffClock(ideaRecord);
+    // Use the existing exact canonical fanout read and the same Promoted write.
+    // Measurements must never prevent the production transition.
+    if (clock) try {
+      if (selectedVoDeliveryRequestMatches(ideaRecord.fields,requestRecord))
+        handoffEntry=buildHandoffEntry(clock,requestRecord,contentItemId,committed);
+    } catch {}
     promotionTrace("committed_output_verified", {
       enabled: committed.enabled, linked: committed.linked, committed: committed.committed,
     });
@@ -13320,6 +13330,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
     Request_Status: "Promoted",
     Active: true,
     Submitted_At: null,
+    ...(handoffEntry ? {Studio_Production_Handoff_Receipt:handoffEntry} : {}),
   };
   if (revisionOpen) fields.Production_Notes = stripFactoryRevisionNote(f(requestRecord, "Production_Notes")) || null;
   if (contentItemId) fields.Promoted_Content_Item = [contentItemId];
@@ -14332,7 +14343,8 @@ export async function getAuthorizedIdeaRoute(request, env, url, authorization) {
         (job.status !== "completed" || (job.production_request_id && job.production_request_id === mapped.production_request_id))) {
       mapped.automatic_progress = {status:job.status,stage:job.stage,produce_step:job.produce_step || null,
         updated_at:job.updated_at || null,output_count:Number(job.output_count)||0,
-        admission_detail:job.last_admission_denial || null};
+        admission_detail:job.last_admission_denial || null,
+        handoff_sla:measureHandoffSla(selectedVoHandoffClock(record),job.handoff_entry,Date.now(),record.fields?.Candidate_Status==="Promoted")};
     }
   }
   return respond(request, env, { ok: true, record: mapped });
@@ -16013,7 +16025,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       }
       const selectedPhotoIdentity = selectedVoDeliveryIdentity(accepted.fields);
       const queued = await readyProductionEnqueue(env.STUDIO_MEDIA, {ideaId: recordId, profileId,
-        selectedPhotoIdentity, createdAt: f(accepted, "Create_Date") || accepted.createdTime || null});
+        selectedPhotoIdentity, handoffClock:selectedVoHandoffClock(accepted), createdAt: f(accepted, "Create_Date") || accepted.createdTime || null});
       if (!queued?.job || queued.job.idea_id !== recordId || queued.job.profile_id !== profileId ||
           !["queued", "running", "retry_wait", "awaiting_review", "completed"].includes(queued.job.status))
         throw new HttpError(409, "Voiceover saved; automatic queue requires reconciliation. Check progress before retrying.");
