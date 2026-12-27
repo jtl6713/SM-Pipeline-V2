@@ -49,8 +49,8 @@ function harness(rows, { neighbour = false, race = false, reserved = false } = {
     read: async (id) => entry({ ...rows.find((r) => r.airtable_record_id === id) }) }) };
 }
 
-test("five posts, daytime Central, within a week", () => {
-  assert.deepEqual(Object.values(PAST_DUE_CLEAR_PLAN).map((p) => p.number).sort(), [11811, 12924, 13169, 13173, 13378]);
+test("six posts, daytime Central, within a week", () => {
+  assert.deepEqual(Object.values(PAST_DUE_CLEAR_PLAN).map((p) => p.number).sort(), [11811, 11921, 12924, 13169, 13173, 13378]);
   for (const { at } of Object.values(PAST_DUE_CLEAR_PLAN)) {
     const hour = new Date(at).getUTCHours() - 6;
     assert.ok(hour >= 9 && hour <= 20 && Date.parse(at) < Date.parse("2027-01-03T00:00:00Z"));
