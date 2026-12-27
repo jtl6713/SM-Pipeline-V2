@@ -734,3 +734,19 @@ test("#5098 any possible receipt retains unchanged exact full-batch authority; a
     rest:async()=>[positive,negative],readFull:async()=>{throw new Error("family ownership gate denied");}
   }),/family ownership gate denied/);
 });
+
+test("winter Factory approval reserves Centennial Fountain in May with one scoped occupancy read", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-27T16:00:00Z") });
+  const candidate = output(IDS[0], 8946);
+  candidate.output_title = "Centennial Fountain";
+  candidate.output_caption = "A Chicago River water cannon";
+  const mock = mockSupabase(t, [candidate], { timeZone: "America/Chicago" });
+  await factorySupabaseApproveOutput(env, IDS[0], PROFILE_ID, {
+    requestId: "factory-seasonal", verifyImages: async readiness => readiness,
+  });
+  const reads = mock.calls.filter(call => call.query.includes("scheduled_post_date=gt."));
+  assert.equal(reads.length, 1);
+  assert.match(decodeURIComponent(reads[0].query), /scheduled_post_date=gt\.2027-05-01T05:00/);
+  assert.match(mock.rows[0].scheduled_post_date, /^2027-05-/);
+  assert.equal(mock.calls.filter(call => call.method === "PATCH").length, 1);
+});
