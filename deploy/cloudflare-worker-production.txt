@@ -148,3 +148,5 @@
 2026-12-27 CT — 0.10.1470-ready-handoff-sla-5787: prioritize existing due unowned zero-attempt Ready Production claims after 25 minutes from the persisted queue update or eligible retry clock, ahead of fresh first turns but behind committed I4 work. Retain exact canonical admission, existing capacity/lease and holds, and no added database calls. This prioritization is not proof of the full 30-minute SLA.
 
 2026-12-27 CT — 0.10.1471-free-day-story-slot-4874: Owner-approved release of one overdue Miami Instagram Story (11921, Free Day Bayfront Loop) to Dec 29, 1 PM CT, through the existing one-time past-due list. The list still ends Dec 29, 6 AM CT.
+
+2026-12-27 CT — 0.10.1472-authoritative-handoff-sla-5787: use immutable versioned selected-VO approval and acceptance timestamps for an absolute 30-minute objective; record verified canonical Production entry in the existing Promoted transaction, preserve safe retry/lease/capacity gates, expose exact SLA evidence in the existing authorized Idea and admin diagnostics. Other arming routes and old unstamped entries remain unknown. No new database reads or scheduler.
