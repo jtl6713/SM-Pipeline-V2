@@ -3,17 +3,18 @@ name: Parked production jobs
 # list shows the jobs the Runner parked. resume requeues up to six of them once.
 # queue shows running and queued jobs (read-only).
 # explain says why up to six claimed renders never started (read-only).
+# voiceovers says whether ElevenLabs already holds a Story's voiceover (read-only).
 # Neither approves, schedules or publishes anything.
 on:
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [list, resume, explain, queue]
+        options: [list, resume, explain, queue, voiceovers]
         default: list
         required: true
       requests:
-        description: For resume, 1 to 6 production request ids; for explain, output ids; separated by commas
+        description: For resume, 1 to 6 production request ids; for explain or voiceovers, output ids; separated by commas
         type: string
         default: ''
   pull_request:
@@ -79,7 +80,7 @@ jobs:
           import hashlib,json,os,re
           from pathlib import Path
           mode,requests=os.environ['MODE'],os.environ['REQUESTS'].replace(' ','')
-          assert mode in ('list','queue') and requests=='' or mode in ('resume','explain') and re.fullmatch(r'rec[A-Za-z0-9]{14}(,rec[A-Za-z0-9]{14}){0,5}',requests)
+          assert mode in ('list','queue') and requests=='' or mode in ('resume','explain','voiceovers') and re.fullmatch(r'rec[A-Za-z0-9]{14}(,rec[A-Za-z0-9]{14}){0,5}',requests)
           source=Path('repair/scripts/parked-jobs-resume.py')
           sha=os.environ['GITHUB_SHA']
           assert re.fullmatch(r'[0-9a-f]{40}',sha)
