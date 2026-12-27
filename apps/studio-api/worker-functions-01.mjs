@@ -10692,7 +10692,7 @@ export function item4QueueRowCountsReady(row) {
 /*__STUDIO_WORKER_END:item4QueueRowCountsReady__*/
 
 export function item4QueueErrorIsTransient(message) {
-  return /(network connection lost|timed?\s*out|timeout|502|503|504|image transformation failed|stalled processing|connection reset|connection aborted)/i.test(
+  return /(network connection lost|timed?\s*out|timeout|502|503|504|image transformation failed|stalled processing|connection reset|connection aborted|supabase record lookup unsupported or unavailable for tblSITCujCsJTNcDe\/)/i.test(
     String(message || "")
   );
 }
