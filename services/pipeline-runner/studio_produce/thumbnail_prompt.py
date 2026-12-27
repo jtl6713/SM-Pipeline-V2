@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from studio_produce.creative_guidance import creative_prompt_suffix
+from studio_produce.creative_guidance import SEASONAL_GUIDANCE, creative_prompt_suffix
 from studio_produce.closeup_direction import cover_closeup_guidance
 
 # Photorealistic scene; restrained gold lettering (~80%); colorful 3D only as occasional variety.
@@ -95,6 +95,7 @@ def build_finished_thumbnail_prompt(
             (cover_closeup_guidance(
                 market=market, creation_key=f"{market}|{brand}|{title}|{ratio}",
             ) if new_cover_only else ""),
+            SEASONAL_GUIDANCE.strip(),
             creative_prompt_suffix(creative_guidance, mode="thumbnail"),
         )
         if part

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from studio_produce.creative_guidance import creative_prompt_suffix
+from studio_produce.creative_guidance import SEASONAL_GUIDANCE, creative_prompt_suffix
 
 CREATIVE_FIRST_PROMPT_TEMPLATE = """You are ChicagoShining's story-first Script a Short writer.
 
@@ -125,7 +125,7 @@ def build_creative_first_prompt(
         location=location or "",
         market=market or "Chicago",
     )
-    return prompt + creative_prompt_suffix(creative_guidance, mode="narration")
+    return prompt + SEASONAL_GUIDANCE + creative_prompt_suffix(creative_guidance, mode="narration")
 
 
 def build_timed_script_prompt(
@@ -158,7 +158,7 @@ def build_timed_script_prompt(
         market=market or "Chicago",
         catalog=catalog if isinstance(catalog, str) else _catalog_json(catalog),
     )
-    return prompt + creative_prompt_suffix(creative_guidance, mode="narration")
+    return prompt + SEASONAL_GUIDANCE + creative_prompt_suffix(creative_guidance, mode="narration")
 
 
 def _catalog_json(catalog: list[dict]) -> str:

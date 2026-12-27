@@ -18,6 +18,26 @@ _FIELDS = ("shared_direction", "thumbnail_instructions", "narration_instructions
 _ID = re.compile(r"^rec[A-Za-z0-9]{14}$")
 
 
+# Independent of optional profile settings. P1 combines two style suffixes,
+# so callers add the factual rule once per request.
+SEASONAL_GUIDANCE = """
+SEASONAL ACCURACY (only for seasonal features, activities and events):
+Use the intended publication date in the destination's local time and supplied
+verified operating information. Never infer availability from footage, the
+generation date or a prior year's schedule. Promote a visit only for a confirmed
+in-season date. Otherwise prefer a year-round subject when choosing ideas.
+For a requested seasonal subject outside its season, lead with the known pause
+and an explicit look back or preview. If timing or status is unknown, use a
+clearly seasonal retrospective without claiming it is open or closed. Never
+promise a reopening month or date without current official confirmation.
+Distinguish a paused feature from its surroundings (a fountain vs the park).
+Keep generated titles, narration, captions, covers and calls to action consistent.
+Label earlier footage as archival in viewer-facing copy at first use. Only name
+a season or year when supported. Never present generated visuals as archival.
+Preserve exact creator text, output schema and media constraints.
+"""
+
+
 def _fields(record: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(record, dict):
         return {}
