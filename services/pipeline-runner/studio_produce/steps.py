@@ -2026,7 +2026,8 @@ def _repair_failed_story_terminal(client, ctx, output):
 
 def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     from studio_produce import prepared_parked_recovery as prepared
-    if prepared.scoped_job(ctx["request"],ctx.get("job") or {}):
+    if (prepared.scoped_job(ctx["request"],ctx.get("job") or {})
+            and not prepared.holds_lifted(client,ctx)):
         return prepared.advance_render(client,ctx)
     _require_committed_destinations(client, ctx)
     if is_finished(ctx):
@@ -2071,6 +2072,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         build_shared_render_plan,
         propagate_render_result,
         sort_outputs_for_shared_render,
+        can_render_alone,
         reservation_only_render_candidate,
     )
 
@@ -2181,11 +2183,20 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 reused = propagate_render_result(client, canonical, [fresh["id"]]) or []
                 if fresh["id"] in reused:
                     continue
-                # A held or changed sibling did not complete. Preserve its
-                # identity and yield rather than launching another render.
-                prelaunch_waits.append("shared_render_checkpoint_deferred")
-            remaining.append(fresh["id"])
-            continue
+                fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
+                if _output_ready(fresh):
+                    continue
+                if can_render_alone(fresh):
+                    # Waiting cannot make this share succeed. Give the
+                    # sibling its own ordinary render below.
+                    meta = {"role": "solo", "canonical_id": fresh["id"], "sibling_ids": []}
+                else:
+                    # A held or changed sibling did not complete. Preserve its
+                    # identity and yield rather than launching another render.
+                    prelaunch_waits.append("shared_render_checkpoint_deferred")
+            if meta.get("role") == "sibling":
+                remaining.append(fresh["id"])
+                continue
         if _output_ready(fresh):
             if meta.get("role") == "canonical" and meta.get("sibling_ids"):
                 propagate_render_result(client, fresh, meta["sibling_ids"])

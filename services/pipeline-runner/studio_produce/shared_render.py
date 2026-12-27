@@ -345,6 +345,36 @@ def reservation_only_render_candidate(output: dict[str, Any], *, allow_unschedul
     return bool(scheduled or field_str(output, "Publish_Status") == "Ready to Publish" or unscheduled_story)
 
 
+def can_render_alone(output: dict[str, Any]) -> bool:
+    """A sibling that could not take the shared file may render its own.
+
+    Sharing refuses a target with a tentative date, a source that rendered
+    outside the group, or a source already approved. Those never change by
+    waiting (#5787). Only a never-launched, unapproved, unheld output
+    qualifies; R4 still reserves its own exact claim. No date is changed.
+    """
+    from render.concurrent_claim import claim_marker
+    return bool(
+        field_str(output, "Output_Status") == "In Production"
+        and field_str(output, "Render_Status") in {"Ready for Render", "Waiting in Render Queue"}
+        and field_str(output, "Review_Status") in {"", "Pending Review"}
+        and field_str(output, "Publish_Status") in {"", "Not Ready", "Ready to Publish"}
+        and field(output, "Auto_Publish_Enabled") is not True
+        and field(output, "Do_Not_Publish") is not True
+        and field(output, "Studio_Render_Review_Hold_Active") is not True
+        and claim_marker(output) is None
+        and not any(field_str(output, name) for name in (
+            "Studio_Selected_Photo_Render_Claim", "Remotion_Job_ID", "Remotion_Status_URL",
+            "Final_File_URL", "Final_File_ID", "Studio_Preview_URL", "Test_Run_ID",
+            "Production_Approved_At", "Studio_Scheduled_At", "Published_At", "Publish_Asset_URL",
+            "Platform_Post_ID", "Platform_Media_ID", "Platform_Post_URL", "YouTube_Video_ID",
+            "Publish_Started_At", "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At",
+            "Publish_Locked_At", "Publish_Hold_Reason", "Studio_Review_Hold_ID",
+            "Studio_Render_Review_Hold_ID", "Studio_Scoped_Mix_4324"))
+        and all(field_str(output, name) in {"", "0"} for name in (
+            "Publish_Attempt_Count", "Studio_Publish_Dispatch_Count")))
+
+
 def _needs_independent_fanout_reel(row, source):
     """A settled sibling cannot donate its claim across a protected publish hold."""
     from render.concurrent_claim import claim_marker
