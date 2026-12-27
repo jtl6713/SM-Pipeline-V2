@@ -1,0 +1,53 @@
+name: Send approved ideas to Production
+
+# Merging a new deploy/ideas-to-production.json sends that list once.
+# It queues ideas only. It never approves, schedules or publishes a post.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/ideas-to-production.json'
+      - 'repair/scripts/ideas-to-production*'
+      - '.github/workflows/ideas-to-production.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/ideas-to-production.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ideas-to-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test repair/scripts/ideas-to-production.test.mjs
+
+  send:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check every idea, then send the batch
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node repair/scripts/ideas-to-production.mjs
