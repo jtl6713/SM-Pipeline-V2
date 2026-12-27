@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {selectedVoHandoffClock,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla} from "./idea-production-handoff-sla.mjs";
+import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla} from "./idea-production-handoff-sla.mjs";
 
 const id=n=>"rec"+String(n).padStart(14,"0");
 const rev="12345678-1234-4234-8234-123456789abc";
@@ -49,4 +49,39 @@ test("job evidence is bound to exact identity and queue updates/retries cannot m
   assert.equal(validHandoffClock(clock,job),true);
   assert.equal(jobHandoffSla(job,at(35)).deadline_at,clock.deadline_at);
   assert.equal(jobHandoffSla({...job,production_request_id:id(8)},at(35)).status,"unknown");
+});
+
+test("all additional verified arming routes use the later approval/arming time and exact owner",()=>{
+  for(const source of ["photo_wait_ready","native_selected_ready","library_selection_ready","storyboard_acceptance","automatic_ez_acceptance"]){
+    const i=idea();delete i.fields.Studio_Selected_VO_Receipt;
+    if(source==="storyboard_acceptance")i.fields.Studio_Production_Source="script_a_short";
+    const ids=[id(5),id(6)],requestId=["native_selected_ready","library_selection_ready"].includes(source)?null:id(3);
+    const receipt=canonicalArmingReceipt(i,{source,requestId,ids,revision:rev,now:"2026-12-27T12:04:00.000Z"});
+    assert.ok(receipt,source);i.fields.Studio_Idea_Arming_Receipt=receipt;
+    i.fields.Verified_Library_Asset_IDs=ids;
+    if(source==="photo_wait_ready")i.fields.Studio_Photo_Wait_Status="Ready";
+    const clock=ideaHandoffClock(i);
+    assert.ok(clock,source);
+    assert.equal(clock.deadline_at,"2026-12-27T12:34:00.000Z");
+    assert.equal(genericHandoffRequestMatches(clock,request(),ids),true);
+    assert.equal(genericHandoffRequestMatches(clock,request(),ids.slice().reverse()),false);
+    assert.equal(genericHandoffRequestMatches(clock,{...request(),fields:{...request().fields,Idea_Candidate:[id(8)]}},ids),false);
+    const entry=buildHandoffEntry(clock,request(),id(7),fanout,new Date(at(25)).toISOString());
+    assert.equal(measureHandoffSla(clock,entry,at(26)).status,"within_target");
+    assert.equal(entry.request_id,id(3));
+    assert.equal(jobHandoffSla({idea_id:id(1),profile_id:id(2),production_request_id:id(3),handoff_clock:clock,handoff_entry:entry},at(26)).status,"within_target");
+    assert.equal(jobHandoffSla({idea_id:id(1),profile_id:id(2),production_request_id:id(9),handoff_clock:clock,handoff_entry:entry},at(26)).status,"unknown");
+  }
+});
+test("arming before approval is not counted as an approved idea; stale selection and historical badges remain unknown",()=>{
+  const i=idea();delete i.fields.Studio_Selected_VO_Receipt;i.fields.Candidate_Status="Generated";delete i.fields.Approved_At;
+  const ids=[id(5),id(6)];
+  const arming=canonicalArmingReceipt(i,{source:"native_selected_ready",ids,revision:rev,now:new Date(at(3)).toISOString()});
+  assert.ok(arming);i.fields.Studio_Idea_Arming_Receipt=arming;i.fields.Verified_Library_Asset_IDs=ids;i.fields.Asset_Readiness="Library candidates";
+  assert.equal(ideaHandoffClock(i),null);
+  i.fields.Candidate_Status="Approved";i.fields.Approved_At=new Date(at(8)).toISOString();
+  assert.equal(ideaHandoffClock(i).eligible_at,i.fields.Approved_At);
+  assert.equal(canonicalArmingReceipt(i,{source:"native_selected_ready",ids,revision:rev,now:new Date(at(15)).toISOString()}),arming);
+  i.fields.Studio_Matched_Media_Assets=ids.slice().reverse();assert.equal(ideaHandoffClock(i),null);
+  delete i.fields.Studio_Idea_Arming_Receipt;assert.equal(canonicalArmingReceipt(i,{source:"native_selected_ready",ids,revision:rev,now:new Date(at(15)).toISOString()}),null);
 });
