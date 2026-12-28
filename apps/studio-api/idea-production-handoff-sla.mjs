@@ -169,7 +169,8 @@ export function readyJobAccountability(job,nowMs=Date.now()){
     Array.isArray(job.pending_output_routes)&&!job.pending_output_routes.length&&
     Number.isFinite(timestamp(proof.verified_at))&&timestamp(proof.verified_at)<=nowMs;
   if(verified)return {status:"verified_factory_boundary",source:proof.source,verified_at:proof.verified_at,output_ids:proof.output_ids};
-  if(job?.status==="completed")return {status:"completion_evidence_unavailable"};
+  if(job?.status==="completed")return {status:"completion_evidence_unavailable",
+    ...(job.completed_reason==="production_complete_downstream_unverified"?{reason:"production_artifacts_complete_prior_publication_not_independently_verified"}:{})};
   if(job?.status==="blocked"&&job.stage==="manual_production"&&job.completed_reason==="manual_production")
     return {status:"explicit_manual_route"};
   if(job?.status==="blocked")return {status:"unresolved_blocked",reason:job.completed_reason||job.stage||"unknown"};

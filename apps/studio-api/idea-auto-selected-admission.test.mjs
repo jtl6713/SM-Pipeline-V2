@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {readyProductionOutputsAwaitingFinalApproval} from "./ready-production-queue.mjs";
-import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection, nativeSelectionIdentity, recordVerifiedNativeSelection, monitorReadyProductionRequest } from "./idea-auto-selected-admission.mjs";
+import { automaticIdeaRouteDefaults, automaticSelectedIdeaAdmission, validateExistingCandidateAssignment, qualifyAutomaticSelection, validateAutomaticSelection, nativeSelectionIdentity, recordVerifiedNativeSelection, monitorReadyProductionRequest, observedPublishedProductionFamily } from "./idea-auto-selected-admission.mjs";
 const ids=Array.from({length:9},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
 const broad={Candidate_Status:"Generated",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Not Needed",Studio_Candidate_Manual_Selection:true,Studio_Matched_Media_Assets:ids,Production_Config_Notes:"media_asset_ids="+ids.join(","),Suggested_Format:["Thread"],Suggested_Platforms:["Threads","X"],Asset_Sourcing_Mode:"existing",Asset_Readiness:"Needs new media"};
 test("Broad-style committed selection uses supported automatic format and destinations",()=>{
@@ -289,4 +289,35 @@ test("complete operator-held-only family avoids producer and continuation work b
  outputs=[tt];
  assert.equal((await monitorReadyProductionRequest({},request,deps)).plan_check_reason,"planned_output_missing");
  assert.deepEqual([reads,enqueues,advances],[4,2,2]);
+});
+
+test("#5787 a completed producer with distinct rendered, locally Published saved outputs retires only the Production monitor",async()=>{
+ const [idea,profile,parent,req,y,r,s]=ids;
+ const request={id:req,fields:{Request_Status:"Promoted",Idea_Candidate:[idea],Content_Profile:[profile],Promoted_Content_Item:[parent],Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:{
+  schema_version:"item4.output-plan.1",production_request_record_id:req,items:[{platform:"YouTube",output_type:"Short"},{platform:"Facebook",output_type:"Reel"},{platform:"Facebook",output_type:"Story"}]}}};
+ const make=(id,n,platform,type,review)=>({id,fields:{Output_ID:n,Platform:platform,Studio_Output_Type:type,Content_Item:[parent],Content_Profile:[profile],
+  Output_Status:"Published",Publish_Status:"Published",Review_Status:review,Do_Not_Publish:false,Render_Status:"Rendered",
+  Published_At:"2026-12-18T15:04:24Z",Final_File_URL:"https://drive.google.com/file/d/example/view",Studio_Preview_URL:"https://media.chicagoshining.com/preview/video.mp4",Remotion_Job_ID:"job-20261217191215-exact"}});
+ const outputs=[make(y,13250,"YouTube","Short",null),make(r,13255,"Facebook","Reel","Approved"),make(s,13256,"Facebook","Story","Approved")];
+ const job={step:"done",job_id:"spj-e449d3e40e64"};
+ let reads=0,advances=0;
+ const deps={listStudioContinuationCandidates:async()=>{reads++;return outputs;},readyProductionOutputsAwaitingFinalApproval,
+  f:(r,k)=>r.fields[k],productionNotesRevisionOpen:()=>false,parseStudioProductionJob:()=>job,enqueueStudioProductionJob:()=>assert.fail("never restart a done producer"),advanceStudioProductionOutputs:()=>{advances++;}};
+ const report=await monitorReadyProductionRequest({},request,deps);
+ assert.equal(report.complete,true);assert.equal(report.plan_check_reason,"all_planned_outputs_rendered_canonical_published");
+ assert.equal(report.output_count,3);assert.equal(report.expected_output_count,3);assert.deepEqual(report.pending_output_routes,[]);
+ assert.equal(report.factory_boundary_receipt,undefined);assert.equal(report.downstream_publication_observation.factory_receipt_verified,false);
+ assert.equal(report.downstream_publication_observation.provider_publication_verified,false);
+ assert.deepEqual(report.downstream_publication_observation.output_ids,[y,r,s].sort());assert.deepEqual([reads,advances],[1,0]);
+ const coverage={complete:false,plan_check_reason:"planned_output_not_factory_ready",expected_output_count:3,output_count:3,missing_output_routes:[],pending_output_routes:["YouTube / Short"]};
+ for(const patch of [{Render_Status:"Blocked"},{Final_File_URL:null},{Studio_Preview_URL:null},{Remotion_Job_ID:null},{Publish_Status:"Publishing"},
+   {Published_At:"not a time"},{Published_At:"2099-01-01T00:00:00Z"},{Review_Status:"Rejected"},{Do_Not_Publish:true},
+   {Publish_Hold_Reason:"owner hold"},{Test_Run_ID:"test"},{Content_Profile:[ids[8]]},{Content_Item:[ids[8]]},
+   {Factory_Review_Handoff_Safety_Hold_At:"2026-12-27T00:00:00Z"},{Output_ID:13255}])
+   assert.equal(observedPublishedProductionFamily(request,[{...outputs[0],fields:{...outputs[0].fields,...patch}},...outputs.slice(1)],coverage,job),null,JSON.stringify(patch));
+ for(const modifier of [{step:"render"},{paused:true},{lease_token:"active"}])
+   assert.equal(observedPublishedProductionFamily(request,outputs,coverage,{...job,...modifier}),null);
+ assert.equal(observedPublishedProductionFamily(request,outputs.slice(1),coverage,job),null);
+ assert.equal(observedPublishedProductionFamily(request,outputs,{...coverage,plan_check_reason:"output_identity_or_route_conflict"},job),null);
+ assert.equal(observedPublishedProductionFamily(request,outputs,{...coverage,missing_output_routes:["TikTok / Video"]},job),null);
 });

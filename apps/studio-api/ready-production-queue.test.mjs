@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { readyJobAccountability } from "./idea-production-handoff-sla.mjs";
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
@@ -1683,4 +1684,20 @@ test("#5787 accepts the legacy singleton and binds new exact generations without
  const payload=JSON.parse(b.rows.get(key).body);
  assert.equal(payload.entries.length,2);
  assert.ok(!payload.entries.some(e=>"owner" in e||"claim_id" in e));
+});
+
+test("#5787 downstream-observed completed production is not rediscovered, replayed or misreported as Factory evidence",async()=>{
+ const bucket=new FakeR2(),ideaId="recS9GV9ms75ehocg",profileId="rec00000000000099",requestId="recAFoYid6Qk53t7g";
+ const start=Date.now()-10000;
+ await readyProductionEnqueue(bucket,{ideaId,profileId,now:new Date(start).toISOString()});
+ const lease=await readyProductionClaim(bucket,ideaId,"owner",start);
+ const observation={schema:"studio.production-downstream-observation.1",source:"complete_saved_plan_rendered_canonical_published",
+  idea_id:ideaId,profile_id:profileId,request_id:requestId,output_ids:["rec00000000000123"],factory_receipt_verified:false,provider_publication_verified:false,observed_at:new Date(start).toISOString()};
+ const done=await readyProductionFinishClaim(bucket,lease,{status:"completed",stage:"downstream_verification",completed_reason:"production_complete_downstream_unverified",
+  production_request_id:requestId,downstream_publication_observation:observation,output_count:1,expected_output_count:1,plan_check_reason:"all_planned_outputs_rendered_canonical_published",missing_output_routes:[],pending_output_routes:[]},start+1000);
+ assert.equal(done.status,"completed");assert.deepEqual(done.downstream_publication_observation,observation);assert.equal(done.factory_boundary_receipt,undefined);
+ assert.deepEqual(readyJobAccountability(done),{status:"completion_evidence_unavailable",reason:"production_artifacts_complete_prior_publication_not_independently_verified"});
+ const re=await readyProductionEnqueue(bucket,{ideaId,profileId,now:new Date(start+2000).toISOString()});
+ assert.equal(re.job.status,"completed");assert.equal(re.job.completed_reason,"production_complete_downstream_unverified");
+ assert.equal(await readyProductionClaim(bucket,ideaId,"owner2",start+3000),null);
 });
