@@ -1482,6 +1482,20 @@ def _prepare_ordinary_stamp_narration(client: AirtableClient, ctx: dict[str, Any
     ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in outputs]
 
 
+def crops_unfinished(request: dict[str, Any]) -> bool:
+    """True when packaging failed because the photo crops were never finished.
+
+    Packaging again cannot help, so go back and make them (#5787). The cropping
+    step only returns here once its count is full, so an unfilled count is also
+    what keeps this from going round in circles.
+    """
+    if not master_assets(request) or field_str(request, "Studio_Variant_Status") == "Ready":
+        return False
+    crops = parse_json(field(request, "Studio_Variant_Manifest_JSON"), {}) or {}
+    target = int(crops.get("plan_target_count") or 0)
+    return not crops.get("plan_complete") and (not target or int(crops.get("plan_ready_count") or 0) < target)
+
+
 def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     from studio_produce import prepared_parked_recovery as prepared
     if prepared.scoped_job(ctx["request"],ctx.get("job") or {}):
@@ -1574,6 +1588,8 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     stamp_rows = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in stamp_rows]
     result = stamp_outputs(client, ctx["request"], stamp_rows, ctx["parent"])
     if result["missing"]:
+        if not is_finished(ctx) and not scoped_targets and crops_unfinished(ctx["request"]):
+            return "queue_crops"
         raise StepBlocked(f"{len(result['missing'])} output(s) are missing a complete source package")
     if is_finished(ctx):
         return "done"
