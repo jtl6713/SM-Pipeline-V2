@@ -590,7 +590,30 @@ def story_text_for_output(output, parent):
     try:
         return story_text(source)
     except StoryVoiceoverError:
+        proven = recorded_one_sentence_script(output, parent, source)
+        if proven:
+            return proven
         return owner_uploaded_story_text(output, parent, source)
+
+
+def recorded_one_sentence_script(output, parent, source):
+    """A one-sentence script just over the word limit may still be the Story.
+
+    The word limit only estimates length. When the set's own recording of
+    these exact words is a second shorter than the Story, they fit (#5787).
+    """
+    text = " ".join(str(source or "").split())
+    one_sentence = text[-1:] in {".", "!", "?"} and not any(mark in text[:-1] for mark in ".!?")
+    if (not one_sentence or not 3 <= len(text.split()) <= 26
+            or not field_str(parent, "Voiceover_URL")):
+        return None
+    try:
+        recorded = float(field_str(parent, "Voiceover_Duration_Seconds") or 0)
+    except ValueError:
+        return None
+    if not 0 < recorded <= story_seconds(output) - 1:
+        return None
+    return text
 
 
 def owner_uploaded_story_text(output, parent, source):
