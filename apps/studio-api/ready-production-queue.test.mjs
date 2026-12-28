@@ -1604,3 +1604,83 @@ test("#5787 verified capacity-window retry wins ordinary planning and retains co
  assert.deepEqual(readyProductionSelectJobs([normal,retry],{...opts,nowMs:now+155000}).map(j=>j.idea_id),[normal.idea_id]);
  assert.deepEqual(readyProductionSelectJobs([normal,{...retry,last_admission_denial:"broker_timeout"}],opts).map(j=>j.idea_id),[normal.idea_id]);
 });
+
+test("#5787 preserves separate denied profiles in one key without refreshing their cooldown",async()=>{
+ const b=new FakeR2(),now=100_000;
+ const ids=["rec00000000000001","rec00000000000002","rec00000000000003","rec00000000000004"];
+ const profiles=["rec00000000000011","rec00000000000012","rec00000000000013","rec00000000000014"];
+ const rows=await Promise.all(ids.map(async(ideaId,i)=>{
+   const {job}=await readyProductionEnqueue(b,{ideaId,profileId:profiles[i]});
+   return readyProductionRecordAdmissionDeferral(b,job,"global_capacity",now+i*1000);
+ }));
+ assert.deepEqual(await Promise.all(rows.map((job,i)=>recordReadyCapacityRetryHint(b,job,now+i*1000))),[true,true,true,true]);
+ // The first due exact job survives a rotating page and its stale generation
+ // cannot prevent a second profile's eligible retry from being discovered.
+ assert.deepEqual(await readReadyCapacityRetryHint(b,[],now+120000),rows[0]);
+ assert.ok(await readyProductionClaim(b,ids[0],"other-owner",now+100000,60000));
+ assert.deepEqual(await readReadyCapacityRetryHint(b,[],now+120000),rows[1]);
+ assert.equal(await recordReadyCapacityRetryHint(b,rows[1],now+1000),false);
+ const key="studio/state/ready-production/v1/capacity-retry-hint.json";
+ const payload=JSON.parse(b.rows.get(key).body);
+ assert.equal(payload.entries.length,4);
+ assert.equal(payload.idea_id,ids[0]);
+ assert.ok(payload.entries.every(e=>e.expires_at_ms-e.denied_at_ms===155000));
+ assert.equal(await readReadyCapacityRetryHint(b,[],now+160000),null);
+});
+
+test("#5787 bounded exact discovery skips stale generations and does not scan other jobs",async()=>{
+ const b=new FakeR2(),now=100_000,rows=[];
+ for(let i=1;i<=4;i++){
+   const {job}=await readyProductionEnqueue(b,{ideaId:"rec0000000000000"+i,profileId:"rec0000000000001"+i});
+   const denied=await readyProductionRecordAdmissionDeferral(b,job,"global_capacity",now+i);
+   rows.push(denied);
+   await recordReadyCapacityRetryHint(b,denied,now+i);
+ }
+ for(const row of rows.slice(0,2))assert.ok(await readyProductionClaim(b,row.idea_id,"owner",now+100000,60000));
+ const readKeys=[];
+ const original=b.get.bind(b);
+ b.get=async key=>{readKeys.push(key);return original(key);};
+ assert.equal(await readReadyCapacityRetryHint(b,[],now+120000),null);
+ assert.equal(readKeys.filter(k=>k.includes("/jobs/")).length,2);
+ readKeys.length=0;
+ assert.deepEqual(await readReadyCapacityRetryHint(b,[rows[2]],now+120000),rows[2]);
+ assert.equal(readKeys.filter(k=>k.includes("/jobs/")).length,2);
+});
+
+test("#5787 an actual request-bound QA monitor can use its existing retry window without displacing committed work",async()=>{
+ const b=new FakeR2(),profileId="rec00000000000011",ideaId="rec00000000000001",now=100_000;
+ const {job:pending}=await readyProductionEnqueue(b,{ideaId,profileId});
+ const claim=await readyProductionClaim(b,ideaId,"owner",now-80000,20000);
+ const monitor=await readyProductionFinishClaim(b,claim,{status:"awaiting_review",stage:"production_render_qa",
+   production_request_id:"rec00000000000021",review_poll_delay_ms:60000},now-70000);
+ const denied=await readyProductionRecordAdmissionDeferral(b,monitor,"global_capacity",now);
+ assert.equal(denied.attempts,1);
+ assert.equal(await recordReadyCapacityRetryHint(b,denied,now),true);
+ const hint=await readReadyCapacityRetryHint(b,[],now+120000);
+ assert.deepEqual(hint,denied);
+ assert.equal(await readReadyCapacityRetryHint(b,[{...denied,stage:"other"}],now+120000),null);
+ const normal={...pending,idea_id:"rec00000000000002",updated_at:new Date(0).toISOString()};
+ const other={...pending,idea_id:"rec00000000000003",profile_id:"rec00000000000012"};
+ const committed={...normal,idea_id:"rec00000000000004",production_request_id:"rec00000000000022",stage:"awaiting_i4"};
+ const opts={nowMs:now+120000,maxConcurrency:2,maxPerProfile:1,capacityRetryIdeaId:ideaId};
+ assert.deepEqual(readyProductionSelectJobs([normal,other,denied],opts).map(j=>j.idea_id),[ideaId,other.idea_id]);
+ assert.equal(readyProductionSelectJobs([normal,other,denied,committed],opts)[0].idea_id,committed.idea_id);
+ assert.ok(!readyProductionSelectJobs([normal,other,denied],{...opts,nowMs:now+89999}).some(j=>j.idea_id===ideaId));
+});
+
+test("#5787 accepts the legacy singleton and binds new exact generations without exposing a lease token",async()=>{
+ const b=new FakeR2(),now=100_000;
+ const {job}=await readyProductionEnqueue(b,{ideaId:"rec00000000000001",profileId:"rec00000000000011"});
+ const denied=await readyProductionRecordAdmissionDeferral(b,job,"global_capacity",now);
+ const key="studio/state/ready-production/v1/capacity-retry-hint.json";
+ await b.put(key,JSON.stringify({schema:"studio.ready-capacity-retry.1",idea_id:denied.idea_id,
+   profile_id:denied.profile_id,denied_at_ms:now,retry_at_ms:now+90000,expires_at_ms:now+155000,
+   request_id:null,selection_revision:null,attempts:denied.attempts,consecutive_admission_deferrals:denied.consecutive_admission_deferrals}));
+ assert.deepEqual(await readReadyCapacityRetryHint(b,[],now+120000),denied);
+ const {job:other}=await readyProductionEnqueue(b,{ideaId:"rec00000000000002",profileId:"rec00000000000012"});
+ const newDenial=await readyProductionRecordAdmissionDeferral(b,other,"global_capacity",now+500);
+ assert.equal(await recordReadyCapacityRetryHint(b,newDenial,now+500),true);
+ const payload=JSON.parse(b.rows.get(key).body);
+ assert.equal(payload.entries.length,2);
+ assert.ok(!payload.entries.some(e=>"owner" in e||"claim_id" in e));
+});
