@@ -210,6 +210,15 @@ class Tests(unittest.TestCase):
         records["coordinator"]["agents"][0]["heartbeatAt"]=now+1000
         self.assertFalse(activity_snapshot(records,now,now-10000)["targetDurableObjectHeartbeatVerified"])
 
+    def test_exact_cohort_membership_cannot_treat_missing_or_conflicts_as_resolution(self):
+        now=1797894002000;a="recAAAAAAAAAAAAAA";b="recBBBBBBBBBBBBBB";c="recCCCCCCCCCCCCCC";d="recDDDDDDDDDDDDDD"
+        cohort=[{"id":x,"number":i+1,"platform":"Facebook"} for i,x in enumerate((a,b,c,d))]
+        receipt={"id":a,"platform":"Facebook","disposition":"published","remoteId":"remote","checkedAt":now-20,"resolvedAt":now-10,"publishedAt":now-100,"evidence":"meta_exact_receipt"}
+        ledger={"schema":1,"observedAt":now-30,"entries":[{"id":b,"platform":"Facebook"}],"resolved":[receipt,{**receipt,"id":d,"platform":"Instagram"}]}
+        result=cohort_publication_snapshot(ledger,cohort,now)
+        self.assertEqual(result["verifiedPublic"],[1]);self.assertEqual(result["open"],[2]);self.assertEqual(result["notRetained"],[3]);self.assertEqual(result["conflict"],[4])
+        self.assertNotIn(a,json.dumps(result));self.assertNotIn("remote",json.dumps(result))
+        self.assertEqual(cohort_publication_snapshot(None,cohort,now)["status"],"not_observed")
     def test_handoff_proof_recomputes_exact_microsecond_sla_and_release_scope(self):
         row={"status":"within_target","source":"selected_vo_acceptance","idea_id":"recAAAAAAAAAAAAAA","profile_id":"recBBBBBBBBBBBBBB","request_id":"recCCCCCCCCCCCCCC","content_item_id":"recDDDDDDDDDDDDDD","selection_revision":"12345678-1234-4234-8234-123456789abc","approved_at":"2026-12-28T05:20:00Z","armed_at":"2026-12-28T05:28:07.825787+00:00","eligible_at":"2026-12-28T05:28:07.825787Z","entered_production_at":"2026-12-28T05:58:07.825787Z","elapsed_ms":1800000,"output_count":6,"observed_at":"2026-12-28T05:58:08Z"}
         raw={"schema":1,"source":"canonical_promoted_write_response","within_target":[row],"late":[]}
@@ -1236,6 +1245,35 @@ def handoff_entry_snapshot(raw, now, release_at):
                 result[out].append(row)
     return result
 
+def cohort_publication_snapshot(ledger, cohort, now):
+    # Closed projection of the actual overdue owner's durable ledger. Missing
+    # membership is not a provider result or permission to replay an output.
+    if not isinstance(ledger,dict) or ledger.get("schema")!=1 or not integer(ledger.get("observedAt")) or not 0<ledger["observedAt"]<=now:
+        return {"status":"not_observed","tracked":len(cohort)}
+    entries=ledger.get("entries"); resolved=ledger.get("resolved")
+    if not isinstance(entries,list) or not isinstance(resolved,list) or len(entries)>256 or len(resolved)>32:
+        return {"status":"unverified","tracked":len(cohort)}
+    result={"status":"durable_ledger_membership","tracked":len(cohort),"verifiedPublic":[],"verifiedInbox":[],"open":[],"notRetained":[],"conflict":[]}
+    for item in cohort:
+        ident=item["id"]; platform=item["platform"]; number=item["number"]
+        opens=[row for row in entries if isinstance(row,dict) and row.get("id")==ident]
+        exits=[row for row in resolved if isinstance(row,dict) and row.get("id")==ident]
+        if len(opens)>1 or len(exits)>1 or (opens and exits) or any(row.get("platform")!=platform for row in opens+exits):
+            result["conflict"].append(number);continue
+        if opens:
+            result["open"].append(number);continue
+        if not exits:
+            result["notRetained"].append(number);continue
+        r=exits[0]
+        if not (integer(r.get("checkedAt")) and integer(r.get("resolvedAt")) and 0<r["checkedAt"]<=r["resolvedAt"]<=now and isinstance(r.get("evidence"),str) and re.fullmatch(r"[a-z0-9_]{1,80}",r["evidence"]) and isinstance(r.get("remoteId"),str) and 0<len(r["remoteId"])<=200):
+            result["conflict"].append(number);continue
+        if r.get("disposition")=="published" and integer(r.get("publishedAt")) and 0<r["publishedAt"]<=r["checkedAt"]:
+            result["verifiedPublic"].append(number)
+        elif platform=="TikTok" and r.get("disposition")=="delivered_to_inbox":
+            result["verifiedInbox"].append(number)
+        else:result["conflict"].append(number)
+    return result
+
 def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
         return v if integer(v) and 0<v<=now else None
@@ -1316,6 +1354,15 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
         capacity={"status":"expired" if now>=hint["expires_at_ms"] else "retry_window_open" if now>=hint["retry_at_ms"] else "awaiting_original_retry",
             "deniedAt":hint["denied_at_ms"],"retryAt":hint["retry_at_ms"],"expiresAt":hint["expires_at_ms"],
             "candidateInLatestObservedRun":isinstance(run,dict) and run.get("capacity_retry_candidate")==hint["idea_id"]}
+    # The bounded multi-profile hint preserves a singleton compatibility
+    # projection; report all valid entries without exposing profile or Idea IDs.
+    if isinstance(hint,dict) and isinstance(hint.get("entries"),list) and len(hint["entries"])<=4:
+        entries=hint["entries"]
+        if all(isinstance(e,dict) and e.get("schema")=="studio.ready-capacity-retry.1" and rec(e.get("idea_id")) and rec(e.get("profile_id")) and time_value(e.get("denied_at_ms")) is not None and e.get("retry_at_ms")==e["denied_at_ms"]+90000 and e.get("expires_at_ms")==e["denied_at_ms"]+155000 for e in entries) and len({e["profile_id"] for e in entries})==len(entries):
+            capacity["retainedProfiles"]=len(entries)
+            capacity["activeRetryWindows"]=sum(e["retry_at_ms"]<=now<e["expires_at_ms"] for e in entries)
+            capacity["waitingOriginalRetry"]=sum(now<e["retry_at_ms"] for e in entries)
+            capacity["expiredWindows"]=sum(now>=e["expires_at_ms"] for e in entries)
     if isinstance(run,dict) and ready.get("status")=="observed":
         ready["heartbeat"]=exact_queue_heartbeat_status(lambda:run,lambda:now)
         outcomes=bounded_dispatcher_outcomes(run)
@@ -1444,6 +1491,9 @@ def main():
         tracked=m.get("tracked_factory_output_ids",[])
         if not isinstance(tracked,list) or len(tracked)>18 or not all(isinstance(v,str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",v) for v in tracked) or len(set(tracked))!=len(tracked):raise ValueError("invalid_factory_projection_scope")
         result=activity_snapshot(records,observed,min_at,tracked)
+        cohort=m.get("tracked_publication_cohort",[])
+        if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
+        if cohort:result["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
         pins()
         report={"schema":1,"operation":"agent_activity_snapshot_only","status":"observed_not_acceptance",
                 "sourceVersion":expected_source,"targetVersion":expected_target,"observedAt":observed,**result}
