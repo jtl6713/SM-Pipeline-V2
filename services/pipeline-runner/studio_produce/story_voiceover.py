@@ -603,7 +603,8 @@ def recorded_one_sentence_script(output, parent, source):
     these exact words is a second shorter than the Story, they fit (#5787).
     """
     text = " ".join(str(source or "").split())
-    if (not re.fullmatch(r"[^.!?]+[.!?]", text) or len(text.split()) > 26
+    one_sentence = text[-1:] in {".", "!", "?"} and not any(mark in text[:-1] for mark in ".!?")
+    if (not one_sentence or not 3 <= len(text.split()) <= 26
             or not field_str(parent, "Voiceover_URL")):
         return None
     try:
