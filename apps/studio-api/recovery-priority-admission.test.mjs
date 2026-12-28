@@ -3,7 +3,7 @@ import './recovery-priority-failed-contract.test.mjs';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {postIncidentProductionRequest,reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
+import {releaseDeadPriorityClaim,DEAD_CLAIM_MS,postIncidentProductionRequest,reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
 const IDEAS='asset_ready_ideas',PROD='stuck_production',at=Date.parse('2026-12-17T15:00:00Z');
 const bucket=()=>{const data=new Map();let revision=0;return {
  get:async key=>{const v=data.get(key);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
@@ -383,6 +383,12 @@ test('#4874 exact canceled Ideas claim is archived once without replay, subseque
  assert.equal(receipt.inFlight,false);assert.equal(receipt.lastReceipt.native.status,'returned');
  assert.equal((await guarded(time+600000,async()=>{throw Error('new unknown callback');})).status,'execution_unconfirmed');
  assert.equal((await guarded(time+900000)).status,'unsettled');
+ // Live shape on Dec 28: the restricted record releases and keeps its archive.
+ const freed=time+600000+DEAD_CLAIM_MS;
+ assert.equal(await releaseDeadPriorityClaim(b,IDEAS,freed,{now:()=>freed}),true);
+ const open=await (await b.get(key)).json();
+ assert.equal(open.schema,2);assert.deepEqual(open.quarantine.original,original);assert.equal(open.inFlight,null);
+ assert.equal((await guarded(freed+300000)).status,'returned');assert.equal(work,2);
  for(const patch of [{startedAt:IDEAS_CANCEL_STARTED+1},{slot:IDEAS_CANCEL_SLOT+1}]){
   const bad=bucket();await bad.put(key,JSON.stringify({...original,inFlight:{...original.inFlight,...patch}}),{onlyIf:{etagDoesNotMatch:'*'}});
   const result=await run(bad,IDEAS,'agent',time,execute,policy,{guardedIdeas:true});assert.notEqual(result.status,'interrupted_scope_quarantined');}
@@ -450,4 +456,36 @@ test('Failed source schedule is one natural slot; competing generic route query 
  const config=JSON.parse(readFileSync(new URL('../studio-recovery-worker/wrangler.priority-ideas-production-predue-active.jsonc',import.meta.url),'utf8'));
  assert.equal(config.vars.RECOVERY_FAILED_MODE,'shadow');
  assert.notEqual(config.vars.RECOVERY_FAILED_INTERVENTION,'true'); // deployed target config remains dormant
+});
+
+test('#4874 a dead Ideas or Past Due claim is released once after 30 minutes, then work resumes on the next tick',async()=>{
+ for(const lane of [IDEAS,'past_due']){
+  const b=bucket(),policy=PRIORITY_OWNERS[lane],legacy={epoch:1,owner:'legacy'};let work=0;
+  await run(b,lane,'legacy',at,async()=>{},legacy);
+  await run(b,lane,'agent',at+300000,async()=>{},policy);
+  const t=at+600000,dead=()=>run(b,lane,'agent',t,async()=>{throw Error('killed');},policy);
+  const release=time=>releaseDeadPriorityClaim(b,lane,time,{now:()=>time});
+  assert.equal((await dead()).status,'execution_unconfirmed');
+  assert.equal(await release(t+DEAD_CLAIM_MS-300000),false);
+  assert.equal((await run(b,lane,'agent',t+DEAD_CLAIM_MS-300000,()=>work++,policy)).status,'unsettled');
+  const later=t+DEAD_CLAIM_MS;
+  assert.deepEqual((await Promise.all([release(later),release(later)])).sort(),[false,true]);
+  assert.equal((await run(b,lane,'agent',later,()=>work++,policy)).status,'duplicate_or_stale_slot');
+  assert.equal(work,0);
+  assert.equal((await run(b,lane,'agent',later+300000,async()=>{work++;},policy)).status,'returned');
+  assert.equal(work,1);assert.equal(await release(later+600000),false);
+ }
+});
+test('#4874 a late owner cannot reclaim a released claim, and other lanes or stale ticks never release',async()=>{
+ const b=bucket(),policy=PRIORITY_OWNERS[IDEAS];let finish;const held=new Promise(r=>finish=r);
+ await run(b,IDEAS,'legacy',at,async()=>{},{epoch:1,owner:'legacy'});
+ await run(b,IDEAS,'agent',at+300000,async()=>{},policy);
+ const slow=run(b,IDEAS,'agent',at+600000,()=>held,policy);await new Promise(r=>setImmediate(r));
+ const later=at+600000+DEAD_CLAIM_MS;
+ assert.equal(await releaseDeadPriorityClaim(b,IDEAS,later-120000,{now:()=>later}),false);
+ assert.equal(await releaseDeadPriorityClaim(b,PROD,later,{now:()=>later}),false);
+ assert.equal(await releaseDeadPriorityClaim(b,'failed',later,{now:()=>later}),false);
+ assert.equal(await releaseDeadPriorityClaim(b,IDEAS,later,{now:()=>later}),true);
+ finish();assert.equal((await slow).status,'settlement_unconfirmed');
+ assert.equal((await readPriorityOwnership(b,IDEAS)).inFlight,false);
 });

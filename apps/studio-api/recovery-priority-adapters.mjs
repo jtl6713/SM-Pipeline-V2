@@ -20,7 +20,7 @@ import {withSupabaseEgressLane} from './supabase-egress-sample.mjs';
 // #4874: two fixed existing recovery adapters. Legacy and dedicated callers
 // must cross the same durable admission boundary; no new producer or provider.
 import {exactProductionAgentProfiles,PRODUCTION_AGENT_PROFILE_IDS,productionTransferProtocolAllowed,unarmedProductionDenial} from './recovery-priority-production-contract.mjs';
-import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
+import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry,releaseDeadPriorityClaim,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
 import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
 import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
 import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
@@ -50,6 +50,7 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
  if(actor==='agent'){
   try{
    if(!healthy())return {status:'unavailable'};
+   if(await releaseDeadPriorityClaim(env.STUDIO_MEDIA,'asset_ready_ideas',scheduledAt))return {status:'draining'};
    const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt,{guardedIdeas:true});
    if(denial)return denial;
    if(!await exactAgentScope(env))return {status:'unavailable'};
@@ -171,6 +172,7 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null,{d
  // repeats the exact scope check inside the existing native lease.
  try{
    if(!healthy())return {status:'unavailable'};
+   if(await releaseDeadPriorityClaim(bucket,'past_due',scheduledAt))return {status:'draining'};
    const denial=await preflightPriorityAdmissionDenial(bucket,'past_due','agent',scheduledAt);
    // An unsettled claim blocks recovery actions, not read-only verification.
    if(denial?.status==='unsettled'&&denial.owner==='agent')await after(null);
