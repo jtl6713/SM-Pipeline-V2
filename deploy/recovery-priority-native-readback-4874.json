@@ -5,11 +5,11 @@
   "required_cycles": 1,
   "expected_worker_version": "c79f3239-e854-4279-90d5-dad383c25cea",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "52325767561",
-  "source_release_sha": "46426c01843f2883e1f5180b506f7d9e6560fe40",
-  "source_artifact_id": "18062557902",
-  "source_artifact_digest": "sha256:a4e94a694c6d665656644f04676f950bc3ce455bffd5f6036c6e8068d87e0605",
-  "source_min_observed_at": "2026-12-28T15:28:18Z",
+  "source_release_run": "52327161190",
+  "source_release_sha": "48da22e73c6f12e2ec0d766df5b92165d0eaa5d7",
+  "source_artifact_id": "18063207093",
+  "source_artifact_digest": "sha256:c3c946e8aa923804a575326ac54fb2cb5ae84c278fcccb2aa30cf959c7b21b4f",
+  "source_min_observed_at": "2026-12-28T15:35:59Z",
   "previous_idea_slot": 29973755,
   "verify_lifecycle_receipts_only": true
 }
