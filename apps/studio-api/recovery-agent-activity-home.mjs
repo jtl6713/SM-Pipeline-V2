@@ -1,0 +1,103 @@
+// #5787: report actual settled autonomous invocations and durable open
+// accountability, not a historical actor count or a synthetic heartbeat.
+// The four fixed R2 reads plus one bounded ledger replace no native operation.
+
+const PROFILES=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"].sort();
+const LANES=[
+ ["asset_ready_ideas","Ideas & Asset Readiness"],
+ ["stuck_production","Production"],
+ ["failed","Failed"],
+ ["past_due","Scheduling & Publishing / Past Due"]
+];
+const FRESH_MS=10*60_000;
+const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+const time=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now?v:null;
+const min=values=>values.length?Math.min(...values):null;
+export function authorizedAgentActivityScope(profiles,filters={}){
+ return Array.isArray(profiles)&&profiles.length===PROFILES.length&&
+  [...profiles.map(p=>p?.id)].sort().join(",")===PROFILES.join(",")&&
+  !filters.profileId&&!filters.platform&&!filters.outputType&&!filters.mode;
+}
+function nativeMetrics(lane,native){
+ if(native?.status==="returned"&&lane==="asset_ready_ideas")return {examined:count(native.examined),queued:count(native.queued),errors:count(native.errors)};
+ if(native?.status==="adapter_evaluated"&&lane==="stuck_production")return {examined:count(native.examined),attempted:count(native.attempted),confirmedPromoted:count(native.confirmedPromoted),deferred:count(native.deferred),scopeWithheld:count(native.scopeWithheld)};
+ if(native?.status==="checked"&&lane==="failed")return {eligible:count(native.eligible),examined:count(native.examined),attempted:count(native.attempted),metadataRepaired:Array.isArray(native.metadataRepaired)?new Set(native.metadataRepaired).size:null,downstreamCompletionVerified:native.downstreamCompletionVerified===true};
+ if(lane==="past_due"&&native?.status==="readiness_repaired")return {readinessRepaired:1};
+ if(lane==="past_due"&&native?.status==="legacy_checked")return {eligible:count(native.eligible),committed:count(native.committed)};
+ return {};
+}
+export function summarizePriorityActivity(lane,label,row,now){
+ const actualOwner=["agent","legacy"].includes(row?.owner)?row.owner:null;
+ const epoch=Number.isSafeInteger(row?.epoch)&&row.epoch>0?row.epoch:null;
+ const receipt=row?.lastReceipt;
+ // A previous owner's receipt must never prove a new owner's actual activity.
+ const sameOwner=actualOwner&&epoch&&receipt?.owner===actualOwner&&receipt?.epoch===epoch;
+ const at=sameOwner?time(receipt.at,now):null;
+ const fresh=at!==null&&now-at<FRESH_MS;
+ const inFlight=Boolean(row?.inFlight);
+ const native=sameOwner&&receipt.outcome==="returned"?receipt.native:null;
+ const code=typeof native?.status==="string"&&/^[a-z_]{1,70}$/.test(native.status)?native.status:null;
+ const degraded=["unavailable","unverified","scan_unavailable","scope_or_health_unverified","busy"].includes(code);
+ const state=!actualOwner||!epoch?"unavailable":Number.isSafeInteger(row?.quarantinedSlot)?"quarantined":
+   inFlight?"in_flight_unsettled":!at?"no_verified_invocation":!fresh?"stale":
+   receipt.outcome!=="returned"||degraded?"blocked_or_degraded":"recent_settlement";
+ return {id:lane,label,owner:actualOwner,epoch,mode:actualOwner==="agent"?"action_owner":actualOwner==="legacy"?"legacy_owner":"unknown",
+   desiredOwner:row?.desired?.owner==="agent"||row?.desired?.owner==="legacy"?row.desired.owner:null,
+   status:state,lastSettledAt:at,fresh,receiptOutcome:at?receipt.outcome:null,nativeStatus:at?code:null,
+   inFlightSince:inFlight?time(row.startedAt,now):null,
+   lastInvocation:at?nativeMetrics(lane,native):{},currentCaseOwnership:null,
+   heartbeatAt:null,sourceVersion:null};
+}
+export function summarizeOverdueAccountability(ledger,now){
+ if(!ledger||!Array.isArray(ledger.entries)||!Array.isArray(ledger.resolved))return null;
+ const at=time(ledger.observedAt,now);
+ if(at===null)return null;
+ const unique=new Map(ledger.entries.map(e=>[e.id,e]));
+ const entries=[...unique.values()];
+ const oldest=min(entries.map(e=>time(e.firstSeen,now)).filter(v=>v!==null));
+ // Entries are never removed because Home membership disappeared. The source
+ // ledger independently seals verified exits; retained history is bounded.
+ return {source:"durable_overdue_accountability",observedAt:at,fresh:now-at<FRESH_MS,
+   open:entries.length,overdue:entries.filter(e=>e.state==="overdue").length,
+   awaitingVerification:entries.filter(e=>e.state==="verification_required").length,
+   oldestOpenSince:oldest,recentVerifiedExits:new Set(ledger.resolved.filter(e=>time(e.resolvedAt,now)!==null).map(e=>e.id)).size,
+   historyLimit:32};
+}
+export async function readHomeAgentActivity(bucket,profiles,filters,now=Date.now(),
+ {readOwner,readLedger}={}){
+ if(!authorizedAgentActivityScope(profiles,filters)||!bucket?.get||typeof readOwner!=="function"||typeof readLedger!=="function")return null;
+ const [owners,ledger]=await Promise.all([
+  Promise.all(LANES.map(([lane])=>Promise.resolve().then(()=>readOwner(bucket,lane)).catch(()=>null))),
+  Promise.resolve().then(()=>readLedger(bucket,now)).catch(()=>null)
+ ]);
+ const lanes=LANES.map(([lane,label],i)=>summarizePriorityActivity(lane,label,owners[i],now));
+ lanes.find(x=>x.id==="past_due").currentCaseOwnership=summarizeOverdueAccountability(ledger?.ledger,now);
+ lanes.push({id:"quality",label:"Independent Quality Agent",owner:null,status:"live_activity_unavailable",lastSettledAt:null,currentCaseOwnership:null},
+   {id:"factory",label:"Factory Exception & Handoff",owner:null,status:"separate_responsibility_not_verified",lastSettledAt:null,currentCaseOwnership:null});
+ return {schema:1,scope:"all_four_authorized_profiles",observedAt:now,source:"durable_priority_admission_and_overdue_ledger",lanes};
+}
+const metric=(label,count=null,tone="gray")=>({label,count,tone,drilldown:null});
+const iso=v=>v===null?"unavailable":new Date(v).toISOString();
+function laneExtra(lane){
+ const stamp=lane.lastSettledAt===null?"no verified invocation":iso(lane.lastSettledAt);
+ const label=lane.label+" — "+lane.status.replaceAll("_"," ")+"; owner "+(lane.owner||"unverified")+
+  (lane.epoch?"/epoch "+lane.epoch:"")+"; last settled "+stamp;
+ const n=lane.lastInvocation||{};
+ const [suffix,value]=lane.id==="asset_ready_ideas"?["Ideas queued in last invocation",n.queued]:
+  lane.id==="stuck_production"?["Promotions confirmed in last invocation",n.confirmedPromoted]:
+  lane.id==="failed"?["Metadata repairs in last invocation (completion not verified)",n.metadataRepaired]:
+  lane.id==="past_due"?["Open durable cases (latest recorded ledger)",lane.currentCaseOwnership?.open]:["",null];
+ return metric(label+(suffix?" — "+suffix:""),count(value),lane.status==="recent_settlement"?"blue":"gray");
+}
+export function attachHomeAgentActivity(data,activity){
+ if(!activity||!Array.isArray(data?.panels))return data;
+ return {...data,panels:data.panels.map(panel=>{
+  if(panel.id!=="agents")return panel;
+  const overdue=activity.lanes.find(l=>l.id==="past_due")?.currentCaseOwnership;
+  const extras=activity.lanes.map(laneExtra);
+  if(overdue)extras.push(metric("Past Due awaiting independent verification",overdue.awaitingVerification,"amber"),
+    metric("Past Due recently verified exits (up to 32 retained)",overdue.recentVerifiedExits,"green"),
+    metric("Oldest open Past Due case: "+iso(overdue.oldestOpenSince)+"; ledger observed "+iso(overdue.observedAt)));
+  return {...panel,title:"Individual Agent Activity",note:panel.note+" Separate latest operational evidence below is all four authorized profiles. A settled invocation is not a heartbeat, and queued or repaired work is not independently verified downstream completion. Other open case ownership is unavailable.",extras,agentActivity:activity};
+ })};
+}
