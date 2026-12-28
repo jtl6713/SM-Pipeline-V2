@@ -176,3 +176,5 @@
 2026-12-27 CT — 0.10.1484-overdue-release-4874: Owner list of 18 approved, never-sent overdue posts: clear the one named old hold and book a new daytime slot (#4874).
 
 2026-12-28 CT — 0.10.1485-canonical-handoff-capacity-5787: recognize exact PostgreSQL UTC microsecond acceptance timestamps without backdating; retain bounded verified canonical Promoted responses for independent SLA readback. Prioritize one exact existing global-capacity retry inside its original window without displacing committed I4 or changing governor/physical caps, ownership, holds, or approval. No added Supabase queries, schedules, media fetches, renderer or Runner restart. Verify actual on-target receipt separately from CI.
+
+2026-12-28 CT — 0.10.1486-picker-dead-lock-4874: The Ideas and Past Due pickers release a claim left by a run that died, after 30 minutes, and resume on a later tick (#4874).

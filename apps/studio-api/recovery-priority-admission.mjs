@@ -167,6 +167,24 @@ export async function runIdeasNativeBusyRetry(scheduledAt,acquire,{
  }
  return last;
 }
+// #4874 Dec 28: one killed or failed run left its claim open for good, so the
+// Ideas and Past Due agents refused every later tick (Ideas stopped for hours).
+// Cloudflare ends an invocation within 15 minutes, so a claim this old has no
+// running owner. Both lanes save through exact-revision checks and call no
+// provider, so a late or repeated look cannot act twice. This only closes the
+// claim and records it; work resumes on a later natural tick. Production and
+// Failed keep their stricter rule.
+export const DEAD_CLAIM_MS=30*60*1000;
+const DEAD_CLAIM_LANES=['asset_ready_ideas','past_due'];
+export async function releaseDeadPriorityClaim(bucket,lane,scheduledAt,{policy=PRIORITY_OWNERS[lane],now=Date.now}={}){
+ if(!DEAD_CLAIM_LANES.includes(lane)||!bucket?.get||!bucket?.put||policy?.owner!=='agent'||!fresh(scheduledAt,now()))return false;
+ try{
+  const {state,etag}=await read(bucket,lane),claim=state?.inFlight,at=now();
+  if(!claim||state.owner!==policy.owner||state.epoch!==policy.epoch||!(at-claim.startedAt>=DEAD_CLAIM_MS))return false;
+  return await write(bucket,lane,{...state,lastSlot:Math.max(state.lastSlot,minute(scheduledAt)),inFlight:null,
+   deadClaim:{slot:claim.slot,startedAt:claim.startedAt,releasedAt:at}},etag);
+ }catch{return false;}
+}
 /** Read-only control-plane denial before spending canonical authorization reads.
  * A positive result only denies this invocation; it never authorizes native
  * work or transfers ownership. A changed/settled record is evaluated on the
