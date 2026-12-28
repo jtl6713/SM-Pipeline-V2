@@ -45,3 +45,15 @@ test("independent technical and later saved-plan evidence correlate only exact u
  const report=summarizeFactoryBoundaryActivity(state,{lastScan:{technicalMatches:[shared,shared,{...shared,requestId:rec("X")},{...shared,recordId:rec("C"),verifiedAt:at}]}},at);
  assert.equal(report.technicalAndSavedPlanOutputIds,1);assert.equal(report.creativeQaVerified,false);assert.equal(report.independentFactoryRuntimeVerified,false);
 });
+
+
+test("later benign scan does not erase independently observed Factory boundary corroboration; a recurrence does",async()=>{
+ const b=bucket();assert.equal(await recordFactoryBoundaryActivity(b,job(),at),"recorded");
+ const state=(await readFactoryBoundaryActivity(b,at)).state;
+ const c={requestId:rec("A"),firstSeen:at-10,lastBlockingAt:at-2,lastSeen:at,lastStatus:"past_factory_review"};
+ const summary=summarizeFactoryBoundaryActivity(state,{cases:[c]},at);
+ assert.equal(summary.observedQualityRequestsWithLaterBoundaryReadback,1);
+ assert.equal(summary.creativeQaVerified,false);
+ assert.equal(summarizeFactoryBoundaryActivity(state,{cases:[{...c,lastBlockingAt:at,lastStatus:"repair_required"}]},at).observedQualityRequestsWithLaterBoundaryReadback,0);
+ assert.equal(summarizeFactoryBoundaryActivity(state,{cases:[{...c,lastBlockingAt:at+1}]},at).observedQualityRequestsWithLaterBoundaryReadback,0);
+});
