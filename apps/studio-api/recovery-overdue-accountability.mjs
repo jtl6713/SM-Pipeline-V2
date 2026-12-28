@@ -275,9 +275,16 @@ export async function recordNativeStoryCapture(bucket,event,now=Date.now()){
    const {ledger,etag}=await readOverdueLedger(bucket,now);
    const queue=ledger?.nativeStoryCaptures??[];
    const old=queue.find(e=>e.id===event.id);
-   if(old)return {status:sameStoryEvent(old,event)?'already_queued':'identity_conflict'};
-   if(queue.length>=NATIVE_STORY_CAPTURE_LIMIT)return {status:'capacity_deferred'};
+   if(old&&sameStoryEvent(old,event))return {status:'already_queued'};
    const key=storyReceiptKey(event.id,event.remoteId,event.session);
+   if(old||queue.length>=NATIVE_STORY_CAPTURE_LIMIT){
+    const reason=old?'identity_conflict':'capacity_deferred';
+    const deferredKey=key.replace('/native-story-receipts-v1/','/native-story-unverified-v1/');
+    const body=JSON.stringify({schema:1,...event,verified:false,reason});
+    await bucket.put(deferredKey,body,{onlyIf:{etagDoesNotMatch:'*'},...meta});
+    const saved=await bucket.get(deferredKey);
+    return {status:saved?'event_retained_'+reason:'unavailable'};
+   }
    if(await bucket.get(key))return {status:'receipt_exists'};
    const next={...ledger,schema:1,observedAt:ledger?.observedAt??now,entries:ledger?.entries??[],resolved:ledger?.resolved??[],
     nativeStoryCaptures:[...queue,event]};
