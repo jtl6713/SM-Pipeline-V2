@@ -1,17 +1,107 @@
 {
-  "batch": "2026-12-27-homewood-signal-hill",
+  "batch": "2026-12-27-seven-armed-ideas",
   "approved_by": "recaKAksAFrEv21RO",
-  "approval": "Owner approved both ideas in chat on 2026-12-26 and asked on 2026-12-27 for batches through GitHub.",
+  "approval": "Owner selected these photos in Studio on Dec 27 and reported the same evening that the armed ideas were not moving to Production. Sent under his Dec 27 instruction that the pipeline manager moves ready ideas to Production.",
   "ideas": [
     {
-      "id": "recr6hb5QL4HKOHBi",
-      "title": "Homewood Coffee-to-Park",
-      "photos": ["receqgehflfYbUtUx", "reccDXduIssLEEWRB", "recfOuA3AOoUILBkq", "recRXbPurW6Ik30y2", "recaB6ykjWhlNFGLE", "recIr9sz6VT1u2GMs", "recGo0LfsH259DCDe", "reccJpVZ4jttIend0", "recoGSEs6LJx2PPtD", "rec8pidMu8duSPX7C"]
+      "id": "recFN5AgpAgxM2jus",
+      "title": "Homewood Mural Highlights",
+      "photos": [
+        "receqgehflfYbUtUx",
+        "reccDXduIssLEEWRB",
+        "recfOuA3AOoUILBkq",
+        "recRXbPurW6Ik30y2",
+        "reccJpVZ4jttIend0",
+        "recaB6ykjWhlNFGLE",
+        "recIr9sz6VT1u2GMs",
+        "recGo0LfsH259DCDe"
+      ]
     },
     {
-      "id": "reczNLtl3MB1D6QM9",
-      "title": "Signal Hill Viewline",
-      "photos": ["recvX1AgNlTD7seFL", "recpY6YZOYx2OrLr4", "recAHwTAPUNutsX9G", "rec5m0wx66jYHX1Ci", "recD9zNPygwKPZ2XE", "recuqXl3CSlFQyLyT", "recf0SRk8rRNY2xkh", "rec7H4UJA9simdEoG", "recUUD7RGEInbIQZ9"]
+      "id": "recnXtaE48A0AKgET",
+      "title": "Miami Springs Facade Hunt",
+      "photos": [
+        "recznsExE6sd1riaC",
+        "rec7KN3sROYXTxvvZ",
+        "recHLyWKJekIadDzf",
+        "rechvmGzeTS9VFdWl",
+        "rec3NqoFGOCwy5QHH",
+        "recguYBcDXSJxGDkE",
+        "recVaIRiVHadSRdpR"
+      ]
+    },
+    {
+      "id": "reco3ITXRDiDPcFNK",
+      "title": "Miami Springs Small-Town Vibes",
+      "photos": [
+        "recznsExE6sd1riaC",
+        "rec7KN3sROYXTxvvZ",
+        "recHLyWKJekIadDzf",
+        "rechvmGzeTS9VFdWl",
+        "recaRDsXBZEqijLwp",
+        "recs1w2VgTGuOIcxK",
+        "recVaIRiVHadSRdpR",
+        "rec3NqoFGOCwy5QHH",
+        "recguYBcDXSJxGDkE"
+      ]
+    },
+    {
+      "id": "rec61A0OsuMw50Lyc",
+      "title": "Angels Flight Explained",
+      "photos": [
+        "rec8da2mvc80bTvVo",
+        "rec8FxGxSeACe2Nlw",
+        "recnEsD1zdLTr5gvu",
+        "rec35ZAm7IWd0QBAd",
+        "recgChEG38DO4VwAf",
+        "recPyacBKx9cl2SSB",
+        "rec7FwtDRBDDEufh1",
+        "recndmZFHf1PGKEvg",
+        "recqnK06Q75uIM7bO"
+      ]
+    },
+    {
+      "id": "rec2sBPHbWBhN8IVd",
+      "title": "Miami Springs Myth Check",
+      "photos": [
+        "recznsExE6sd1riaC",
+        "rec7KN3sROYXTxvvZ",
+        "recHLyWKJekIadDzf",
+        "rechvmGzeTS9VFdWl",
+        "recs1w2VgTGuOIcxK",
+        "recguYBcDXSJxGDkE",
+        "recVaIRiVHadSRdpR",
+        "recdQSOMEL1Sliq2E",
+        "recaRDsXBZEqijLwp"
+      ]
+    },
+    {
+      "id": "recqzDRcdO8GvEQtn",
+      "title": "Signal Hill Sunset Check",
+      "photos": [
+        "recvX1AgNlTD7seFL",
+        "recpY6YZOYx2OrLr4",
+        "recAHwTAPUNutsX9G",
+        "rec5m0wx66jYHX1Ci",
+        "rec7H4UJA9simdEoG",
+        "recuqXl3CSlFQyLyT",
+        "recUUD7RGEInbIQZ9"
+      ]
+    },
+    {
+      "id": "recAKEljaiinpc6Ez",
+      "title": "Redland Fruit Stand Colors",
+      "photos": [
+        "recVesLIVlNA5X1SN",
+        "recHH8XagZDvCWVto",
+        "recz7QflAag41FFvX",
+        "rec9nHEBEKxFtR6k1",
+        "recBTKVEh7xgcpwSR",
+        "rec4OQBGYuc5zdr69",
+        "rec6lBvLoDpFZGVou",
+        "rec0p5j0ofXgCQXDs",
+        "rectKF1sAgDBVU07J"
+      ]
     }
   ]
 }
