@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1236-factory-skip-notice";
+  const BUILD_ID = "item4-0.6.1237-key-dates";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -31638,6 +31638,87 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   /** Profiles tab: lean fetch so voice changes are not blocked by full Ops inventory. */
+  // The calendar is loaded only on demand, independently of the dashboard.
+  let keyDateRevision="";
+  function eventRow(item) {
+    const card=document.createElement("fieldset");
+    card.style.cssText="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.8rem;border:1px solid #8899aa66;border-radius:12px;margin:1rem 0;padding:1rem;min-width:0";
+    card.dataset.id=item.id;
+    const legend=document.createElement("legend");
+    legend.textContent=item.name||"New local event";
+    card.append(legend);
+    function input(key,label,type,value,choices) {
+      const wrap=document.createElement("label");
+      wrap.className="form-field";
+      const span=document.createElement("span");span.textContent=label;wrap.append(span);
+      const field=document.createElement(choices?"select":type==="textarea"?"textarea":"input");
+      if(choices) for(const [id,text] of choices) field.add(new Option(text,id));
+      else if(type!=="textarea")field.type=type;
+      field.value=value;
+      field.name=key;
+      field.required=true;
+      field.style.minWidth="0";
+      wrap.append(field);card.append(wrap);
+      return field;
+    }
+    const fixed={christmas:"Christmas · December 25",easter:"Western Easter Sunday",thanksgiving:"US Thanksgiving · fourth Thursday in November"};
+    input("name","Event","text",item.name).maxLength=70;
+    const rule=input("rule","When","",item.rule,fixed[item.rule]?[[item.rule,fixed[item.rule]]]:[["once","One time"],["annual","Every year on this date"]]);
+    if(!fixed[item.rule]){
+      const date=input("date","Event date","date",item.rule==="annual"?"2028-"+item.date:item.date);
+      date.min="2000-01-01";date.max="2099-12-31";
+      const hint=()=>date.parentElement.firstChild.textContent=rule.value==="annual"?"Month and day (year ignored)":"Event date";
+      rule.onchange=hint;hint();
+    }
+    const profiles=[["*","All automatic profiles"],...studioProfiles.map(p=>[p.id,p.city_label||p.name||p.id])];
+    if(!profiles.some(([id])=>id===item.profile))profiles.push([item.profile,"Unavailable profile"]);
+    input("profile","City profile","",item.profile,profiles);
+    const lead=input("lead","Days ahead to prepare","number",item.lead);lead.min=1;lead.max=45;
+    input("enabled","Preparation","",String(item.enabled),[["true","Enabled"],["false","Paused"]]);
+    input("auto","Publication","",String(item.auto),[["false","Factory review"],["true","Automatic after QA"]]);
+    const brief=input("brief","What should the post cover?","textarea",item.brief);
+    brief.maxLength=400;brief.rows=3;brief.parentElement.style.gridColumn="1/-1";
+    if(!fixed[item.rule]){
+      const remove=document.createElement("button");remove.type="button";remove.className="secondary-button";
+      remove.textContent="Remove event";remove.onclick=()=>card.remove();card.append(remove);
+    }
+    $("kdList").append(card);
+  }
+  $("kdAdd")?.addEventListener("click",()=>eventRow({id:crypto.randomUUID(),name:"",date:"",rule:"once",
+    profile:selectedProfileId||"*",brief:"",lead:14,enabled:true,auto:false}));
+  async function keyDateEditor(save) {
+    const status=$("kdStatus");
+    try {
+      const rows=[];
+      if(save){
+        for(const card of $("kdList").children){
+          const item={id:card.dataset.id,date:""};
+          for(const field of card.querySelectorAll("input,select,textarea")){
+            if(!field.reportValidity())return;
+            item[field.name]=field.value;
+          }
+          if(item.rule==="annual")item.date=item.date.slice(5);
+          item.auto=item.auto==="true";item.enabled=item.enabled==="true";item.lead=Number(item.lead);
+          rows.push(item);
+        }
+        if(rows.some(x=>x.enabled&&x.auto)&&!confirm("Authorize automatic publication after QA for the events marked Automatic, across the selected profiles?"))return;
+      }
+      $("kdLoad").disabled=$("kdSave").disabled=true;
+      status.textContent=save?"Saving…":"Loading…";
+      const result=await api("/api/operations/schedule-settings?key_dates=1",save?
+        {method:"PUT",body:JSON.stringify({key_dates:rows,revision:keyDateRevision})}:{});
+      if(!Array.isArray(result.events))throw Error("Key Dates is unavailable on this Worker.");
+      keyDateRevision=result.revision;
+      $("kdList").replaceChildren();result.events.forEach(eventRow);
+      $("kdEditor").hidden=false;
+      $("kdLoad").textContent="Reload calendar";
+      status.textContent=save?"Calendar saved.":result.events.length+" events";
+    }catch(error){status.textContent=error.message;}
+    finally{$("kdLoad").disabled=$("kdSave").disabled=false;}
+  }
+  $("kdLoad")?.addEventListener("click",()=>keyDateEditor(false));
+  $("kdSave")?.addEventListener("click",()=>keyDateEditor(true));
+
   async function loadOperationsScheduleSettings() {
     const input = $("operationsScheduleHorizonDays");
     const meta = $("operationsScheduleSettingsMeta");

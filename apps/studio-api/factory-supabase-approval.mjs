@@ -1,3 +1,4 @@
+import { calendarStore, checkEventReceipt, exactDay, matchesTopic } from "./key-dates.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
 import { reviewFactoryOutputCopy, factoryOutageCopyRequiresReview } from "./factory-copy-alignment.mjs";
 import { committedItem4FamilyIssue } from "./quality-committed-fanout-20261213.mjs";
@@ -139,7 +140,7 @@ export async function factorySupabaseApprovalRows(env, ids, { bagCache = makeDas
   const families=familyRequestIds.length?await supabaseRest(env,
     "production_requests?id="+listFilter(familyRequestIds)
       +"&select=id,request_status,promoted_content_item_id,output_plan,"
-      +"parent:content_items!production_requests_promoted_content_item_id_fkey("
+      +"idea_candidates(airtable_record_id,key_date:payload->Studio_Key_Date),parent:content_items!production_requests_promoted_content_item_id_fkey("
       +"id,production_request_id,content_profile_id,"
       +"outputs:platform_outputs!platform_outputs_content_item_id_fkey("
       +"id,content_item_id,content_profile_id,platform,studio_output_type,output_status"
@@ -212,7 +213,10 @@ export async function factorySupabaseApprovalRows(env, ids, { bagCache = makeDas
       record.fields.Selected_Assets_JSON = typeof row.selected_assets === "string"
         ? row.selected_assets : JSON.stringify(row.selected_assets);
     }
-    result.set(id, { row, record, profileId, profileUuid: direct || linked,
+    const idea=familyMap.get(content?.production_request_id)?.idea_candidates;
+    if (idea?.key_date && idea.key_date.id!==idea.airtable_record_id)
+      throw Error("Key Date linkage mismatch");
+    result.set(id, { row, record, profileId, profileUuid: direct || linked, keyDate:idea?.key_date,
       profileMarket: profileMarkets.get(direct || linked), productionRequestId: content?.production_request_id,
       profileTimeZone: profileZones.get(direct || linked),
       originalAudioIssue: originalAudioIntentIssue(row,content,
@@ -517,7 +521,8 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
   }
   const zone = maeNormalizeTimeZone(entry.profileTimeZone);
   const clock = new Date();
-  const window = seasonalWindow(row, zone, MAE_SUGGEST_HORIZON_DAYS, clock);
+  const window = entry.keyDate ? exactDay(entry.keyDate.date,zone,clock)
+    : seasonalWindow(row, zone, MAE_SUGGEST_HORIZON_DAYS, clock);
   const now = window.now || clock;
   const days = window.horizonDays ?? MAE_SUGGEST_HORIZON_DAYS;
   const occupancy = [];
@@ -553,7 +558,7 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
   });
   // Exhaust standard and balanced overflow first. Then check each additional
   // local day in order so a distant standard slot cannot outrank tomorrow's gap.
-  if (slot.capacity) {
+  if (slot.capacity && !entry.keyDate) {
     const limit = seasonalWindow(row, zone, 90, clock).horizonDays ?? 90;
     const local = maeZonedDateTimeParts(now, zone);
     for (let day = days; day < limit && slot.capacity; day++) {
@@ -714,6 +719,16 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   }
   // Slot must be proven BEFORE the single status+schedule CAS; otherwise the
   // Factory historically committed Approved with no future plan and no auto.
+  const delegated=String(requestId).startsWith("keydate_");
+  let datePolicy;
+  if(delegated&&!entry.keyDate)throw Error("Key Date source missing");
+  if(entry.keyDate){
+    datePolicy=await calendarStore((q,o)=>supabaseRest(env,q,o),entry.keyDate.org);
+    await checkEventReceipt(entry.keyDate,profileId,datePolicy,delegated);
+    if(delegated&&(requestId!=="keydate_"+entry.keyDate.id+"_"+datePolicy.revision
+      ||creativeReview||copyReview.status==="uncertain"||!matchesTopic(entry.row,entry.keyDate)))
+      throw Error("Key Date authorization or creative changed. Review in Factory.");
+  }
   const scheduled = await factorySupabaseNextApprovedSlot(env, entry, onTiming);
   if (pendingHumanReview?.pending) {
     // Finalization itself re-runs the UNCHANGED persisted-slide publication
@@ -737,7 +752,9 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     // human visually inspecting images; never invent an old approver.
     approval_actor_record_id: /^rec[A-Za-z0-9]{14}$/.test(String(approvedByUserRecordId || ""))
       ? approvedByUserRecordId : null,
-    actor_provenance: /^rec[A-Za-z0-9]{14}$/.test(String(approvedByUserRecordId || ""))
+    ...(entry.keyDate ? {key_date:entry.keyDate.date,key_date_id:entry.keyDate.id} : {}),
+    ...(delegated ? {delegated_by:datePolicy.actor} : {}),
+    actor_provenance: delegated ? "key_date_policy" : /^rec[A-Za-z0-9]{14}$/.test(String(approvedByUserRecordId || ""))
       ? "authenticated_factory_submission" : "legacy_batch_actor_not_captured",
     scheduled_for: scheduled.iso, scheduled_timezone: scheduled.timeZone,
     published: false,
@@ -760,6 +777,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     error_messages: {
       ...(row.error_messages && typeof row.error_messages === "object" && !Array.isArray(row.error_messages)
         ? row.error_messages : {}),
+      ...(entry.keyDate ? {Studio_Key_Date:entry.keyDate.date} : {}),
       Review_Decision_At: stamp,
       SM_Factory_Supabase_Approval_Receipt: receipt,
     },

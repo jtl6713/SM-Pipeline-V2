@@ -1,3 +1,5 @@
+import { calendarStore, runKeyDates } from "./key-dates.mjs";
+import { commitKeyDateIdea } from "./supabase-pipeline-reads.mjs";
 import { resumeStamp, resumeHistoricalStamp } from "./historical-stamp-4874.mjs";
 import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
 import { selectedCommittedRoute, photoReadyCommittedContinuation, ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
@@ -936,7 +938,7 @@ import {
   mapOperationsProfile,
   studioSettingsByName,
   studioUpsertSetting,
-  studioInternalJsonRequest,
+  studioInternalJsonRequest, factoryBatchSubmitRoute,
   studioProfilesOverviewRowsHealthy,
   autonomousHasUsableItem4Plan,
 } from "./worker-functions-04.mjs";
@@ -1302,7 +1304,7 @@ export async function createAutonomousIdea(env, profile, pick, ctx = null) {
     fields.Production_Carousel_Slide_Count_Max = pick.content_type === "Carousel" ? 8 : 10;
     fields.Production_Carousel_Slide_Count = fields.Production_Carousel_Slide_Count_Max;
   }
-  const created = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, "", {
+  const created = pick.keyDate ? await commitKeyDateIdea(env,fields,pick.keyDate) : await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, "", {
     method: "POST",
     body: JSON.stringify({ fields, typecast: true }),
   });
@@ -2956,6 +2958,37 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
 
   // Hourly: up to 10 ideas per city below 1,000 approved unpublished outputs.
   // At cap, drain asset-ready drafts; :05/:30 resume one draft. Cities qualify independently.
+  if (harvestThisHour && studioWriteSource(env)==="supabase" && studioSupabaseConfigured(env)
+      && studioPhase6WriteSource(env)==="supabase" && !priorProduceInFlight) {
+    try {
+      const org=authorization.organization?.record_id;
+      const rest=(path,options)=>supabaseRest(env,path,options);
+      const calendar=await calendarStore(rest,org);
+      const state=await runKeyDates({profiles,org,calendar,rest,
+        create:async (profile,pick)=>{
+          const allowed=await resolveWorkingContentProfile(env,authorization,profile.id);
+          if(allowed?.id!==profile.id) throw Error("Key Date profile unavailable");
+          const pressure=await readProductionPressure(env,profile.id,rest);
+          if(pressure.defer||autonomousOpenIdeasAtCap(await countAutonomousOpenIdeas(env)))
+            throw Error("Key Date waiting for governed capacity");
+          const saved=await createAutonomousIdea(env,allowed,pick,ctx);
+          if(saved?.id!==pick.keyDate.id)throw Error("Key Date receipt missing");
+        },
+        submit:async (receipt,outputs,policy)=>{
+          requirePermission(authorization,"outputs_review");
+          const payload={action:"start_group",request_id:"keydate_"+receipt.id+"_"+policy.revision,
+            record_ids:outputs.map(o=>o.airtable_record_id),
+            items:outputs.map(o=>({id:o.airtable_record_id,expected_review_updated_at:o.updated_at})),
+            notes:"Key Dates delegated publication "+receipt.date+" / "+receipt.name};
+          const {request}=studioInternalJsonRequest("/api/factory/approval-batches",payload);
+          await factoryBatchSubmitRoute(request,env,authorization,ctx);
+        }});
+      if(state!=="idle")console.info("Key Dates",state);
+      if(state==="prepared")return {status:"key_date_prepared",slot};
+    } catch(error) {
+      console.warn("Key Dates deferred",String(error?.message||error).slice(0,120));
+    }
+  }
   if (harvestThisHour) {
     // Work already committed to Production is more valuable than speculative
     // refill. The bounded existing governor and per-profile gates still apply.

@@ -11908,7 +11908,16 @@ export async function commitIdempotentVibeIdea(env, fields, identity) {
   throw new Error("Vibe Idea insert receipt was not confirmed");
 }
 
-async function commitIdeaRecords(env, records, { creating = false } = {}) {
+export async function commitKeyDateIdea(env, fields, receipt) {
+  if (studioWriteSource(env)!=="supabase" || !ideaProductionModeSelect(env)
+    || fields.Studio_Production_Mode!=="automatic" || fields.Studio_Production_Source!=="idea"
+    || fields.Content_Profile?.[0]!==receipt.profile || !/^recKD[A-Za-z0-9]{12}$/.test(receipt.id))
+    throw Error("Key Date requires canonical automatic Idea capture");
+  const [saved]=await commitIdeaRecords(env,[{id:receipt.id,fields}],{creating:true,keyDate:receipt});
+  return saved;
+}
+
+async function commitIdeaRecords(env, records, { creating = false, keyDate = null } = {}) {
   const saved = [];
   for (const record of records) {
     const { fields, typed } = splitIdeaProductionCapture(env, record.fields, {creating});
@@ -11933,6 +11942,9 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
     // Only the exact candidate selection CAS may establish this authority.
     delete payload.Studio_Candidate_Manual_Selection;
     if (prior.Studio_Candidate_Manual_Selection === true) payload.Studio_Candidate_Manual_Selection = true;
+    delete payload.Studio_Key_Date;
+    if (prior.Studio_Key_Date) payload.Studio_Key_Date=prior.Studio_Key_Date;
+    else if (keyDate && creating) payload.Studio_Key_Date=keyDate;
     // The Vibe replay receipt is immutable and never supplied by generic writers.
     delete payload.Studio_Vibe_Intake_Receipt;
     if(Object.hasOwn(prior,"Studio_Vibe_Intake_Receipt"))payload.Studio_Vibe_Intake_Receipt=prior.Studio_Vibe_Intake_Receipt;
@@ -11962,6 +11974,7 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
     const profileUuid = profileAirtableId
       ? await resolveSupabaseProfileId(env, profileAirtableId).catch(() => null)
       : existing?.content_profile_id || null;
+    if (keyDate && !profileUuid) throw Error("Key Date profile unavailable");
     if (profileUuid) body.content_profile_id = profileUuid;
     let modeRow = existing;
     if (existing) {

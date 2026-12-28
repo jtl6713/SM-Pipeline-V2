@@ -1,3 +1,4 @@
+import { exactDay } from "./key-dates.mjs";
 import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
 
 // Editorial windows, not assertions of actual operation or reopening dates.
@@ -18,6 +19,8 @@ function monthDay(value) {
 
 export function publicationSeason(record) {
   const fields = record?.fields || record || {};
+  const exact=fields.Studio_Key_Date||fields.error_messages?.Studio_Key_Date;
+  if(exact)return {exact};
   const title = String(fields.Output_Title || fields.output_title || "");
   const caption = String(fields.Output_Caption || fields.output_caption || "");
   const copy = (title + " " + caption).replace(/[’]/g, "'").replace(/\s+/g, " ");
@@ -35,6 +38,10 @@ export function publicationSeason(record) {
 
 export function inSeason(season, date, zone) {
   if (!season) return true;
+  if(season.exact){
+    const {year,month,day}=maeZonedDateTimeParts(date,zone);
+    return season.exact===[year,String(month).padStart(2,"0"),String(day).padStart(2,"0")].join("-");
+  }
   const { month, day } = maeZonedDateTimeParts(date, zone);
   const md = month * 100 + day;
   return season.start <= season.end
@@ -47,6 +54,7 @@ export function inSeason(season, date, zone) {
 export function seasonalWindow(record, zone, horizonDays, clock = new Date()) {
   const season = publicationSeason(record);
   if (!season) return {};
+  if(season.exact)return exactDay(season.exact,zone,clock);
   const { year, month, day } = maeZonedDateTimeParts(clock, zone);
   const deferred = !inSeason(season, clock, zone);
   const firstYear = year + Number(deferred && month * 100 + day > season.start);
