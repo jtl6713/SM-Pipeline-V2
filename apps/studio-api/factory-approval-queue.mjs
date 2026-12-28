@@ -1254,7 +1254,9 @@ export async function factoryBatchClaimTerminalProbe(bucket, { profileId, reques
     const row = exact[0], prior = terminalProbeMatches(row) ? row.terminal_recovery : null;
     const probe = { ...terminalProbeGeneration(row), token, state: "probing",
       checks: Math.min(1000000, Number(prior?.checks || 0) + 1),
-      observed_at: new Date(nowMs).toISOString(), next_check_ms: nowMs + 120000 };
+      // Cloudflare scheduled execution can run up to 15 minutes. Unknown
+      // probes are not reconsidered while their original invocation can run.
+      observed_at: new Date(nowMs).toISOString(), next_check_ms: nowMs + 16*60000 };
     return { ...current, items: current.items.map(entry => entry === row ? { ...row, terminal_recovery: probe } : entry) };
   });
   return job.items.find(row => row.id === item.id && row.output_id === item.output_id &&

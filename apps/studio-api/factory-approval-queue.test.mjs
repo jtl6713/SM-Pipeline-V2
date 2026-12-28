@@ -1300,6 +1300,7 @@ test("terminal recovery keeps unresolved failures visible, fences concurrent pro
   const probe=claims.find(Boolean);
   const during=await factoryBatchRead(bucket,profileId,requestId);
   assert.notEqual(factoryBatchSelectTerminalFailure(during,now).id,item.id);
+  assert.equal(await factoryBatchClaimTerminalProbe(bucket,{...args,nowMs:now+15*60000}),null);
   await factoryBatchFinishTerminalProbe(bucket,{...args,probe,outcome:"supabase_failure_awaiting_schedule_reconciliation",nowMs:now+1000});
   const after=await factoryBatchRead(bucket,profileId,requestId);
   const observed=factoryBatchSummary(after).items.find(row=>row.id===item.id);
