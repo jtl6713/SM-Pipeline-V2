@@ -1,4 +1,4 @@
-import { selectedVoHandoffClock, buildHandoffEntry, measureHandoffSla } from "./idea-production-handoff-sla.mjs";
+import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla } from "./idea-production-handoff-sla.mjs";
 import { selectedVoDeliveryRequestMatches } from "./selected-voiceover-intake.mjs";
 import { promotionReadAttempts, promotionHandoffNotStarted } from "./submitted-approval-recovery.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
@@ -4270,14 +4270,16 @@ export async function approveStoryFirstAutomaticHandoff(request,env,url,authoriz
         await item4UpdateRequestState(env,draft.id,{Production_Notes:notes});
         return loadAuthorizedProductionRequest(env,draft.id,authorization);
       },
-      commitIdeaAcceptance:async(row)=>{
+      commitIdeaAcceptance:async(row,approved,acceptedDraft)=>{
+        const arming=canonicalArmingReceipt(row,{source:"storyboard_acceptance",requestId:acceptedDraft?.id,ids:approved?.ids});
         await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,row.id,{method:"PATCH",body:JSON.stringify({fields:{
           Candidate_Status:"Approved",Approved_At:f(row,"Approved_At")||new Date().toISOString(),
+          ...(arming?{Studio_Idea_Arming_Receipt:arming}:{}),
         },typecast:true})});
         return loadAuthorizedIdea(env,row.id,authorization);
       },
       readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
-      enqueue:async(id,profileId)=>(await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId})).job,
+      enqueue:async(id,profileId,acceptedIdea)=>(await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId,handoffClock:ideaHandoffClock(acceptedIdea)})).job,
     });
     return respond(request,env,{ok:true,...receipt},receipt.queued?202:200);
   }catch(error){
@@ -4351,15 +4353,17 @@ export async function createProductionRequestFromBody(request, env, authorizatio
           await item4UpdateRequestState(env,row.id,{Production_Notes:notes});
           return loadAuthorizedProductionRequest(env,row.id,authorization);
         },
-        commitIdea:async(row)=>{
+        commitIdea:async(row,acceptedDraft,acceptedContext)=>{
+          const arming=canonicalArmingReceipt(row,{source:"automatic_ez_acceptance",requestId:acceptedDraft?.id,ids:acceptedContext?.ids});
           await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,row.id,{method:"PATCH",body:JSON.stringify({fields:{
             Candidate_Status:"Approved",Approved_At:f(row,"Approved_At")||new Date().toISOString(),
             Production_Target_Platforms:platforms,Production_Content_Type:contentType,
+            ...(arming?{Studio_Idea_Arming_Receipt:arming}:{}),
           },typecast:true})});
           return loadAuthorizedIdea(env,row.id,authorization);
         },
         readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
-        enqueue:async(id,profileId)=>(await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId})).job,
+        enqueue:async(id,profileId,acceptedIdea)=>(await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId,handoffClock:ideaHandoffClock(acceptedIdea)})).job,
       });
       return respond(request,env,{ok:true,...receipt},202);
     }catch(error){if(error instanceof HttpError)throw error;throw new HttpError(409,String(error?.message||"Automatic EZ acceptance needs reconciliation"));}
@@ -13307,11 +13311,12 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       throw new HttpError(409,
         `Platform Output creation has not been verified in Supabase (${reason}). Production remains in progress; publishing is not authorized.`);
     }
-    const clock=selectedVoHandoffClock(ideaRecord);
+    const clock=ideaHandoffClock(ideaRecord);
     // Use the existing exact canonical fanout read and the same Promoted write.
     // Measurements must never prevent the production transition.
     if (clock) try {
-      if (selectedVoDeliveryRequestMatches(ideaRecord.fields,requestRecord))
+      if (clock.source==="selected_vo_acceptance"?selectedVoDeliveryRequestMatches(ideaRecord.fields,requestRecord):
+          genericHandoffRequestMatches(clock,requestRecord,item4AssetManifest(requestRecord).map(a=>a.media_asset_record_id)))
         handoffEntry=buildHandoffEntry(clock,requestRecord,contentItemId,committed);
     } catch {}
     promotionTrace("committed_output_verified", {
@@ -14335,7 +14340,7 @@ export async function getAuthorizedIdeaRoute(request, env, url, authorization) {
   const mapped = (await enrichIdeaAssignedMediaKinds(env, [mapIdea(record)]))[0];
   // Read-only, exact authorized Idea progress. Never expose lease tokens or
   // treat a historical or different request's job as current Factory proof.
-  if (mapped.production_mode === "automatic" && mapped.production_source === "idea" && env.STUDIO_MEDIA) {
+  if (mapped.production_mode === "automatic" && ["idea","script_a_short"].includes(mapped.production_source) && env.STUDIO_MEDIA) {
     const job = await readyProductionRead(env.STUDIO_MEDIA, recordId).catch(() => null);
     if (job?.idea_id === recordId && mapped.content_profile_links?.length === 1 &&
         job.profile_id === mapped.content_profile_links[0] &&
@@ -14344,7 +14349,7 @@ export async function getAuthorizedIdeaRoute(request, env, url, authorization) {
       mapped.automatic_progress = {status:job.status,stage:job.stage,produce_step:job.produce_step || null,
         updated_at:job.updated_at || null,output_count:Number(job.output_count)||0,
         admission_detail:job.last_admission_denial || null,
-        handoff_sla:measureHandoffSla(selectedVoHandoffClock(record),job.handoff_entry,Date.now(),record.fields?.Candidate_Status==="Promoted")};
+        handoff_sla:measureHandoffSla(ideaHandoffClock(record),job.handoff_entry,Date.now(),record.fields?.Candidate_Status==="Promoted")};
     }
   }
   return respond(request, env, { ok: true, record: mapped });

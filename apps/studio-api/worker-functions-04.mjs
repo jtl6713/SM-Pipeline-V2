@@ -1,4 +1,4 @@
-import { selectedVoHandoffClock, jobHandoffSla } from "./idea-production-handoff-sla.mjs";
+import { ideaHandoffClock, jobHandoffSla } from "./idea-production-handoff-sla.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
 import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
@@ -12118,7 +12118,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   if (delivery.blocked) return delivery.result;
   let requestRecord = delivery.requestRecord;
   if (requestRecord && String(f(requestRecord, "Request_Status") || "").trim() === "Promoted") {
-    const clock=selectedVoHandoffClock(idea);
+    const clock=ideaHandoffClock(idea);
     const entry=requestRecord.fields?.Studio_Production_Handoff_Receipt;
     const handoffEvidence=clock && entry ? {handoff_clock:clock,handoff_entry:entry} : {};
     const monitored = await monitorReadyProductionRequest(env, requestRecord);
@@ -12317,6 +12317,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         status:"retry_wait",stage:"production_backpressure",retry_delay_ms:5*60*1000,
         last_error:null,pressure_reason:pressure.reason,
         pressure_global:pressure.global??null,pressure_profile:pressure.profile??null,
+        ...(ideaHandoffClock(idea)?{handoff_clock:ideaHandoffClock(idea)}:{}),
       });
     }
     const input = await cleanProductionRequestPayload({
@@ -12443,7 +12444,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
-        handoffClock:selectedVoHandoffClock(idea),
+        handoffClock:ideaHandoffClock(idea),
         canonicalIdeaDiscovery:studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
         nativeSelectionIdentity:nativeSelectionIdentity(nativeCandidate),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
@@ -12598,7 +12599,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         ideaId,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
-        handoffClock:selectedVoHandoffClock(idea),
+        handoffClock:ideaHandoffClock(idea),
         createdAt: f(idea, "Create_Date") || idea.createdTime || f(draft, "Created_At") || null,
       });
       if (result.created || result.revived) {

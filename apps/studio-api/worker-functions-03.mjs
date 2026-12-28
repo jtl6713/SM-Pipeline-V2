@@ -1,3 +1,4 @@
+import { canonicalArmingReceipt, ideaHandoffClock } from "./idea-production-handoff-sla.mjs";
 import {postIncidentProductionRequest} from './recovery-priority-admission.mjs';
 import {distinctHighPhotoCount,automaticPhotoDiscoveryCount} from './existing-library-auto-selection.mjs';
 import { ordinaryPhotoReadyDraft, photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
@@ -1445,9 +1446,13 @@ export async function resumeIdeaDirectUploadedAssets(env, idea, state, {authoriz
   if (ideaManagePhotoPauseActive(f(current,"Production_Config_Notes"))) {
     return {action:"paused",idea:current,production_request:draft};
   }
+  const readyIds=Array.isArray(f(current,"Studio_Matched_Media_Assets"))?f(current,"Studio_Matched_Media_Assets"):[];
+  const verifiedIds=item4AssetManifest(draft).map(a=>a.media_asset_record_id);
+  const arming=JSON.stringify(readyIds)===JSON.stringify(verifiedIds)?canonicalArmingReceipt(current,{source:"photo_wait_ready",requestId:draft.id,ids:readyIds}):null;
   const updated = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
     method:"PATCH",body:JSON.stringify({fields:{
       Studio_Photo_Wait_Status:"Ready",
+      ...(arming?{Studio_Idea_Arming_Receipt:arming}:{}),
       Studio_Photo_Match_JSON:JSON.stringify({...state,action:"ready",reason:"operator_photos_attached",high_count:count}),
       Production_Carousel_Slide_Count:Math.min(20,count),
     },typecast:true}),
@@ -1456,7 +1461,7 @@ export async function resumeIdeaDirectUploadedAssets(env, idea, state, {authoriz
   if (env.STUDIO_MEDIA && !isExplicitManualIdea(updated)) {
     try {
       await readyProductionEnqueue(env.STUDIO_MEDIA, {
-        ideaId:updated.id,profileId:profile,
+        ideaId:updated.id,profileId:profile,handoffClock:ideaHandoffClock(updated),
         createdAt:f(updated,"Create_Date") || updated.createdTime || null,
       });
     } catch(error) {
@@ -1675,11 +1680,13 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
         throw new HttpError(409,"Photo-ready rematch attachment changed");
       delete matchJson.rematch_request_id;
     }
+    const arming=canonicalArmingReceipt(idea,{source:"photo_wait_ready",requestId:requestRecord.id,ids:acceptedRows.map(row=>row.id)});
     const ideaReady = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
       method: "PATCH",
       body: JSON.stringify({
         fields: {
           Studio_Photo_Wait_Status: "Ready",
+          ...(arming?{Studio_Idea_Arming_Receipt:arming}:{}),
           Studio_Photo_Match_JSON: JSON.stringify(matchJson),
           Studio_Matched_Media_Assets: acceptedRows.map((row) => row.id),
           Production_Carousel_Slide_Count: acceptedRows.length,
@@ -1705,6 +1712,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
       try {
         const queued = await readyProductionEnqueue(env.STUDIO_MEDIA, {
           ideaId: ideaReady.id,
+          handoffClock:ideaHandoffClock(ideaReady),
           profileId: firstLinkedRecordId(f(ideaReady, "Content_Profile")) || null,
           createdAt: f(ideaReady, "Create_Date") || ideaReady.createdTime || null,
         });
