@@ -36,7 +36,8 @@ function validState(v,now) {
  return v?.schema===1&&time(v.lastAttempt?.settledAt,now)&&time(v.lastAttempt?.startedAt,v.lastAttempt.settledAt)&&
   ["checked","unavailable"].includes(v.lastAttempt.status)&&Array.isArray(v.cases)&&v.cases.length<=CAP&&
   v.cases.every(c=>RECORD.test(c.requestId)&&(!c.contentId||OWNER_ID.test(c.contentId))&&OPEN.has(c.firstStatus)&&
-   STATUS.has(c.lastStatus)&&time(c.firstSeen,now)&&time(c.lastSeen,now)&&c.lastSeen>=c.firstSeen)&&
+   STATUS.has(c.lastStatus)&&time(c.firstSeen,now)&&time(c.lastSeen,now)&&c.lastSeen>=c.firstSeen&&
+   (c.lastBlockingAt===undefined||(time(c.lastBlockingAt,c.lastSeen)&&c.lastBlockingAt>=c.firstSeen&&(STAGE.has(c.lastBlockingStage)||c.lastBlockingStage==="unknown"))))&&
   new Set(v.cases.map(key)).size===v.cases.length&&typeof v.coverageLimited==="boolean"&&
   (v.technicalProofs===undefined||(Array.isArray(v.technicalProofs)&&v.technicalProofs.length<=TECHNICAL_CAP&&
     v.technicalProofs.every(p=>validTechnical(p,now))&&new Set(v.technicalProofs.map(technicalKey)).size===v.technicalProofs.length))&&
@@ -74,11 +75,16 @@ export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report
    // Absence from a sample, status movement, and a repair return are NOT
    // independently verified exits. Retain until a revision-bound proof consumer
    // is connected; expose latest observations without implying clearance.
-   cases.set(id,{...prior,lastSeen:checkedAt,lastStatus:row.status,lastStage:row.stage});
+   // Remember the latest actual open observation separately from the last
+   // scan. A subsequent clean/status-only observation must not erase the
+   // chronological relationship to an independent saved-plan readback.
+   const blocking=OPEN.has(row.status)?{lastBlockingAt:checkedAt,lastBlockingStage:row.stage}:
+    OPEN.has(prior.lastStatus)?{lastBlockingAt:prior.lastSeen,lastBlockingStage:code(prior.lastStage,STAGE)}:{};
+   cases.set(id,{...prior,...blocking,lastSeen:checkedAt,lastStatus:row.status,lastStage:row.stage});
   } else if(OPEN.has(row.status)) {
    if(cases.size>=CAP){coverageLimited=true;continue;}
    cases.set(id,{requestId:row.requestId,contentId:row.contentId,firstSeen:checkedAt,lastSeen:checkedAt,
-    firstStatus:row.status,lastStatus:row.status,lastStage:row.stage});
+    firstStatus:row.status,lastStatus:row.status,lastStage:row.stage,lastBlockingAt:checkedAt,lastBlockingStage:row.stage});
   }
  }
  const technical=new Map((previous?.technicalProofs||[]).map(p=>[technicalKey(p),p]));
@@ -128,6 +134,8 @@ export function summarizeQualityFactoryActivity(state,now=Date.now()) {
   retainedTechnicalEvidence:{source:"independent_render_preview_sha256",uniqueOutputIds:new Set((state.technicalProofs||[]).map(p=>p.outputId)).size,distinctOutputJobRevisions:(state.technicalProofs||[]).length,creativeQaVerified:false,historyLimit:TECHNICAL_CAP},
   retainedCases:{source:"bounded_observed_request_cases",retained:state.cases.length,
    distinctRequests:new Set(state.cases.map(c=>c.requestId)).size,
+   lastBlockingObservationKnown:state.cases.filter(c=>Number.isSafeInteger(c.lastBlockingAt)).length,
    oldestSeen:state.cases.length?Math.min(...state.cases.map(c=>c.firstSeen)):null,
    cap:CAP,coverageLimited:state.coverageLimited,independentExitProofConnected:false}};
 }
+

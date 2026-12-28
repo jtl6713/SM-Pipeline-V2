@@ -60,3 +60,37 @@ test('cohort identity conflicts, duplicate IDs and lost CAS never rewrite the ex
  assert.equal((await enrollFactoryReceiptCohort(bucket,r.ledger,'wrong',[row(2)],1,now)).status,'contended');
  assert.deepEqual((await readOverdueLedger(bucket,now)).ledger,r.ledger);
 });
+
+import {dueFactoryDiagnostics,registerFactoryDiagnostics} from './recovery-overdue-accountability.mjs';
+import {FACTORY_DIAGNOSTIC_COHORT,FACTORY_DIAGNOSTIC_OBSERVED_AT} from './recovery-factory-diagnostic-cohort.mjs';
+test('exact diagnostic census separates 84 Stories and 19 disabled outputs; no fake record identities',()=>{
+ assert.equal(FACTORY_DIAGNOSTIC_COHORT.filter(r=>r.kind==='story').length,84);
+ assert.equal(FACTORY_DIAGNOSTIC_COHORT.filter(r=>r.kind==='hold').length,19);
+ assert.equal(new Set(FACTORY_DIAGNOSTIC_COHORT.map(r=>r.number)).size,103);
+ assert.ok(FACTORY_DIAGNOSTIC_OBSERVED_AT>0);
+});
+test('mapping uses exact canonical number/profile/platform and never releases a hold or treats it as owner authorization',async()=>{
+ const b=bucketFixture(),profile=profiles[0],uuid='fixture-profile-uuid';
+ await recordOverdueObservation(b,handoff([]),now);
+ const roster=[{number:1,profileId:profile,platform:'Facebook',kind:'story'},{number:2,profileId:profile,platform:'Instagram',kind:'hold'},
+  {number:3,profileId:profile,platform:'Facebook',kind:'story'}];
+ const rows=[{output_number:1,airtable_record_id:id(1),content_profile_id:uuid,platform:'Facebook',platform_output_type:'Facebook Story',scheduled_post_date:null},
+  {output_number:2,airtable_record_id:id(2),content_profile_id:uuid,platform:'Instagram',do_not_publish:true,publish_hold_reason:'some reason'}];
+ const selected=dueFactoryDiagnostics(null,roster,now);
+ assert.deepEqual(selected.map(r=>r.number),[1,2]);
+ const reg=await registerFactoryDiagnostics(b,selected,rows,{[profile]:uuid},now-1000,now+1);
+ assert.equal(reg.status,'recorded');assert.equal(reg.open,1);
+ const actual=(await readOverdueLedger(b,now+1)).ledger;
+ assert.equal(actual.entries[0].id,id(1));
+ assert.equal(actual.entries[0].source,'factory_diagnostic_story_no_media');
+ assert.equal(actual.entries[0].dueAt,null);
+ assert.equal(actual.factoryDiagnosticObservations[1].status,'hold_authentication_unknown');
+ assert.equal(actual.factoryDiagnosticObservations[1].disabled,true);
+ assert.equal(actual.factoryDiagnosticObservations[1].holdReasonPresent,true);
+ assert.deepEqual(dueFactoryDiagnostics(actual,roster,now+1).map(r=>r.number),[3]);
+ const bad=await registerFactoryDiagnostics(b,[roster[2]],[{...rows[0],output_number:3,content_profile_id:'wrong-profile'}],{[profile]:uuid},now-1000,now+2);
+ assert.equal(bad.open,1);
+ const after=(await readOverdueLedger(b,now+2)).ledger;
+ assert.equal(after.factoryDiagnosticObservations[2].status,'canonical_identity_unverified');
+ assert.deepEqual(dueFactoryDiagnostics(after,roster,now+2),[]);
+});

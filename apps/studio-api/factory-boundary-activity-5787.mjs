@@ -47,7 +47,14 @@ export function summarizeFactoryBoundaryActivity(state,qualityState,now=Date.now
  // Explicitly not a QA clearance: a saved-plan boundary readback after the
  // latest observed issue provides useful cross-lane evidence, but no license
  // to erase technical/media/provider exceptions or human approval requirements.
- const matched=new Set((Array.isArray(qualityState?.cases)?qualityState.cases:[]).filter(c=>byRequest.get(c.requestId)?.verifiedAt>=c.lastSeen).map(c=>c.requestId));
+ const matched=new Set((Array.isArray(qualityState?.cases)?qualityState.cases:[]).filter(c=>{
+   const blocking=Number.isSafeInteger(c.lastBlockingAt)&&c.lastBlockingAt>=c.firstSeen&&c.lastBlockingAt<=c.lastSeen?
+    c.lastBlockingAt:c.lastSeen;
+   // Legacy cases without a proven blocking clock remain conservative.
+   // This is a partial independent boundary corroboration, never a creative
+   // or publishing clearance, even when a later scan reports past Factory.
+   return time(blocking,now)&&byRequest.get(c.requestId)?.verifiedAt>=blocking;
+ }).map(c=>c.requestId));
  // Correlate actual independent render-byte proof of the same exact current
  // output/job from the latest Quality sample, not just matching request IDs.
  // Both proofs are observations; creative QA and independent Factory runtime
@@ -63,3 +70,4 @@ export function summarizeFactoryBoundaryActivity(state,qualityState,now=Date.now
    distinctRequests:proofs.length,uniqueOutputIds:new Set(proofs.flatMap(p=>p.outputIds)).size,
    observedQualityRequestsWithLaterBoundaryReadback:matched.size,historyLimit:LIMIT,creativeQaVerified:false,independentFactoryRuntimeVerified:false};
 }
+

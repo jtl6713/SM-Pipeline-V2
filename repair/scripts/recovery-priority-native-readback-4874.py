@@ -1293,14 +1293,15 @@ def cohort_publication_snapshot(ledger, cohort, now):
     # membership is not a provider result or permission to replay an output.
     if not isinstance(ledger,dict) or ledger.get("schema")!=1 or not integer(ledger.get("observedAt")) or not 0<ledger["observedAt"]<=now:
         return {"status":"not_observed","tracked":len(cohort)}
-    entries=ledger.get("entries"); resolved=ledger.get("resolved")
-    if not isinstance(entries,list) or not isinstance(resolved,list) or len(entries)>256 or len(resolved)>32:
+    entries=ledger.get("entries"); resolved=ledger.get("resolved"); retained=ledger.get("factoryReceiptCohortResolved",[])
+    if not isinstance(entries,list) or not isinstance(resolved,list) or not isinstance(retained,list) or len(entries)>256 or len(resolved)>32 or len(retained)>35 or any(not isinstance(r,dict) or r.get("source")!="factory_publication_reconciliation" for r in retained) or len({r.get("id") for r in retained})!=len(retained):
         return {"status":"unverified","tracked":len(cohort)}
     result={"status":"durable_ledger_membership","tracked":len(cohort),"verifiedPublic":[],"verifiedInbox":[],"open":[],"notRetained":[],"conflict":[]}
     for item in cohort:
         ident=item["id"]; platform=item["platform"]; number=item["number"]
         opens=[row for row in entries if isinstance(row,dict) and row.get("id")==ident]
         exits=[row for row in resolved if isinstance(row,dict) and row.get("id")==ident]
+        if not opens and not exits:exits=[row for row in retained if row.get("id")==ident]
         if len(opens)>1 or len(exits)>1 or (opens and exits) or any(row.get("platform")!=platform for row in opens+exits):
             result["conflict"].append(number);continue
         if opens:
@@ -1316,6 +1317,29 @@ def cohort_publication_snapshot(ledger, cohort, now):
             result["verifiedInbox"].append(number)
         else:result["conflict"].append(number)
     return result
+
+def factory_diagnostic_snapshot(ledger,now):
+    # Reuse the already-read private ledger; never query the DB or infer
+    # owner authorization from a disabled flag, reason or timestamp.
+    rows=ledger.get("factoryDiagnosticObservations") if isinstance(ledger,dict) else None
+    if rows is None:return {"status":"not_observed","storyRoster":84,"holdRoster":19}
+    if not isinstance(rows,list) or len(rows)>103 or any(not isinstance(r,dict) or not integer(r.get("number")) or r["number"]<=0 or r.get("kind") not in ("story","hold") or not integer(r.get("checkedAt")) or not 0<r["checkedAt"]<=now for r in rows) or len({r["number"] for r in rows})!=len(rows):
+        return {"status":"unverified","storyRoster":84,"holdRoster":19}
+    stories=[r for r in rows if r["kind"]=="story"]; holds=[r for r in rows if r["kind"]=="hold"]
+    if len(stories)>84 or len(holds)>19:return {"status":"unverified","storyRoster":84,"holdRoster":19}
+    registered=[r for r in stories if r.get("status")=="story_registered" and isinstance(r.get("id"),str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",r["id"])]
+    held_checked=[r for r in holds if r.get("status")=="hold_authentication_unknown" and isinstance(r.get("id"),str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",r["id"])]
+    entries=ledger.get("entries",[]); exits=ledger.get("resolved",[])
+    owned={r.get("id") for r in entries if isinstance(r,dict)}
+    def published_proof(r):
+        p=r.get("receipt")
+        return isinstance(p,dict) and all(integer(p.get(k)) for k in ("publishedAt","checkedAt","resolvedAt")) and 0<p["publishedAt"]<=p["checkedAt"]<=p["resolvedAt"]<=now and isinstance(p.get("remoteId"),str) and 0<len(p["remoteId"])<=200 and isinstance(p.get("evidence"),str) and re.fullmatch(r"[a-z0-9_]{1,80}",p["evidence"])
+    verified_public=sum(r["id"] not in owned and bool(published_proof(r)) for r in registered)
+    return {"status":"bounded_diagnostic_observation","storyRoster":84,"storyObserved":len(stories),"storyRegistered":len(registered),
+            "storyStillOwned":sum(r["id"] in owned for r in registered),"storyVerifiedPublic":verified_public,"storyRemainingUnregistered":84-len(registered),
+            "holdRoster":19,"holdObserved":len(holds),"holdIdentityVerified":len(held_checked),
+            "holdCurrentlyDisabled":sum(r.get("disabled") is True or r.get("holdReasonPresent") is True for r in held_checked),
+            "holdUserAuthorizationVerified":0,"holdAuthorizationUnknown":len(held_checked),"providerPublicationProof":verified_public>0}
 
 def ap1c_cursor_snapshot(cursor,now):
     if not isinstance(cursor,dict) or cursor.get("schema")!=1 or not integer(cursor.get("last")):
@@ -2003,6 +2027,7 @@ def main():
         cohort=m.get("tracked_publication_cohort",[])
         if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
         if cohort:report["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
+        report["factoryDiagnosticCohort"]=factory_diagnostic_snapshot(records.get("overdue"),observed)
         from pathlib import Path
         source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
         frozen=(source_dir/"fb-story-owner-resend-cohort.mjs").read_text(encoding="utf-8")
@@ -2101,6 +2126,7 @@ def main():
         cohort=m.get("tracked_publication_cohort",[])
         if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
         if cohort:result["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
+        result["factoryDiagnosticCohort"]=factory_diagnostic_snapshot(records.get("overdue"),observed)
         from pathlib import Path
         source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
         frozen=(source_dir/"fb-story-owner-resend-cohort.mjs").read_text(encoding="utf-8")
@@ -2451,6 +2477,30 @@ def main():
             return
         time.sleep(15)
     raise ValueError("fresh_distinct_native_receipts_unverified")
+
+class FactoryDiagnosticReadbackTests(unittest.TestCase):
+    def test_exact_registered_and_hold_observation_are_not_publication_or_user_authorization(self):
+        now=1798478800000
+        ledger={"factoryDiagnosticObservations":[
+            {"number":11,"kind":"story","id":"recAAAAAAAAAAAAAA","status":"story_registered","checkedAt":now-1},
+            {"number":12,"kind":"hold","id":"recBBBBBBBBBBBBBB","status":"hold_authentication_unknown","disabled":True,"checkedAt":now-1}],
+            "entries":[{"id":"recAAAAAAAAAAAAAA"}],"resolved":[]}
+        d=factory_diagnostic_snapshot(ledger,now)
+        self.assertEqual((d["storyRegistered"],d["storyStillOwned"],d["holdIdentityVerified"],d["holdCurrentlyDisabled"],d["holdUserAuthorizationVerified"]),(1,1,1,1,0))
+        self.assertFalse(d["providerPublicationProof"])
+        ledger["factoryDiagnosticObservations"].append(ledger["factoryDiagnosticObservations"][0])
+        self.assertEqual(factory_diagnostic_snapshot(ledger,now)["status"],"unverified")
+
+    def test_exact_cohort_exit_survives_recent_ring_rotation(self):
+        now=1798478800000
+        ident="recAAAAAAAAAAAAAA"
+        r={"id":ident,"platform":"YouTube","source":"factory_publication_reconciliation","disposition":"published","remoteId":"abcdefghijk","evidence":"youtube_exact_receipt","publishedAt":now-100,"checkedAt":now-10,"resolvedAt":now-1}
+        ledger={"schema":1,"observedAt":now-1000,"entries":[],"resolved":[],"factoryReceiptCohortResolved":[r]}
+        c=[{"id":ident,"platform":"YouTube","number":1807}]
+        self.assertEqual(cohort_publication_snapshot(ledger,c,now)["verifiedPublic"],[1807])
+        ledger["entries"]=[{"id":ident,"platform":"YouTube"}]
+        self.assertEqual(cohort_publication_snapshot(ledger,c,now)["open"],[1807])
+        self.assertEqual(cohort_publication_snapshot(ledger,c,now)["verifiedPublic"],[])
 
 if __name__=="__main__":
     if sys.argv[1:]==["--self-test"]:

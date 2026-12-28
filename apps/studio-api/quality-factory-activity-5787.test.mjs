@@ -68,3 +68,17 @@ test("only independently verified exact present render job evidence correlates t
  const fake=mergeQualityFactoryActivity(null,{...observation,technicalObservation:{result:{...result,preview_bytes_verified:false},at:at-10}},at);
  assert.equal(fake.technicalProofs.length,0);assert.equal(fake.lastScan.currentSampleTechnicalOutputIds,0);
 });
+
+
+test("last blocking observation survives subsequent healthy scans but a renewed issue supersedes it",()=>{
+ const first=mergeQualityFactoryActivity(null,obs([item()]),at);
+ const clearedStatus=mergeQualityFactoryActivity(first,obs([item(id,"past_factory_review","complete")],at+10,at+20),at+20);
+ assert.equal(clearedStatus.cases[0].lastBlockingAt,at-9);
+ assert.equal(clearedStatus.cases[0].lastSeen,at+11);
+ assert.equal(clearedStatus.cases.length,1);
+ const recurring=mergeQualityFactoryActivity(clearedStatus,obs([item(id,"repair_required","media")],at+30,at+40),at+40);
+ assert.equal(recurring.cases[0].lastBlockingAt,at+31);
+ assert.equal(recurring.cases[0].lastBlockingStage,"media");
+ const old=structuredClone(first);delete old.cases[0].lastBlockingAt;delete old.cases[0].lastBlockingStage;
+ assert.equal(mergeQualityFactoryActivity(old,obs([item(id,"past_factory_review","complete")],at+10,at+20),at+20).cases[0].lastBlockingAt,at-9);
+});

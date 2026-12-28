@@ -255,6 +255,7 @@ test('Factory-only cohort may settle only with independent provider receipt plus
  const ledger=(await readOverdueLedger(bucket,NOW+1000)).ledger;
  assert.equal(ledger.entries.length,0);
  assert.equal(ledger.resolved[0].source,'factory_publication_reconciliation');
+ assert.equal(ledger.factoryReceiptCohortResolved[0].id,id(1));
  const receipt=JSON.parse([...bucket.objects].find(([k])=>k.includes('overdue-resolutions-v1/'+id(1)))[1].body);
  assert.equal(receipt.dueAt,null);
  assert.equal(receipt.observedScheduleAt,DUE);
@@ -266,4 +267,44 @@ test('historical publication without exact provider schedule or outcome remains 
  assert.deepEqual(out.result.resolved,[]);
  assert.equal(entry(out,1).reason,'canonical_schedule_unknown');
  assert.equal(entry(out,1).state,'verification_required');
+});
+
+import {overdueMixedReceiptQuery} from './recovery-overdue-receipt-reconciliation.mjs';
+test('the diagnostic identity read shares the eight-row and provider budget, never performs an additional scan',async()=>{
+ const rows=Array.from({length:8},(_,i)=>canonical(i+1,'Instagram','Instagram Reel',{Platform_Post_ID:String(7000000+i)}));
+ const b=r2(),diagnostics={observedAt:NOW-1000,rows:[
+  {number:901,profileId:PROFILE,platform:'Facebook',kind:'story'},
+  {number:902,profileId:PROFILE,platform:'Instagram',kind:'hold'}]};
+ const mappedStory={...canonical(91,'Facebook','Facebook Story',{}, {output_status:'Approved for Publishing',publish_status:'Failed',published_at:null}),output_number:901};
+ const mappedHold={...canonical(92,'Instagram','Instagram Reel',{}, {do_not_publish:true,publish_hold_reason:'retained'}),output_number:902};
+ let calls=0,providerCalls=0;
+ await recordOverdueObservation(b,handoff(rows.map((_,i)=>member(i+1,'Instagram'))),NOW);
+ const result=await reconcileOverdueReceipts({bucket:b,now:()=>NOW+1000,factoryDiagnostics:diagnostics,
+  readRows:async query=>{calls++;assert.match(query,/or=\(airtable_record_id\.in\.\([^)]*\),output_number\.in\.\(901,902\)\)/);assert.match(query,/limit=8$/);return [...rows.slice(0,6),mappedStory,mappedHold];},
+  verify:async()=>{providerCalls++;return{verified:false,evidence:'provider_unverified'};}});
+ assert.equal(calls,1);assert.equal(providerCalls,3);assert.equal(result.diagnosticRegistration.observed,2);
+ const actual=(await readOverdueLedger(b,NOW+1000)).ledger;
+ assert.equal(actual.entries.length,9);
+ assert.ok(actual.entries.some(e=>e.id===id(91)));
+ assert.ok(!actual.entries.some(e=>e.id===id(92)));
+ assert.match(overdueMixedReceiptQuery([],diagnostics.rows),/^platform_outputs\?output_number=in\.\(901,902\).*limit=2$/);
+});
+
+test('a registered Story keeps a durable independent publication receipt only after exact current canonical verification',async()=>{
+ const b=r2(),roster={rows:[{number:901,profileId:PROFILE,platform:'Facebook',kind:'story'}],observedAt:NOW-1000};
+ await recordOverdueObservation(b,handoff([]),NOW);
+ let row={...canonical(91,'Facebook','Facebook Story',{}),output_number:901};
+ let providers=0;
+ const map=await reconcileOverdueReceipts({bucket:b,factoryDiagnostics:roster,now:()=>NOW+1000,readRows:async()=>[row],verify:async()=>assert.fail('mapping tick cannot contact provider')});
+ assert.equal(map.diagnosticRegistration.open,1);
+ let state=(await readOverdueLedger(b,NOW+1000)).ledger;
+ assert.equal(state.factoryDiagnosticObservations[0].receipt,undefined);
+ row={...canonical(91,'Facebook','Facebook Story',{Platform_Media_ID:'6660002',Platform_Post_ID:'6660003'}),output_number:901};
+ const result=await reconcileOverdueReceipts({bucket:b,factoryDiagnostics:roster,now:()=>NOW+2000,readRows:async()=>[row],
+  verify:async()=>{providers++;return{verified:true,disposition:'published',remoteId:'6660003',publishedAt:DUE+60000,evidence:'facebook_exact_story_receipt'}}});
+ assert.equal(providers,1);
+ assert.deepEqual(result.resolved,[id(91)]);
+ state=(await readOverdueLedger(b,NOW+2000)).ledger;
+ assert.equal(state.entries.length,0);
+ assert.equal(state.factoryDiagnosticObservations[0].receipt.remoteId,'6660003');
 });

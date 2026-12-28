@@ -6,7 +6,7 @@ import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
 import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
 import {savedPublicReceiptMatchesProvider} from './exception-recovery-actions.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
-import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue,enrollFactoryReceiptCohort} from './recovery-overdue-accountability.mjs';
+import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue,enrollFactoryReceiptCohort,dueFactoryDiagnostics,registerFactoryDiagnostics} from './recovery-overdue-accountability.mjs';
 // Budget per five-minute tick: zero database reads when nothing is due, else one
 // projected primary-key read of at most 8 rows plus one per verified output.
 export const OVERDUE_RECEIPT_ROWS=8,OVERDUE_RECEIPT_PROVIDERS=3,OVERDUE_RECEIPT_BUDGET_MS=12000,OVERDUE_VERIFY_TIMEOUT_MS=10000;
@@ -26,6 +26,17 @@ export const OVERDUE_RECEIPT_KEYS=Object.freeze([
 export const overdueReceiptQuery=ids=>'platform_outputs?airtable_record_id=in.('+ids.join(',')+')&select='
  +'airtable_record_id,content_profile_id,platform,platform_output_type,output_status,publish_status,published_at,platform_post_url,'
  +'scheduled_post_date,do_not_publish,publish_hold_reason,test_run_id,tiktok_draft_status,'+receiptKeySelect(OVERDUE_RECEIPT_KEYS)+'&limit='+ids.length;
+// Keep the original exact record-ID query for ordinary verification. Only
+// a diagnostic mapping tick reserves two positions within the same initial
+// eight-row read, using numeric identities from the protected census.
+export const overdueMixedReceiptQuery=(ids,diagnostics)=>{
+ if(!diagnostics.length)return overdueReceiptQuery(ids);
+ const numbers=diagnostics.map(r=>r.number);
+ const filter=ids.length?'or=(airtable_record_id.in.('+ids.join(',')+'),output_number.in.('+numbers.join(',')+'))':'output_number=in.('+numbers.join(',')+')';
+ return overdueReceiptQuery(ids).replace('airtable_record_id=in.('+ids.join(',')+')',filter)
+  .replace('&select=', '&select=output_number,publish_hold_set_at,publish_hold_released_at,')
+  .replace(/&limit=\d+$/, '&limit='+(ids.length+numbers.length));
+};
 const text=v=>String(v??'').trim();
 const one=values=>{const ids=[...new Set(values.map(text).filter(Boolean))];return ids.length===1?ids[0]:ids.length?false:null;};
 
@@ -97,7 +108,7 @@ export function decideOverdueReceipt(entry,row,identity,receipt,checkedAt){
   evidence:receipt.evidence,checkedAt,...(entry.source?{source:entry.source,observedScheduleAt:Date.parse(row.scheduled_post_date)||null}:{})}};
 }
 
-export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],healthy=()=>true,now=Date.now,budgetMs=OVERDUE_RECEIPT_BUDGET_MS,verifyTimeoutMs=OVERDUE_VERIFY_TIMEOUT_MS,factoryCohort=null}){
+export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],healthy=()=>true,now=Date.now,budgetMs=OVERDUE_RECEIPT_BUDGET_MS,verifyTimeoutMs=OVERDUE_VERIFY_TIMEOUT_MS,factoryCohort=null,factoryDiagnostics=null}){
  const started=now(),live=()=>healthy()&&now()-started<budgetMs;
  let ledger;
  let enrollment;
@@ -109,18 +120,22 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
    enrollment=result.status;ledger=result.ledger;
   }
  }catch{return {status:'unavailable'};}
- const due=overdueEntriesDue(ledger,started,OVERDUE_RECEIPT_ROWS);
- if(!due.length)return {status:'idle',open:ledger?.entries.length??0,...(enrollment?{enrollment}:{})};
- if(!live())return {status:'deferred',open:ledger.entries.length};
- const read=async ids=>{
-  const rows=foldReceiptKeys(await readRows(overdueReceiptQuery(ids)),OVERDUE_RECEIPT_KEYS);
-  if(!Array.isArray(rows)||rows.length>ids.length||rows.some(r=>!ids.includes(r.airtable_record_id)))throw Error('overdue_canonical_read_unverified');
+ const diagnosticDue=factoryDiagnostics?dueFactoryDiagnostics(ledger,factoryDiagnostics.rows,started,2):[];
+ const due=overdueEntriesDue(ledger,started,OVERDUE_RECEIPT_ROWS-diagnosticDue.length);
+ if(!due.length&&!diagnosticDue.length)return {status:'idle',open:ledger?.entries.length??0,...(enrollment?{enrollment}:{})};
+ if(!live()||!ledger)return {status:'deferred',open:ledger?.entries.length??0};
+ const read=async (ids,diagnostics=[])=>{
+  const rows=foldReceiptKeys(await readRows(overdueMixedReceiptQuery(ids,diagnostics)),OVERDUE_RECEIPT_KEYS);
+  const numbers=diagnostics.map(r=>r.number);
+  if(!Array.isArray(rows)||rows.length>ids.length+diagnostics.length||new Set(rows.map(r=>r.airtable_record_id)).size!==rows.length||
+   rows.some(r=>!ids.includes(r.airtable_record_id)&&!numbers.includes(r.output_number)))throw Error('overdue_canonical_read_unverified');
   return new Map(rows.map(r=>[r.airtable_record_id,r]));
  };
  const outcomes=[];
- let providers=0;
+ let providers=0,diagnosticRegistration=null;
  try{
-  const rows=await read(due.map(e=>e.id));
+  const rows=await read(due.map(e=>e.id),diagnosticDue);
+  if(diagnosticDue.length&&live())diagnosticRegistration=await registerFactoryDiagnostics(bucket,diagnosticDue,[...rows.values()],PRODUCTION_PROFILE_UUIDS,factoryDiagnostics.observedAt,now());
   for(const entry of due){
    const row=rows.get(entry.id),reason=overdueOpenReason(entry,row,now(),held);
    if(reason){outcomes.push({id:entry.id,reason});continue;}
@@ -143,7 +158,7 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
   if(!outcomes.length)return {status:'unavailable',open:ledger.entries.length};
  }
  const applied=await applyOverdueOutcomes(bucket,outcomes,now());
- return {status:applied.status,...(enrollment?{enrollment}:{}),checked:outcomes.length,providers,open:applied.open??ledger.entries.length,
+ return {status:applied.status,...(enrollment?{enrollment}:{}),...(diagnosticRegistration?{diagnosticRegistration}:{}),checked:outcomes.length,providers,open:applied.open??diagnosticRegistration?.open??ledger.entries.length,
   resolved:applied.resolved.map(r=>r.id),
   reasons:outcomes.filter(o=>o.reason).reduce((n,o)=>({...n,[o.reason]:(n[o.reason]??0)+1}),{})};
 }
