@@ -193,6 +193,15 @@ def safe_status(raw):
             "nativeStatus":status if status in ("legacy_checked","checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
+    def test_handoff_proof_recomputes_exact_microsecond_sla_and_release_scope(self):
+        row={"status":"within_target","source":"selected_vo_acceptance","idea_id":"recAAAAAAAAAAAAAA","profile_id":"recBBBBBBBBBBBBBB","request_id":"recCCCCCCCCCCCCCC","content_item_id":"recDDDDDDDDDDDDDD","selection_revision":"12345678-1234-4234-8234-123456789abc","approved_at":"2026-12-28T05:20:00Z","armed_at":"2026-12-28T05:28:07.825787+00:00","eligible_at":"2026-12-28T05:28:07.825787Z","entered_production_at":"2026-12-28T05:58:07.825787Z","elapsed_ms":1800000,"output_count":6,"observed_at":"2026-12-28T05:58:08Z"}
+        raw={"schema":1,"source":"canonical_promoted_write_response","within_target":[row],"late":[]}
+        now=int(datetime.fromisoformat("2026-12-28T06:00:00+00:00").timestamp()*1000)
+        release=now-3600000
+        self.assertEqual(handoff_entry_snapshot(raw,now,release)["withinTarget"],[row])
+        self.assertEqual(handoff_entry_snapshot(raw,now,now)["withinTarget"],[])
+        self.assertEqual(handoff_entry_snapshot({**raw,"within_target":[{**row,"entered_production_at":"2026-12-28T05:58:07.825788Z"}]},now,release)["status"],"unverified")
+        self.assertEqual(handoff_entry_snapshot({**raw,"within_target":[{**row,"elapsed_ms":0}]},now,release)["status"],"unverified")
     def test_actual_factory_projection_does_not_claim_unobserved_outputs(self):
         now=1797894002000; a="recAAAAAAAAAAAAAA"; b="recBBBBBBBBBBBBBB"; request="recCCCCCCCCCCCCCC"
         raw={"schema":1,"source":"authenticated_factory_desk_needs_eyes","observedAt":now-20,"positiveCount":1,"coverageLimited":False,"sample":[{"recordId":a,"requestId":request,"outputNumber":14703,"rowUpdatedAt":now-100}]}
@@ -1107,6 +1116,7 @@ ACTIVITY_KEYS = {
     "factory_projection":("studio/recovery/factory-projection-5787.v1.json", 24576),
     "ready_run":("studio/state/ready-production/v1/last-run.json", 32768),
     "capacity_hint":("studio/state/ready-production/v1/capacity-retry-hint.json", 8192),
+    "handoff_proof":("studio/recovery/handoff-entry-observations-5787.v1.json", 24576),
 }
 def factory_projection_snapshot(raw, now, release_at, tracked=None):
     # Exact positive membership from an actual authorized Factory response;
@@ -1124,6 +1134,39 @@ def factory_projection_snapshot(raw, now, release_at, tracked=None):
             "observedAt":at,"totalPositiveCards":total,"retainedSample":len(sample),"coverageLimited":raw["coverageLimited"],
             "trackedCount":len(tracked or []),"trackedMatches":len(matches),"trackedMatchedOutputNumbers":sorted(p["outputNumber"] for p in matches),
             "creativeQaVerified":False,"browserPaintVerified":False}
+
+
+def handoff_entry_snapshot(raw, now, release_at):
+    # Independently recompute the elapsed interval from exact persisted times.
+    # No DB read, arbitrary IDs, historical reconstruction or simulated entry.
+    if not isinstance(raw,dict) or raw.get("schema")!=1 or raw.get("source")!="canonical_promoted_write_response":
+        return {"status":"not_observed"}
+    def instant(v):
+        if not isinstance(v,str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)",v):return None
+        try:return datetime.fromisoformat(v.replace("Z","+00:00"))
+        except ValueError:return None
+    def rec(v):return isinstance(v,str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",v) is not None
+    result={"status":"observed","withinTarget":[],"late":[]}
+    seen=set()
+    for key,out in (("within_target","withinTarget"),("late","late")):
+        rows=raw.get(key)
+        if not isinstance(rows,list) or len(rows)>8:return {"status":"unverified"}
+        for row in rows:
+            if (not isinstance(row,dict) or row.get("status")!=key or not all(rec(row.get(k)) for k in ("idea_id","request_id","profile_id","content_item_id")) or
+                not isinstance(row.get("selection_revision"),str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",row["selection_revision"]) or
+                not integer(row.get("output_count")) or not 1<=row["output_count"]<=20 or row.get("source") not in ("selected_vo_acceptance","photo_wait_ready","native_selected_ready","library_selection_ready","storyboard_acceptance","automatic_ez_acceptance","direct_vibe_upload","direct_finished_video_upload")):return {"status":"unverified"}
+            identity=(row["request_id"],row["selection_revision"])
+            if identity in seen:return {"status":"unverified"}
+            seen.add(identity)
+            a=instant(row.get("authorized_at") if row["source"].startswith("direct_") else row.get("approved_at"))
+            b=instant(row.get("armed_at")); e=instant(row.get("eligible_at")); t=instant(row.get("entered_production_at")); o=instant(row.get("observed_at"))
+            if any(x is None for x in (a,b,e,t,o)) or e!=max(a,b) or t<e or o<t or o.timestamp()*1000>now:return {"status":"unverified"}
+            delta=t-e
+            elapsed_us=(delta.days*86400+delta.seconds)*1000000+delta.microseconds
+            if type(row.get("elapsed_ms")) not in (int,float) or row["elapsed_ms"]!=elapsed_us/1000 or (elapsed_us<=1800000000)!=(key=="within_target"):return {"status":"unverified"}
+            if t.timestamp()*1000>=release_at:
+                result[out].append(row)
+    return result
 
 def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
@@ -1202,6 +1245,7 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
             ready["settledStages"]={stage:sum(r["stage"]==stage for r in outcomes["results"]) for stage in {r["stage"] for r in outcomes["results"]} if stage is not None}
     projection=factory_projection_snapshot(records.get("factory_projection"),now,release_at,tracked_factory_ids)
     return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"factoryProjection":projection,"overdue":overdue,"readyQueue":ready,"capacityRetryHint":capacity,
+            "handoffEntryProof":handoff_entry_snapshot(records.get("handoff_proof"),now,release_at),
             "targetDurableObjectHeartbeatVerified":False,"supabaseReads":0,"providerWrites":0}
 
 def main():

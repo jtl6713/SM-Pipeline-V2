@@ -12675,6 +12675,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     selectedReadyIds,
     exactFirstClaimIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
+    capacityRetryIdeaId:capacityRetryCandidate,
   });
   // Exact one-time stale receipt-only turn. No new production dispatch and no
   // new database query unless native shared admission and exact R2 claim succeed.

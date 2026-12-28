@@ -1,3 +1,4 @@
+import { handoffTimestamp as time, handoffIso as iso } from "./authoritative-handoff-timestamp.mjs";
 // #5787: direct upload is an explicit authorization to produce, NOT an
 // approval to publish. The canonical DB trigger seals authorization and the
 // last media-readiness prerequisite in the same existing request transaction.
@@ -7,8 +8,6 @@ const ASSET=/^[A-Za-z0-9_-]{1,80}$/;
 const REV=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SOURCES={vibe_cut:"direct_vibe_upload",finished_video:"direct_finished_video_upload"};
 const MAX_BYTES=95*1024*1024;
-const time=v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(v)&&Number.isFinite(Date.parse(v))?Date.parse(v):NaN;
-const iso=v=>new Date(v).toISOString();
 const sole=a=>Array.isArray(a)&&a.length===1?a[0]:null;
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>v===b[i]);
 const idsOk=ids=>Array.isArray(ids)&&ids.length>0&&ids.length<=20&&new Set(ids).size===ids.length&&ids.every(id=>ASSET.test(id||""));

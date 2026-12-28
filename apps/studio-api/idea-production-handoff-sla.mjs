@@ -1,11 +1,10 @@
+import { handoffTimestamp as timestamp, handoffIso as iso, exactHandoffElapsedMs } from "./authoritative-handoff-timestamp.mjs";
 import { directHandoffClock, isDirectHandoffSource, validDirectHandoffClock } from "./direct-production-handoff-sla.mjs";
 // #5787: SLA evidence is observational, never authorization to promote.
 // Versioned selected-VO acceptance is the first supported canonical arming event.
 export const IDEA_HANDOFF_TARGET_MS = 30 * 60_000;
 const rec = /^rec[A-Za-z0-9]{14}$/;
 const rev = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const timestamp = value => typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(value) && Number.isFinite(Date.parse(value)) ? Date.parse(value) : NaN;
-const iso = ms => new Date(ms).toISOString();
 const sole = value => Array.isArray(value) && value.length===1 ? value[0] : null;
 const exact = (a,b) => Array.isArray(a) && Array.isArray(b) && a.length===b.length && a.every((id,i)=>id===b[i]);
 export function selectedVoHandoffClock(idea) {
@@ -124,7 +123,7 @@ export function measureHandoffSla(clock, entry, nowMs=Date.now(), promoted=false
         entry.selection_revision===clock.selection_revision && rec.test(entry.content_item_id||"") &&
         Number.isInteger(entry.output_count) && entry.output_count>0 &&
         t>=timestamp(clock.eligible_at) && t<=nowMs) {
-      const elapsed=t-timestamp(clock.eligible_at);
+      const elapsed=exactHandoffElapsedMs(t,timestamp(clock.eligible_at));
       return {...result,status:elapsed<=IDEA_HANDOFF_TARGET_MS?"within_target":"late",elapsed_ms:elapsed,entered_production_at:entry.entered_production_at,content_item_id:entry.content_item_id};
     }
     return {...result,status:"unknown",reason:"production_entry_receipt_mismatch"};
@@ -216,4 +215,37 @@ export function summarizeSelectedHandoffTurn(jobs, nowMs=Date.now()){
       reason:evidence.reason??null});
   }
   return summary;
+}
+
+// #5787: retained, bounded positive observations from the exact canonical
+// Promoted PATCH response, not an attempt, inferred timestamp or new DB read.
+// Separate within-target and late samples prevent a later breach from erasing
+// the proof of the most recent success. This is telemetry, never admission.
+const HANDOFF_PROOF_KEY="studio/recovery/handoff-entry-observations-5787.v1.json";
+export async function recordCommittedHandoffObservation(bucket,clock,expected,request,nowMs=Date.now()){
+  const f=request?.fields||{},entry=f.Studio_Production_Handoff_Receipt;
+  if(!bucket||!expected||!entry||request.id!==expected.request_id||f.Request_Status!=="Promoted"||
+      sole(f.Idea_Candidate)!==expected.idea_id||sole(f.Content_Profile)!==expected.profile_id||
+      sole(f.Promoted_Content_Item)!==expected.content_item_id||
+      !["schema","source","idea_id","profile_id","request_id","selection_revision","content_item_id","entered_production_at","output_count"].every(k=>entry[k]===expected[k]))return false;
+  const measured=measureHandoffSla(clock,entry,nowMs,true);
+  if(!["within_target","late"].includes(measured.status))return false;
+  const observation={status:measured.status,source:clock.source,idea_id:entry.idea_id,profile_id:entry.profile_id,
+    request_id:entry.request_id,selection_revision:entry.selection_revision,content_item_id:entry.content_item_id,
+    ...(clock.approved_at?{approved_at:clock.approved_at}:{authorized_at:clock.authorized_at}),
+    armed_at:clock.armed_at,eligible_at:clock.eligible_at,entered_production_at:entry.entered_production_at,
+    elapsed_ms:measured.elapsed_ms,output_count:entry.output_count,observed_at:iso(nowMs)};
+  for(let retry=0;retry<3;retry++){
+    const prior=await bucket.get(HANDOFF_PROOF_KEY);
+    const old=prior?JSON.parse(await prior.text()):{schema:1,source:"canonical_promoted_write_response",within_target:[],late:[]};
+    if(old.schema!==1||old.source!=="canonical_promoted_write_response"||!Array.isArray(old.within_target)||!Array.isArray(old.late)||
+       old.within_target.length>8||old.late.length>8||(prior&&!prior.etag))return false;
+    if([...old.within_target,...old.late].some(x=>x.request_id===observation.request_id&&x.selection_revision===observation.selection_revision))return true;
+    const next={...old,[observation.status]:[...old[observation.status],observation]
+      .sort((a,b)=>String(b.entered_production_at).localeCompare(String(a.entered_production_at))).slice(0,8)};
+    const saved=await bucket.put(HANDOFF_PROOF_KEY,JSON.stringify(next),{httpMetadata:{contentType:"application/json"},
+      onlyIf:prior?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"}});
+    if(saved)return true;
+  }
+  return false;
 }

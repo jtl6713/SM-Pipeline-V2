@@ -624,6 +624,7 @@ export function readyProductionSelectJobs(jobs, {
   selectedReadyIds = [],
   exactFirstClaimIds = [],
   preparedLibraryIdeaIds = [],
+  capacityRetryIdeaId = null,
 } = {}) {
   const selected = [];
   const selectedIds = new Set();
@@ -726,7 +727,13 @@ export function readyProductionSelectJobs(jobs, {
   const exactFirstTurn = job => exactFirst.has(job.idea_id) && priority.has(job.idea_id) &&
     job.status==="queued" && job.stage==="discovered" && job.attempts===0 && job.owner===null &&
     job.lease_expires_ms===0 && job.next_attempt_ms===0 && !job.consecutive_admission_deferrals;
-  const rank = job => committed(job) ? 4 : approachingHandoffSla(job) ? 3.5 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
+  // A verified denial has only 65 seconds to use the Runner's existing ready-turn window.
+  // Honor at most one exact, still-due journaled retry ahead of ordinary planning;
+  // committed I4 work, all leases/caps and the original cooldown remain binding.
+  const capacityWindow = job => job.idea_id===capacityRetryIdeaId &&
+    capacityRetrySnapshot(job,Date.parse(job.last_admission_denied_at||"")) &&
+    nowMs>=job.next_attempt_ms && nowMs<Date.parse(job.last_admission_denied_at)+CAPACITY_RETRY_WINDOW_MS;
+  const rank = job => committed(job) ? 4 : capacityWindow(job) ? 3.75 : approachingHandoffSla(job) ? 3.5 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
     (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedFirstClaim(job) || agedRetry(job) || continuingDraft(job) || agedScheduleReconciliation(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
@@ -761,7 +768,7 @@ export function readyProductionSelectJobs(jobs, {
     // on alternating turns so new Ideas also keep moving, but never preempt an exact committed I4 handoff. A successful monitor
     // receives its existing next deadline, allowing planning to resume.
     const firstPlan=planning[0];
-    const blockedMonitor=profileCap===1 && !committed(firstPlan) && readyProductionMonitorTurn(nowMs) && monitoring.find(job=>
+    const blockedMonitor=profileCap===1 && !committed(firstPlan) && !capacityWindow(firstPlan) && readyProductionMonitorTurn(nowMs) && monitoring.find(job=>
       String(job.profile_id||"unscoped")===String(firstPlan.profile_id||"unscoped") &&
       Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
       readyProductionDueSince(job)<=nowMs-15*60_000);

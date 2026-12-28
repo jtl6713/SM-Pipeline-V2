@@ -73,3 +73,16 @@ test("historical asset cannot be re-authorized by a new cover; exact previously 
  assert.ok(newReceipt);assert.deepEqual(newReceipt.asset_ids,["source-1","cover-2"]);
  assert.notEqual(newReceipt.selection_revision,prior.selection_revision);
 });
+
+test("Vibe and Finished Video receipts preserve microseconds and reject readiness before authorization",()=>{
+ for(const mode of ["vibe_cut","finished_video"]){
+   const s=sample(mode);const a=receipts(s);
+   a.authorized_at="2026-12-28T05:28:07.825787+00:00";
+   Object.assign(s.request.fields.Studio_Direct_Arming_Receipt,{authorized_at:a.authorized_at,armed_at:"2026-12-28T05:28:07.825788+00:00"});
+   const c=directHandoffClock(s.idea,s.request);
+   assert.equal(c.eligible_at,"2026-12-28T05:28:07.825788Z");
+   assert.ok(validDirectHandoffClock(c));
+   s.request.fields.Studio_Direct_Arming_Receipt.armed_at="2026-12-28T05:28:07.825786+00:00";
+   assert.equal(directHandoffClock(s.idea,s.request),null);
+ }
+});
