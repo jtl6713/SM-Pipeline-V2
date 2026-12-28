@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { applyOwnerPastDueClear, pastDueClearBlock, pastDueClearPatch, PAST_DUE_CLEAR_BLOCKED, PAST_DUE_CLEAR_EXPIRES, PAST_DUE_CLEAR_PLAN,
-  PAST_DUE_CLEAR_RECEIPT, RELEASED_WORDING } from "./owner-past-due-clear-4874.mjs";
+  PAST_DUE_CLEAR_RECEIPT, RELEASED_WORDING, wordingFor } from "./owner-past-due-clear-4874.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
 
 const NOW = Date.parse("2026-12-27T17:30:00Z"), ids = Object.keys(PAST_DUE_CLEAR_PLAN);
@@ -11,9 +11,9 @@ const post = (id = ids[0], over = {}) => ({ airtable_record_id: id, output_numbe
   platform_output_type: "Instagram Carousel", output_status: "Approved for Publishing", review_status: "Approved",
   publish_status: "Ready to Schedule", publish_method: "Automated", do_not_publish: false, auto_publish_enabled: false,
   published_at: null, platform_post_url: null, platform_publish_response: null, scheduled_post_date: PAST_DUE_CLEAR_PLAN[id].was,
-  updated_at: "2026-12-21T02:34:52.906Z", publish_hold_reason: RELEASED_WORDING, publish_hold_set_at: "2026-12-20T16:45:39Z",
+  updated_at: "2026-12-21T02:34:52.906Z", publish_hold_reason: wordingFor(id), publish_hold_set_at: "2026-12-20T16:45:39Z",
   publish_hold_released_at: "2026-12-20T16:48:45Z", publish_hold_release_actor: "pipeline-native-gallery-4522",
-  error_messages: { Publish_Hold_Reason: RELEASED_WORDING, Auto_Publish_Enabled: false,
+  error_messages: { Publish_Hold_Reason: wordingFor(id), Auto_Publish_Enabled: false,
     Studio_Publish_Dispatch_Note: "past-due-arm: safety hold stays unpublished",
     SM_Factory_Supabase_Approval_Receipt: { request_id: "keep", scheduled_for: PAST_DUE_CLEAR_PLAN[id].was } }, ...over });
 const entry = (row) => ({ row, profileId: PROFILE, profileUuid: UUID, profileTimeZone: "America/Chicago" });
@@ -38,7 +38,8 @@ function harness(rows, { neighbour = false, race = false, reserved = false } = {
     }
     if (id) return [{ ...row }];
     if (query.includes("=neq.")) return neighbour ? [{}] : [];
-    return rows.filter((r) => r.publish_hold_reason === RELEASED_WORDING && !r.published_at).map((r) => ({ airtable_record_id: r.airtable_record_id }));
+    return rows.filter((r) => r.publish_hold_reason && !r.published_at)
+      .map((r) => ({ airtable_record_id: r.airtable_record_id, publish_hold_reason: r.publish_hold_reason }));
   };
   const atomic = async (_env, args, steps) => {
     const plan = await steps.plan({ occupied_reservations: reserved
@@ -49,12 +50,37 @@ function harness(rows, { neighbour = false, race = false, reserved = false } = {
     read: async (id) => entry({ ...rows.find((r) => r.airtable_record_id === id) }) }) };
 }
 
-test("six posts, daytime Central, within a week", () => {
-  assert.deepEqual(Object.values(PAST_DUE_CLEAR_PLAN).map((p) => p.number).sort(), [11811, 11921, 12924, 13169, 13173, 13378]);
-  for (const { at } of Object.values(PAST_DUE_CLEAR_PLAN)) {
+const THIRD = [5401, 10834, 10835, 10837, 11131, 11136, 11137, 11251, 11259, 11305, 11340, 11653, 11682, 11687, 13544, 13615, 13616, 13617];
+test("the exact owner lists, in daytime, each naming its own hold", () => {
+  const all = Object.values(PAST_DUE_CLEAR_PLAN), number = (a, b) => a - b;
+  assert.deepEqual(all.filter((p) => !p.hold).map((p) => p.number).sort(number), [11811, 11921, 12924, 13169, 13173, 13378]);
+  assert.deepEqual(all.filter((p) => p.hold).map((p) => p.number).sort(number), THIRD);
+  for (const { at } of all) {
     const hour = new Date(at).getUTCHours() - 6;
-    assert.ok(hour >= 9 && hour <= 20 && Date.parse(at) < Date.parse("2027-01-03T00:00:00Z"));
+    assert.ok(hour >= 8 && hour <= 20 && Date.parse(at) < Date.parse("2027-02-01T00:00:00Z"));
   }
+});
+
+test("the third list clears only its own hold and never a possible send", () => {
+  for (const id of ids.filter((key) => PAST_DUE_CLEAR_PLAN[key].hold)) {
+    assert.equal(pastDueClearBlock(post(id, { publish_hold_released_at: null }), NOW), null);
+    assert.equal(pastDueClearBlock(post(id, { publish_hold_reason: RELEASED_WORDING }), NOW), "different_hold");
+    for (const name of ["Platform_Post_ID", "YouTube_Video_ID", "FB_Slideshow_Meta_Video_ID", "Publish_Attempt_Count"]) {
+      const row = post(id); row.error_messages[name] = "1";
+      assert.equal(pastDueClearBlock(row, NOW), "send_evidence");
+    }
+  }
+});
+
+test("an outright Facebook refusal may be sent again, any other error may not", () => {
+  const id = ids.find((key) => PAST_DUE_CLEAR_PLAN[key].refused), row = post(id);
+  Object.assign(row.error_messages, { Publish_Error_Stage: "FACEBOOK_STORY_RATE_LIMIT_368", Publish_Error_Message: "refused",
+    Studio_Publish_Dispatch_Count: 2, Studio_Publish_Dispatch_At: "2026-11-13T21:43:13Z", Studio_Publish_Dispatch_Note: "armed" });
+  assert.equal(pastDueClearBlock(row, NOW), null);
+  assert.equal(pastDueClearPatch(entry(row), NOW).error_messages.Publish_Error_Stage, "");
+  row.error_messages.Platform_Media_ID = "1"; assert.equal(pastDueClearBlock(row, NOW), "send_evidence");
+  delete row.error_messages.Platform_Media_ID; row.error_messages.Publish_Error_Stage = "TIMEOUT";
+  assert.equal(pastDueClearBlock(row, NOW), "send_evidence");
 });
 
 test("the publisher refuses each post today and accepts it at the new time", () => {
@@ -91,19 +117,19 @@ test("anything sent, changed or held for another reason is left alone", () => {
 
 test("clears and moves every post once, two per run, then stops", async () => {
   const rows = ids.map((id) => post(id)), h = harness(rows);
-  for (let i = 0; i < 8; i += 1) assert.ok((await h.run(NOW + i * 60000)).length <= 2);
+  for (let i = 0; i < 40; i += 1) assert.ok((await h.run(NOW + i * 60000)).length <= 2);
   assert.deepEqual([...h.patches].sort(), [...ids].sort());
   for (const row of rows) {
     const { at } = PAST_DUE_CLEAR_PLAN[row.airtable_record_id];
     assert.equal(row.scheduled_post_date, at); assert.equal(row.studio_scheduled_at, at);
     assert.equal(row.publish_hold_reason, null); assert.equal(row.auto_publish_enabled, true);
     assert.equal("Publish_Hold_Reason" in row.error_messages, false);
-    assert.equal(row.error_messages[PAST_DUE_CLEAR_RECEIPT].cleared_wording, RELEASED_WORDING);
+    assert.equal(row.error_messages[PAST_DUE_CLEAR_RECEIPT].cleared_wording, wordingFor(row.airtable_record_id));
     assert.equal(row.error_messages.SM_Factory_Supabase_Approval_Receipt.scheduled_for, at);
     assert.equal(row.error_messages.SM_Factory_Supabase_Approval_Receipt.request_id, "keep");
     assert.equal(row.output_status, "Approved for Publishing");
   }
-  assert.deepEqual(await h.run(NOW + 9 * 60000), []);
+  assert.deepEqual(await h.run(NOW + 41 * 60000), []);
 });
 
 test("a busy slot, a started send or a concurrent change moves nothing", async () => {

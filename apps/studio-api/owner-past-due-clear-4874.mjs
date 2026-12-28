@@ -12,6 +12,10 @@
  * Second list, owner decision Dec 27 11:04 CT: post the photo mismatches as they
  * are. It adds three posts and gives new slots to two Instagram posts the first
  * run never moved. A refusal is saved once on the row, so its cause is readable.
+ * Third list, owner decision Dec 27 21:34 CT: fix each overdue post, remove the
+ * system hold and give it a new date. Each entry names the one old hold it may
+ * clear. All were approved and never sent; the file or image the hold asked for
+ * now exists. #5401 was refused outright by Facebook (rate limit, code 368).
  * Temporary: remove this file and its worker.js call once complete.
  */
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
@@ -19,10 +23,18 @@ import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
 import { studioSupabaseConfigured, studioWriteSource, supabaseRest } from "./supabase-pipeline-reads.mjs";
 
-export const PAST_DUE_CLEAR_EXPIRES = Date.parse("2026-12-29T12:00:00Z");
+export const PAST_DUE_CLEAR_EXPIRES = Date.parse("2026-12-31T12:00:00Z");
 export const PAST_DUE_CLEAR_RECEIPT = "Studio_Owner_Past_Due_Clear_20261227";
 export const RELEASED_WORDING = "Recovery fanout requires separate safety verification before publishing.";
 const ARM_NOTE = "past-due-arm: safety hold stays unpublished";
+const IDLE_NOTES = [ARM_NOTE, "past-due-fence: re-apply safety hold (home-pd-auto must not undo)"];
+const MUSIC = "Music duration not verified; repair before rendering.";
+const SOURCE = "Studio exact source authority locked before R2; visuals may not be replaced or reordered.";
+const FAMILY = "Premature YouTube upload in this family. Require final approval before publishing.";
+const CROP = "Missing plan crop for this output.";
+const PICTURES = "Issue #2618 media QA: Grand Central Whispering Gallery outputs use outdoor autumn / Central Park imagery, not Grand Central; "
+  + "platform output caption missing, and Story #10837 reuses the longer Reel preview. Replace images, fix captions and Story duration before formal review.";
+const RATE_LIMIT = "FACEBOOK_STORY_RATE_LIMIT_368";
 const RELEASERS = ["quality-agent-3094", "pipeline-native-gallery-4522", "owner-authorized-recovery-3094"];
 const COLLISION_MS = 5 * 60 * 1000;
 export const PAST_DUE_CLEAR_BLOCKED = "Studio_Owner_Past_Due_Clear_Blocked_20261227";
@@ -34,6 +46,25 @@ export const PAST_DUE_CLEAR_PLAN = Object.freeze({
   // Owner, Dec 27 17:13 CT: release Free Day Bayfront Loop with its Miami caption.
   recPjxlbAjy0rPZT2: Object.freeze({ number: 11921, was: "2026-12-23T03:06:00.000Z", at: "2026-12-29T19:00:00.000Z" }),
   recCUACACcPlxcICD: Object.freeze({ number: 13378, was: "2026-12-21T02:34:00.000Z", at: "2027-01-02T16:00:00.000Z" }),
+  // Owner, Dec 27 21:34 CT.
+  reckkg1j8qY9fHLbz: Object.freeze({ number: 5401, was: "2026-12-18T11:25:00.000Z", at: "2026-12-29T18:15:00.000Z", hold: `${RATE_LIMIT}: Meta request limit — defer until cooldown`, refused: RATE_LIMIT }),
+  recaV78on0RSfqb31: Object.freeze({ number: 10834, was: "2026-12-23T03:25:00.000Z", at: "2027-01-28T14:00:00.000Z", hold: PICTURES }),
+  recgeicEbdlbmQiv5: Object.freeze({ number: 10835, was: "2026-12-13T08:31:00.000Z", at: "2026-12-29T15:00:00.000Z", hold: PICTURES }),
+  recfwDzGh6St6WB9f: Object.freeze({ number: 10837, was: "2026-12-22T08:31:00.000Z", at: "2027-01-29T14:00:00.000Z", hold: PICTURES }),
+  rec9hMlB2fBjbdHED: Object.freeze({ number: 11131, was: "2026-12-22T04:06:00.000Z", at: "2026-12-31T16:00:00.000Z", hold: CROP }),
+  recxl6v6xS9hJGuh3: Object.freeze({ number: 11136, was: "2026-12-21T04:25:00.000Z", at: "2027-01-03T16:00:00.000Z", hold: CROP }),
+  recg1e2fiwy8wnPpG: Object.freeze({ number: 11137, was: "2026-12-23T04:25:00.000Z", at: "2027-01-04T19:15:00.000Z", hold: CROP }),
+  recqs15ffqAvC0bU7: Object.freeze({ number: 11251, was: "2026-12-27T03:25:00.000Z", at: "2027-01-26T14:00:00.000Z", hold: MUSIC }),
+  rec0MgDWDbnFMMv1R: Object.freeze({ number: 11259, was: "2026-12-24T11:31:00.000Z", at: "2027-01-01T17:00:00.000Z", hold: MUSIC }),
+  recjZ3rO1mKOtCkw6: Object.freeze({ number: 11305, was: "2026-12-24T08:31:00.000Z", at: "2027-01-27T14:00:00.000Z", hold: SOURCE }),
+  recBOQEGqk0lgF4HF: Object.freeze({ number: 11340, was: "2026-12-26T08:31:00.000Z", at: "2027-01-28T14:00:00.000Z", hold: MUSIC }),
+  recnVAvzAU6TV8HvA: Object.freeze({ number: 11653, was: "2026-12-24T08:31:00.000Z", at: "2026-12-29T15:00:00.000Z", hold: MUSIC }),
+  recYGzBb6c5uOLFUi: Object.freeze({ number: 11682, was: "2026-12-20T09:31:00.000Z", at: "2027-01-05T16:00:00.000Z", hold: SOURCE }),
+  recloNoEUZbmObbwy: Object.freeze({ number: 11687, was: "2026-12-24T09:31:00.000Z", at: "2027-01-05T19:15:00.000Z", hold: SOURCE }),
+  recXA9wU4PEqK2pMX: Object.freeze({ number: 13544, was: "2026-12-23T04:15:00.000Z", at: "2027-01-11T16:00:00.000Z", hold: FAMILY }),
+  rec954275ca5f4043: Object.freeze({ number: 13615, was: "2026-12-23T01:33:00.000Z", at: "2027-01-06T19:00:00.000Z", hold: FAMILY }),
+  rec27bf8bd9719c48: Object.freeze({ number: 13616, was: "2026-12-23T04:01:00.000Z", at: "2026-12-29T15:00:00.000Z", hold: FAMILY }),
+  rec07f2ce1e766942: Object.freeze({ number: 13617, was: "2026-12-22T20:00:00.000Z", at: "2027-01-07T16:00:00.000Z", hold: FAMILY }),
 });
 const enc = encodeURIComponent;
 const ms = (value) => Date.parse(String(value || ""));
@@ -48,6 +79,11 @@ const SEND = ["Platform_Post_ID", "Platform_Media_ID", "YouTube_Video_ID", "YouT
   "FB_Slideshow_Meta_Video_ID", "FB_Photo_IDs_JSON", "Publish_Attempt_Count", "Studio_Publish_Dispatch_Count",
   "Studio_Publish_Dispatch_At", "Publish_Error_Stage", "Publish_Error_Message", "Publish_Locked_By", "IG_Story_Locked_By"];
 
+/** The one hold wording this list may clear for a post. */
+export const wordingFor = (id) => PAST_DUE_CLEAR_PLAN[id]?.hold || RELEASED_WORDING;
+/** What Facebook's outright refusal left behind; nothing was accepted. */
+const REFUSAL_FIELDS = ["Publish_Error_Stage", "Publish_Error_Message", "Studio_Publish_Dispatch_Count", "Studio_Publish_Dispatch_At"];
+
 /** Null when the post is approved, verified, never sent and safe to reschedule. */
 export function pastDueClearBlock(row, nowMs = Date.now()) {
   const plan = PAST_DUE_CLEAR_PLAN[row?.airtable_record_id];
@@ -56,13 +92,17 @@ export function pastDueClearBlock(row, nowMs = Date.now()) {
   if (row.published_at || row.platform_post_url) return "sent";
   if (row.output_status !== "Approved for Publishing" || row.review_status !== "Approved"
     || row.publish_method !== "Automated" || !["Ready to Schedule", "Ready to Publish"].includes(row.publish_status)) return "not_approved";
-  if (row.do_not_publish !== false || row.publish_hold_reason !== RELEASED_WORDING || !row.publish_hold_released_at
-    || !(ms(row.publish_hold_released_at) >= ms(row.publish_hold_set_at))
-    || !RELEASERS.includes(row.publish_hold_release_actor)) return "different_hold";
+  const wording = wordingFor(row.airtable_record_id);
+  if (row.do_not_publish !== false || row.publish_hold_reason !== wording) return "different_hold";
+  // The first two lists rely on an earlier recorded release; the third names its hold exactly.
+  if (!plan.hold && (!row.publish_hold_released_at || !(ms(row.publish_hold_released_at) >= ms(row.publish_hold_set_at))
+    || !RELEASERS.includes(row.publish_hold_release_actor))) return "different_hold";
   const bag = bagOf(row);
-  if (!empty(bag.Publish_Hold_Reason) && bag.Publish_Hold_Reason !== RELEASED_WORDING) return "different_hold";
-  if (!empty(row.platform_publish_response) || SEND.some((name) => !empty(bag[name]))) return "send_evidence";
-  if (!empty(bag.Studio_Publish_Dispatch_Note) && bag.Studio_Publish_Dispatch_Note !== ARM_NOTE) return "send_evidence";
+  if (!empty(bag.Publish_Hold_Reason) && bag.Publish_Hold_Reason !== wording) return "different_hold";
+  const refused = Boolean(plan.refused) && bag.Publish_Error_Stage === plan.refused;
+  if (!empty(row.platform_publish_response)
+    || SEND.some((name) => !empty(bag[name]) && !(refused && REFUSAL_FIELDS.includes(name)))) return "send_evidence";
+  if (!refused && !empty(bag.Studio_Publish_Dispatch_Note) && !IDLE_NOTES.includes(bag.Studio_Publish_Dispatch_Note)) return "send_evidence";
   if (!(ms(plan.at) > nowMs + 60 * 60 * 1000)) return "new_time_passed";
   return null;
 }
@@ -79,6 +119,7 @@ export function pastDueClearPatch({ row, profileId, profileTimeZone }, nowMs = D
     updated_at: new Date(nowMs).toISOString(),
     error_messages: {
       ...bag, Auto_Publish_Enabled: true, Studio_Publish_Dispatch_Note: "",
+      ...(plan.refused ? { Publish_Error_Stage: "", Publish_Error_Message: "", Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: "" } : {}),
       [PAST_DUE_CLEAR_RECEIPT]: { version: "v1", output_number: plan.number, profile_record_id: profileId, original_scheduled_at: plan.was,
         scheduled_for: plan.at, cleared_wording: row.publish_hold_reason, released_by: row.publish_hold_release_actor,
         released_at: row.publish_hold_released_at, planned_at: new Date(nowMs).toISOString() },
@@ -103,7 +144,7 @@ async function clearOne(env, id, { nowMs, rest, read, atomic }) {
     const patch = pastDueClearPatch(entry, nowMs);
     const result = await atomic(env, {
       content_profile_id: entry.profileId, platform: row.platform, output_type: row.platform_output_type,
-      platform_output_record_id: id, content_item_id: row.content_item_airtable_id || null, operation_id: `past-due-clear-20261227-v2:${id}`,
+      platform_output_record_id: id, content_item_id: row.content_item_airtable_id || null, operation_id: `past-due-clear-20261227-v3:${id}`,
     }, {
       legacy() { throw new Error("past_due_clear_requires_slot_reservation"); },
       async plan({ occupied_reservations: held = [] }) {
@@ -114,7 +155,7 @@ async function clearOne(env, id, { nowMs, rest, read, atomic }) {
       async write(_plan, { signal } = {}) {
         const saved = await rest(env, `platform_outputs?airtable_record_id=eq.${id}&updated_at=eq.${enc(row.updated_at)}`
           + `&scheduled_post_date=eq.${enc(row.scheduled_post_date)}&published_at=is.null&platform_post_url=is.null&do_not_publish=eq.false`
-          + `&publish_hold_reason=eq.${enc(RELEASED_WORDING)}&output_status=eq.Approved%20for%20Publishing&select=airtable_record_id`, {
+          + `&publish_hold_reason=eq.${enc(wordingFor(id))}&output_status=eq.Approved%20for%20Publishing&select=airtable_record_id`, {
           method: "PATCH", signal, headers: { Prefer: "return=representation" }, body: patch,
         });
         if (!Array.isArray(saved) || saved.length !== 1) throw new Error("past_due_clear_changed_during_write");
@@ -137,7 +178,7 @@ async function saveRefusal(id, reason, { env, rest, read }) {
   const row = (await read(id))?.row;
   if (!row || bagOf(row)[PAST_DUE_CLEAR_BLOCKED] === reason) return;
   await rest(env, `platform_outputs?airtable_record_id=eq.${id}&updated_at=eq.${enc(row.updated_at)}`
-    + `&publish_hold_reason=eq.${enc(RELEASED_WORDING)}&published_at=is.null`, {
+    + `&publish_hold_reason=eq.${enc(wordingFor(id))}&published_at=is.null`, {
     method: "PATCH", headers: { Prefer: "return=minimal" },
     body: { error_messages: { ...bagOf(row), [PAST_DUE_CLEAR_BLOCKED]: reason } },
   });
@@ -151,9 +192,10 @@ export async function applyOwnerPastDueClear(env, {
   if (nowMs >= PAST_DUE_CLEAR_EXPIRES || !env?.STUDIO_MEDIA || studioWriteSource(env) !== "supabase"
     || !studioSupabaseConfigured(env)) return [];
   const waiting = await rest(env, `platform_outputs?airtable_record_id=in.(${Object.keys(PAST_DUE_CLEAR_PLAN).join(",")})`
-    + `&publish_hold_reason=eq.${enc(RELEASED_WORDING)}&published_at=is.null&select=airtable_record_id&order=output_number.asc&limit=6`);
+    + "&publish_hold_reason=not.is.null&published_at=is.null&select=airtable_record_id,publish_hold_reason&order=output_number.asc&limit=30");
   if (!Array.isArray(waiting)) throw new Error("past_due_clear_read_unavailable");
-  const ids = waiting.map((row) => row.airtable_record_id).filter((id) => PAST_DUE_CLEAR_PLAN[id]);
+  const ids = waiting.filter((row) => PAST_DUE_CLEAR_PLAN[row.airtable_record_id]
+    && row.publish_hold_reason === wordingFor(row.airtable_record_id)).map((row) => row.airtable_record_id);
   const start = Math.floor(nowMs / 60000) % Math.max(1, ids.length);
   const picks = [...new Set([ids[start], ids[(start + 1) % Math.max(1, ids.length)]])].filter(Boolean);
   const results = [];
