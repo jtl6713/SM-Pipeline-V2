@@ -2,6 +2,7 @@
 // Reads the canonical row, asks the provider, and writes only the private
 // ledger. It never edits an output, retries a provider operation, moves a
 // schedule or releases a hold; unfinished outputs stay with their native owner.
+import {newHistoricalStoryProof,hasHistoricalStoryProof,historicalStoryReceipt} from './recovery-historical-story-proof-5787.mjs';
 import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
 import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
 import {savedPublicReceiptMatchesProvider} from './exception-recovery-actions.mjs';
@@ -121,7 +122,12 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
   }
  }catch{return {status:'unavailable'};}
  const diagnosticDue=factoryDiagnostics?dueFactoryDiagnostics(ledger,factoryDiagnostics.rows,started,2):[];
- const due=overdueEntriesDue(ledger,started,OVERDUE_RECEIPT_ROWS-diagnosticDue.length);
+ const rowBudget=OVERDUE_RECEIPT_ROWS-diagnosticDue.length;
+ // Newly reviewed exact proof gets up to two existing slots even during
+ // expired-provider backoff; all other cases retain the normal rotation.
+ const historicalDue=(ledger?.entries??[]).filter(newHistoricalStoryProof).slice(0,Math.min(2,rowBudget));
+ const historicalIds=new Set(historicalDue.map(e=>e.id));
+ const due=[...historicalDue,...overdueEntriesDue(ledger,started,rowBudget).filter(e=>!historicalIds.has(e.id))].slice(0,rowBudget);
  if(!due.length&&!diagnosticDue.length)return {status:'idle',open:ledger?.entries.length??0,...(enrollment?{enrollment}:{})};
  if(!live()||!ledger)return {status:'deferred',open:ledger?.entries.length??0};
  const read=async (ids,diagnostics=[])=>{
@@ -132,7 +138,7 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
   return new Map(rows.map(r=>[r.airtable_record_id,r]));
  };
  const outcomes=[];
- let providers=0,diagnosticRegistration=null;
+ let providers=0,verifications=0,diagnosticRegistration=null;
  try{
   const rows=await read(due.map(e=>e.id),diagnosticDue);
   if(diagnosticDue.length&&live())diagnosticRegistration=await registerFactoryDiagnostics(bucket,diagnosticDue,[...rows.values()],PRODUCTION_PROFILE_UUIDS,factoryDiagnostics.observedAt,now());
@@ -140,16 +146,22 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
    const row=rows.get(entry.id),reason=overdueOpenReason(entry,row,now(),held);
    if(reason){outcomes.push({id:entry.id,reason});continue;}
    // Out of budget: leave the entry untouched so it is first next tick.
-   if(providers>=OVERDUE_RECEIPT_PROVIDERS||!live())continue;
-   providers++;
+   if(verifications>=OVERDUE_RECEIPT_PROVIDERS||!live())continue;
+   verifications++;
    const identity=overdueProviderIdentity(row);
+   const historical=hasHistoricalStoryProof(entry);
    let receipt;
-   try{receipt=await within(verify(entry,row,identity),verifyTimeoutMs);}catch{receipt={verified:false,evidence:'provider_verifier_unavailable'};}
+   if(historical)receipt=historicalStoryReceipt(entry,row,identity,now())??{verified:false,evidence:'historical_story_receipt_mismatch'};
+   else{
+    providers++;
+    try{receipt=await within(verify(entry,row,identity),verifyTimeoutMs);}catch{receipt={verified:false,evidence:'provider_verifier_unavailable'};}
+   }
    let outcome=decideOverdueReceipt(entry,row,identity,receipt,now());
    if(outcome.resolution){
     const latest=(await read([entry.id])).get(entry.id);
     outcome=overdueOpenReason(entry,latest,now(),held)||JSON.stringify(overdueProviderIdentity(latest))!==JSON.stringify(identity)
-     ?{id:entry.id,reason:'canonical_changed_during_verification'}:decideOverdueReceipt(entry,latest,identity,receipt,now());
+     ?{id:entry.id,reason:'canonical_changed_during_verification'}:decideOverdueReceipt(entry,latest,identity,historical?(historicalStoryReceipt(entry,latest,identity,now())??{verified:false,evidence:'historical_story_receipt_mismatch'}):receipt,now());
+    if(historical&&outcome.resolution)outcome.resolution.historicalProof=receipt.historicalProof;
    }
    outcomes.push(outcome);
   }
