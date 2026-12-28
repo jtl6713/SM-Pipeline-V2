@@ -518,7 +518,15 @@
       .replace(/'/g, "&#39;");
   }
 
-  function setStatus(message, isError = false) {
+  let skipNoticeTimer;
+  function setStatus(message, isError = false, temporarySkip = false) {
+    clearTimeout(skipNoticeTimer);
+    if (temporarySkip) {
+      skipNoticeTimer = setTimeout(() => {
+        if (state.batchSubmissionError) setStatus(state.batchSubmissionError, true);
+        else setStatus(state.desk?.warning || "");
+      }, 30000);
+    }
     const node = $("factoryDeskStatus");
     if (!node) return;
     node.textContent = message || "";
@@ -3141,7 +3149,7 @@
         setBatchSubmissionError(`Confirmed ${acceptedOutputs} of ${ready.length} outputs accepted; ${ready.length - acceptedOutputs - skipped.length} not confirmed. ${failures.join(" | ")}${skippedNote}`);
       } else if (skipped.length) {
         setBatchSubmissionError(null);
-        setStatus(`Accepted ${acceptedOutputs} of ${ready.length} outputs.${skippedNote}`, true);
+        setStatus(`Accepted ${acceptedOutputs} of ${ready.length} outputs.${skippedNote}`, false, true);
       } else {
         setBatchSubmissionError(null);
         setStatus(`All ${ready.length} outputs accepted as ${acceptedBatches} durable approval batch${acceptedBatches === 1 ? "" : "es"}. Server processing continues after leaving Factory.`);
