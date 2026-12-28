@@ -128,7 +128,7 @@ def holds_lifted(client, ctx):
     """
     from studio_produce import queued_governors_recovery as governors
     request, job = ctx["request"], ctx.get("job") or {}
-    if claremont_scoped(request,job) or governors.scoped_job(request,job) or job.get("step")!="render":
+    if claremont_scoped(request,job) or governors.scoped_job(request,job) or job.get("step") not in {"render","stamp"}:
         return False
     def held(row):
         return (field(row,"Do_Not_Publish") is True or field_str(row,"Publish_Hold_Reason")

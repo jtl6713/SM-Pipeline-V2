@@ -594,6 +594,18 @@ def _run_safe(request_id: str) -> None:
             _RUNNING.discard(request_id)
 
 
+# One failed read used to stop a set for good (#5787). These steps only read
+# before they act, so they can start over. Narration keeps its own paid claim.
+RETRY_BRIEF_READ_STEPS = frozenset({"ingest", "queue_crops", "crops", "stamp", "render"})
+
+
+def brief_read_failure(exc: BaseException) -> bool:
+    """A Supabase read that failed, never a write whose result is unknown."""
+    text = str(exc)
+    return text.startswith(("Supabase record lookup unsupported or unavailable",
+                            "Supabase list query unsupported or unavailable"))
+
+
 def load_stage_family(client, request_id, request, step):
     """Stage-local read budget; never prefetch unused media or receipt JSON."""
     if step in {"queue_crops", "crops"}:
@@ -750,16 +762,20 @@ def _run(
                 raise
             from studio_produce.steps import _is_transient_render_error
 
-            if step == "render" and _is_transient_render_error(exc):
+            brief_read = step in RETRY_BRIEF_READ_STEPS and brief_read_failure(exc)
+            if brief_read or (step == "render" and _is_transient_render_error(exc)):
                 logger.warning(
-                    "studio produce render transient request=%s error=%s",
+                    "studio produce transient request=%s step=%s error=%s",
                     request_id,
+                    step,
                     exc,
                 )
                 assert_current_attempt()
+                detail = (render_progress_detail(ctx.get("outputs") or outputs) if step == "render"
+                          else "Waiting for a database read")
                 _write_owned_job_if_changed(
                     client, request, read_job(request),
-                    with_step(job, "render", detail=render_progress_detail(ctx.get("outputs") or outputs), bump_attempt=False),
+                    with_step(job, step, detail=detail, bump_attempt=False),
                 )
                 wait_streak += 1
                 if probe_epoch is not None and wait_streak >= 2:
