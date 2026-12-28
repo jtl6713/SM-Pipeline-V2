@@ -40,6 +40,42 @@ def validate(raw, now):
             "both_no_candidate": all(row["status"] == "no_eligible_candidate" for row in rows),
             "source": "exact_durable_scheduled_receipt", "provider_completion_verified": False}
 
+def diagnose(raw, now):
+    """Allowlisted diagnostic fields only; never emit raw receipt or IDs."""
+    if len(raw) > MAX_BYTES:
+        return {"reason": "receipt_size"}
+    try:
+        item = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return {"reason": "invalid_json"}
+    if not isinstance(item, dict):
+        return {"reason": "invalid_shape"}
+    report = {"reason": "validation_failed",
+              "receipt_status": item.get("status") if item.get("status") in ("returned", "deferred", "unavailable") else "unknown",
+              "version_valid": type(item.get("version")) is int and item["version"] == 1}
+    for key in ("scheduled_at", "checked_at"):
+        try:
+            report[key] = timestamp(item.get(key)).isoformat()
+        except (ValueError, TypeError, OverflowError):
+            report[key] = None
+    if report["checked_at"] is not None:
+        report["age_seconds"] = int((now - timestamp(report["checked_at"])).total_seconds())
+    if not report["version_valid"] or report["receipt_status"] != "returned":
+        report["reason"] = "unsettled_receipt"
+    elif report["scheduled_at"] is None or report["checked_at"] is None:
+        report["reason"] = "invalid_timestamp"
+    else:
+        scheduled, checked = timestamp(report["scheduled_at"]), timestamp(report["checked_at"])
+        if scheduled.minute % 5 != 1 or scheduled.second or scheduled.microsecond:
+            report["reason"] = "invalid_slot"
+        elif not 0 <= (checked - scheduled).total_seconds() <= 600:
+            report["reason"] = "invalid_settlement_interval"
+        elif not 0 <= report["age_seconds"] <= MAX_AGE_SECONDS:
+            report["reason"] = "stale_or_future"
+        else:
+            report["reason"] = "invalid_mode_or_scan_summary"
+    return report
+
 class Tests(unittest.TestCase):
     def setUp(self):
         self.now = timestamp("2026-12-28T19:06:30Z")
@@ -72,6 +108,19 @@ class Tests(unittest.TestCase):
     def test_scan_bound(self):
         self.item["results"][0]["scanned"] = 5
         with self.assertRaises(ValueError): self.evaluate()
+    def test_diagnosis_stale_and_sanitized(self):
+        self.now += dt.timedelta(hours=2)
+        self.item["secret"] = "do-not-print"
+        result = diagnose(json.dumps(self.item).encode(), self.now)
+        self.assertEqual(result["reason"], "stale_or_future")
+        self.assertEqual(result["checked_at"], "2026-12-28T19:06:05+00:00")
+        self.assertNotIn("do-not-print", json.dumps(result))
+        self.assertNotIn("output_id", json.dumps(result))
+    def test_diagnosis_untrusted_status(self):
+        self.item["status"] = "secret-value"
+        result = diagnose(json.dumps(self.item).encode(), self.now)
+        self.assertEqual(result["receipt_status"], "unknown")
+        self.assertEqual(result["reason"], "unsettled_receipt")
     def test_size(self):
         with self.assertRaises(ValueError): validate(b"x" * 8193, self.now)
 
@@ -82,8 +131,14 @@ if __name__ == "__main__":
         try:
             path = pathlib.Path(sys.argv[1])
             with path.open("rb") as handle:
-                report = validate(handle.read(MAX_BYTES + 1), dt.datetime.now(dt.timezone.utc))
-        except (OSError, ValueError, TypeError, KeyError, IndexError):
-            raise SystemExit("4056_HEARTBEAT_UNVERIFIED: invalid, stale or missing durable settlement")
+                raw = handle.read(MAX_BYTES + 1)
+        except OSError:
+            raise SystemExit("4056_HEARTBEAT_UNVERIFIED: receipt_read_failed")
+        now = dt.datetime.now(dt.timezone.utc)
+        try:
+            report = validate(raw, now)
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+            print("4056_HEARTBEAT_DIAGNOSTIC=" + json.dumps(diagnose(raw, now), separators=(",", ":")))
+            raise SystemExit("4056_HEARTBEAT_UNVERIFIED: durable settlement failed validation")
         print("4056_HEARTBEAT=" + json.dumps(report, separators=(",", ":")))
         print("4056_HEARTBEAT_PASS; actual recovery requires separate canonical and provider evidence")
