@@ -82,3 +82,13 @@ test("authenticated Home shows real native Factory recovery separately from inde
  assert.equal(factory.owner,"factory_approval_recovery");assert.equal(factory.status,"native_recovery_observed");assert.equal(factory.lastSettledAt,terminal.latestAt);
  assert.equal(factory.terminalRecovery.unresolvedOrRouted,1);assert.equal(factory.heartbeatAt,undefined);
 });
+
+test("Home distinguishes journaled positive return from unknown in-flight receipt and preserves original time after reconciliation",()=>{
+ const current=row({status:"returned",examined:3,queued:1,errors:0});
+ const pending=summarizePriorityActivity("asset_ready_ideas","Ideas",{...current,lastSlot:current.lastSlot+1,inFlight:true,settlementRecoveryAvailable:true,startedAt:now-1000},now);
+ assert.equal(pending.status,"returned_receipt_awaiting_settlement");
+ const reconciled=summarizePriorityActivity("asset_ready_ideas","Ideas",{...current,settlementReconciledSlot:current.lastSlot+1,deadClaim:{releasedAt:now-5000}},now);
+ assert.equal(reconciled.lastSettledAt,current.lastReceipt.at);
+ assert.equal(reconciled.recoveredSettlementSlot,current.lastSlot+1);
+ assert.equal(reconciled.lastDeadClaimReleaseAt,now-5000);
+});

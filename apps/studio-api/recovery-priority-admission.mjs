@@ -106,12 +106,48 @@ export function nativePriorityReceipt(lane,actor,result,now=Date.now()){
 }
 const minute=t=>Math.floor(t/60000);
 const fresh=(scheduledAt,now)=>Number.isSafeInteger(scheduledAt)&&scheduledAt>0&&scheduledAt<=now&&now-scheduledAt<60000;
+// The native adapter already returned. A later natural slot may only settle
+// its immutable receipt, never call the domain operation again. An unknown
+// native outcome remains fenced under the existing lane-specific rules.
+function exactReturnedSettlement(state){
+ const pending=state?.pendingSettlement,claim=state?.inFlight,r=pending?.receipt;
+ return pending?.schema===1&&state.owner==='agent'&&state.epoch===2&&claim&&
+  pending.token===claim.token&&pending.startedAt===claim.startedAt&&
+  r?.owner===state.owner&&r.epoch===state.epoch&&r.slot===claim.slot&&r.slot===state.lastSlot&&
+  Number.isSafeInteger(r.at)&&r.at>=claim.startedAt&&
+  ['returned','blocked_before_execution'].includes(r.outcome)&&typeof r.native?.status==='string' ? pending : null;
+}
+const settledSlot=state=>Math.max(state.lastSlot,Number.isSafeInteger(state.settlementReconciledSlot)?state.settlementReconciledSlot:-1);
+function closedReturnedSettlement(state,pending,slot){
+ const {pendingSettlement,...rest}=state;
+ return {...rest,inFlight:null,lastReceipt:pending.receipt,settlementReconciledSlot:slot};
+}
+export async function reconcileReturnedPrioritySettlement(bucket,lane,actor,scheduledAt,{
+ policy=PRIORITY_OWNERS[lane],now=Date.now,guardedProduction=false,guardedIdeas=false,guardedFailed=false
+}={}){
+ if(!PRIORITY_LANES.includes(lane)||actor!=='agent'||!validPolicy(policy)||policy.owner!==actor||policy.epoch!==2||
+    !bucket?.get||!bucket?.put||!fresh(scheduledAt,now()))return status('unavailable');
+ const slot=minute(scheduledAt);
+ if(lane==='failed'&&(!guardedFailed||slot%5!==0))return status('unavailable');
+ try{
+  const {state,etag}=await read(bucket,lane);
+  const pending=exactReturnedSettlement(state);
+  if(!pending||pending.receipt.at>now()||slot<=settledSlot(state)||
+     (state.schema===2&&!eligibleRestrictedLane(state,lane,actor,slot,policy,guardedProduction,guardedIdeas)))
+    return status('unsettled',{owner:state?.owner,epoch:state?.epoch});
+  if(!await write(bucket,lane,closedReturnedSettlement(state,pending,slot),etag))return status('contended');
+  return status('settlement_reconciled',{owner:actor,epoch:state.epoch,originalSlot:pending.receipt.slot});
+ }catch{return status('settlement_unconfirmed');}
+}
 export async function readPriorityOwnership(bucket,lane){
  if(!PRIORITY_LANES.includes(lane)||!bucket?.get)return null;
  try{
   const {state}=await read(bucket,lane);
   return state?{...(state.schema===2?{quarantinedSlot:state.quarantine.original.lastSlot}:{}),owner:state.owner,epoch:state.epoch,inFlight:state.inFlight!==null,startedAt:state.inFlight?.startedAt??null,
-   lastSlot:state.lastSlot,lastReceipt:state.lastReceipt,desired:PRIORITY_OWNERS[lane]}:null;
+   lastSlot:state.lastSlot,lastReceipt:state.lastReceipt,desired:PRIORITY_OWNERS[lane],
+   ...(exactReturnedSettlement(state)?{settlementRecoveryAvailable:true}:{}),
+   ...(Number.isSafeInteger(state.settlementReconciledSlot)?{settlementReconciledSlot:state.settlementReconciledSlot}:{}),
+   ...(Number.isSafeInteger(state.deadClaim?.slot)&&Number.isSafeInteger(state.deadClaim?.startedAt)&&Number.isSafeInteger(state.deadClaim?.releasedAt)?{deadClaim:{slot:state.deadClaim.slot,startedAt:state.deadClaim.startedAt,releasedAt:state.deadClaim.releasedAt}}:{})}:null;
  }catch{return null;}
 }
 // The native photo watcher otherwise starts on every minute, contending
@@ -180,7 +216,7 @@ export async function releaseDeadPriorityClaim(bucket,lane,scheduledAt,{policy=P
  if(!DEAD_CLAIM_LANES.includes(lane)||!bucket?.get||!bucket?.put||policy?.owner!=='agent'||!fresh(scheduledAt,now()))return false;
  try{
   const {state,etag}=await read(bucket,lane),claim=state?.inFlight,at=now();
-  if(!claim||state.owner!==policy.owner||state.epoch!==policy.epoch||!(at-claim.startedAt>=DEAD_CLAIM_MS))return false;
+  if(!claim||state.pendingSettlement||state.owner!==policy.owner||state.epoch!==policy.epoch||!(at-claim.startedAt>=DEAD_CLAIM_MS))return false;
   return await write(bucket,lane,{...state,lastSlot:Math.max(state.lastSlot,minute(scheduledAt)),inFlight:null,
    deadClaim:{slot:claim.slot,startedAt:claim.startedAt,releasedAt:at}},etag);
  }catch{return false;}
@@ -215,8 +251,8 @@ export async function preflightPriorityAdmissionDenial(bucket,lane,actor,schedul
   }
   if(state.owner!==actor)return status('not_owner',{owner:state.owner,epoch:state.epoch});
   if(guardedIdeasCaller(lane,actor,slot,policy,guardedIdeas)&&interruptedIdeas(state)&&slot>state.lastSlot)return null;
-  if(state.inFlight)return status('unsettled',{owner:state.owner,epoch:state.epoch});
-  if(slot<=state.lastSlot)return status('duplicate_or_stale_slot');
+  if(state.inFlight)return status(exactReturnedSettlement(state)&&slot>settledSlot(state)?'settlement_recovery_available':'unsettled',{owner:state.owner,epoch:state.epoch});
+  if(slot<=settledSlot(state))return status('duplicate_or_stale_slot');
   return null;
  }catch{return status('claim_unavailable');}
 }
@@ -276,8 +312,11 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
    }
   }
   if(state.owner!==actor)return status('not_owner',{owner:state.owner,epoch:state.epoch});
-  if(state.inFlight)return status('unsettled',{owner:state.owner,epoch:state.epoch});
-  if(slot<=state.lastSlot)return status('duplicate_or_stale_slot');
+  if(state.inFlight){
+   if(exactReturnedSettlement(state)&&slot>settledSlot(state))return reconcileReturnedPrioritySettlement(bucket,lane,actor,scheduledAt,{policy,now,guardedProduction,guardedIdeas,guardedFailed});
+   return status('unsettled',{owner:state.owner,epoch:state.epoch});
+  }
+  if(slot<=settledSlot(state))return status('duplicate_or_stale_slot');
   const token=uuid();
   if(typeof token!=='string'||!token)return status('unavailable');
   claim={...state,lastSlot:slot,inFlight:{token,owner:actor,epoch:state.epoch,slot,startedAt:now()}};
@@ -309,6 +348,25 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
   receipt={slot,at:now(),outcome,owner:actor,epoch:claim.epoch,native:outcome==='returned'?nativePriorityReceipt(lane,actor,result,now()):{status:'not_executed'}};
  }catch{return status('settlement_unconfirmed');}
  const completed=()=>status(outcome,{owner:actor,epoch:claim.epoch,result});
+ // Journal the exact positive return before trying to release an active agent.
+ // Retain the old unconfirmed fence if the receipt cannot be made durable.
+ const journal=actor==='agent'&&claim.epoch===2;
+ const pending={schema:1,token:claim.inFlight.token,startedAt:claim.inFlight.startedAt,receipt};
+ if(journal){
+  let durable=false;
+  for(let attempt=0;attempt<2;attempt++)try{
+   const current=await read(bucket,lane),s=current.state;
+   if(s?.owner!==actor||s.epoch!==claim.epoch||s.lastSlot!==slot||
+      s.inFlight?.token!==pending.token||s.inFlight.startedAt!==pending.startedAt)return status('settlement_unconfirmed');
+   if(s.pendingSettlement){
+    if(JSON.stringify(s.pendingSettlement)!==JSON.stringify(pending))return status('settlement_unconfirmed');
+    durable=true;break;
+   }
+   if(!await write(bucket,lane,{...s,pendingSettlement:pending},current.etag))return status('settlement_unconfirmed');
+   durable=true;break;
+  }catch{/* recover only the exact journal after an uncertain transport result */}
+  if(!durable)return status('settlement_unconfirmed');
+ }
  for(let attempt=0;attempt<2;attempt++){
   try{
    const current=await read(bucket,lane),s=current.state;
@@ -319,7 +377,9 @@ export async function runPriorityAdmission(bucket,lane,actor,scheduledAt,execute
    }
    if(s.inFlight.token!==claim.inFlight.token||s.inFlight.startedAt!==claim.inFlight.startedAt)
     return status('settlement_unconfirmed');
-   if(!await write(bucket,lane,{...s,inFlight:null,lastReceipt:receipt},current.etag))return status('settlement_unconfirmed');
+   if(journal&&JSON.stringify(exactReturnedSettlement(s))!==JSON.stringify(pending))return status('settlement_unconfirmed');
+   const {pendingSettlement,...rest}=s;
+   if(!await write(bucket,lane,{...rest,inFlight:null,lastReceipt:receipt},current.etag))return status('settlement_unconfirmed');
    return completed();
   }catch{/* bounded reread; the callback is never invoked here */}
  }

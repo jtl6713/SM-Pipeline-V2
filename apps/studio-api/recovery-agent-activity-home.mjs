@@ -53,12 +53,13 @@ export function summarizePriorityActivity(lane,label,row,now){
  const code=typeof native?.status==="string"&&/^[a-z_]{1,70}$/.test(native.status)?native.status:null;
  const degraded=["unavailable","unverified","scan_unavailable","scope_or_health_unverified","busy"].includes(code);
  const state=!actualOwner||!epoch?"unavailable":activeQuarantine?"quarantined":
-   inFlight?"in_flight_unsettled":!at?"no_verified_invocation":!fresh?"stale":
+   inFlight?(row?.settlementRecoveryAvailable===true?"returned_receipt_awaiting_settlement":"in_flight_unsettled"):!at?"no_verified_invocation":!fresh?"stale":
    receipt.outcome!=="returned"||degraded?"blocked_or_degraded":"recent_settlement";
  return {id:lane,label,owner:actualOwner,epoch,mode:actualOwner==="agent"?"action_owner":actualOwner==="legacy"?"legacy_owner":"unknown",
    desiredOwner:row?.desired?.owner==="agent"||row?.desired?.owner==="legacy"?row.desired.owner:null,
    status:state,lastSettledAt:at,fresh,historicalQuarantinedSlot,receiptOutcome:at?receipt.outcome:null,nativeStatus:at?code:null,
    inFlightSince:inFlight?time(row.startedAt,now):null,
+   recoveredSettlementSlot:count(row?.settlementReconciledSlot),lastDeadClaimReleaseAt:time(row?.deadClaim?.releasedAt,now),
    lastInvocation:at?nativeMetrics(lane,native):{},currentCaseOwnership:null,
    heartbeatAt:null,sourceVersion:null};
 }
@@ -110,7 +111,9 @@ function laneExtra(lane){
  const stamp=lane.lastSettledAt===null?"no verified invocation":iso(lane.lastSettledAt);
  const label=lane.label+" — "+lane.status.replaceAll("_"," ")+"; owner "+(lane.owner||"unverified")+
   (lane.epoch?"/epoch "+lane.epoch:"")+"; last settled "+stamp+
-  (lane.historicalQuarantinedSlot!==null&&lane.historicalQuarantinedSlot!==undefined?"; historical quarantined slot retained":"");
+  (lane.historicalQuarantinedSlot!==null&&lane.historicalQuarantinedSlot!==undefined?"; historical quarantined slot retained":"")+
+  (lane.recoveredSettlementSlot!==null&&lane.recoveredSettlementSlot!==undefined?"; prior returned receipt reconciled":"")+
+  (lane.lastDeadClaimReleaseAt?"; last dead-claim release "+iso(lane.lastDeadClaimReleaseAt):"");
  const health=lane.coordinatorHealth;
  const heartbeat=health?"; coordinator heartbeat "+iso(health.heartbeatAt)+" ("+(health.fresh?health.status:"stale or paused")+")":"";
  const n=lane.lastInvocation||{};
