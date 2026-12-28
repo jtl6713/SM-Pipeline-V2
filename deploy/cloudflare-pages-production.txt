@@ -19,3 +19,5 @@
 2026-12-27 CT — UI 0.6.1235-factory-owner-retirement-4630: Factory explicit Retire Output action, reason and confirmation, exact verified canonical receipt, no retry after uncertain result. Requires verified Worker 0.10.1461 first.
 
 2026-12-28 CT — UI 0.6.1236-factory-skip-notice: Expire confirmed Factory skip notices after 30 seconds. Preserve pending errors and repair counts.
+
+2026-12-28 CT — 0.6.1237-key-dates: Operations Key Dates calendar and per-event publication controls.

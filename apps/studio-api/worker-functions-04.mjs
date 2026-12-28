@@ -1,3 +1,4 @@
+import { calendarStore, upcomingDates } from "./key-dates.mjs";
 import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn } from "./idea-production-handoff-sla.mjs";
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
@@ -4778,6 +4779,12 @@ export async function getScheduleRegenJobStatus(request, env, authorization, ctx
 /*__STUDIO_WORKER_END:getScheduleRegenJobStatus__*/
 
 export async function getStudioScheduleSettings(request, env, authorization) {
+  if (new URL(request.url).searchParams.get("key_dates")==="1") {
+    requirePermission(authorization,"tenant_admin");
+    if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env)) throw new HttpError(503,"Calendar unavailable");
+    const calendar=await calendarStore((q,o)=>supabaseRest(env,q,o),authorization.organization?.record_id);
+    return respond(request,env,{ok:true,events:calendar.events,revision:calendar.revision,dates:upcomingDates(calendar.events)});
+  }
   const horizonDays = await studioScheduleHorizonDays(env);
   const globalRow = await studioSettingsByName(env, GLOBAL_IDEA_TARGET_SETTING);
   const globalTarget = parseGlobalIdeaTarget(globalRow ? f(globalRow, "Setting_Value") : undefined);
@@ -4798,6 +4805,17 @@ export async function getStudioScheduleSettings(request, env, authorization) {
 
 export async function putStudioScheduleSettings(request, env, authorization) {
   const payload = await readJsonBody(request);
+  if (Array.isArray(payload?.key_dates)) {
+    requirePermission(authorization,"tenant_admin");
+    if(payload.key_dates.some(x=>x?.auto))requirePermission(authorization,"outputs_review");
+    if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env)||!authorization.user?.record_id)
+      throw new HttpError(503,"Calendar unavailable");
+    try {
+      const calendar=await calendarStore((q,o)=>supabaseRest(env,q,o),authorization.organization?.record_id,
+        {events:payload.key_dates,revision:payload.revision,actor:authorization.user.record_id});
+      return respond(request,env,{ok:true,events:calendar.events,revision:calendar.revision,dates:upcomingDates(calendar.events)});
+    } catch(error) { throw new HttpError(409,String(error.message).slice(0,150)); }
+  }
   const hasIdeas = Object.prototype.hasOwnProperty.call(payload || {}, "global_automatic_idea_target");
   const hasHorizon = ["scheduling_horizon_days", "horizon_days", "horizonDays"]
     .some((key) => Object.prototype.hasOwnProperty.call(payload || {}, key));
@@ -15740,6 +15758,8 @@ async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ct
     );
   }
 
+  if(requestId.startsWith("keydate_")&&records.some(row=>row.creative_review||!row.requires_current_approval))
+    throw new HttpError(409,"Key Date needs individual Factory review");
   // A saved pre-acceptance rejection may be revalidated read-only and then
   // retried with the same original IDs. If the client supplies the exact
   // canonical versions returned by that validation, fail before claims on
