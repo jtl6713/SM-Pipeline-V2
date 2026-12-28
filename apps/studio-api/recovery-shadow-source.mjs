@@ -1,5 +1,6 @@
 // Private named Worker entrypoint, not a public HTTP route. No caller-provided
 // predicates, IDs, credentials, production mutation methods, or fallback to retired data.
+import {retryHeartbeatReceipt} from './recovery-heartbeat-watchdog.mjs';
 import {recordCoordinatorHealth} from './recovery-coordinator-health-5787.mjs';
 import {withSupabaseEgressLane} from './supabase-egress-sample.mjs';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -14,7 +15,7 @@ const PROFILE_IDS=Object.freeze(['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNl
 export class RecoveryShadowSource extends WorkerEntrypoint {
   // Fixed, credential-free-to-caller, bounded private telemetry; no DB scan.
   // Fixed telemetry-only R2 write by the existing private target binding.
-  async recordHeartbeat(health,capturedAt){return recordCoordinatorHealth(this.env.STUDIO_MEDIA,health,capturedAt);}
+  async recordHeartbeat(health,capturedAt){return retryHeartbeatReceipt(()=>recordCoordinatorHealth(this.env.STUDIO_MEDIA,health,capturedAt),outcome=>console.info("RECOVERY_COORDINATOR_HEARTBEAT_RETRY_5787",JSON.stringify(outcome)));}
   async readWarmStatus() {return readDashboardWarmReceipts(this.env.STUDIO_MEDIA);}
   async readInventory(options) {
     try {
