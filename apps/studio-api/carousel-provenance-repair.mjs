@@ -60,12 +60,18 @@ const stable=x=>JSON.stringify(x,(_k,v)=>object(v)?Object.fromEntries(Object.ent
 // Existing output lease is held by the caller. No output mutation, no slide
 // content/approval changes. Max 2 exact catalog reads, 10 narrow CAS writes,
 // one exact package readback, one exact output-version check; zero added requests for unchanged/noneligible rows.
-export async function repairCarouselSlideProvenance({row,slides,plan,read,patch,readSlides,at}){
+export const PROVENANCE_REPAIR_MAX_BYTES=128*1024, PROVENANCE_REPAIR_BUDGET_MS=25000;
+const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
+export async function repairCarouselSlideProvenance({row,slides,plan,read,patch,readSlides,at,clock=Date.now}){
+  const deadline=clock()+PROVENANCE_REPAIR_BUDGET_MS;
+  const live=()=>clock()<deadline;
   if(!plan?.ok||plan.kind!=="slide"||!UUID.test(row.content_profile_id||"")||!Number.isFinite(Date.parse(at))||!Number.isFinite(Date.parse(row.updated_at))||
       plan.fixes.length>10||plan.fixes.some(f=>!UUID.test(slides[f.index]?.id||"")||!Number.isFinite(Date.parse(slides[f.index]?.updated_at))))
     return fail("provenance_revision_unverified");
+  if(bytes(plan.slides)>PROVENANCE_REPAIR_MAX_BYTES)return fail("provenance_payload_budget_exceeded");
   const profiles=await read("content_profiles?id=eq."+enc(row.content_profile_id)+"&select=airtable_record_id&limit=2");
   if(!Array.isArray(profiles)||profiles.length!==1||!REC.test(profiles[0].airtable_record_id||""))return fail("provenance_profile_unverified");
+  if(!live())return fail("provenance_repair_budget_exhausted");
   const assets=await read("media_assets?airtable_record_id=in.("+plan.assets.map(a=>enc(a.family)).join(",")+")"
     +"&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,rights:metadata->>rights_status,profile:metadata->>content_profile_airtable_id&limit=11");
   if(!verifyCarouselProvenanceCatalog(plan,assets,profiles[0].airtable_record_id))return fail("provenance_catalog_unverified");
@@ -73,15 +79,19 @@ export async function repairCarouselSlideProvenance({row,slides,plan,read,patch,
   // concurrent revision yields zero rows. Partial metadata-only commits are
   // retryable but MUST NOT rearm until all slides are independently verified.
   for(const f of plan.fixes){
+    if(!live())return fail("provenance_repair_budget_exhausted");
     const original=slides[f.index],proposed=plan.slides[f.index];
     const changed=await patch("carousel_slides?id=eq."+enc(original.id)+"&updated_at=eq."+enc(original.updated_at)
       +"&deleted_from_carousel=eq.false&select=id",{method:"PATCH",headers:{Prefer:"return=representation"},body:{fields:proposed.fields,updated_at:at}});
     if(!Array.isArray(changed)||changed.length!==1||changed[0].id!==original.id)return fail("provenance_slide_cas_unconfirmed");
   }
+  if(!live())return fail("provenance_repair_budget_exhausted");
   const after=await readSlides();
-  if(!Array.isArray(after)||after.length!==plan.slides.length||after.some((s,i)=>s.id!==slides[i].id||stable(s.fields)!==stable(plan.slides[i].fields))||
+  if(!Array.isArray(after)||bytes(after)>PROVENANCE_REPAIR_MAX_BYTES||after.length!==plan.slides.length||after.some((s,i)=>s.id!==slides[i].id||stable(s.fields)!==stable(plan.slides[i].fields))||
       !inspectNativeGalleryPublicationPackage(row,after).eligible)return fail("provenance_readback_unverified");
+  if(!live())return fail("provenance_repair_budget_exhausted");
   const revision=await read("platform_outputs?airtable_record_id=eq."+enc(row.airtable_record_id)+"&updated_at=eq."+enc(row.updated_at)+"&select=airtable_record_id,updated_at&limit=1");
   if(!Array.isArray(revision)||revision.length!==1||revision[0].airtable_record_id!==row.airtable_record_id||revision[0].updated_at!==row.updated_at)return fail("provenance_output_revision_changed");
+  if(!live())return fail("provenance_repair_budget_exhausted");
   return {ok:true,slides:after,repaired:plan.fixes.length};
 }
