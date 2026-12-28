@@ -193,6 +193,17 @@ def safe_status(raw):
             "nativeStatus":status if status in ("legacy_checked","checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
+    def test_exact_production_job_never_counts_stale_or_wrong_family_boundary(self):
+        a,b,c,d="recAAAAAAAAAAAAAA","recBBBBBBBBBBBBBB","recCCCCCCCCCCCCCC","recDDDDDDDDDDDDDD"
+        now=1798470800000;at="2026-12-28T14:50:00Z"
+        target={"idea":a,"request":b,"outputs":[d]}
+        raw={"schema":"studio.ready-production.1","idea_id":a,"production_request_id":b,"profile_id":c,"status":"completed","stage":"awaiting_final_approval","completed_reason":"awaiting_final_approval","output_count":1,"expected_output_count":1,"plan_check_reason":"all_planned_outputs_factory_ready","missing_output_routes":[],"pending_output_routes":[],"owner":None,"factory_boundary_receipt":{"schema":"studio.factory-boundary.1","source":"complete_saved_plan_readback","idea_id":a,"request_id":b,"profile_id":c,"output_ids":[d],"verified_at":at}}
+        self.assertTrue(exact_production_job_snapshot(raw,target,now)["exactSavedPlanBoundaryVerified"])
+        self.assertFalse(exact_production_job_snapshot({**raw,"status":"awaiting_review","pending_output_routes":["YouTube / Short"]},target,now)["exactSavedPlanBoundaryVerified"])
+        self.assertFalse(exact_production_job_snapshot({**raw,"factory_boundary_receipt":None},target,now)["exactSavedPlanBoundaryVerified"])
+        self.assertEqual(exact_production_job_snapshot({**raw,"production_request_id":d},target,now)["status"],"unavailable_or_identity_changed")
+        self.assertNotIn("secret",json.dumps(exact_production_job_snapshot({**raw,"owner":"secret"},target,now)))
+
     def test_fb_story_release_counts_unique_ids_not_attempts_and_no_false_publication(self):
         a="recAAAAAAAAAAAAAA"; b="recBBBBBBBBBBBBBB"; p="recCCCCCCCCCCCCCC"
         now=1798443600000
@@ -1235,6 +1246,42 @@ def fb_story_release_snapshot(state,ledger,cohort,correction,now):
             if e.get("platform")=="Facebook" and e.get("disposition")=="published" and all(integer(e.get(k)) for k in ("publishedAt","checkedAt","resolvedAt")) and at<=e["publishedAt"]<=e["checkedAt"]<=e["resolvedAt"]<=now and isinstance(e.get("remoteId"),str) and 0<len(e["remoteId"])<=200 and isinstance(e.get("evidence"),str) and re.fullmatch(r"[a-z0-9_]{1,80}",e["evidence"]):
                 verified.add(identity)
     return {"status":"release_slots_observed","frozenCohortUnique":len(cohort),"releaseSlots":len(released),"uniqueReleased":len(latest),"profiles":len(profiles),"latestReleaseAt":max(latest.values(),default=None),"verifiedPublicAfterLatestRelease":len(verified),"notIndependentlyVerifiedInRetainedLedger":len(latest)-len(verified),"currentDiagnosticCohortMembershipVerified":False}
+def exact_production_job_snapshot(raw,target,now):
+    # A durable completion label is not a saved-plan receipt; no owner token,
+    # creative content or provider identity exits this observation.
+    if not isinstance(raw,dict) or raw.get("schema")!="studio.ready-production.1" or raw.get("idea_id")!=target["idea"] or raw.get("production_request_id")!=target["request"]:
+        return {"idea":target["idea"],"request":target["request"],"status":"unavailable_or_identity_changed"}
+    def routes(name):
+        value=raw.get(name)
+        if isinstance(value,list) and len(value)<=20 and all(isinstance(v,str) and 0<len(v)<=100 and re.fullmatch(r"[A-Za-z0-9 /_-]+",v) for v in value):
+            return value
+        return None
+    stage=raw.get("stage"); status=raw.get("status")
+    proof=raw.get("factory_boundary_receipt")
+    verified=(isinstance(proof,dict) and proof.get("schema")=="studio.factory-boundary.1" and proof.get("source")=="complete_saved_plan_readback"
+        and proof.get("idea_id")==target["idea"] and proof.get("request_id")==target["request"] and proof.get("profile_id")==raw.get("profile_id")
+        and isinstance(proof.get("output_ids"),list) and all(isinstance(v,str) and IDEA_ID.fullmatch(v) for v in proof["output_ids"]) and sorted(proof["output_ids"])==sorted(target["outputs"])
+        and status=="completed" and stage=="awaiting_final_approval" and raw.get("completed_reason")=="awaiting_final_approval"
+        and raw.get("output_count")==len(target["outputs"]) and raw.get("expected_output_count")==len(target["outputs"])
+        and raw.get("plan_check_reason")=="all_planned_outputs_factory_ready" and routes("missing_output_routes")==[] and routes("pending_output_routes")==[])
+    at=proof.get("verified_at") if verified else None
+    try: verified=verified and isinstance(at,str) and 0<datetime.fromisoformat(at.replace("Z","+00:00")).timestamp()*1000<=now
+    except (ValueError,TypeError):verified=False
+    result={"idea":target["idea"],"request":target["request"],"status":status if status in ("queued","running","retry_wait","awaiting_review","completed","blocked") else "unverified",
+            "expectedEnabledOutputs":len(target["outputs"]),"exactSavedPlanBoundaryVerified":bool(verified),"independentFactoryBrowserVerified":False}
+    for k in ("stage","completed_reason","plan_check_reason","produce_step","last_admission_denial"):
+        v=raw.get(k)
+        if isinstance(v,str) and re.fullmatch(r"[a-z_]{1,80}",v):result[k]=v
+    for k in ("attempts","consecutive_admission_deferrals","output_count","expected_output_count","next_attempt_ms","lease_expires_ms"):
+        v=raw.get(k)
+        if integer(v):result[k]=v
+    for k in ("missing_output_routes","pending_output_routes"):
+        value=routes(k)
+        if value is not None:result[k]=value
+    if verified:result["boundaryVerifiedAt"]=at
+    result["ownerPresent"]=raw.get("owner") is not None
+    return result
+
 def factory_projection_snapshot(raw, now, release_at, tracked=None):
     # Exact positive membership from an actual authorized Factory response;
     # the 64-row sample is not an exhaustive inventory or creative QA proof.
@@ -1600,6 +1647,16 @@ def main():
         cohort=m.get("tracked_publication_cohort",[])
         if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
         if cohort:result["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
+        jobs=m.get("tracked_production_jobs",[])
+        if not isinstance(jobs,list) or len(jobs)>2 or any(not isinstance(j,dict) or set(j)!={"idea","request","outputs"} or not IDEA_ID.fullmatch(str(j["idea"])) or not IDEA_ID.fullmatch(str(j["request"])) or not isinstance(j["outputs"],list) or not 1<=len(j["outputs"])<=20 or not all(IDEA_ID.fullmatch(str(v)) for v in j["outputs"]) or len(set(j["outputs"]))!=len(j["outputs"]) for j in jobs) or len({j["idea"] for j in jobs})!=len(jobs) or len({j["request"] for j in jobs})!=len(jobs):raise ValueError("invalid_production_job_scope")
+        result["exactProductionJobs"]=[]
+        for j in jobs:
+            try:raw=get(prefix+quote("studio/state/ready-production/v1/jobs/"+j["idea"]+".json",safe=""),65536)
+            except (ValueError,KeyError,TypeError):raw=None
+            result["exactProductionJobs"].append(exact_production_job_snapshot(raw,j,observed))
+        try:cursor=get(prefix+quote("studio/state/recovery-4874/ap1c-image-url-cursor-v2.json",safe=""),1024)
+        except (ValueError,KeyError,TypeError):cursor=None
+        result["ap1cRepairCursor"]={"status":"observed_cursor_not_repair_proof","lastOutputNumber":cursor["last"]} if isinstance(cursor,dict) and cursor.get("schema")==1 and integer(cursor.get("last")) else {"status":"not_observed"}
         from pathlib import Path
         source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
         frozen=(source_dir/"fb-story-owner-resend-cohort.mjs").read_text(encoding="utf-8")
