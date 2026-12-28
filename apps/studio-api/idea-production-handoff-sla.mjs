@@ -144,9 +144,25 @@ export function jobHandoffSla(job, nowMs=Date.now()) {
 // plan/Factory readback, in the current queue claim's existing CAS. This is a
 // boundary observation (including prior verified approvals), not a publish
 // receipt, a new approval, or permission to abandon an incomplete family.
-export function buildFactoryBoundaryReceipt(request,coverage,outputs,now=new Date().toISOString()){
-  const f=request?.fields||{},idea=sole(f.Idea_Candidate),profile=sole(f.Content_Profile);
+export function buildFactoryBoundaryReceipt(request,coverage,outputs,now=new Date().toISOString(),ownerScope=null){
+  const f=request?.fields||{},idea=sole(f.Idea_Candidate);
+  let profile=sole(f.Content_Profile), profileEvidence=null;
   const ids=Array.isArray(outputs)?outputs.map(x=>x?.id):[];
+  // Historical canonical requests can lack the projected profile field.
+  // Reuse the already loaded exact Idea, queue owner and typed linked family.
+  // This is observational only: do not change request/owner/approval state.
+  if(ownerScope){
+    const ownerProfile=sole(ownerScope.idea?.fields?.Content_Profile);
+    if(ownerScope.idea?.id!==idea||!rec.test(ownerProfile||"")||ownerScope.profileId!==ownerProfile)return null;
+    if(profile&&profile!==ownerProfile)return null;
+    if(!profile){
+      if(f.Content_Profile!=null&&(!Array.isArray(f.Content_Profile)||f.Content_Profile.length!==0))return null;
+      const parent=sole(f.Promoted_Content_Item);
+      if(!rec.test(parent||"")||!Array.isArray(outputs)||!outputs.length||
+          !outputs.every(o=>sole(o?.fields?.Content_Profile)===ownerProfile&&sole(o?.fields?.Content_Item)===parent&&!o?.fields?.Test_Run_ID))return null;
+      profile=ownerProfile;profileEvidence="exact_idea_queue_owner_linked_family";
+    }
+  }
   if(f.Request_Status!=="Promoted"||f.Test_Run_ID||!rec.test(request?.id||"")||!rec.test(idea||"")||
      !rec.test(profile||"")||!Number.isFinite(timestamp(now))||
      coverage?.complete!==true||coverage.plan_check_reason!=="all_planned_outputs_factory_ready"||
@@ -155,7 +171,7 @@ export function buildFactoryBoundaryReceipt(request,coverage,outputs,now=new Dat
      !idsValid(ids)||ids.length>20||ids.length!==coverage.output_count||ids.length!==coverage.expected_output_count)return null;
   return {schema:"studio.factory-boundary.1",source:"complete_saved_plan_readback",
     idea_id:idea,profile_id:profile,request_id:request.id,output_ids:[...ids].sort(),
-    verified_at:iso(timestamp(now))};
+    verified_at:iso(timestamp(now)),...(profileEvidence?{profile_evidence:profileEvidence}:{})};
 }
 export function readyJobAccountability(job,nowMs=Date.now()){
   const proof=job?.factory_boundary_receipt;
