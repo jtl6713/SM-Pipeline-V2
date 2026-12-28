@@ -40,16 +40,18 @@ export function carouselAp1cImageUrlHealCooling(row, nowMs = Date.now()) {
   return Number.isFinite(at) && nowMs - at < AP1C_IMAGE_URL_HEAL_COOLDOWN_MS;
 }
 
-export function carouselAp1cImageUrlHealPatch(row, nowMs = Date.now(), {assetPrepOnly = false} = {}) {
+export function carouselAp1cImageUrlHealPatch(row, nowMs = Date.now(), {assetPrepOnly = false,orphanedLock = null} = {}) {
   if (!carouselAp1cImageUrlSticky(row)) return null;
   if (carouselAp1cImageUrlHealCooling(row, nowMs)) return null;
   const bag = bagOf(row);
+  if(orphanedLock&&(!assetPrepOnly||JSON.stringify(orphanedLock)!==JSON.stringify(orphanedAp1cLock(row,nowMs))))return null;
   return {
     body: {
       ig_carousel_status: assetPrepOnly ? "Ready for Asset Prep" : "Assets Ready",
       ...(assetPrepOnly ? {} : {publish_retry_eligible: true}),
       error_messages: {
         ...bag,
+        ...(orphanedLock&&assetPrepOnly?{Publish_Locked_At:null,Publish_Locked_By:"",Publish_Started_At:null}:{}),
         IG_Carousel_Error_Stage: "",
         IG_Carousel_Error_Message: "",
         IG_Carousel_Next_Retry_At: "",
@@ -59,6 +61,7 @@ export function carouselAp1cImageUrlHealPatch(row, nowMs = Date.now(), {assetPre
           output_number: row.output_number ?? null,
           airtable_record_id: row.airtable_record_id,
           prior_error: String(bag.IG_Carousel_Error_Message || "").slice(0, 180),
+          ...(orphanedLock&&assetPrepOnly?{orphaned_lock:orphanedLock}:{}),
         },
       },
       updated_at: new Date(nowMs).toISOString(),
@@ -103,6 +106,19 @@ function cursorActivity(cursor,result,candidate,nowMs,last){
 // never via AP1C directly. The existing AP0C selector remains due-only.
 const futureScheduledAP0C=(row,nowMs)=>row?.publish_status==="Ready to Schedule"&&
   Number.isFinite(Date.parse(row.scheduled_post_date))&&Date.parse(row.scheduled_post_date)>nowMs;
+// A lock timestamp without an owner is not sufficient on its own. Treat it
+// as abandoned only on the future-only AP0C recovery path when all three
+// attempt clocks match, the first AP1C request was definitively rejected,
+// and the full native package proves no later child/parent/publish activity.
+// The seven-day floor is intentionally far beyond any live Worker lease.
+const ORPHAN_LOCK_AGE_MS=7*24*60*60*1000;
+function orphanedAp1cLock(row,nowMs){
+ const bag=bagOf(row),at=text(bag.Publish_Locked_At),started=text(bag.Publish_Started_At),attempt=text(bag.Last_Publish_Attempt_At);
+ const ms=Date.parse(at);
+ return futureScheduledAP0C(row,nowMs)&&!text(bag.Publish_Locked_By)&&Number.isFinite(ms)&&nowMs-ms>=ORPHAN_LOCK_AGE_MS&&
+   Date.parse(started)===ms&&Date.parse(attempt)===ms&&text(bag.IG_Carousel_Error_Stage)==="AP1C Child Creation"
+   ?{locked_at:at,started_at:started,last_attempt_at:attempt}:null;
+}
 export function carouselAp1cApprovalReason(row,nowMs=Date.now()){
   if(row?.do_not_publish!==false)return row?.do_not_publish===true?"publication_explicitly_disabled":"publication_permission_unknown";
   const bag=bagOf(row);
@@ -125,7 +141,8 @@ export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
   if(!Number.isFinite(Date.parse(row.scheduled_post_date)))return blocked("schedule_unverified");
   if(Date.parse(row.scheduled_post_date)>nowMs&&!assetPrepOnly)return blocked("not_yet_due");
   if(bag.Manual_Fallback_Required===true)return blocked("manual_fallback_required");
-  if(["Publish_Locked_At","Publish_Locked_By"].some(k=>text(bag[k])))return blocked("publication_lock_present");
+  const orphanedLock=orphanedAp1cLock(row,nowMs);
+  if(["Publish_Locked_At","Publish_Locked_By","Publish_Started_At"].some(k=>text(bag[k]))&&!orphanedLock)return blocked("publication_lock_present");
   if(["Platform_Post_ID","Platform_Media_ID","Manual_Published_URL","IG_Carousel_Parent_Container_ID","IG_Carousel_Published_Media_ID",
        "IG_Carousel_Published_At"].some(k=>text(bag[k])))return blocked("saved_provider_evidence_present");
   // Do not bypass retry cooldown or an active creative revision.
@@ -160,7 +177,7 @@ export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
           !["","not created","retry pending","failed","error"].includes(status)||
           (reply&&!(i===0&&/image_url is required/i.test(reply)&&!/"id"\s*:/.test(reply)));
       }))return blocked("saved_or_ambiguous_child_activity");
-  return {ok:true,stage:"Ready for Asset Prep",proof:assetPrepOnly?"future_scheduled_asset_prep_verified":"definite_first_child_rejection_approved_sources",urls:sources,...(assetPrepOnly?{assetPrepOnly:true}:{})};
+  return {ok:true,stage:"Ready for Asset Prep",proof:orphanedLock?"orphaned_ap1c_lock_asset_prep_verified":assetPrepOnly?"future_scheduled_asset_prep_verified":"definite_first_child_rejection_approved_sources",urls:sources,...(assetPrepOnly?{assetPrepOnly:true}:{}),...(orphanedLock?{orphanedLock}:{})};
 }
 async function publicJpegAvailable(url,fetcher=fetch) {
   try {
@@ -229,14 +246,14 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       const decision=carouselAp1cMediaDecision(row,slides,nowMs);
       if(!decision.ok)return deferred(decision.reason);
       if(!(await Promise.all(decision.urls.map(url=>verifyPublic(url)))).every(Boolean))return deferred("public_source_head_unverified");
-      const patch=carouselAp1cImageUrlHealPatch(row,nowMs,{assetPrepOnly:decision.assetPrepOnly===true});
+      const patch=carouselAp1cImageUrlHealPatch(row,nowMs,{assetPrepOnly:decision.assetPrepOnly===true,orphanedLock:decision.orphanedLock??null});
       if(!patch)return deferred("retry_not_authorized");
       patch.body.ig_carousel_status=decision.stage;
       patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].proof=decision.proof;
       patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].slide_count=decision.urls.length;
       const updated=await write("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)
         +"&published_at=is.null&ig_carousel_status=eq."+encodeURIComponent("Assets Ready"),
-        {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs","IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count",...RENDER_REVIEW_HOLD_FIELDS,"SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]});
+        {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Publish_Started_At","Last_Publish_Attempt_At","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs","IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count",...RENDER_REVIEW_HOLD_FIELDS,"SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]});
       return Array.isArray(updated)&&updated.length===1&&updated[0].airtable_record_id===id
         ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:decision.proof}],deferred:[]}
         :deferred("conditional_rearm_unconfirmed");
