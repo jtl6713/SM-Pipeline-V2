@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {authorizedAgentActivityScope,summarizePriorityActivity,summarizeOverdueAccountability,readHomeAgentActivity,attachHomeAgentActivity} from "./recovery-agent-activity-home.mjs";
 const now=Date.parse("2026-12-27T23:00:00Z");
 const profiles=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"].map(id=>({id}));
-const row=(native,at=now-1)=>({owner:"agent",epoch:2,inFlight:false,desired:{owner:"agent",epoch:2},lastReceipt:{owner:"agent",epoch:2,at,outcome:"returned",native}});
+const row=(native,at=now-1)=>({owner:"agent",epoch:2,inFlight:false,lastSlot:Math.floor(at/60000),desired:{owner:"agent",epoch:2},lastReceipt:{owner:"agent",epoch:2,slot:Math.floor(at/60000),at,outcome:"returned",native}});
 test("full exact profile scope only; never read global agent receipts for filtered or partial scopes",async()=>{
  let reads=0;
  const deps={readOwner:async()=>{reads++;},readLedger:async()=>{reads++;}};
@@ -47,4 +47,18 @@ test("actual Quality scan reported separately from Factory runtime, stale scan n
  const quality=report.lanes.find(l=>l.id==="quality"),factory=report.lanes.find(l=>l.id==="factory");
  assert.equal(quality.status,"recent_settlement");assert.equal(quality.lastInvocation.examined,2);assert.equal(quality.heartbeatAt,null);
  assert.equal(factory.observedBy,"quality_agent");assert.equal(factory.lastSettledAt,null);assert.equal(factory.status,"separate_responsibility_not_verified");
+});
+
+
+test("historical quarantined slot never masquerades as a current hold; exact newer settlement required",()=>{
+ const current=row({status:"returned",examined:0,queued:0,errors:0});
+ const historical=current.lastSlot-500;
+ const good=summarizePriorityActivity("asset_ready_ideas","Ideas",{...current,quarantinedSlot:historical},now);
+ assert.equal(good.status,"recent_settlement");assert.equal(good.historicalQuarantinedSlot,historical);
+ const active=summarizePriorityActivity("asset_ready_ideas","Ideas",{...current,quarantinedSlot:current.lastSlot},now);
+ assert.equal(active.status,"quarantined");assert.equal(active.lastSettledAt,null);
+ const mismatch=summarizePriorityActivity("asset_ready_ideas","Ideas",{...current,lastSlot:current.lastSlot+1,quarantinedSlot:historical},now);
+ assert.equal(mismatch.status,"no_verified_invocation");assert.equal(mismatch.lastSettledAt,null);
+ const running=summarizePriorityActivity("asset_ready_ideas","Ideas",{...current,lastSlot:current.lastSlot+1,inFlight:true,startedAt:now-1,quarantinedSlot:historical},now);
+ assert.equal(running.status,"in_flight_unsettled");assert.equal(running.lastSettledAt,current.lastReceipt.at);
 });

@@ -32,20 +32,29 @@ export function summarizePriorityActivity(lane,label,row,now){
  const actualOwner=["agent","legacy"].includes(row?.owner)?row.owner:null;
  const epoch=Number.isSafeInteger(row?.epoch)&&row.epoch>0?row.epoch:null;
  const receipt=row?.lastReceipt;
- // A previous owner's receipt must never prove a new owner's actual activity.
- const sameOwner=actualOwner&&epoch&&receipt?.owner===actualOwner&&receipt?.epoch===epoch;
+ const lastSlot=count(row?.lastSlot),receiptSlot=count(receipt?.slot),quarantinedSlot=count(row?.quarantinedSlot);
+ const inFlight=Boolean(row?.inFlight);
+ // Schema 2 intentionally preserves the historical quarantined slot forever.
+ // A new, settled natural slot proves current activity without changing the
+ // original quarantine, owner, epoch, scheduling authority, or native fence.
+ const activeQuarantine=quarantinedSlot!==null&&(lastSlot===null||lastSlot<=quarantinedSlot);
+ const historicalQuarantinedSlot=quarantinedSlot!==null&&!activeQuarantine?quarantinedSlot:null;
+ const slotMatches=lastSlot!==null&&receiptSlot!==null&&
+  (inFlight?receiptSlot<lastSlot:receiptSlot===lastSlot)&&
+  (quarantinedSlot===null||receiptSlot>quarantinedSlot);
+ // An old slot or previous owner's receipt must never prove current activity.
+ const sameOwner=actualOwner&&epoch&&receipt?.owner===actualOwner&&receipt?.epoch===epoch&&slotMatches;
  const at=sameOwner?time(receipt.at,now):null;
  const fresh=at!==null&&now-at<FRESH_MS;
- const inFlight=Boolean(row?.inFlight);
  const native=sameOwner&&receipt.outcome==="returned"?receipt.native:null;
  const code=typeof native?.status==="string"&&/^[a-z_]{1,70}$/.test(native.status)?native.status:null;
  const degraded=["unavailable","unverified","scan_unavailable","scope_or_health_unverified","busy"].includes(code);
- const state=!actualOwner||!epoch?"unavailable":Number.isSafeInteger(row?.quarantinedSlot)?"quarantined":
+ const state=!actualOwner||!epoch?"unavailable":activeQuarantine?"quarantined":
    inFlight?"in_flight_unsettled":!at?"no_verified_invocation":!fresh?"stale":
    receipt.outcome!=="returned"||degraded?"blocked_or_degraded":"recent_settlement";
  return {id:lane,label,owner:actualOwner,epoch,mode:actualOwner==="agent"?"action_owner":actualOwner==="legacy"?"legacy_owner":"unknown",
    desiredOwner:row?.desired?.owner==="agent"||row?.desired?.owner==="legacy"?row.desired.owner:null,
-   status:state,lastSettledAt:at,fresh,receiptOutcome:at?receipt.outcome:null,nativeStatus:at?code:null,
+   status:state,lastSettledAt:at,fresh,historicalQuarantinedSlot,receiptOutcome:at?receipt.outcome:null,nativeStatus:at?code:null,
    inFlightSince:inFlight?time(row.startedAt,now):null,
    lastInvocation:at?nativeMetrics(lane,native):{},currentCaseOwnership:null,
    heartbeatAt:null,sourceVersion:null};
@@ -91,7 +100,8 @@ const iso=v=>v===null?"unavailable":new Date(v).toISOString();
 function laneExtra(lane){
  const stamp=lane.lastSettledAt===null?"no verified invocation":iso(lane.lastSettledAt);
  const label=lane.label+" — "+lane.status.replaceAll("_"," ")+"; owner "+(lane.owner||"unverified")+
-  (lane.epoch?"/epoch "+lane.epoch:"")+"; last settled "+stamp;
+  (lane.epoch?"/epoch "+lane.epoch:"")+"; last settled "+stamp+
+  (lane.historicalQuarantinedSlot!==null&&lane.historicalQuarantinedSlot!==undefined?"; historical quarantined slot retained":"");
  const n=lane.lastInvocation||{};
  const [suffix,value]=lane.id==="asset_ready_ideas"?["Ideas queued in last invocation",n.queued]:
   lane.id==="stuck_production"?["Promotions confirmed in last invocation",n.confirmedPromoted]:
@@ -126,4 +136,5 @@ export function attachHomeAgentActivity(data,activity){
   return {...panel,title:"Individual Agent Activity",note:panel.note+" Separate latest operational evidence below is all four authorized profiles. A settled invocation is not a heartbeat, and queued or repaired work is not independently verified downstream completion. Quality findings retain request identity across samples; technical exit proof is not yet connected and Factory is not a separately verified runtime.",extras,agentActivity:activity};
  })};
 }
+
 
