@@ -1430,6 +1430,35 @@ class CompactRecoveryEvidenceTests(unittest.TestCase):
         receipt["profileId"]="recCCCCCCCCCCCCCC"
         self.assertEqual(historical_receipt_check(item,listing,read,now)["status"],"receipt_unverified")
 
+def retained_dispatcher_settlement(raw,now,release_at):
+    # A running/idle heartbeat does not erase a settled nonempty dispatch.
+    # Do not call this a current claim, or treat a stale sample as new.
+    if not isinstance(raw,dict) or raw.get("schema")!="studio.ready-production.cron.1":return None
+    row=raw.get("last_selected_settlement")
+    if not isinstance(row,dict) or row.get("schema")!="studio.ready-production.cron.1" or "last_selected_settlement" in row:return None
+    def ts(value):
+        try:
+            if not isinstance(value,str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z",value):return None
+            t=datetime.fromisoformat(value.replace("Z","+00:00")).timestamp()*1000
+            return t if 0<t<=now else None
+        except ValueError:return None
+    started=ts(row.get("started_at"));finished=ts(row.get("updated_at"));current=ts(raw.get("started_at"));current_at=ts(raw.get("updated_at"))
+    if any(t is None for t in (started,finished,current,current_at)) or not (started<=finished and started<=current<=current_at):return None
+    outcomes=bounded_dispatcher_outcomes(row)
+    if outcomes.get("state")!="verified" or not outcomes["selectedIds"]:return None
+    selected=outcomes["selectedIds"];denials=row.get("admission_deferrals")
+    if not isinstance(denials,list) or len(denials)>2 or any(not isinstance(d,dict) or d.get("idea_id") not in selected or not isinstance(d.get("reason"),str) or not re.fullmatch(r"[a-z_]{1,64}",d["reason"]) for d in denials) or len({d["idea_id"] for d in denials})!=len(denials):return None
+    summary={"status":"verified_retained_settlement","settledAt":finished,"afterRelease":finished>=release_at,"fresh":now-finished<600000,
+        "selectedUniqueIdeas":len(selected),"claimed":row["claimed"],"settledUniqueIdeas":len(outcomes["results"]),
+        "globalCapacityDeferredUniqueIdeas":sum(d["reason"]=="global_capacity" for d in denials),
+        "settledStages":{stage:sum(r["stage"]==stage for r in outcomes["results"]) for stage in {r["stage"] for r in outcomes["results"]} if stage is not None}}
+    counts=("within_target","late","awaiting_entry_verification","deadline_passed_entry_unverified","unknown")
+    h=row.get("selected_handoff_sla")
+    if isinstance(h,dict) and h.get("scope")=="selected_queue_snapshots_only" and h.get("selected")==len(selected) and isinstance(h.get("jobs"),list) and len(h["jobs"])==len(selected) and all(isinstance(j,dict) and j.get("idea_id") in selected and j.get("status") in counts for j in h["jobs"]) and {j["idea_id"] for j in h["jobs"]}==set(selected):
+        actual={k:sum(j["status"]==k for j in h["jobs"]) for k in counts}
+        if all(h.get(k)==v for k,v in actual.items()):summary["selectedSlaCounts"]=actual
+    return summary
+
 def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
         return v if integer(v) and 0<v<=now else None
@@ -1525,6 +1554,8 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
         if outcomes.get("state")=="verified":
             ready["settledUniqueIdeas"]=len(outcomes["results"])
             ready["settledStages"]={stage:sum(r["stage"]==stage for r in outcomes["results"]) for stage in {r["stage"] for r in outcomes["results"]} if stage is not None}
+    settlement=retained_dispatcher_settlement(run,now,release_at)
+    if settlement:ready["retainedSettlement"]=settlement
     terminal={"status":"not_observed"}
     native=records.get("factory_terminal")
     if isinstance(native,dict) and native.get("schema")==1 and isinstance(native.get("entries"),list) and 0<len(native["entries"])<=24:
@@ -1635,7 +1666,6 @@ def durable_job_entry_snapshot(job,now):
     return {"status":"within_target" if us<=1800000000 else "late","eligible_at":c["eligible_at"],"entered_production_at":e["entered_production_at"],"elapsed_ms":us/1000,
         "outputCount":e["output_count"],"source":"canonical_entry_copied_to_durable_job"}
 
-
 def lifecycle_receipt_snapshot(records, read_job, now, release_at):
     actual=activity_snapshot(records,now,release_at)
     retained=actual["retainedHandoffEntryProof"]
@@ -1652,13 +1682,31 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
         return any(p["ideaId"]==row["idea_id"] and p["requestId"]==row["request_id"] and p["profileId"]==row["profile_id"] and len(p["outputIds"])==row["output_count"] and p["verifiedAt"]>=timestamp(row["entered_production_at"]) for p in proofs)
     # At most one additional observed successful candidate; never enumerate IDs.
     candidates=sorted(retained.get("withinTarget",[]),key=lambda r:(matching_boundary(r),timestamp(r["entered_production_at"])>=release_at,timestamp(r["entered_production_at"])),reverse=True)
-    # Existing natural positive dispatcher/Factory receipt only; max one
-    # additional exact job, never enumerate queue IDs to find a passing case.
-    run=records.get("ready_run") or {}
-    selected_positive=[]
+    # Use one positive natural candidate if the aggregate was absent, not
+    # arbitrary history. A durable exact job must independently prove entry.
+    run=records.get("ready_run") or {}; selected_positive=[]
     if actual["readyQueue"].get("selectedSlaCounts",{}).get("within_target",0)>0:
         selected_positive=[j["idea_id"] for j in run["selected_handoff_sla"]["jobs"] if j["status"]=="within_target"]
-    candidates_ids=[r["idea_id"] for r in candidates]+selected_positive+[p["ideaId"] for p in sorted(proofs,key=lambda p:p["verifiedAt"],reverse=True)]
+    previous=actual["readyQueue"].get("retainedSettlement") or {}
+    if previous.get("fresh") and previous.get("afterRelease") and previous.get("selectedSlaCounts",{}).get("within_target",0)>0:
+        selected_positive += [j["idea_id"] for j in run["last_selected_settlement"]["selected_handoff_sla"]["jobs"] if j["status"]=="within_target"]
+    # The selection snapshot precedes processing. A job selected while
+    # awaiting entry can become promoted in that same settled dispatch.
+    # Nominate only a fresh, post-release, exact returned result; verify
+    # the canonical entry and saved plan on the one existing exact read.
+    settled_candidates=[]
+    def eligible_settled(row,summary):
+        if not summary or not summary.get("fresh") or not summary.get("afterRelease") or not summary.get("selectedSlaCounts"):return []
+        outcomes=bounded_dispatcher_outcomes(row)
+        if outcomes.get("state")!="verified":return []
+        entered={r["id"] for r in outcomes["results"] if r["status"] in ("awaiting_review","completed")}
+        return [j["idea_id"] for j in row["selected_handoff_sla"]["jobs"] if j["idea_id"] in entered and j["status"] in ("awaiting_entry_verification","deadline_passed_entry_unverified")]
+    if isinstance(run,dict):
+        current={k:v for k,v in run.items() if k!="last_selected_settlement"}
+        current_summary=retained_dispatcher_settlement({**current,"last_selected_settlement":current},now,release_at)
+        settled_candidates+=eligible_settled(current,current_summary)
+        settled_candidates+=eligible_settled(run.get("last_selected_settlement") or {},previous)
+    candidates_ids=[r["idea_id"] for r in candidates]+settled_candidates+selected_positive+[p["ideaId"] for p in sorted(proofs,key=lambda p:p["verifiedAt"],reverse=True)]
     extra=next((i for i in candidates_ids if i not in LIFECYCLE_TRACKED_IDEAS),None)
     selected=[*LIFECYCLE_TRACKED_IDEAS,*([extra] if extra else [])]
     reports=[]
@@ -1680,7 +1728,8 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
         if not rec(request) or not rec(profile):
             reports.append(report);continue
         entry_proof=durable_job_entry_snapshot(job,now)
-        if entry_proof:report["entrySla"]={**entry_proof,"afterRelease":timestamp(entry_proof["entered_production_at"])>=release_at}
+        if entry_proof:
+            report["entrySla"]={**entry_proof,"afterRelease":timestamp(entry_proof["entered_production_at"])>=release_at}
         boundary=job.get("factory_boundary_receipt")
         ids=boundary.get("output_ids") if isinstance(boundary,dict) else None
         at=timestamp(boundary.get("verified_at")) if isinstance(boundary,dict) else None
@@ -1741,6 +1790,37 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
         "sourceNativeActivity":actual["sourceNativeActivity"],"supabaseReads":0,"providerWrites":0}
 
 class LifecycleReceiptTests(unittest.TestCase):
+    def test_retained_dispatcher_distinguishes_inflight_and_settled(self):
+        now=1798443600000;idea="recZZZZZZZZZZZZZZ"
+        def iso(t):return datetime.fromtimestamp(t/1000,timezone.utc).isoformat().replace("+00:00","Z")
+        row={"schema":"studio.ready-production.cron.1","status":"completed","stage":"finished","started_at":iso(now-90000),"updated_at":iso(now-40000),"selected":[idea],"claimed":1,"results":[{"idea_id":idea,"status":"awaiting_review","stage":"production_render_qa"}],"admission_deferrals":[],"selected_handoff_sla":{"scope":"selected_queue_snapshots_only","selected":1,"within_target":1,"late":0,"awaiting_entry_verification":0,"deadline_passed_entry_unverified":0,"unknown":0,"jobs":[{"idea_id":idea,"status":"within_target"}]}}
+        raw={"schema":"studio.ready-production.cron.1","status":"running","stage":"draft_backfill","started_at":iso(now-60000),"updated_at":iso(now-50000),"last_selected_settlement":row}
+        ready=activity_snapshot({"ready_run":raw},now,now-100000)["readyQueue"]
+        self.assertEqual(ready["status"],"not_observed"); self.assertEqual(ready["retainedSettlement"]["settledUniqueIdeas"],1)
+        self.assertTrue(ready["retainedSettlement"]["afterRelease"]);self.assertTrue(ready["retainedSettlement"]["fresh"])
+        called=[]
+        lifecycle_receipt_snapshot({"ready_run":raw},lambda i:called.append(i),now,now-100000)
+        self.assertEqual(called,[*LIFECYCLE_TRACKED_IDEAS,idea])
+        called.clear()
+        lifecycle_receipt_snapshot({"ready_run":raw},lambda i:called.append(i),now,now-10000)
+        self.assertEqual(called,list(LIFECYCLE_TRACKED_IDEAS))
+        # Same-turn eligible entry nomination even if its pre-claim
+        # snapshot was awaiting, not already within-target.
+        h={**row["selected_handoff_sla"],"within_target":0,"awaiting_entry_verification":1,"jobs":[{"idea_id":idea,"status":"awaiting_entry_verification"}]}
+        natural={**row,"selected_handoff_sla":h}
+        called.clear()
+        lifecycle_receipt_snapshot({"ready_run":{**raw,"last_selected_settlement":natural}},lambda i:called.append(i),now,now-100000)
+        self.assertEqual(called,[*LIFECYCLE_TRACKED_IDEAS,idea])
+        called.clear()
+        lifecycle_receipt_snapshot({"ready_run":natural},lambda i:called.append(i),now,now-100000)
+        self.assertEqual(called,[*LIFECYCLE_TRACKED_IDEAS,idea])
+        called.clear()
+        no_entry={**natural,"results":[{**row["results"][0],"status":"retry_wait"}]}
+        lifecycle_receipt_snapshot({"ready_run":{**raw,"last_selected_settlement":no_entry}},lambda i:called.append(i),now,now-100000)
+        self.assertEqual(called,list(LIFECYCLE_TRACKED_IDEAS))
+        for bad in ({**row,"status":"running"},{**row,"selected":[idea,idea]},{**row,"updated_at":iso(now+1)},{**row,"started_at":iso(now-20000)}):
+            self.assertIsNone(retained_dispatcher_settlement({**raw,"last_selected_settlement":bad},now,0))
+
     def test_durable_canonical_entry_and_factory_candidate_without_aggregate(self):
         now=1798443600000;idea="recZZZZZZZZZZZZZZ";profile="recPPPPPPPPPPPPPP";request="recRRRRRRRRRRRRRR";content="recCCCCCCCCCCCCCC";out="recOOOOOOOOOOOOOO";rev="12345678-1234-4123-8123-123456789abc"
         def iso(t):return datetime.fromtimestamp(t/1000,timezone.utc).isoformat()
