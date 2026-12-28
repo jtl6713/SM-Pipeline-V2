@@ -1666,6 +1666,36 @@ def durable_job_entry_snapshot(job,now):
     return {"status":"within_target" if us<=1800000000 else "late","eligible_at":c["eligible_at"],"entered_production_at":e["entered_production_at"],"elapsed_ms":us/1000,
         "outputCount":e["output_count"],"source":"canonical_entry_copied_to_durable_job"}
 
+def exact_aged_monitor_shape(job,now):
+    # Read-only mirror of current readyMaterializedMonitor/monitorHint predicates.
+    # This is hint eligibility only; it is not a claim or governor authorization.
+    def rec(v):return isinstance(v,str) and IDEA_ID.fullmatch(v) is not None
+    report={"eligibleForHint":False,"reason":"unverified"}
+    for name,key in (("profile_id","profileId"),("production_request_id","requestId")):
+        if rec(job.get(name)):report[key]=job[name]
+    due=job.get("next_attempt_ms");attempts=job.get("attempts")
+    if integer(due) and due>=0:report["nextAttemptAt"]=due
+    if integer(attempts) and attempts>=0:report["attempts"]=attempts
+    update=job.get("updated_at")
+    try:
+        stamp=int(datetime.fromisoformat(update.replace("Z","+00:00")).timestamp()*1000) if isinstance(update,str) else None
+    except ValueError:stamp=None
+    if stamp and stamp<=now:report["updatedAt"]=stamp
+    for invalid,reason in (
+        (job.get("status")!="awaiting_review" or job.get("stage")!="production_render_qa","not_awaiting_render_qa"),
+        ("owner" not in job or job.get("owner") is not None,"owner_not_explicitly_released"),
+        (not integer(job.get("lease_expires_ms")) or job["lease_expires_ms"]!=0,"lease_not_explicitly_released"),
+        (not rec(job.get("idea_id")) or not rec(job.get("profile_id")) or not rec(job.get("production_request_id")),"legacy_identity_unverified"),
+        (not integer(attempts) or attempts<=0,"attempt_count_unverified"),
+        (not integer(job.get("expected_output_count")) or not 0<job["expected_output_count"]<=20 or job.get("output_count")!=job["expected_output_count"],"materialized_plan_count_mismatch"),
+        (job.get("missing_output_routes")!=[],"missing_routes_unverified"),
+        (bool(job.get("completion_receipt_only_4874")),"receipt_only_restricted"),
+        (not integer(due) or due<=0,"due_clock_unverified"),
+        (integer(due) and due>now-15*60_000,"not_aged_15_minutes"),
+        (stamp is None or stamp>now,"update_clock_unverified")):
+        if invalid:return {**report,"reason":reason}
+    return {**report,"eligibleForHint":True,"reason":"shape_and_age_verified"}
+
 def lifecycle_receipt_snapshot(records, read_job, now, release_at):
     actual=activity_snapshot(records,now,release_at)
     retained=actual["retainedHandoffEntryProof"]
@@ -1717,6 +1747,7 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
         if not isinstance(job,dict) or job.get("idea_id")!=idea:
             reports.append(report);continue
         report["state"]="observed"
+        report["agedMonitorEligibility"]=exact_aged_monitor_shape(job,now)
         for name in ("status","stage","last_admission_denial","plan_check_reason"):
             v=job.get(name);report[name]=v if isinstance(v,str) and re.fullmatch(r"[a-z_]{1,80}",v) else None
         for name in ("expected_output_count","output_count","consecutive_admission_deferrals"):
@@ -1790,6 +1821,15 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
         "sourceNativeActivity":actual["sourceNativeActivity"],"supabaseReads":0,"providerWrites":0}
 
 class LifecycleReceiptTests(unittest.TestCase):
+    def test_exact_monitor_shape_reports_legacy_identity_and_owned_generation(self):
+        now=1798443600000
+        row={"idea_id":LIFECYCLE_TRACKED_IDEAS[1],"profile_id":"recBBBBBBBBBBBBBB","production_request_id":"recAAAAAAAAAAAAAA","status":"awaiting_review","stage":"production_render_qa","owner":None,"lease_expires_ms":0,"attempts":54,"expected_output_count":3,"output_count":3,"missing_output_routes":[],"next_attempt_ms":now-3600000,"updated_at":datetime.fromtimestamp((now-3600000)/1000,timezone.utc).isoformat()}
+        self.assertTrue(exact_aged_monitor_shape(row,now)["eligibleForHint"])
+        for patch,reason in (({"profile_id":None},"legacy_identity_unverified"),({"owner":"private-owner"},"owner_not_explicitly_released"),({"lease_expires_ms":now+1000},"lease_not_explicitly_released"),({"missing_output_routes":["x"]},"missing_routes_unverified"),({"next_attempt_ms":now-1000},"not_aged_15_minutes"),({"completion_receipt_only_4874":"restricted"},"receipt_only_restricted")):
+            result=exact_aged_monitor_shape({**row,**patch},now)
+            self.assertFalse(result["eligibleForHint"]);self.assertEqual(result["reason"],reason);self.assertNotIn("private-owner",str(result))
+        self.assertEqual(exact_aged_monitor_shape({k:v for k,v in row.items() if k!="owner"},now)["reason"],"owner_not_explicitly_released")
+
     def test_retained_dispatcher_distinguishes_inflight_and_settled(self):
         now=1798443600000;idea="recZZZZZZZZZZZZZZ"
         def iso(t):return datetime.fromtimestamp(t/1000,timezone.utc).isoformat().replace("+00:00","Z")
