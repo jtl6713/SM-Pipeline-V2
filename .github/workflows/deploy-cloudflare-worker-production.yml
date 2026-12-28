@@ -2171,9 +2171,8 @@ jobs:
           expect_ready_diagnostic_http 400 GET "${URL}?ideas=recnviDYIh1G5o4ba"
           expect_ready_diagnostic_http 405 POST "$URL"
           expect_ready_diagnostic_http 404 GET "https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/unscoped-ready-production-diagnostic"
-          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-diagnostic.json -w '%{http_code}' "$URL" || true)
-          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="baseline" and (.jobs|length)==4 and ([.jobs[].idea_id]|sort)==(["recnviDYIh1G5o4ba","rec4k3Jevbal4GphK","recDRsvCYnlpGNPZc","recjeoGFgKv5GnUrQ"]|sort)' /tmp/ready-production-diagnostic.json >/dev/null 2>&1; then
-            echo "Ready-production inspector not reachable, http=$CODE" >&2
+          if ! get_ready_diagnostic_200 "$URL" /tmp/ready-production-diagnostic.json || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="baseline" and (.jobs|length)==4 and ([.jobs[].idea_id]|sort)==(["recnviDYIh1G5o4ba","rec4k3Jevbal4GphK","recDRsvCYnlpGNPZc","recjeoGFgKv5GnUrQ"]|sort)' /tmp/ready-production-diagnostic.json >/dev/null 2>&1; then
+            echo "Ready-production inspector not reachable: strict HTTP or JSON gate failed" >&2
             head -c 250 /tmp/ready-production-diagnostic.json >&2 || true
             exit 1
           fi
@@ -2183,9 +2182,8 @@ jobs:
           # Read existing R2 jobs for each key profile without mutating records.
           # In particular, these three master-ready Drafts should not be marked
           # healthy merely because the old completed canaries are healthy.
-          CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-city-jobs.json -w '%{http_code}' "${URL}?group=multi_profile" || true)
-          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="multi_profile" and (.jobs|length)==5 and ([.jobs[].idea_id]|sort)==(["rec0vF6sXMezZIhWQ","rec7YWfCWZEMA7sCd","recI69eD9p2wFhOLx","recjeoGFgKv5GnUrQ","recOBKABTNVnxFiny"]|sort)' /tmp/ready-production-city-jobs.json >/dev/null 2>&1; then
-            echo "Multi-profile Ready-production read-only diagnostic unavailable http=$CODE" >&2
+          if ! get_ready_diagnostic_200 "${URL}?group=multi_profile" /tmp/ready-production-city-jobs.json || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="multi_profile" and (.jobs|length)==5 and ([.jobs[].idea_id]|sort)==(["rec0vF6sXMezZIhWQ","rec7YWfCWZEMA7sCd","recI69eD9p2wFhOLx","recjeoGFgKv5GnUrQ","recOBKABTNVnxFiny"]|sort)' /tmp/ready-production-city-jobs.json >/dev/null 2>&1; then
+            echo "Multi-profile Ready-production read-only diagnostic unavailable: strict HTTP or JSON gate failed" >&2
             exit 1
           fi
           jq -c '{multi_profile_job_evidence:[.jobs[]|{idea_id,found,status,stage,attempts,last_error,updated_at,next_attempt_ms}], cron:{status:.heartbeat.status,stage:.heartbeat.stage,claimed:.heartbeat.claimed,discovered:.heartbeat.discovered,results:.heartbeat.results}}' /tmp/ready-production-city-jobs.json
