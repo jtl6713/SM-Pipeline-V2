@@ -1431,6 +1431,58 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
             "retainedHandoffEntryProof":handoff_entry_snapshot(records.get("handoff_proof"),now,0),
             "coordinatorHealth":coordinator,"targetDurableObjectHeartbeatVerified":coordinator.get("freshAgents")==len(ACTIVITY_LANES),"supabaseReads":0,"providerWrites":0}
 
+def heartbeat_watch_snapshot(records, now, release_at):
+    # Exactly five independent heartbeat states. A fresh reporting timestamp
+    # cannot manufacture fresh source execution; no native work replay.
+    actual=activity_snapshot({"coordinator":records.get("coordinator"),"quality":records.get("quality")},now,release_at)
+    ids=set(ACTIVITY_LANES)|{"quality"}
+    watch=records.get("watchdog")
+    statuses={"healthy","missing","stale","degraded","paused","unavailable"}
+    rows=watch.get("agents") if isinstance(watch,dict) and watch.get("schema")==1 else None
+    def stamp(v):return integer(v) and 0<v<=now
+    valid=isinstance(rows,list) and len(rows)==5 and all(isinstance(a,dict) and a.get("id") in ids and a.get("status") in statuses and stamp(a.get("changedAt")) and all(a.get(k) is None or stamp(a[k]) and a[k]<=a["changedAt"] for k in ("detectedAt","escalatedAt","lastRecoveryAt","lastRecoveryHeartbeatAt")) for a in rows) and {a["id"] for a in rows}==ids
+    watch_by_id={a["id"]:a for a in rows} if valid else {}
+    health=actual["coordinatorHealth"]
+    raw=records.get("coordinator") or {}
+    raw_agents={a["agent"]:a for a in raw.get("agents",[]) if isinstance(a,dict) and a.get("agent") in ids} if isinstance(raw,dict) and isinstance(raw.get("agents"),list) else {}
+    result=[]
+    for a in health.get("agents",[]):
+        obs=raw_agents.get(a["agent"],{}).get("sourceObservedAt")
+        fresh_source=stamp(obs) and now-obs<600000
+        status="paused" if a["mode"]=="paused" else "missing" if a["heartbeatAt"] is None else "stale" if not a["fresh"] else "degraded" if a["status"]!="shadow" or not fresh_source else "healthy"
+        result.append({"id":a["agent"],"status":status,"heartbeatAt":a["heartbeatAt"],"afterRelease":stamp(a["heartbeatAt"]) and a["heartbeatAt"]>=release_at})
+    for lane in ACTIVITY_LANES:
+        if not any(a["id"]==lane for a in result):result.append({"id":lane,"status":"unavailable","heartbeatAt":None,"afterRelease":False})
+    q=actual["quality"]; qa=q.get("settledAt")
+    q_status="unavailable" if not stamp(qa) else "stale" if not q.get("fresh") else "healthy" if q.get("status")=="checked" and "sampleCounts" in q else "degraded"
+    result.append({"id":"quality","status":q_status,"heartbeatAt":qa,"afterRelease":stamp(qa) and qa>=release_at})
+    for a in result:
+        recorded=watch_by_id.get(a["id"],{})
+        a["watchdogStatus"]=recorded.get("status")
+        a["watchdogChangedAt"]=recorded.get("changedAt")
+        a["lastRecoveryAt"]=recorded.get("lastRecoveryAt")
+    return {"watchdogRecorded":bool(valid),"watchdogAfterRelease":bool(valid and all(a["changedAt"]>=release_at for a in rows)),
+            "healthyAgents":sum(a["status"]=="healthy" for a in result),
+            "allFiveFreshAfterRelease":bool(len(result)==5 and all(a["status"]=="healthy" and a["afterRelease"] for a in result)),
+            "agents":result,"supabaseReads":0,"providerWrites":0}
+
+class HeartbeatWatchTests(unittest.TestCase):
+    def test_five_real_receipts_and_watchdog_not_synthetic(self):
+        now=1798450000000
+        records={"coordinator":{"schema":1,"source":"private_coordinator_do_get_health","capturedAt":now-100,
+            "agents":[{"agent":a,"mode":"action","status":"shadow","heartbeatAt":now-200,"sourceObservedAt":now-300} for a in ACTIVITY_LANES]},
+            "quality":{"schema":1,"lastAttempt":{"startedAt":now-300,"settledAt":now-100,"status":"checked"},"lastScan":{"checkedAt":now-200,"scanned":0},"cases":[]},
+            "watchdog":{"schema":1,"agents":[{"id":a,"status":"healthy","changedAt":now-50,"detectedAt":None,"escalatedAt":None,"lastRecoveryAt":None,"lastRecoveryHeartbeatAt":None} for a in (*ACTIVITY_LANES,"quality")]}}
+        out=heartbeat_watch_snapshot(records,now,now-1000)
+        self.assertTrue(out["allFiveFreshAfterRelease"]);self.assertTrue(out["watchdogAfterRelease"]);self.assertEqual(out["healthyAgents"],5)
+        records["coordinator"]["agents"][0]["status"]="degraded"
+        out=heartbeat_watch_snapshot(records,now,now-1000)
+        self.assertFalse(out["allFiveFreshAfterRelease"]);self.assertEqual(out["healthyAgents"],4)
+        records["quality"]=None
+        self.assertEqual(heartbeat_watch_snapshot(records,now,now-1000)["healthyAgents"],3)
+        records["watchdog"]["agents"].pop()
+        self.assertFalse(heartbeat_watch_snapshot(records,now,now-1000)["watchdogRecorded"])
+
 def main():
     if os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME")!="push":
         raise ValueError("protected_context_required")
@@ -1486,6 +1538,20 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_heartbeat_watch_only") is True:
+        if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_heartbeat_watch_only" and v is True for k,v in m.items()):
+            raise ValueError("invalid_heartbeat_watch_marker")
+        records={}
+        for name,key,cap in (("coordinator",*ACTIVITY_KEYS["coordinator"]),("quality",*ACTIVITY_KEYS["quality"]),("watchdog","studio/recovery/agent-heartbeat-watchdog.v1.json",8192)):
+            try: records[name]=get(prefix+quote(key,safe=""),cap)
+            except (ValueError,KeyError,TypeError): records[name]=None
+        observed=now_ms()
+        report={"schema":1,"operation":"heartbeat_watch_only","sourceVersion":expected_source,"targetVersion":expected_target,"observedAt":observed,
+                **heartbeat_watch_snapshot(records,observed,min_at)}
+        pins()
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:json.dump(report,out,indent=2)
+        print("HEARTBEAT_WATCH_5787="+json.dumps(report,separators=(",",":")),flush=True)
+        return
     if m.get("verify_capacity_retry_jobs_only") is True:
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_capacity_retry_jobs_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_capacity_observation_marker")
