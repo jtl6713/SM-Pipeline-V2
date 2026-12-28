@@ -83,6 +83,45 @@ export function verifyProductionActiveBindings(bindings,crons,subdomain){
  if(protocol.length!==1||protocol[0].type!=='plain_text'||protocol[0].text!==PRODUCTION_TRANSFER_PROTOCOL)throw Error('production_transfer_protocol_mismatch');
  verifyProductionCanaryBindings(bindings.filter(b=>b.name!=='RECOVERY_PRODUCTION_TRANSFER_PROTOCOL'),crons,subdomain);
 }
+// #5787: only the separately activated exact four-agent target may be
+// inspected in this mode. Validate every expected flag/service and cron;
+// never edit target or source bindings.
+export function verifyAllActiveInspectionBindings(bindings,crons,subdomain){
+ if(!Array.isArray(bindings))throw Error("active_inspection_bindings_invalid");
+ const extra={"RECOVERY_PAST_DUE_INTERVENTION":"true","RECOVERY_PAST_DUE_TRANSFER_PROTOCOL":"past-due-readiness-agent-epoch2-v1",
+  "RECOVERY_FAILED_INTERVENTION":"true","RECOVERY_FAILED_TRANSFER_PROTOCOL":"failed-photo-route-agent-epoch2-v1"};
+ for(const [name,value] of Object.entries({...extra,RECOVERY_PAST_DUE_MODE:"action",RECOVERY_FAILED_MODE:"action"})){
+  const match=bindings.filter(b=>b.name===name);
+  if(match.length!==1||match[0].type!=="plain_text"||match[0].text!==value)throw Error("active_inspection_binding_mismatch");
+ }
+ verifyProductionActiveBindings(bindings.filter(b=>!Object.hasOwn(extra,b.name)).map(b=>["RECOVERY_PAST_DUE_MODE","RECOVERY_FAILED_MODE"].includes(b.name)?{...b,text:"shadow"}:b),crons,subdomain);
+}
+export function inspectActiveRuntimeHealth(value,now=Date.now()){
+ if(value?.schema!==1||value.mutationsEnabled!==true||!Array.isArray(value.agents)||value.agents.length!==AGENTS.length)throw Error("active_runtime_health_scope_mismatch");
+ const ts=v=>Number.isSafeInteger(v)&&v>0&&v<=now?v:null;
+ const safeStatuses=new Set(["unavailable","ownership_uninitialized","stale_release","policy_conflict","transition_invalid","draining","contended","ownership_transferred","not_owner","unsettled","duplicate_or_stale_slot","claim_unverified","claim_unavailable","execution_unconfirmed","settlement_unconfirmed","returned","blocked_before_execution","binding_unavailable","unconfirmed"]);
+ return AGENTS.map((agent,i)=>{
+  const matches=value.agents.filter(a=>a.agent===agent),a=matches[0];
+  const mode=["past_due","failed"].includes(agent)?"action":"shadow";
+  if(matches.length!==1||a.mode!==mode||a.mutationsEnabled!==true||!["shadow","degraded"].includes(a.status)||a.actionableCount!==null)throw Error("active_runtime_lane_contract_mismatch");
+  const heartbeatAt=ts(a.lastHeartbeatAt),observedAt=ts(a.observedAt);
+  const fresh=heartbeatAt!==null&&now-heartbeatAt<600000;
+  const sourceFresh=observedAt!==null&&now-observedAt<600000&&observedAt<=heartbeatAt;
+  const coverage=["home_exception_membership","home_exception_membership","unpromoted_inventory_only","active_inventory_only"][i];
+  const countVerified=a.status==="shadow"&&fresh&&sourceFresh&&a.coverage===coverage&&Number.isSafeInteger(a.rawCount)&&a.rawCount>=0&&
+    Object.keys(a.byProfile||{}).sort().join(",")===PROFILE_IDS.join(",")&&Object.values(a.byProfile).every(n=>Number.isSafeInteger(n)&&n>=0)&&
+    Object.values(a.byProfile).reduce((sum,n)=>sum+n,0)===a.rawCount;
+  const r=a.intervention,start=ts(r?.startedAt),finish=ts(r?.finishedAt);
+  const request= start!==null&&finish!==null&&finish>=start&&safeStatuses.has(r?.status)?{
+   status:r.status,owner:["agent","legacy"].includes(r.owner)?r.owner:null,epoch:Number.isSafeInteger(r.epoch)&&r.epoch>0?r.epoch:null,
+   startedAt:start,finishedAt:finish,fresh:now-finish<600000,
+   currentHeartbeatBound:heartbeatAt!==null&&start>=heartbeatAt,
+  }:null;
+  return {agent,mode,status:a.status,heartbeatAt,heartbeatFresh:fresh,observedAt,
+   observationVerified:countVerified,rawCount:countVerified?a.rawCount:null,coverage:countVerified?coverage:null,
+   intervention:request,downstreamCompletionVerified:false};
+ });
+}
 export function verifyProductionDeniedHealth(value,activationAt,now=Date.now(),minObservedAt=0){
  const production=value?.agents?.find(a=>a.agent==='stuck_production'),r=production?.intervention;
  if(production?.mutationsEnabled!==true||r?.status!=='not_owner'||r.owner!=='legacy'||r.epoch!==1||
@@ -328,7 +367,7 @@ export const RECOVERY_PROBE_SUFFIXES=Object.freeze({
  'warm-diagnosis':'warm-diag','ownership-readback':'owner-read','priority-ideas-denied':'ideas-denied',
  'ideas-active-readback':'ideas-own-ok','priority-ideas-active':'ideas-active','priority-production-denied':'prod-denied',
  'priority-production-active':'prod-active','both-active-readback':'both-own-ok',
- 'priority-ownership-inspect':'owner-peek','inspect-existing-ideas':'peek-ideas','inspect-staged-production':'peek-prod',
+ 'priority-ownership-inspect':'owner-peek','inspect-existing-ideas':'peek-ideas','inspect-staged-production':'peek-prod','inspect-active-runtime':'peek-active',
 });
 export function recoveryProbeName(runId,mode,attempt='1'){
  if(!/^\d{1,18}$/.test(runId)||!/^\d{1,4}$/.test(attempt)||!Object.hasOwn(RECOVERY_PROBE_SUFFIXES,mode))throw Error('temporary_bridge_name_invalid');
@@ -371,8 +410,9 @@ async function main(mode) {
  if(ownershipMode&&(!expectedSource||(!ownershipInspect&&(!Number.isSafeInteger(Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT))||Number(process.env.RECOVERY_SHADOW_MIN_OBSERVED_AT)<=0))))throw Error('priority_ownership_pin_required');
  const ideasInspect=mode==='inspect-existing-ideas';
  const stagedInspect=mode==='inspect-staged-production';
- const diagnosticMode=mode==='inspect-existing-shadow'||ideasInspect||stagedInspect;
- if(stagedInspect&&!expectedSource)throw Error('priority_ownership_pin_required');
+ const activeRuntime=mode==='inspect-active-runtime';
+ const diagnosticMode=mode==='inspect-existing-shadow'||ideasInspect||stagedInspect||activeRuntime;
+ if((stagedInspect||activeRuntime)&&!expectedSource)throw Error('priority_ownership_pin_required');
  const shadowMode=mode==='verify-shadow'||mode==='verify-existing-shadow'||diagnosticMode||priorityTarget;
  const target=sourceMode?API_WORKER:RECOVERY_WORKER;
  const bridge=recoveryProbeName(process.env.GITHUB_RUN_ID,mode,process.env.GITHUB_RUN_ATTEMPT||'1');
@@ -388,7 +428,7 @@ async function main(mode) {
   if(!sourceMode) {
    const [settings,schedules,subdomain]=await Promise.all([
     cf('/workers/scripts/'+target+'/versions/'+before),cf('/workers/scripts/'+target+'/schedules'),cf('/workers/scripts/'+target+'/subdomain')]);
-   (productionActive?verifyProductionActiveBindings:productionDenied||stagedInspect?verifyProductionCanaryBindings:priorityTarget||ideasInspect?verifyIdeasCanaryBindings:shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
+   (activeRuntime?verifyAllActiveInspectionBindings:productionActive?verifyProductionActiveBindings:productionDenied||stagedInspect?verifyProductionCanaryBindings:priorityTarget||ideasInspect?verifyIdeasCanaryBindings:shadowMode?verifyShadowBindings:verifyDormantBindings)(settings?.resources?.bindings,schedules?.schedules,subdomain);
   }
   const entrypoint=ownershipMode?'RecoveryPriorityIntervention':sourceMode?'RecoveryShadowSource':'RecoveryShadowHealth';
   const source=buildBridgeSource(token,ownershipMode?'ownership':warmMode?'warm':sourceMode?'source':'health');
@@ -416,7 +456,7 @@ async function main(mode) {
   // Verification may wait for a NATURAL Worker cron observation. Do not
   // manually trigger recovery or force a new Home database scan.
   if(diagnosticMode){
-   report.lastHealth=stagedInspect?inspectStagedProductionRequestHealth(v):ideasInspect?inspectIdeasRequestHealth(v):inspectShadowHealth(v);
+   report.lastHealth=activeRuntime?inspectActiveRuntimeHealth(v):stagedInspect?inspectStagedProductionRequestHealth(v):ideasInspect?inspectIdeasRequestHealth(v):inspectShadowHealth(v);
    report.diagnosticOnly=true;
  }else if(shadowMode){
    const activationAt=Number(process.env.RECOVERY_SHADOW_ACTIVATION_AT);
@@ -461,3 +501,4 @@ async function main(mode) {
  }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main(process.argv[2]);
+
