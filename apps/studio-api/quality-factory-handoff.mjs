@@ -6,6 +6,7 @@
  * independently guarded recovery adapters; it does not invoke a producer,
  * release a hold, invent an image approval, schedule or publish.
  */
+import {isFactoryUnreviewedStatus} from "./review-package-readiness.mjs";
 export const FACTORY_HANDOFF_SIGNATURE = "QA-PRODUCTION-FACTORY-E2E-2846";
 export const FACTORY_HANDOFF_SCHEMA = "studio.quality.factory-handoff.1";
 
@@ -565,7 +566,7 @@ export function assessProductionFactoryHandoff({
       report.findings.push(incident({stage:"holds",kind:"production_factory_handoff",reason:"unresolved_publish_or_creative_safety_hold",output:row,remediation:"Verify precise hold owner/reason and corrected package; require explicit authorized release, never clear automatically"}));
       continue;
     }
-    if(str(row.output_status)!=="Ready for Review"||str(row.review_status)!=="Review Sent"||str(row.publish_status)!=="Not Ready"){
+    if(str(row.output_status)!=="Ready for Review"||!isFactoryUnreviewedStatus(row.review_status)||str(row.publish_status)!=="Not Ready"){
       report.findings.push(incident({stage:"factory",kind:"production_factory_handoff",reason:"review_handoff_status_mismatch",output:row,remediation:"Run existing pre-Factory review-readiness gate and CAS/readback; do not set approval, schedule or publish fields"}));
       continue;
     }
@@ -640,7 +641,7 @@ export function assessProductionFactoryHandoff({
 export function auditFactoryCardProjection(sourceRows,needsEyesCards){
   const cards=new Map(list(needsEyesCards).map(x=>[str(x.id),x]));
   return list(sourceRows).filter(x=>x?.kind==="output"
-      && x.output_status==="Ready for Review"&&x.review_status==="Review Sent"
+      && x.output_status==="Ready for Review"&&isFactoryUnreviewedStatus(x.review_status)
       && x.publish_status==="Not Ready"&&x.do_not_publish===false
       && x.review_package_ready===true
       && !x.review_hold_active&&!x.safety_hold_active

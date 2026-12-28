@@ -193,6 +193,12 @@ def safe_status(raw):
             "nativeStatus":status if status in ("legacy_checked","checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
+    def test_actual_factory_projection_does_not_claim_unobserved_outputs(self):
+        now=1797894002000; a="recAAAAAAAAAAAAAA"; b="recBBBBBBBBBBBBBB"; request="recCCCCCCCCCCCCCC"
+        raw={"schema":1,"source":"authenticated_factory_desk_needs_eyes","observedAt":now-20,"positiveCount":1,"coverageLimited":False,"sample":[{"recordId":a,"requestId":request,"outputNumber":14703,"rowUpdatedAt":now-100}]}
+        v=factory_projection_snapshot(raw,now,now-100,[a,b]); self.assertEqual(v["trackedMatches"],1); self.assertEqual(v["trackedMatchedOutputNumbers"],[14703]); self.assertFalse(v["creativeQaVerified"]); self.assertNotIn(a,json.dumps(v)); self.assertFalse(v["browserPaintVerified"])
+        self.assertEqual(factory_projection_snapshot(raw,now,now-5,[a])["status"],"stale_observation")
+        raw["positiveCount"]=2; self.assertEqual(factory_projection_snapshot(raw,now,now-100,[a])["status"],"unverified")
     def test_agent_activity_snapshot_no_false_clearance_or_raw_identifiers(self):
         now=1797894002000
         idea=self.row("asset_ready_ideas",slot=now//60000-1,phase="both_active")
@@ -1098,10 +1104,28 @@ ACTIVITY_KEYS = {
     "overdue":("studio/state/recovery-4874/overdue-accountability-v1.json", 131072),
     "quality":("studio/recovery/quality-factory-activity-5787.v1.json", 98304),
     "factory":("studio/recovery/factory-boundary-activity-5787.v1.json", 40960),
+    "factory_projection":("studio/recovery/factory-projection-5787.v1.json", 24576),
     "ready_run":("studio/state/ready-production/v1/last-run.json", 32768),
     "capacity_hint":("studio/state/ready-production/v1/capacity-retry-hint.json", 8192),
 }
-def activity_snapshot(records, now, release_at):
+def factory_projection_snapshot(raw, now, release_at, tracked=None):
+    # Exact positive membership from an actual authorized Factory response;
+    # the 64-row sample is not an exhaustive inventory or creative QA proof.
+    rec=lambda x:isinstance(x,str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",x) is not None
+    if not isinstance(raw,dict) or raw.get("schema")!=1 or raw.get("source")!="authenticated_factory_desk_needs_eyes":
+        return {"status":"not_observed"}
+    at=raw.get("observedAt"); sample=raw.get("sample"); total=raw.get("positiveCount")
+    if not integer(at) or not 0<at<=now or not integer(total) or not isinstance(sample,list) or len(sample)!=min(total,64) or raw.get("coverageLimited") is not (total>64):
+        return {"status":"unverified"}
+    if not all(isinstance(p,dict) and rec(p.get("recordId")) and rec(p.get("requestId")) and integer(p.get("outputNumber")) and p["outputNumber"]>0 and integer(p.get("rowUpdatedAt")) and 0<p["rowUpdatedAt"]<=at for p in sample) or len({p["recordId"] for p in sample})!=len(sample):
+        return {"status":"unverified"}
+    matches=[p for p in sample if p["recordId"] in (tracked or [])]
+    return {"status":"verified_positive_server_card_membership" if now-at<600000 and at>=release_at else "stale_observation",
+            "observedAt":at,"totalPositiveCards":total,"retainedSample":len(sample),"coverageLimited":raw["coverageLimited"],
+            "trackedCount":len(tracked or []),"trackedMatches":len(matches),"trackedMatchedOutputNumbers":sorted(p["outputNumber"] for p in matches),
+            "creativeQaVerified":False,"browserPaintVerified":False}
+
+def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
         return v if integer(v) and 0<v<=now else None
     def metric(v):
@@ -1170,7 +1194,14 @@ def activity_snapshot(records, now, release_at):
         capacity={"status":"expired" if now>=hint["expires_at_ms"] else "retry_window_open" if now>=hint["retry_at_ms"] else "awaiting_original_retry",
             "deniedAt":hint["denied_at_ms"],"retryAt":hint["retry_at_ms"],"expiresAt":hint["expires_at_ms"],
             "candidateInLatestObservedRun":isinstance(run,dict) and run.get("capacity_retry_candidate")==hint["idea_id"]}
-    return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"overdue":overdue,"readyQueue":ready,"capacityRetryHint":capacity,
+    if isinstance(run,dict) and ready.get("status")=="observed":
+        ready["heartbeat"]=exact_queue_heartbeat_status(lambda:run,lambda:now)
+        outcomes=bounded_dispatcher_outcomes(run)
+        if outcomes.get("state")=="verified":
+            ready["settledUniqueIdeas"]=len(outcomes["results"])
+            ready["settledStages"]={stage:sum(r["stage"]==stage for r in outcomes["results"]) for stage in {r["stage"] for r in outcomes["results"]} if stage is not None}
+    projection=factory_projection_snapshot(records.get("factory_projection"),now,release_at,tracked_factory_ids)
+    return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"factoryProjection":projection,"overdue":overdue,"readyQueue":ready,"capacityRetryHint":capacity,
             "targetDurableObjectHeartbeatVerified":False,"supabaseReads":0,"providerWrites":0}
 
 def main():
@@ -1236,7 +1267,9 @@ def main():
             try: records[name]=get(prefix+quote(key,safe=""),cap)
             except (ValueError, KeyError, TypeError): records[name]=None
         observed=now_ms()
-        result=activity_snapshot(records,observed,min_at)
+        tracked=m.get("tracked_factory_output_ids",[])
+        if not isinstance(tracked,list) or len(tracked)>18 or not all(isinstance(v,str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",v) for v in tracked) or len(set(tracked))!=len(tracked):raise ValueError("invalid_factory_projection_scope")
+        result=activity_snapshot(records,observed,min_at,tracked)
         pins()
         report={"schema":1,"operation":"agent_activity_snapshot_only","status":"observed_not_acceptance",
                 "sourceVersion":expected_source,"targetVersion":expected_target,"observedAt":observed,**result}

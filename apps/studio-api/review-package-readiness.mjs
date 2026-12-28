@@ -4,6 +4,8 @@
  */
 const MEDIA = "https://media.chicagoshining.com/";
 const lower = value => String(value || "").trim().toLowerCase();
+// Canonical unreviewed states, shared with the independent observational QA lane.
+export const isFactoryUnreviewedStatus = value => ["", "review sent", "pending", "pending review"].includes(lower(value));
 const string = value => String(value || "").trim();
 const validCdn = value => string(value).startsWith(MEDIA);
 function read(record, key) {
@@ -220,7 +222,7 @@ export function formalFactoryApprovalReady(record, readiness = evaluateReviewPac
   const publish = lower(read(record, "Publish_Status"));
   const render = lower(read(record, "Render_Status"));
   if (status !== "ready for review") return false;
-  if (!["", "review sent", "pending", "pending review"].includes(review)) return false;
+  if (!isFactoryUnreviewedStatus(review)) return false;
   if (read(record, "Do_Not_Publish") === true ||
       read(record, "Studio_Render_Review_Hold_Active") === true ||
       string(read(record, "Test_Run_ID"))) return false;
