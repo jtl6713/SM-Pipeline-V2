@@ -1210,6 +1210,7 @@ ACTIVITY_KEYS = {
     "capacity_hint":("studio/state/ready-production/v1/capacity-retry-hint.json", 8192),
     "handoff_proof":("studio/recovery/handoff-entry-observations-5787.v1.json", 24576),
     "fb_story_release":("studio/state/fb-story-owner-resend-20261224/v1.json", 114688),
+    "ap1c_cursor":("studio/state/recovery-4874/ap1c-image-url-cursor-v2.json",2048),
 }
 def fb_story_release_snapshot(state,ledger,cohort,correction,now):
     # Slot claim precedes the canonical write; it is not a send, and not
@@ -1533,6 +1534,22 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
             and len(ids)==job["expected_output_count"]==job["output_count"] and job.get("missing_output_routes")==[] and job.get("pending_output_routes")==[])
         if not verified:
             report["factoryBoundary"]="completion_evidence_unavailable" if job.get("status")=="completed" else "not_verified"
+            obs=job.get("downstream_publication_observation")
+            if isinstance(obs,dict):
+                out=obs.get("output_ids"); at_obs=timestamp(obs.get("observed_at"))
+                if (obs.get("schema")=="studio.production-downstream-observation.1"
+                    and obs.get("source")=="complete_saved_plan_rendered_canonical_published"
+                    and obs.get("idea_id")==idea and obs.get("request_id")==request and obs.get("profile_id")==profile
+                    and obs.get("factory_receipt_verified") is False and obs.get("provider_publication_verified") is False
+                    and at_obs is not None and job.get("status")=="completed" and job.get("stage")=="downstream_verification"
+                    and job.get("completed_reason")=="production_complete_downstream_unverified"
+                    and job.get("plan_check_reason")=="all_planned_outputs_rendered_canonical_published"
+                    and isinstance(out,list) and 0<len(out)<=20 and all(rec(i) for i in out) and len(set(out))==len(out)
+                    and len(out)==job.get("expected_output_count")==job.get("output_count")
+                    and job.get("missing_output_routes")==[] and job.get("pending_output_routes")==[]):
+                    report["downstreamObservation"]={"status":"production_monitor_complete_downstream_unverified",
+                        "observedAt":obs["observed_at"],"outputIds":sorted(out),"afterRelease":at_obs>=release_at,
+                        "factoryReceiptVerified":False,"providerPublicationVerified":False}
             reports.append(report);continue
         report.update(factoryBoundary="verified_complete_saved_plan",factoryVerifiedAt=boundary["verified_at"],verifiedOutputs=len(ids))
         aggregate=[p for p in proofs if p["requestId"]==request]
@@ -1563,6 +1580,25 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
         "sourceNativeActivity":actual["sourceNativeActivity"],"supabaseReads":0,"providerWrites":0}
 
 class LifecycleReceiptTests(unittest.TestCase):
+    def test_downstream_observation_is_not_factory_or_publisher_proof(self):
+        now=1798443600000
+        idea=LIFECYCLE_TRACKED_IDEAS[1]
+        request="recAAAAAAAAAAAAAA";profile="recBBBBBBBBBBBBBB";ids=["recCCCCCCCCCCCCCC","recDDDDDDDDDDDDDD","recEEEEEEEEEEEEEE"]
+        at=datetime.fromtimestamp((now-1000)/1000,timezone.utc).isoformat()
+        job={"idea_id":idea,"production_request_id":request,"profile_id":profile,"status":"completed","stage":"downstream_verification","completed_reason":"production_complete_downstream_unverified",
+             "plan_check_reason":"all_planned_outputs_rendered_canonical_published","expected_output_count":3,"output_count":3,"missing_output_routes":[],"pending_output_routes":[],
+             "downstream_publication_observation":{"schema":"studio.production-downstream-observation.1","source":"complete_saved_plan_rendered_canonical_published","idea_id":idea,"request_id":request,
+             "profile_id":profile,"output_ids":ids,"observed_at":at,"factory_receipt_verified":False,"provider_publication_verified":False}}
+        read=lambda i:job if i==idea else None
+        report=lifecycle_receipt_snapshot({},read,now,now-2000)["trackedJobs"][1]
+        self.assertEqual(report["downstreamObservation"]["outputIds"],ids)
+        self.assertEqual(report["factoryBoundary"],"completion_evidence_unavailable")
+        self.assertFalse(report["timingAndCompletePlanVerified"])
+        for k,v in [("output_ids",[ids[0]]*3),("factory_receipt_verified",True),("provider_publication_verified",True),("request_id","recFFFFFFFFFFFFFF")]:
+            old=job["downstream_publication_observation"][k]
+            job["downstream_publication_observation"][k]=v
+            self.assertNotIn("downstreamObservation",lifecycle_receipt_snapshot({},read,now,now-2000)["trackedJobs"][1])
+            job["downstream_publication_observation"][k]=old
     def test_join_complete_plan_timestamps_and_exact_factory_membership(self):
         now=1798443600000; a,b=LIFECYCLE_TRACKED_IDEAS
         request="recAAAAAAAAAAAAAA";profile="recBBBBBBBBBBBBBB";content="recCCCCCCCCCCCCCC"
@@ -1652,7 +1688,7 @@ def main():
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_lifecycle_receipts_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_lifecycle_receipt_marker")
         records={}
-        for name in ("handoff_proof","factory","factory_projection","ready_run","quality","factory_terminal","overdue",*ACTIVITY_LANES):
+        for name in ("handoff_proof","factory","factory_projection","ready_run","quality","factory_terminal","overdue","fb_story_release","ap1c_cursor",*ACTIVITY_LANES):
             key,cap=ACTIVITY_KEYS[name]
             try:records[name]=get(prefix+quote(key,safe=""),cap)
             except (ValueError,KeyError,TypeError):records[name]=None
@@ -1662,6 +1698,20 @@ def main():
         observed=now_ms()
         report={"schema":1,"operation":"lifecycle_receipts_only","sourceVersion":expected_source,"targetVersion":expected_target,"observedAt":observed,
                 **lifecycle_receipt_snapshot(records,read_job,observed,min_at)}
+        cohort=m.get("tracked_publication_cohort",[])
+        if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
+        if cohort:report["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
+        from pathlib import Path
+        source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
+        frozen=(source_dir/"fb-story-owner-resend-cohort.mjs").read_text(encoding="utf-8")
+        owner=(source_dir/"fb-story-owner-resend.mjs").read_text(encoding="utf-8")
+        frozen_match=re.search(r"new Set\(\x60([\s\S]+?)\x60\.trim\(\)\.split",frozen)
+        correction_match=re.search(r'FB_STORY_PROVEN_UNSENT = Object\.freeze\(\{\s*id: "(rec[A-Za-z0-9]{14})"',owner)
+        frozen_ids=frozen_match.group(1).split() if frozen_match else []
+        if not frozen_ids or len(frozen_ids)!=len(set(frozen_ids)) or not all(IDEA_ID.fullmatch(i) for i in frozen_ids) or not correction_match:raise ValueError("invalid_frozen_story_cohort")
+        report["fbStoryOwnerRelease"]=fb_story_release_snapshot(records.get("fb_story_release"),records.get("overdue"),set(frozen_ids),correction_match.group(1),observed)
+        cursor=records.get("ap1c_cursor")
+        report["ap1cCursor"]={"status":"observed_position_only","lastOutputNumber":cursor["last"]} if isinstance(cursor,dict) and cursor.get("schema")==1 and integer(cursor.get("last")) else {"status":"not_observed_or_invalid"}
         pins()
         with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:json.dump(report,out,indent=2)
         print("LIFECYCLE_RECEIPTS_5787="+json.dumps(report,separators=(",",":")),flush=True)
