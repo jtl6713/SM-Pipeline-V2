@@ -383,3 +383,26 @@ test("3094 claim QA uses authenticated exact preview bytes only when binding una
   assert.match(worker,/readCorrectiveBytes:\(media,key,size\)=>readClaimQualityPreview\(media,key,size,\{\s*previewBucket:env\.QA_RENDER_PREVIEWS/);
   assert.match(worker,/readPreview:\(key,size\)=>readClaimQualityPreview\(env\.STUDIO_MEDIA,key,size,\{\s*previewBucket:env\.QA_RENDER_PREVIEWS/);
  });
+
+
+test("scheduled observation persists actual bounded scan, manual path doesn't emit autonomous telemetry",async()=>{
+ const {runObservedQualityFactoryHandoffCron}=await import("./quality-factory-handoff-cron.mjs");
+ const {readQualityFactoryActivity}=await import("./quality-factory-activity-5787.mjs");
+ let value=null,etag=null,writes=0,reads=0;
+ const activityBucket={async get(){return value===null?null:{etag,size:value.length,json:async()=>JSON.parse(value)}},
+  async put(key,body,options){assert.deepEqual(options.onlyIf,etag?{etagMatches:etag}:{etagDoesNotMatch:"*"});value=body;etag="etag"+(++writes);return {etag}}};
+ const read=async()=>{reads++;return []};
+ await runQualityFactoryHandoffCron({read,minute:2});
+ assert.equal(writes,0);assert.equal(reads,1);
+ await runObservedQualityFactoryHandoffCron({read,minute:2,activityBucket});
+ assert.equal(writes,1);assert.equal(reads,2);
+ const saved=(await readQualityFactoryActivity(activityBucket)).state;
+ assert.equal(saved.lastAttempt.status,"checked");assert.equal(saved.lastScan.scanned,0);
+ // The real failing read remains a failure, and cannot overwrite the earlier
+ // successful scan with a synthetic fresh zero or trigger a second read.
+ await new Promise(resolve=>setTimeout(resolve,5));
+ await assert.rejects(runObservedQualityFactoryHandoffCron({read:async()=>{reads++;throw Error("unavailable")},activityBucket,minute:2}));
+ assert.equal(reads,3);assert.equal(writes,2);
+ const unavailable=(await readQualityFactoryActivity(activityBucket)).state;
+ assert.equal(unavailable.lastAttempt.status,"unavailable");assert.deepEqual(unavailable.lastScan,saved.lastScan);
+});

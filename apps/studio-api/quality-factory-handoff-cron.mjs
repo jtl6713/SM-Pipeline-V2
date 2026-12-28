@@ -3,6 +3,7 @@ import {
   scanRecentProductionFactoryHandoffs,
   matchesStaleTikTokReviewSignature,
 } from "./quality-factory-handoff.mjs";
+import {recordQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
 import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
 
 /**
@@ -59,7 +60,7 @@ export function qualityFactoryHandoffCronReceipt(report) {
  */
 export async function runQualityFactoryHandoffCron({
   read,readPreview,logger=()=>{},limit=4,
-  canaryRecordId=null,repair=null,minute=null,renderClaimQa=null,
+  canaryRecordId=null,repair=null,minute=null,renderClaimQa=null,onObservation=null,
 }={}) {
   // Preserve the bounded read/preview budget. Dedicated ticks inspect both
   // ends of the completed Becky recovery inventory, using the durable heal
@@ -80,6 +81,7 @@ export async function runQualityFactoryHandoffCron({
   // The ordinary recent and recovered checks keep their previous read budgets.
   const scopedLimit=scope.startsWith("unresolved_")?Math.max(8,Number(limit)||4):limit;
   const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit:scopedLimit,scope});
+  if(typeof onObservation==="function")onObservation(report);
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);
   // No default write authority. A protected deployment may authorize one
@@ -152,6 +154,22 @@ export async function runQualityFactoryHandoffCron({
   }
 }
 
+
+// Only existing scheduled callers use this wrapper. Manual canaries cannot
+// counterfeit the autonomous heartbeat. Recording failures do not trigger repairs.
+export async function runObservedQualityFactoryHandoffCron({activityBucket,...options}={}) {
+  const startedAt=Date.now();
+  let report=null,receipt=null;
+  try {
+    receipt=await runQualityFactoryHandoffCron({...options,onObservation:value=>{report=value;}});
+    return receipt;
+  } finally {
+    try {
+      const status=await recordQualityFactoryActivity(activityBucket,{startedAt,settledAt:Date.now(),report,receipt});
+      if(status!=="recorded")console.warn("QA_FACTORY_ACTIVITY_5787",status);
+    } catch { console.warn("QA_FACTORY_ACTIVITY_5787","unavailable"); }
+  }
+}
 
 // Guarded cadence runs two minutes later than ordinary QA; retain the same
 // logical scope rotation, not an additional scan or a default recent scan.
@@ -237,3 +255,4 @@ export async function readClaimQualityPreview(media,key,size,{previewBucket,getS
   try{return await readAuthenticatedQualityPreview(key,size,{secret:await getSecret(),fetcher});}
   catch{return null;}
 }
+
