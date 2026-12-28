@@ -1,5 +1,5 @@
 /**
- * One-time repair and release of 12 approved past-due galleries (#4874).
+ * One-time repair and release of 14 approved past-due galleries (#4874).
  *
  * Owner decision, Dec 27 2026 21:34 CT: fix each overdue post, remove the system
  * hold and give it a new date. These never posted because their slide records
@@ -11,6 +11,11 @@
  * Three Miami captions named Chicago; the owner asked on Dec 27 for wrong-city
  * captions to be rewritten. #10927 drops the flooded-street photo the owner
  * declined on Dec 24 for its Instagram twin #10926.
+ *
+ * Bryant Park Pockets (#10052, #10054): the owner decided on Dec 28, 11:58 CT to
+ * run them with the Central Park and Gantry Plaza photos. Their photos, in slide
+ * order, are listed here because the older posts never stored the source ids.
+ * #10054 has two slides per photo, so the second of each pair is retired.
  *
  * A post with any other hold, a changed date or caption, or any provider id is
  * left exactly as it is. No provider call, new hold, limit or standing rule.
@@ -30,6 +35,13 @@ const LETTERED = "QA-IG-AP1C: C9 slides missing for lettered CDN — Worker puls
 const NO_SLIDES = "QA-IG-AP0C: no C9 final slides — Worker pulseAp0cSlides before publish";
 const EXACT = "QA-IG-AP0C: Native Photo Route exact-source missing C9 slides — Item4 producer / pulseAp0cSlides required (not blind AP1C)";
 const SOURCE = "approved_manifest_source_invalid — creative retarget required";
+const MISCOUNT = "native_gallery_canonical_slide_count_mismatch (16 linked vs 8 clips) — creative retarget required";
+/** [media asset, Drive file] for images 0.jpg to 7.jpg. */
+const BRYANT = Object.freeze([
+  ["recS0faawPuibVTjP", "1a6t7iEmMrXa1e_eQ3uZMmcwt4RUckjVl"], ["recBG5TZ62Ip72DQ5", "15O-sScb6wvzaZWn9sF-6IoAvdGEKA7jz"],
+  ["recZWln4l6Kzj7hcc", "1OYnwaEMUyFW8w7Y1atSkK8fOKRUfunHn"], ["recRGRZWbQYyDXFpF", "1t2fH9b1WdhUC45Noz_W9vSkp_VeYCdig"],
+  ["recSa7zR1oSmcHNWI", "1jyBWWHA0vUJzZ_qfsFvXbUOUO88LOcAc"], ["receRoI0GidpFEp4P", "18E8SBlGM4Kch2OIRN695lhUR4p_5kijZ"],
+  ["recm0Jq4y9KYeeflV", "1MSD8GoreQs9nPGfR3N_gfpKoZPXgsYi2"], ["recyRBNhfGV4nj12w", "1WhMzG1nBwEWxvUIzIMgGvilqAwTfi8lY"]]);
 /** `photos` is the approved count, `drop` the declined positions, `caption` [was, now]. */
 export const GALLERY_RELEASE_PLAN = Object.freeze({
   recyJeY3p1mvzwAkc: { number: 10908, photos: 8, hold: INCOMPLETE, was: "2026-12-18T14:16:52.863Z", at: "2027-02-01T19:00:00.000Z" },
@@ -49,6 +61,8 @@ export const GALLERY_RELEASE_PLAN = Object.freeze({
   recc8scTqx6IurOL6: { number: 11047, photos: 8, existing: true, hold: INCOMPLETE, was: "2026-12-18T14:07:52.502Z", at: "2027-02-04T19:00:00.000Z", caption: [
     "Chicago’s Art Deco palette is a masterclass in bold lines and rich materials—from burnished metals to jewel-tone stone. Save this if you’re into design deep dives and want inspiration for your next city wander.",
     "Miami Beach’s Art Deco palette is a masterclass in bold lines and bright color—from glowing neon to sun-washed pastels. Save this if you’re into design deep dives and want inspiration for your next city wander."] },
+  rectj0ibQWFZZ5p8n: { number: 10052, photos: 8, existing: true, sources: BRYANT, hold: INCOMPLETE, was: "2026-12-18T14:07:52.502Z", at: "2027-02-02T00:00:00.000Z" },
+  rec0BRnWwfgt4bHhM: { number: 10054, photos: 8, pairs: true, sources: BRYANT, hold: MISCOUNT, was: "2026-12-18T12:25:52.387Z", at: "2027-02-01T19:00:00.000Z" },
   recxk9RUc2AusHTSz: { number: 10928, photos: 8, hold: NO_SLIDES, was: "2026-12-18T03:29:52.537Z", at: "2027-02-05T19:00:00.000Z" },
 });
 
@@ -58,7 +72,7 @@ const text = (value) => (value == null ? "" : typeof value === "object" ? JSON.s
 const empty = (value) => ["", "[]", "{}", "0", "false", "null"].includes(text(value));
 const bagOf = (row) => (row?.error_messages && typeof row.error_messages === "object" && !Array.isArray(row.error_messages)
   ? row.error_messages : {});
-const COLLISION_MS = 5 * 60 * 1000, MAX_BYTES = 12 * 1024 * 1024;
+const COLLISION_MS = 5 * 60 * 1000, MAX_BYTES = 8 * 1024 * 1024;
 /** Any provider identity. Local attempt counters alone only recorded the missing slides. */
 const PROVIDER = ["Platform_Post_ID", "Platform_Media_ID", "IG_Carousel_Parent_Container_ID", "IG_Carousel_Published_Media_ID",
   "IG_Carousel_Parent_Response_JSON", "IG_Carousel_Publish_Response_JSON", "FB_Photo_IDs_JSON", "FB_Slideshow_Meta_Video_ID",
@@ -67,9 +81,23 @@ const urlOf = (clip) => text(clip?.url || clip?.src);
 const familyOf = (clip) => text(clip?.mediaAssetRecordId || clip?.media_asset_record_id);
 const driveOf = (clip) => text(clip?.googleDriveFileId || clip?.google_drive_file_id);
 
+/** The older posts: same eight approved images, joined to the source ids listed above. */
+function listedPhotos(row, plan) {
+  const url = (i) => `https://media.chicagoshining.com/studio/previews/lettered/${row.airtable_record_id}/${i}.jpg`;
+  const wanted = plan.sources.map((_, i) => url(i)).sort().join();
+  const saved = (list) => Array.isArray(list) && list.map(urlOf).sort().join() === wanted;
+  if (row.selected_clip_count !== plan.photos || !saved(row.selected_assets?.selected_clips)
+    || !saved(row.render_clip_list?.clips || row.render_clip_list)) return null;
+  return plan.sources.map(([family, drive], i) => {
+    const clip = { url: url(i), src: url(i), aspect_ratio: "4:5" };
+    return { selected: clip, render: clip, url: url(i), family, drive, order: i + 1 };
+  });
+}
+
 /** The approved photos in posting order, or null when the saved lists disagree. */
 export function galleryPhotos(row) {
   const plan = GALLERY_RELEASE_PLAN[row?.airtable_record_id];
+  if (plan?.sources) return listedPhotos(row, plan);
   const selected = row?.selected_assets?.selected_clips, render = row?.render_clip_list;
   if (!plan || !Array.isArray(selected) || !Array.isArray(render) || selected.length !== plan.photos
     || render.length !== plan.photos || row.selected_clip_count !== plan.photos) return null;
@@ -122,7 +150,8 @@ async function imageHash(url, fetcher) {
     throw new Error("gallery_image_unavailable");
   }
   const data = new Uint8Array(await response.arrayBuffer()), size = jpegSize(data);
-  if (size?.width !== 1080 || size.height !== 1350) throw new Error("gallery_image_not_4x5");
+  // Exact 4:5 at 1080 wide or larger; Instagram and Facebook scale larger photos down themselves.
+  if (!size || size.width < 1080 || size.width * 5 !== size.height * 4) throw new Error("gallery_image_not_4x5");
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -173,19 +202,30 @@ const slidesPath = (number) => "carousel_slides?deleted_from_carousel=eq.false&f
   + "&select=id,airtable_record_id,current_order,deleted_from_carousel,fields,updated_at&order=current_order.asc,airtable_record_id.asc&limit=24";
 
 async function saveSlides(env, row, photos, hashes, at, rest) {
-  const { number, existing } = GALLERY_RELEASE_PLAN[row.airtable_record_id];
+  const { number, existing, pairs } = GALLERY_RELEASE_PLAN[row.airtable_record_id];
   const found = await rest(env, slidesPath(number));
   if (!Array.isArray(found)) throw new Error("gallery_slides_unavailable");
   if (found.some(({ fields: f = {} }) => text(f.IG_Child_Container_ID) || text(f.FB_Photo_ID))) return "provider_child_exists";
   const fields = photos.map((photo, i) => slideFields(row, photo, hashes[i], at));
-  if (existing) {
+  const change = async (slide, body) => {
+    const saved = await rest(env, `carousel_slides?id=eq.${enc(slide.id)}&updated_at=eq.${enc(slide.updated_at)}&deleted_from_carousel=eq.false&select=id`,
+      { method: "PATCH", headers: { Prefer: "return=representation" }, body: { updated_at: at, ...body } });
+    return Array.isArray(saved) && saved.length === 1;
+  };
+  if (pairs) {
+    const groups = photos.map(({ order }) => found.filter((slide) => slide.current_order === order));
+    if (groups.some((group) => group.length < 1 || group.length > 2) || groups.flat().length !== found.length) return "slides_changed";
+    for (const [i, [first, second]] of groups.entries()) {
+      if (second && !await change(second, { deleted_from_carousel: true,
+        fields: { ...second.fields, "Deleted From Carousel": true, [GALLERY_RELEASE_RECEIPT]: { at, retired: "duplicate slide" } } })) return "slides_changed";
+      if (!first.fields[GALLERY_RELEASE_RECEIPT] && !await change(first, { fields: { ...first.fields, ...fields[i] } })) return "slides_changed";
+    }
+  } else if (existing) {
     if (found.length !== photos.length || found.some((slide, i) => slide.current_order !== i + 1 || !slide.updated_at
       || slide.fields?.["Final Image URL"] !== photos[i].url)) return "slides_changed";
     for (const [i, slide] of found.entries()) {
       if (slide.fields[GALLERY_RELEASE_RECEIPT]) continue;
-      const saved = await rest(env, `carousel_slides?id=eq.${enc(slide.id)}&updated_at=eq.${enc(slide.updated_at)}&deleted_from_carousel=eq.false&select=id`,
-        { method: "PATCH", headers: { Prefer: "return=representation" }, body: { updated_at: at, fields: { ...slide.fields, ...fields[i] } } });
-      if (!Array.isArray(saved) || saved.length !== 1) return "slides_changed";
+      if (!await change(slide, { fields: { ...slide.fields, ...fields[i] } })) return "slides_changed";
     }
   } else if (!found.length) {
     // One request, so a partial set is never stored.
