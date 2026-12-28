@@ -117,10 +117,34 @@ test("#4874 bounded owner rotates an unverified package and never clears error o
  },verifyPublic:async()=>false,write:async(...args)=>{writes.push(args);return [{airtable_record_id:row.airtable_record_id}];}};
  const first=await studioHealIgCarouselAp1cImageUrl(env,opts);
  assert.equal(first.deferred[0].reason,"public_source_head_unverified");assert.equal(writes.length,0);assert.equal(reads.length,3);
+ const key="studio/state/recovery-4874/ap1c-image-url-cursor-v2.json";
+ const observed=JSON.parse(store.get(key));assert.equal(observed.last_observation.reason,"public_source_head_unverified");assert.equal(observed.recent.length,1);
+ assert.equal(observed.recent[0].output_number,row.output_number);
  const second=await studioHealIgCarouselAp1cImageUrl(env,opts);
  assert.deepEqual(second.healed,[]);assert.equal(reads.length,4);
+ assert.equal(JSON.parse(store.get(key)).last_observation.outcome,"empty");
+ assert.equal(JSON.parse(store.get(key)).recent.length,1);
  const third=await studioHealIgCarouselAp1cImageUrl(env,{...opts,verifyPublic:async()=>true});
  assert.equal(third.healed[0].stage,"Assets Ready");assert.equal(writes.length,1);
  assert.equal(writes[0][1].body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].proof,"exact_existing_approved_ig_assets");
  assert.ok(writes[0][1].guardReceiptKeys.includes("Publish_Locked_By"));
+ const final=JSON.parse(store.get(key));assert.equal(final.last_observation.outcome,"rearmed");
+ assert.equal(final.recent.length,1);assert.equal(final.recent[0].reason,"exact_existing_approved_ig_assets");
+ assert.equal(JSON.stringify(final).includes("https://"),false);
+});
+
+test("#4874 AP1C retained activity is a bounded unique-ID observation, not provider success",async()=>{
+ const {row,slides}=fixture(),key="studio/state/recovery-4874/ap1c-image-url-cursor-v2.json",store=new Map(),reads=[],writes=[];
+ const history=Array.from({length:45},(_,i)=>({output_number:9000+i,at:new Date(now-1000).toISOString(),outcome:"deferred",reason:"approval_or_hold_changed",unsafe:"not retained"}));
+ history.push({...history[44],reason:"changed_or_cooldown"});
+ store.set(key,JSON.stringify({schema:1,last:0,recent:history}));
+ const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://fixture.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"fixture",STUDIO_MEDIA:{get:async k=>store.has(k)?{text:async()=>store.get(k)}:null,put:async(k,body)=>{store.set(k,body);return {etag:"stored"};}}};
+ const result=await studioHealIgCarouselAp1cImageUrl(env,{nowMs:now,lock:async(id,fn)=>fn(),read:async path=>{
+   reads.push(path);return path.includes("output_number=gt.")?[{airtable_record_id:row.airtable_record_id,output_number:row.output_number}]:path.startsWith("carousel_slides?")?slides:[row];
+ },verifyPublic:async()=>true,write:async(...args)=>{writes.push(args);return null;}});
+ assert.equal(result.deferred[0].reason,"conditional_rearm_unconfirmed");
+ const observed=JSON.parse(store.get(key));
+ assert.ok(observed.recent.length<=40);assert.equal(new Set(observed.recent.map(r=>r.output_number)).size,observed.recent.length);
+ assert.equal(observed.last_observation.outcome,"deferred");assert.equal(observed.last_observation.reason,"conditional_rearm_unconfirmed");
+ assert.equal(JSON.stringify(observed).includes("unsafe"),false);assert.equal(reads.length,3);assert.equal(writes.length,1);
 });
