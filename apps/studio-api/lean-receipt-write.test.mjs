@@ -314,11 +314,11 @@ test("AP1C guarded receipt writes fence exact lock and package evidence without 
  globalThis.fetch=async(_url,init)=>{calls.push(JSON.parse(init.body));return Response.json(ID);};
  const args={method:"PATCH",scannedBag:{IG_Carousel_Package_Revision:"rev1"},scannedRow:SCANNED,
   body:{error_messages:{IG_Carousel_Package_Revision:"rev1",Healed:true}},
-  guardReceiptKeys:["Publish_Locked_By","IG_Carousel_Package_Revision"]};
+  guardReceiptKeys:["Publish_Locked_By","IG_Carousel_Package_Revision","Studio_Review_Hold_ID","SM_Creative_QA_Hold_2593","IG_Carousel_Parent_Poll_Attempt_Count"]};
  assert.deepEqual(await patchOutputReceipts({SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test"},
    "platform_outputs?airtable_record_id=eq."+ID,args),[{airtable_record_id:ID}]);
  assert.equal(calls[0].p_expected_present.IG_Carousel_Package_Revision,"rev1");
- assert.ok(calls[0].p_expected_absent.includes("Publish_Locked_By"));
+ for(const key of ["Publish_Locked_By","Studio_Review_Hold_ID","SM_Creative_QA_Hold_2593","IG_Carousel_Parent_Poll_Attempt_Count"])assert.ok(calls[0].p_expected_absent.includes(key));
  await assert.rejects(()=>patchOutputReceipts({SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test"},
    "platform_outputs?airtable_record_id=eq."+ID,{...args,guardReceiptKeys:["unknown"]}),/rejected additional guard key/);
  assert.equal(calls.length,1);
