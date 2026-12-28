@@ -5,7 +5,7 @@ import json, os, re, sys, time, unittest
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 SOURCE = "chicagoshining-studio-api"
 TARGET = "studio-recovery-worker"
@@ -1212,6 +1212,7 @@ ACTIVITY_KEYS = {
     "fb_story_release":("studio/state/fb-story-owner-resend-20261224/v1.json", 114688),
     "ap1c_cursor":("studio/state/recovery-4874/ap1c-image-url-cursor-v2.json",8192),
     "watchdog":("studio/recovery/agent-heartbeat-watchdog.v1.json",8192),
+    "aged_monitor_hint":("studio/state/ready-production/v1/aged-monitor-hint.json",8192),
 }
 def fb_story_release_snapshot(state,ledger,cohort,correction,now):
     # Slot claim precedes the canonical write; it is not a send, and not
@@ -1341,6 +1342,17 @@ def ap1c_cursor_snapshot(cursor,now):
     return {"status":"bounded_distinct_decisions","lastObservation":last,"distinctOutputCount":len(kept),"reasonCounts":counts,
             "rearmedUnique":sum(r["outcome"]=="rearmed" for r in kept),"providerPublicationProof":False,"recent":kept,**position}
 
+def aged_monitor_snapshot(value,now):
+    if not isinstance(value,dict) or value.get("schema")!=1 or not isinstance(value.get("entries"),list) or len(value["entries"])>4:
+        return {"status":"not_observed_or_invalid"}
+    entries=value["entries"];result=[]
+    for row in entries:
+        if not isinstance(row,dict) or not all(isinstance(row.get(k),str) and IDEA_ID.fullmatch(row[k]) for k in ("idea_id","profile_id","request_id")) or not integer(row.get("due_at_ms")) or not 0<row["due_at_ms"]<=now or not integer(row.get("output_count")) or not 0<row["output_count"]<=20:
+            return {"status":"unverified"}
+        result.append({"ideaId":row["idea_id"],"requestId":row["request_id"],"profileId":row["profile_id"],"dueAt":row["due_at_ms"],"outputCount":row["output_count"],"pastDueMs":now-row["due_at_ms"]})
+    if len({row["profileId"] for row in result})!=len(result):return {"status":"unverified"}
+    return {"status":"selection_hints_only","uniqueProfiles":len(result),"hints":result}
+
 def historical_receipt_check(item,list_one,read_one,now):
     # One exact output namespace and, only if listed, one immutable receipt.
     # An immutable historical verification is not proof of current status or
@@ -1384,6 +1396,14 @@ def historical_receipt_check(item,list_one,read_one,now):
         return {"number":item["number"],"status":"read_unavailable"}
 
 class CompactRecoveryEvidenceTests(unittest.TestCase):
+    def test_aged_monitor_hints_are_observations_not_claims(self):
+        now=1798443600000
+        row={"idea_id":"recAAAAAAAAAAAAAA","request_id":"recBBBBBBBBBBBBBB","profile_id":"recCCCCCCCCCCCCCC","due_at_ms":now-3600000,"output_count":3}
+        value={"schema":1,"entries":[row]}
+        result=aged_monitor_snapshot(value,now)
+        self.assertEqual(result["status"],"selection_hints_only");self.assertEqual(result["hints"][0]["pastDueMs"],3600000)
+        self.assertEqual(aged_monitor_snapshot({"schema":1,"entries":[row,row]},now)["status"],"unverified")
+        self.assertEqual(aged_monitor_snapshot({"schema":1,"entries":[{**row,"due_at_ms":now+1}]},now)["status"],"unverified")
     def test_cursor_decisions_unique_and_never_provider_proof(self):
         now=1798443600000;at=datetime.fromtimestamp((now-1000)/1000,timezone.utc).isoformat()
         row={"at":at,"output_number":10043,"outcome":"deferred","reason":"public_source_head_unverified"}
@@ -1582,6 +1602,40 @@ class HeartbeatWatchTests(unittest.TestCase):
 # Exact lifecycle joins: a bounded observation, never a repair or a corpus census.
 LIFECYCLE_TRACKED_IDEAS=("recS9GV9ms75ehocg","recqL0Jr2NpVAGMCL")
 
+def durable_job_entry_snapshot(job,now):
+    # Existing dispatcher CAS contains the canonical Promoted entry alongside
+    # its original authoritative clock. Recompute without inventing timestamps,
+    # treating a missing or changed revision as unknown, not a completed SLA.
+    if not isinstance(job,dict) or job.get("schema")!="studio.ready-production.1":return None
+    c=job.get("handoff_clock");e=job.get("handoff_entry")
+    if not isinstance(c,dict) or not isinstance(e,dict):return None
+    def rec(v):return isinstance(v,str) and IDEA_ID.fullmatch(v) is not None
+    def instant(v):
+        if not isinstance(v,str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)",v):return None
+        try:return datetime.fromisoformat(v.replace("Z","+00:00"))
+        except ValueError:return None
+    def ids(v,max_size,valid):return isinstance(v,list) and 0<len(v)<=max_size and all(valid(x) for x in v) and len(set(v))==len(v)
+    idea=job.get("idea_id");profile=job.get("profile_id");request=job.get("production_request_id");revision=c.get("selection_revision")
+    if not all(rec(v) for v in (idea,profile,request,e.get("content_item_id"))) or not isinstance(revision,str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",revision):return None
+    if (c.get("schema")!="studio.idea-handoff-clock.1" or c.get("idea_id")!=idea or c.get("profile_id")!=profile or
+        e.get("schema")!="studio.idea-production-entry.1" or e.get("source")!="canonical_promoted_complete_fanout" or
+        e.get("idea_id")!=idea or e.get("profile_id")!=profile or e.get("request_id")!=request or e.get("selection_revision")!=revision or
+        not integer(e.get("output_count")) or not 1<=e["output_count"]<=20):return None
+    source=c.get("source");direct=source in ("direct_vibe_upload","direct_finished_video_upload")
+    if direct:
+        if c.get("authorization_type")!="authenticated_direct_upload" or c.get("request_id")!=request or job.get("selected_photo_revision") or not ids(c.get("master_asset_ids"),20,lambda v:isinstance(v,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",v) is not None):return None
+    elif source=="selected_vo_acceptance":
+        if c.get("request_id")!=request or job.get("selected_photo_revision")!=revision:return None
+    elif source in ("photo_wait_ready","native_selected_ready","library_selection_ready","storyboard_acceptance","automatic_ez_acceptance"):
+        if job.get("selected_photo_revision") or not ids(c.get("selected_ids"),50,rec) or (c.get("request_id")!=request and not (source in ("native_selected_ready","library_selection_ready") and c.get("request_id") is None)):return None
+    else:return None
+    a=instant(c.get("authorized_at" if direct else "approved_at"));b=instant(c.get("armed_at"));eligible=instant(c.get("eligible_at"));deadline=instant(c.get("deadline_at"));entered=instant(e.get("entered_production_at"))
+    if any(t is None for t in (a,b,eligible,deadline,entered)) or (direct and b<a) or eligible!=max(a,b) or deadline-eligible!=timedelta(minutes=30) or entered<eligible or entered.timestamp()*1000>now:return None
+    delta=entered-eligible;us=(delta.days*86400+delta.seconds)*1000000+delta.microseconds
+    return {"status":"within_target" if us<=1800000000 else "late","eligible_at":c["eligible_at"],"entered_production_at":e["entered_production_at"],"elapsed_ms":us/1000,
+        "outputCount":e["output_count"],"source":"canonical_entry_copied_to_durable_job"}
+
+
 def lifecycle_receipt_snapshot(records, read_job, now, release_at):
     actual=activity_snapshot(records,now,release_at)
     retained=actual["retainedHandoffEntryProof"]
@@ -1598,7 +1652,15 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
         return any(p["ideaId"]==row["idea_id"] and p["requestId"]==row["request_id"] and p["profileId"]==row["profile_id"] and len(p["outputIds"])==row["output_count"] and p["verifiedAt"]>=timestamp(row["entered_production_at"]) for p in proofs)
     # At most one additional observed successful candidate; never enumerate IDs.
     candidates=sorted(retained.get("withinTarget",[]),key=lambda r:(matching_boundary(r),timestamp(r["entered_production_at"])>=release_at,timestamp(r["entered_production_at"])),reverse=True)
-    selected=list(dict.fromkeys([*LIFECYCLE_TRACKED_IDEAS,*([candidates[0]["idea_id"]] if candidates else [])]))
+    # Existing natural positive dispatcher/Factory receipt only; max one
+    # additional exact job, never enumerate queue IDs to find a passing case.
+    run=records.get("ready_run") or {}
+    selected_positive=[]
+    if actual["readyQueue"].get("selectedSlaCounts",{}).get("within_target",0)>0:
+        selected_positive=[j["idea_id"] for j in run["selected_handoff_sla"]["jobs"] if j["status"]=="within_target"]
+    candidates_ids=[r["idea_id"] for r in candidates]+selected_positive+[p["ideaId"] for p in sorted(proofs,key=lambda p:p["verifiedAt"],reverse=True)]
+    extra=next((i for i in candidates_ids if i not in LIFECYCLE_TRACKED_IDEAS),None)
+    selected=[*LIFECYCLE_TRACKED_IDEAS,*([extra] if extra else [])]
     reports=[]
     for idea in selected:
         try: job=read_job(idea)
@@ -1617,6 +1679,8 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
         if rec(request):report["requestId"]=request
         if not rec(request) or not rec(profile):
             reports.append(report);continue
+        entry_proof=durable_job_entry_snapshot(job,now)
+        if entry_proof:report["entrySla"]={**entry_proof,"afterRelease":timestamp(entry_proof["entered_production_at"])>=release_at}
         boundary=job.get("factory_boundary_receipt")
         ids=boundary.get("output_ids") if isinstance(boundary,dict) else None
         at=timestamp(boundary.get("verified_at")) if isinstance(boundary,dict) else None
@@ -1667,14 +1731,37 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
             r=matched[0];report["entrySla"]={k:r[k] for k in ("status","eligible_at","entered_production_at","elapsed_ms")}
             report["entrySla"]["afterRelease"]=timestamp(r["entered_production_at"])>=release_at
             report["timingAndCompletePlanVerified"]=r["status"]=="within_target"
+        elif entry_proof and not any(r["request_id"]==request and r["selection_revision"]==entry["selection_revision"] for r in rows):
+            report["timingAndCompletePlanVerified"]=entry_proof["status"]=="within_target" and entry_proof["outputCount"]==len(ids) and timestamp(entry_proof["entered_production_at"])<=at
         reports.append(report)
-    return {"scope":"two_historically_deferred_ideas_plus_at_most_one_retained_success",
+    return {"scope":"two_historically_deferred_ideas_plus_at_most_one_natural_positive_receipt",
         "exactJobReads":len(selected),"trackedJobs":reports,"retainedEntryProof":retained,"postReleaseEntryProof":actual["handoffEntryProof"],
         "factoryAggregate":actual["factory"],"readyQueue":actual["readyQueue"],"quality":actual["quality"],
         "factoryTerminalRecovery":actual["factoryTerminalRecovery"],"overdue":actual["overdue"],
         "sourceNativeActivity":actual["sourceNativeActivity"],"supabaseReads":0,"providerWrites":0}
 
 class LifecycleReceiptTests(unittest.TestCase):
+    def test_durable_canonical_entry_and_factory_candidate_without_aggregate(self):
+        now=1798443600000;idea="recZZZZZZZZZZZZZZ";profile="recPPPPPPPPPPPPPP";request="recRRRRRRRRRRRRRR";content="recCCCCCCCCCCCCCC";out="recOOOOOOOOOOOOOO";rev="12345678-1234-4123-8123-123456789abc"
+        def iso(t):return datetime.fromtimestamp(t/1000,timezone.utc).isoformat()
+        clock={"schema":"studio.idea-handoff-clock.1","source":"selected_vo_acceptance","idea_id":idea,"profile_id":profile,"request_id":request,"selection_revision":rev,"approved_at":iso(now-100000),"armed_at":iso(now-90000),"eligible_at":iso(now-90000),"deadline_at":iso(now+1710000)}
+        entry={"schema":"studio.idea-production-entry.1","source":"canonical_promoted_complete_fanout","idea_id":idea,"profile_id":profile,"request_id":request,"selection_revision":rev,"content_item_id":content,"entered_production_at":iso(now-50000),"output_count":1}
+        boundary={"schema":"studio.factory-boundary.1","source":"complete_saved_plan_readback","idea_id":idea,"profile_id":profile,"request_id":request,"output_ids":[out],"verified_at":iso(now-1000)}
+        job={"schema":"studio.ready-production.1","idea_id":idea,"profile_id":profile,"production_request_id":request,"selected_photo_revision":rev,"status":"completed","stage":"awaiting_final_approval","completed_reason":"awaiting_final_approval","plan_check_reason":"all_planned_outputs_factory_ready","expected_output_count":1,"output_count":1,"missing_output_routes":[],"pending_output_routes":[],"factory_boundary_receipt":boundary,"handoff_entry":entry,"handoff_clock":clock}
+        records={"factory":{"schema":1,"proofs":[{"ideaId":idea,"profileId":profile,"requestId":request,"outputIds":[out],"verifiedAt":now-1000}]}}
+        called=[]
+        def read(i):called.append(i);return job if i==idea else None
+        r=lifecycle_receipt_snapshot(records,read,now,now-200000)
+        self.assertEqual(called,[*LIFECYCLE_TRACKED_IDEAS,idea]);self.assertEqual(r["retainedEntryProof"]["status"],"not_observed")
+        self.assertTrue(r["trackedJobs"][2]["timingAndCompletePlanVerified"]);self.assertEqual(r["trackedJobs"][2]["entrySla"]["elapsed_ms"],40000)
+        self.assertEqual(r["trackedJobs"][2]["entrySla"]["source"],"canonical_entry_copied_to_durable_job")
+        job["selected_photo_revision"]="wrong"
+        self.assertNotIn("entrySla",lifecycle_receipt_snapshot(records,read,now,0)["trackedJobs"][2])
+        self.assertFalse(lifecycle_receipt_snapshot(records,read,now,0)["trackedJobs"][2]["timingAndCompletePlanVerified"])
+        job["selected_photo_revision"]=rev;job["factory_boundary_receipt"]=None
+        self.assertEqual(lifecycle_receipt_snapshot(records,read,now,0)["trackedJobs"][2]["entrySla"]["status"],"within_target")
+        self.assertFalse(lifecycle_receipt_snapshot(records,read,now,0)["trackedJobs"][2]["timingAndCompletePlanVerified"])
+
     def test_downstream_observation_is_not_factory_or_publisher_proof(self):
         now=1798443600000
         idea=LIFECYCLE_TRACKED_IDEAS[1]
@@ -1783,7 +1870,7 @@ def main():
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_lifecycle_receipts_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_lifecycle_receipt_marker")
         records={}
-        for name in ("handoff_proof","factory","factory_projection","ready_run","quality","factory_terminal","overdue","fb_story_release","ap1c_cursor","coordinator","watchdog",*ACTIVITY_LANES):
+        for name in ("handoff_proof","factory","factory_projection","ready_run","quality","factory_terminal","overdue","fb_story_release","ap1c_cursor","coordinator","watchdog","aged_monitor_hint",*ACTIVITY_LANES):
             key,cap=ACTIVITY_KEYS[name]
             try:records[name]=get(prefix+quote(key,safe=""),cap)
             except (ValueError,KeyError,TypeError):records[name]=None
@@ -1807,6 +1894,7 @@ def main():
         report["fbStoryOwnerRelease"]=fb_story_release_snapshot(records.get("fb_story_release"),records.get("overdue"),set(frozen_ids),correction_match.group(1),observed)
         report["ap1cCursor"]=ap1c_cursor_snapshot(records.get("ap1c_cursor"),observed)
         report["heartbeatWatch"]=heartbeat_watch_snapshot(records,observed,min_at)
+        report["agedMonitorHints"]=aged_monitor_snapshot(records.get("aged_monitor_hint"),observed)
         historical=m.get("tracked_historical_receipts",[])
         if historical:
             by_id={row["id"]:row for row in cohort}
