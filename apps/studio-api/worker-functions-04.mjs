@@ -135,6 +135,7 @@ import {
   factoryBatchQualitySignals, factoryBatchNeedsAttention, factoryBatchReconcile, factoryBatchCronScan,
   factoryBatchReadProfileClaim,
   factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates, factoryBatchFailureRouted, factoryBatchFailure,
+  factoryBatchSelectTerminalFailure, factoryBatchClaimTerminalProbe, factoryBatchFinishTerminalProbe, factoryBatchRecordTerminalActivity,
   factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied, factoryBatchRecoverExactRetirement,
   factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce, factoryBatchRetryOriginalIntentOnce,
   factoryBatchRetrySupabaseOutageOnce,
@@ -16013,14 +16014,25 @@ async function factoryGroupRecordsFromAirtablePreflight(env, authorization, ids,
  * an independently verified event readback. Neither branch publishes.
  */
 async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, snapshot) {
-  if (!["completed", "failed"].includes(snapshot?.status)) return "not_terminal";
-  if (factoryBatchCounts(snapshot).pending_count) return "still_pending";
-  const failed = (snapshot.items || []).filter(item =>
-    item.status === "failed" && !factoryBatchFailureRouted(item));
-  if (!failed.length) return "already_handled";
-  // A persistently unresolvable first row must not starve subsequent rows.
-  // Rotate deterministically by minute; still touch only one exact row per call.
-  const item = failed[Math.floor(Date.now() / 60000) % failed.length];
+  const item = factoryBatchSelectTerminalFailure(snapshot);
+  if (!item) return "no_due_probe";
+  const probe = await factoryBatchClaimTerminalProbe(env.STUDIO_MEDIA, { profileId, requestId, item });
+  if (!probe) return "probe_unavailable";
+  let outcome = "terminal_probe_unavailable";
+  try {
+    outcome = await factoryBatchRecoverTerminalFailureImpl(env, profileId, requestId, item);
+    return outcome;
+  } finally {
+    // A failed diagnostic write cannot grant approval or remove the exception.
+    await factoryBatchFinishTerminalProbe(env.STUDIO_MEDIA, { profileId, requestId, item, probe, outcome })
+      .catch(() => console.warn("Factory terminal probe settlement deferred", requestId));
+    await factoryBatchRecordTerminalActivity(env.STUDIO_MEDIA, { item, outcome })
+      .catch(() => console.warn("Factory terminal activity unavailable", requestId));
+    console.log("Factory terminal recovery observed", JSON.stringify({ outputId: item.output_id, outcome }));
+  }
+}
+
+async function factoryBatchRecoverTerminalFailureImpl(env, profileId, requestId, item) {
   const missingNumber = item.output_id == null;
   const supabaseAuthority = studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env);
   if (!/^rec[A-Za-z0-9]{14}$/.test(String(item.id || "")) ||
@@ -16081,8 +16093,11 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
         return retried?.items?.find(row=>row.id===item.id)?.status === "pending"
           ? "verified_supabase_outage_retry_queued" : "supabase_failure_requires_fresh_review";
       }
-      if (!status.eligible || !isOriginalIntentFailure(item.error))
-        return "supabase_failure_requires_manual_review";
+      if (status.reason === "Existing approval lacks verified current scheduling or publication evidence; reconcile before retrying")
+        return "supabase_failure_awaiting_schedule_reconciliation";
+      if (entry.row.do_not_publish === true) return "supabase_failure_publishing_hold";
+      if (!status.eligible) return "supabase_failure_awaiting_system_repair";
+      if (!isOriginalIntentFailure(item.error)) return "supabase_failure_requires_manual_review";
       const retried = await factoryBatchRetryOriginalIntentOnce(env.STUDIO_MEDIA,{
         profileId,requestId,recordId:item.id,outputId:item.output_id,
         verifyOriginalIntent:async (job, exact) => {
@@ -16416,7 +16431,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
     try {
       const result = await factoryBatchRecoverTerminalFailure(
         env,candidate.profileId,candidate.requestId,job);
-      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","verified_supabase_outage_retry_queued","already_authoritative_success"].includes(result)) {
+      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","verified_supabase_outage_retry_queued","verified_original_intent_retry_queued","already_authoritative_success"].includes(result)) {
         recoveredFailures++;
         console.log("Factory failed approval recovery", candidate.requestId, result);
       }

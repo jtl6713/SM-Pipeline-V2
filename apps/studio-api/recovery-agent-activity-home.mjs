@@ -5,6 +5,8 @@ import {readCoordinatorHealth,coordinatorHeartbeatForLane} from './recovery-coor
 import {readQualityFactoryActivity,summarizeQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
 import {readFactoryBoundaryActivity,summarizeFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 
+import {readFactoryTerminalActivity} from "./factory-approval-queue.mjs";
+
 const PROFILES=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"].sort();
 const LANES=[
  ["asset_ready_ideas","Ideas & Asset Readiness"],
@@ -76,14 +78,15 @@ export function summarizeOverdueAccountability(ledger,now){
    historyLimit:32};
 }
 export async function readHomeAgentActivity(bucket,profiles,filters,now=Date.now(),
- {readOwner,readLedger,readQuality=readQualityFactoryActivity,readBoundary=readFactoryBoundaryActivity,readHeartbeat=readCoordinatorHealth}={}){
+ {readOwner,readLedger,readQuality=readQualityFactoryActivity,readBoundary=readFactoryBoundaryActivity,readHeartbeat=readCoordinatorHealth,readFactoryTerminal=readFactoryTerminalActivity}={}){
  if(!authorizedAgentActivityScope(profiles,filters)||!bucket?.get||typeof readOwner!=="function"||typeof readLedger!=="function")return null;
- const [owners,ledger,quality,boundary,heartbeat]=await Promise.all([
+ const [owners,ledger,quality,boundary,heartbeat,terminal]=await Promise.all([
   Promise.all(LANES.map(([lane])=>Promise.resolve().then(()=>readOwner(bucket,lane)).catch(()=>null))),
   Promise.resolve().then(()=>readLedger(bucket,now)).catch(()=>null),
   Promise.resolve().then(()=>readQuality(bucket,now)).catch(()=>null),
   Promise.resolve().then(()=>readBoundary(bucket,now)).catch(()=>null),
-  Promise.resolve().then(()=>readHeartbeat(bucket,now)).catch(()=>null)
+  Promise.resolve().then(()=>readHeartbeat(bucket,now)).catch(()=>null),
+  Promise.resolve().then(()=>readFactoryTerminal(bucket,now)).catch(()=>null)
  ]);
  const lanes=LANES.map(([lane,label],i)=>{
   const activity=summarizePriorityActivity(lane,label,owners[i],now);
@@ -96,8 +99,8 @@ export async function readHomeAgentActivity(bucket,profiles,filters,now=Date.now
  lanes.push({id:"quality",label:"Independent Quality Agent (scheduled scan)",owner:q?"quality_agent":null,status:q?.status??"live_activity_unavailable",
    lastSettledAt:q?.lastSettledAt??null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,lastInvocation:q?.lastInvocation??{},
    sourceVersion:q?.sourceVersion??null,heartbeatAt:null,currentCaseOwnership:null,observedRequestCases:q?.retainedCases??null,technicalEvidence:q?.retainedTechnicalEvidence??null},
-   {id:"factory",label:"Factory Exception & Handoff (Quality Agent observation)",owner:null,
-    status:"separate_responsibility_not_verified",lastSettledAt:null,currentCaseOwnership:null,
+   {id:"factory",label:"Factory Exception & Handoff (existing recovery)",owner:terminal?"factory_approval_recovery":null,
+    status:terminal?(terminal.fresh?"native_recovery_observed":"native_recovery_stale"):"separate_responsibility_not_verified",lastSettledAt:terminal?.latestAt??null,currentCaseOwnership:null,terminalRecovery:terminal,
     observedBy:q?"quality_agent":null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,verifiedBoundary:b});
  return {schema:1,scope:"all_four_authorized_profiles",observedAt:now,source:"durable_priority_admission_and_bounded_quality_evidence",lanes};
 }
@@ -115,7 +118,8 @@ function laneExtra(lane){
   lane.id==="stuck_production"?["Promotions confirmed in last invocation",n.confirmedPromoted]:
   lane.id==="failed"?["Metadata repairs in last invocation (completion not verified)",n.metadataRepaired]:
   lane.id==="past_due"?["Open durable cases (latest recorded ledger)",lane.currentCaseOwnership?.open]:
-  lane.id==="quality"?["Requests inspected in latest settled scan",n.examined]:["",null];
+  lane.id==="quality"?["Requests inspected in latest settled scan",n.examined]:
+  lane.id==="factory"?["Unique output IDs in latest bounded native recovery evidence",lane.terminalRecovery?.uniqueOutputIds]:["",null];
  return metric(label+heartbeat+(suffix?" — "+suffix:""),count(value),lane.status==="recent_settlement"?"blue":"gray");
 }
 export function attachHomeAgentActivity(data,activity){
@@ -137,6 +141,10 @@ export function attachHomeAgentActivity(data,activity){
   if(technical)extras.push(metric("Quality: distinct retained output IDs with independent render-byte evidence (not creative clearance)",technical.uniqueOutputIds),
     metric("Quality: current sampled output IDs matching independent render-byte evidence",count(quality.lastInvocation?.currentSampleTechnicalOutputIds)));
   const boundary=activity.lanes.find(l=>l.id==="factory")?.verifiedBoundary;
+  const terminal=activity.lanes.find(l=>l.id==="factory")?.terminalRecovery;
+  if(terminal)extras.push(metric("Factory: verified prior approval or retirement dispositions (latest 24 unique output IDs)",terminal.verifiedPriorDisposition,"green"),
+   metric("Factory: retry queued, downstream completion not verified",terminal.retryQueued),
+   metric("Factory: unresolved or routed, not a verified clearance",terminal.unresolvedOrRouted,"amber"));
   if(boundary)extras.push(metric("Factory: distinct requests with verified saved-plan boundary (last 32 retained)",boundary.distinctRequests,"green"),
    metric("Factory: unique output IDs in retained boundary proofs (not retry attempts)",boundary.uniqueOutputIds,"green"),
    metric("Quality: previously observed requests with later saved-plan boundary evidence (not independent QA clearance)",boundary.observedQualityRequestsWithLaterBoundaryReadback),
@@ -145,7 +153,7 @@ export function attachHomeAgentActivity(data,activity){
   if(overdue)extras.push(metric("Past Due awaiting independent verification",overdue.awaitingVerification,"amber"),
     metric("Past Due recently verified exits (up to 32 retained)",overdue.recentVerifiedExits,"green"),
     metric("Oldest open Past Due case: "+iso(overdue.oldestOpenSince)+"; ledger observed "+iso(overdue.observedAt)));
-  return {...panel,title:"Individual Agent Activity",note:panel.note+" Separate latest operational evidence below is all four authorized profiles. A settled invocation is not a heartbeat, and queued or repaired work is not independently verified downstream completion. Quality findings retain request identity across samples; technical exit proof is not yet connected and Factory is not a separately verified runtime.",extras,agentActivity:activity};
+  return {...panel,title:"Individual Agent Activity",note:panel.note+" Separate latest operational evidence below is all four authorized profiles. A settled invocation is not a heartbeat, and queued or repaired work is not independently verified downstream completion. Quality findings retain request identity across samples; technical exit proof is not yet connected and native Factory recovery evidence is distinct from a separately verified coordinator runtime.",extras,agentActivity:activity};
  })};
 }
 

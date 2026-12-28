@@ -120,6 +120,7 @@ export function factoryBatchSummary(job, options = {}) {
       format: item.format, title: item.title || null, content_id: item.content_id || null,
       status: item.status, error: item.error || null,
       exception_recovery: item.exception_recovery || null,
+      terminal_recovery: terminalProbeProjection(item),
       manual_retry_count: Number(item.manual_retry_count || 0),
       auto_retry_count: Number(item.auto_retry_count || 0),
       failure_history: item.failure_history || [],
@@ -1205,13 +1206,120 @@ export async function factoryBatchReconcile(bucket, profileId, requestId) {
 // Reorder only already-discovered R2 ledgers; no additional database scans.
 // Reserve up to three of the existing four terminal probes for recent outages,
 // leaving capacity for other terminal recovery. Rotate each lane independently.
+// This is diagnostic ownership of an exact failed ledger generation, not an
+// approval lease. Existing profile leases and canonical proofs remain mandatory.
+function terminalProbeGeneration(item) {
+  return { attempt: Number(item.total_attempts || item.attempts || 0),
+    completed_at: item.completed_at || null, error: item.error || null };
+}
+function terminalProbeMatches(item, probe = item?.terminal_recovery) {
+  if (!probe || item?.status !== "failed" || factoryBatchFailureRouted(item)) return false;
+  const generation = terminalProbeGeneration(item);
+  return probe.attempt === generation.attempt && probe.completed_at === generation.completed_at &&
+    probe.error === generation.error;
+}
+export function factoryBatchTerminalProbeDue(item, nowMs = Date.now()) {
+  return item?.status === "failed" && !factoryBatchFailureRouted(item) &&
+    (!terminalProbeMatches(item) || !Number.isFinite(item.terminal_recovery.next_check_ms) ||
+      item.terminal_recovery.next_check_ms <= nowMs);
+}
+export function factoryBatchSelectTerminalFailure(job, nowMs = Date.now()) {
+  if (!["completed", "failed"].includes(job?.status) || factoryBatchCounts(job).pending_count) return null;
+  const due = (job.items || []).filter(item => factoryBatchTerminalProbeDue(item, nowMs));
+  return due.length ? due[Math.floor(nowMs / 60000) % due.length] : null;
+}
+const terminalProbeResultCodes = new Set([
+  "invalid_identity", "profile_busy", "state_changed", "ordinary", "authoritative_output_removed",
+  "already_authoritative_success", "verified_supabase_outage_retry_queued", "verified_original_intent_retry_queued",
+  "supabase_retirement_readback_unverified", "supabase_failure_evidence_unavailable", "supabase_failure_identity_unverified",
+  "supabase_legacy_failure_identity_unverified", "supabase_failure_requires_fresh_review",
+  "supabase_failure_requires_manual_review", "supabase_failure_awaiting_schedule_reconciliation",
+  "supabase_failure_publishing_hold", "supabase_failure_awaiting_system_repair",
+  "identity_mismatch", "profile_ownership_unverified", "one_bounded_retry_queued", "retry_not_eligible",
+  "exception_routed", "terminal_probe_unavailable",
+]);
+function terminalProbeProjection(item) {
+  const probe = item?.terminal_recovery;
+  if (!terminalProbeMatches(item, probe) || !Number.isFinite(probe.next_check_ms)) return null;
+  return { state: probe.state, outcome: probe.outcome || null, checks: probe.checks,
+    observed_at: probe.observed_at, next_check_at: new Date(probe.next_check_ms).toISOString() };
+}
+export async function factoryBatchClaimTerminalProbe(bucket, { profileId, requestId, item, nowMs = Date.now() }) {
+  const token = crypto.randomUUID();
+  const job = await cas(bucket, factoryBatchKey(profileId, requestId), current => {
+    if (!["completed", "failed"].includes(current.status) || factoryBatchCounts(current).pending_count) return null;
+    const exact = current.items.filter(row => row.id === item.id && row.output_id === item.output_id);
+    if (exact.length !== 1 || !factoryBatchTerminalProbeDue(exact[0], nowMs) ||
+        !terminalProbeMatches(exact[0], terminalProbeGeneration(item))) return null;
+    const row = exact[0], prior = terminalProbeMatches(row) ? row.terminal_recovery : null;
+    const probe = { ...terminalProbeGeneration(row), token, state: "probing",
+      checks: Math.min(1000000, Number(prior?.checks || 0) + 1),
+      // Cloudflare scheduled execution can run up to 15 minutes. Unknown
+      // probes are not reconsidered while their original invocation can run.
+      observed_at: new Date(nowMs).toISOString(), next_check_ms: nowMs + 16*60000 };
+    return { ...current, items: current.items.map(entry => entry === row ? { ...row, terminal_recovery: probe } : entry) };
+  });
+  return job.items.find(row => row.id === item.id && row.output_id === item.output_id &&
+    row.terminal_recovery?.token === token)?.terminal_recovery || null;
+}
+export async function factoryBatchFinishTerminalProbe(bucket, { profileId, requestId, item, probe, outcome, nowMs = Date.now() }) {
+  const result = terminalProbeResultCodes.has(outcome) ? outcome : "terminal_probe_unavailable";
+  await cas(bucket, factoryBatchKey(profileId, requestId), current => {
+    const exact = current.items.filter(row => row.id === item.id && row.output_id === item.output_id);
+    if (exact.length !== 1 || !terminalProbeMatches(exact[0]) ||
+        exact[0].terminal_recovery.token !== probe.token ||
+        exact[0].terminal_recovery.state !== "probing") return null;
+    const row = exact[0], prior = row.terminal_recovery;
+    const delay = [120000, 300000, 600000, 900000][Math.min(3, Math.max(0, prior.checks - 1))];
+    const next = { ...prior, state: "unresolved", outcome: result,
+      observed_at: new Date(nowMs).toISOString(), next_check_ms: nowMs + delay };
+    return { ...current, items: current.items.map(entry => entry === row ? { ...row, terminal_recovery: next } : entry) };
+  });
+}
+
+// Latest actual native terminal-probe outcomes, not a global Factory census,
+ // independent QA clearance, or authority to approve. Fixed private R2 key.
+export const FACTORY_TERMINAL_ACTIVITY_KEY = "studio/state/recovery-4874/factory-terminal-recovery-5787.v1.json";
+const TERMINAL_ACTIVITY_LIMIT = 24;
+const terminalVerified = new Set(["already_authoritative_success", "authoritative_output_removed"]);
+const terminalQueued = new Set(["one_bounded_retry_queued", "verified_supabase_outage_retry_queued", "verified_original_intent_retry_queued"]);
+export async function factoryBatchRecordTerminalActivity(bucket, { item, outcome, nowMs = Date.now() }) {
+  const outputId = Number(item?.output_id);
+  if (!Number.isSafeInteger(outputId) || outputId <= 0 || !Number.isSafeInteger(nowMs) ||
+      !terminalProbeResultCodes.has(outcome)) return false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const old = await get(bucket, FACTORY_TERMINAL_ACTIVITY_KEY);
+    const prior = old?.value || { schema: 1, entries: [] };
+    if (prior.schema !== 1 || !Array.isArray(prior.entries) || prior.entries.length > TERMINAL_ACTIVITY_LIMIT) return false;
+    if (prior.entries.some(row => row.outputId === outputId && row.at >= nowMs)) return false;
+    const entries = [...prior.entries.filter(row => row.outputId !== outputId), { outputId, outcome, at: nowMs }]
+      .sort((a,b) => b.at-a.at || a.outputId-b.outputId).slice(0, TERMINAL_ACTIVITY_LIMIT);
+    const next = { schema: 1, entries };
+    if (old ? await putMatch(bucket, FACTORY_TERMINAL_ACTIVITY_KEY, next, old.etag) :
+      await putAbsent(bucket, FACTORY_TERMINAL_ACTIVITY_KEY, next)) return true;
+  }
+  return false;
+}
+export async function readFactoryTerminalActivity(bucket, nowMs = Date.now()) {
+  const state = (await get(bucket, FACTORY_TERMINAL_ACTIVITY_KEY))?.value;
+  if (state?.schema !== 1 || !Array.isArray(state.entries) || state.entries.length > TERMINAL_ACTIVITY_LIMIT) return null;
+  const entries = state.entries.filter(row => Number.isSafeInteger(row.outputId) && row.outputId > 0 &&
+    Number.isSafeInteger(row.at) && row.at > 0 && row.at <= nowMs && terminalProbeResultCodes.has(row.outcome));
+  if (!entries.length || new Set(entries.map(row=>row.outputId)).size !== entries.length) return null;
+  const latestAt = Math.max(...entries.map(row=>row.at));
+  return { latestAt, fresh: nowMs-latestAt < 10*60000, uniqueOutputIds: entries.length,
+    verifiedPriorDisposition: entries.filter(row=>terminalVerified.has(row.outcome)).length,
+    retryQueued: entries.filter(row=>terminalQueued.has(row.outcome)).length,
+    unresolvedOrRouted: entries.filter(row=>!terminalVerified.has(row.outcome)&&!terminalQueued.has(row.outcome)).length,
+    historyLimit: TERMINAL_ACTIVITY_LIMIT };
+}
+
 export function factoryBatchTerminalRecoveryCandidates(jobs, nowMs = Date.now()) {
   const eligible=(jobs||[]).filter(c=>["completed","failed"].includes(c?.job?.status) &&
-    (c.job.items||[]).some(i=>i.status==="failed"&&!factoryBatchFailureRouted(i)));
+    !!factoryBatchSelectTerminalFailure(c.job, nowMs));
   const recent=c=> {
     const age=nowMs-Date.parse(c.job.created_at||"");
-    return age>=0&&age<=48*3600000&&(c.job.items||[]).some(i=>i.status==="failed"&&
-      !factoryBatchFailureRouted(i)&&factoryBatchFailure(new Error(i.error||"")).supabaseOutage);
+    return age>=0&&age<=48*3600000&&(c.job.items||[]).some(i=>factoryBatchTerminalProbeDue(i,nowMs)&&factoryBatchFailure(new Error(i.error||"")).supabaseOutage);
   };
   const rotate=list=>{
     const sorted=[...list].sort((a,b)=>String(a.requestId).localeCompare(String(b.requestId)));
