@@ -1,0 +1,22 @@
+name: Ready-production exact negative diagnostic probe CI
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ready-diagnostic-negative-probe-ci.yml'
+      - '.github/workflows/deploy-cloudflare-worker-production.yml'
+      - 'repair/scripts/verify-ready-diagnostic-negative-http*.sh'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ready-diagnostic-negative-probe-ci.yml'
+      - '.github/workflows/deploy-cloudflare-worker-production.yml'
+      - 'repair/scripts/verify-ready-diagnostic-negative-http*.sh'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Hermetic exact expected HTTP status checks
+        run: bash repair/scripts/verify-ready-diagnostic-negative-http-test.sh

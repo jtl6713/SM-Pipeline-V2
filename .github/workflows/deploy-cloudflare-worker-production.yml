@@ -87,6 +87,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Test exact Ready-production negative HTTP probe contract (hermetic)
+        shell: bash
+        run: bash repair/scripts/verify-ready-diagnostic-negative-http-test.sh
       - name: Determine exact one-shot Home source activation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2161,9 +2164,13 @@ jobs:
           # Existing session gate must have proven the actual tenant-admin role.
           jq -e '.ok==true and .authenticated==true and .authorized==true and .permissions.tenant_admin==true' /tmp/session.json >/dev/null
           # Negative probe: no caller-supplied ID, non-GET, or unscoped URL.
-          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "${URL}?ideas=recnviDYIh1G5o4ba")" = 400
-          test "$(curl -sS --max-time 15 -X POST -o /dev/null -w '%{http_code}' "$URL")" = 405
-          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/unscoped-ready-production-diagnostic")" = 404
+          # The temporary bridge may return an edge 404 before its scoped
+          # route has propagated. Retry ONLY that mismatch, bounded; any
+          # response implying access or a different status fails immediately.
+          source repair/scripts/verify-ready-diagnostic-negative-http.sh
+          expect_ready_diagnostic_http 400 GET "${URL}?ideas=recnviDYIh1G5o4ba"
+          expect_ready_diagnostic_http 405 POST "$URL"
+          expect_ready_diagnostic_http 404 GET "https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/unscoped-ready-production-diagnostic"
           CODE=$(curl -sS --max-time 60 -o /tmp/ready-production-diagnostic.json -w '%{http_code}' "$URL" || true)
           if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="baseline" and (.jobs|length)==4 and ([.jobs[].idea_id]|sort)==(["recnviDYIh1G5o4ba","rec4k3Jevbal4GphK","recDRsvCYnlpGNPZc","recjeoGFgKv5GnUrQ"]|sort)' /tmp/ready-production-diagnostic.json >/dev/null 2>&1; then
             echo "Ready-production inspector not reachable, http=$CODE" >&2
