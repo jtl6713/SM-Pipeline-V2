@@ -1,4 +1,4 @@
-import { canonicalArmingReceipt } from "./idea-production-handoff-sla.mjs";
+import { canonicalArmingReceipt, buildFactoryBoundaryReceipt } from "./idea-production-handoff-sla.mjs";
 import {automaticNarratedCandidate} from './automatic-narrated-idea-readiness.mjs';
 import { qualifyNativePhotoSelection } from "./idea-photo-source-readiness.mjs";
 import { ideaAutoListenContentType, ideaManagePhotoPauseActive, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
@@ -246,7 +246,10 @@ export async function monitorReadyProductionRequest(env, requestRecord, {listStu
     requireCompleteRead: true,
   });
   const coverage=readyProductionPlanCoverage(requestRecord,outputs,f,readyProductionOutputsAwaitingFinalApproval);
-  if (coverage.complete) return coverage;
+  if (coverage.complete) {
+    const factoryBoundaryReceipt=buildFactoryBoundaryReceipt(requestRecord,coverage,outputs);
+    return {...coverage,...(factoryBoundaryReceipt?{factory_boundary_receipt:factoryBoundaryReceipt}:{})};
+  }
   const job = parseStudioProductionJob(requestRecord);
   const step = String(job?.step || "").trim();
   // Conflicting or missing plan identity is not authority to re-enqueue a
