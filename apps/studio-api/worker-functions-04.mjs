@@ -1,4 +1,4 @@
-import { calendarStore } from "./key-dates.mjs";
+import { calendarStore, upcomingDates } from "./key-dates.mjs";
 import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn } from "./idea-production-handoff-sla.mjs";
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
@@ -4783,7 +4783,7 @@ export async function getStudioScheduleSettings(request, env, authorization) {
     requirePermission(authorization,"tenant_admin");
     if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env)) throw new HttpError(503,"Calendar unavailable");
     const calendar=await calendarStore((q,o)=>supabaseRest(env,q,o),authorization.organization?.record_id);
-    return respond(request,env,{ok:true,events:calendar.events,revision:calendar.revision});
+    return respond(request,env,{ok:true,events:calendar.events,revision:calendar.revision,dates:upcomingDates(calendar.events)});
   }
   const horizonDays = await studioScheduleHorizonDays(env);
   const globalRow = await studioSettingsByName(env, GLOBAL_IDEA_TARGET_SETTING);
@@ -4813,7 +4813,7 @@ export async function putStudioScheduleSettings(request, env, authorization) {
     try {
       const calendar=await calendarStore((q,o)=>supabaseRest(env,q,o),authorization.organization?.record_id,
         {events:payload.key_dates,revision:payload.revision,actor:authorization.user.record_id});
-      return respond(request,env,{ok:true,events:calendar.events,revision:calendar.revision});
+      return respond(request,env,{ok:true,events:calendar.events,revision:calendar.revision,dates:upcomingDates(calendar.events)});
     } catch(error) { throw new HttpError(409,String(error.message).slice(0,150)); }
   }
   const hasIdeas = Object.prototype.hasOwnProperty.call(payload || {}, "global_automatic_idea_target");

@@ -753,7 +753,7 @@ import {
   contentProfileFilterFormula,
   studioApproveAllCandidateFormula,
   listContentProfileRecords,
-  resolveAuthorizedContentProfiles,
+  resolveAuthorizedContentProfiles, membershipAllowsBrand,
   resolveFactoryReviewResolveAuthorization,
   resolveWorkingContentProfile,
   outputRowsForProductionRequest,
@@ -2947,9 +2947,9 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
   }
 
   const pendingDrafts = await listAutonomousDraftRequests(env);
-  const profiles = (await listContentProfileRecords(env))
-    .filter((record) => Boolean(f(record, "Active")) && Boolean(f(record, "Autonomous_Produce_Enabled")))
-    .map(mapOperationsProfile);
+  const activeRecords=(await listContentProfileRecords(env))
+    .filter((record) => Boolean(f(record, "Active")) && Boolean(f(record, "Autonomous_Produce_Enabled")));
+  const profiles=activeRecords.map(mapOperationsProfile);
   if (!profiles.length) {
     const result = { skipped: "no_enabled_profiles", chicago_date: chicago.date, slot, status: "skipped", skip_reason: "no_enabled_profiles" };
     if (options.scheduled) await studioSaveAutonomousLastRun(env, result);
@@ -2964,7 +2964,11 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
       const org=authorization.organization?.record_id;
       const rest=(path,options)=>supabaseRest(env,path,options);
       const calendar=await calendarStore(rest,org);
-      const state=await runKeyDates({profiles,org,calendar,rest,
+      const scoped=activeRecords.filter(record=>{
+        const orgs=linkedRecordIds(f(record,"Organization"));
+        return (!orgs.length||orgs.includes(org))&&membershipAllowsBrand(authorization,linkedRecordIds(f(record,"Brand")));
+      }).map(mapOperationsProfile);
+      const state=await runKeyDates({profiles:scoped,org,calendar,rest,
         create:async (profile,pick)=>{
           const allowed=await resolveWorkingContentProfile(env,authorization,profile.id);
           if(allowed?.id!==profile.id) throw Error("Key Date profile unavailable");

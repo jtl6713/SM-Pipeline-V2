@@ -11860,6 +11860,15 @@ export async function studioSideTableRead(env, tableId, pathOrParams) {
   return null;
 }
 
+export async function commitKeyDateIdea(env, fields, receipt) {
+  if (studioWriteSource(env)!=="supabase" || !ideaProductionModeSelect(env)
+    || fields.Studio_Production_Mode!=="automatic" || fields.Studio_Production_Source!=="idea"
+    || fields.Content_Profile?.[0]!==receipt.profile || !/^recKD[A-Za-z0-9]{12}$/.test(receipt.id))
+    throw Error("Key Date requires canonical automatic Idea capture");
+  const [saved]=await commitIdeaRecords(env,[{id:receipt.id,fields}],{creating:true,keyDate:receipt});
+  return saved;
+}
+
 export async function commitIdempotentVibeIdea(env, fields, identity) {
   if(studioWriteSource(env)!=="supabase"||!ideaProductionModeSelect(env))
     throw new Error("Canonical Vibe intake is unavailable");
@@ -11906,15 +11915,6 @@ export async function commitIdempotentVibeIdea(env, fields, identity) {
   const saved=await read();
   if(saved)return verify(saved);
   throw new Error("Vibe Idea insert receipt was not confirmed");
-}
-
-export async function commitKeyDateIdea(env, fields, receipt) {
-  if (studioWriteSource(env)!=="supabase" || !ideaProductionModeSelect(env)
-    || fields.Studio_Production_Mode!=="automatic" || fields.Studio_Production_Source!=="idea"
-    || fields.Content_Profile?.[0]!==receipt.profile || !/^recKD[A-Za-z0-9]{12}$/.test(receipt.id))
-    throw Error("Key Date requires canonical automatic Idea capture");
-  const [saved]=await commitIdeaRecords(env,[{id:receipt.id,fields}],{creating:true,keyDate:receipt});
-  return saved;
 }
 
 async function commitIdeaRecords(env, records, { creating = false, keyDate = null } = {}) {

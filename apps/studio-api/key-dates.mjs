@@ -113,21 +113,24 @@ export function matchesTopic(row,event) {
 export async function runKeyDates({profiles,org,calendar,clock=new Date(),rest,create,submit}) {
   const due=dueEvents(calendar.events,profiles,clock);
   if(!due.length)return "idle";
-  const occurrences=await Promise.all(due.slice(0,24).map(item=>occurrence(item,org)));
+  // Rotate when a large calendar has more than one bounded page.
+  const page=Math.floor(clock.getTime()/3600000)%Math.ceil(due.length/24);
+  const batch=due.slice(page*24,page*24+24);
+  const occurrences=await Promise.all(batch.map(item=>occurrence(item,org)));
   const existing=await rest("idea_candidates?airtable_record_id=in.("+occurrences.map(x=>x.id).join(",")+
     ")&select=id,airtable_record_id,status,receipt:payload->Studio_Key_Date&limit=25");
   check(Array.isArray(existing)&&existing.length<=occurrences.length,"Key Date lookup failed");
   const missing=occurrences.findIndex(r=>!existing.some(x=>x.airtable_record_id===r.id));
   if(missing>=0) {
-    const item=due[missing];
+    const item=batch[missing];
     await create(item.p,datePick(item,occurrences[missing]));
     return "prepared";
   }
-  const candidates=occurrences.filter((r,i)=>due[i].e.auto&&existing.some(x=>x.airtable_record_id===r.id&&
+  const candidates=occurrences.filter((r,i)=>batch[i].e.auto&&existing.some(x=>x.airtable_record_id===r.id&&
     x.receipt?.date===r.date&&x.receipt?.event===r.event&&x.receipt?.profile===r.profile&&
     x.receipt?.name===r.name&&x.receipt?.brief===r.brief&&!["Rejected","On Hold"].includes(x.status)));
   if(!candidates.length)return "factory_review";
-  const r=candidates[Math.floor(clock.getTime()/3600000)%candidates.length];
+  const r=candidates[Math.floor(clock.getTime()/3600000/Math.ceil(due.length/24))%candidates.length];
   const idea=existing.find(x=>x.airtable_record_id===r.id);
   check(/^[a-f0-9-]{36}$/i.test(idea.id),"Invalid Key Date identity");
   const requests=await rest("production_requests?idea_candidate_id=eq."+idea.id+
@@ -135,7 +138,7 @@ export async function runKeyDates({profiles,org,calendar,clock=new Date(),rest,c
   if(requests?.length!==1||!requests[0].promoted_content_item_id)return "production";
   const outputs=await rest("platform_outputs?content_item_id=eq."+encodeURIComponent(requests[0].promoted_content_item_id)+
     "&select=airtable_record_id,platform,studio_output_type,platform_output_type,output_title,output_caption,updated_at,output_status,review_status,do_not_publish,published_at,scheduled_post_date&limit=7");
-  if(outputs?.length!==6)return "incomplete";
+  if(outputs?.length!==6||new Set(outputs.map(o=>o.airtable_record_id)).size!==6)return "incomplete";
   const lanes=new Set();
   for(const row of outputs){
     const type=row.studio_output_type||row.platform_output_type||"";
@@ -177,4 +180,17 @@ export async function checkEventReceipt(receipt,profile,calendar,auto) {
     eventDate(event,Number(receipt.date.slice(0,4)))===receipt.date,"Event changed or disabled. Review Key Dates.");
   const expected=await occurrence({e:event,p:{id:profile},date:receipt.date},receipt.org);
   check(expected.id===receipt.id,"Key Date owner mismatch");
+}
+
+export function upcomingDates(events,clock=new Date()){
+  const {year,month,day}=maeZonedDateTimeParts(clock,"America/Chicago");
+  const today=iso(year,month,day);
+  return Object.fromEntries(events.map(event=>{
+    if(event.rule==="once")return [event.id,event.date];
+    for(let y=year;y<=year+8;y++){
+      const next=eventDate(event,y);
+      if(next>=today&&new Date(next).toISOString().startsWith(next))return [event.id,next];
+    }
+    return [event.id,""];
+  }));
 }

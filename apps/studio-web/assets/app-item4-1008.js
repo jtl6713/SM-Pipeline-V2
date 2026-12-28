@@ -31640,12 +31640,12 @@ function timedScriptAssetLabel(asset, index) {
   /** Profiles tab: lean fetch so voice changes are not blocked by full Ops inventory. */
   // The calendar is loaded only on demand, independently of the dashboard.
   let keyDateRevision="";
-  function eventRow(item) {
+  function eventRow(item,next) {
     const card=document.createElement("fieldset");
     card.style.cssText="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.8rem;border:1px solid #8899aa66;border-radius:12px;margin:1rem 0;padding:1rem;min-width:0";
     card.dataset.id=item.id;
     const legend=document.createElement("legend");
-    legend.textContent=item.name||"New local event";
+    legend.textContent=(item.name||"New local event")+(next?" · "+next:"");
     card.append(legend);
     function input(key,label,type,value,choices) {
       const wrap=document.createElement("label");
@@ -31709,7 +31709,7 @@ function timedScriptAssetLabel(asset, index) {
         {method:"PUT",body:JSON.stringify({key_dates:rows,revision:keyDateRevision})}:{});
       if(!Array.isArray(result.events))throw Error("Key Dates is unavailable on this Worker.");
       keyDateRevision=result.revision;
-      $("kdList").replaceChildren();result.events.forEach(eventRow);
+      $("kdList").replaceChildren();result.events.forEach(item=>eventRow(item,result.dates?.[item.id]));
       $("kdEditor").hidden=false;
       $("kdLoad").textContent="Reload calendar";
       status.textContent=save?"Calendar saved.":result.events.length+" events";

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {defaultEvents,normalizeEvents,occurrence,dueEvents,runKeyDates,eventDate,
+import {upcomingDates,defaultEvents,normalizeEvents,occurrence,dueEvents,runKeyDates,eventDate,
   checkEventReceipt,calendarStore,exactDay} from "./key-dates.mjs";
 import {maeScheduleNextSlot} from "./mae-schedule.mjs";
 import {seasonalWindow,publicationSeason,inSeason} from "./seasonal-schedule.mjs";
@@ -80,4 +80,10 @@ test("settings are scoped and stale calendar saves are refused",async()=>{
   const saved=await calendarStore(rest,org,{events:defaultEvents(),actor:"admin",revision:""});
   assert.equal((await calendarStore(rest,org)).revision,saved.revision);
   await assert.rejects(calendarStore(rest,org,{events:[],revision:""}),/changed/);
+});
+
+test("preview rolls holidays forward and a leap-day event waits for the next leap year",()=>{
+ const leap={...defaultEvents()[0],id:"leap",rule:"annual",date:"02-29"};
+ const dates=upcomingDates([...defaultEvents(),leap],new Date("2026-12-28T15:00Z"));
+ assert.deepEqual(dates,{christmas:"2027-12-25",thanksgiving:"2027-11-25",easter:"2027-03-28",leap:"2028-02-29"});
 });
