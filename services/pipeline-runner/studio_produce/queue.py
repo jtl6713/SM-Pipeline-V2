@@ -480,4 +480,7 @@ def reconcile_master_authority(
         },
         typecast=True,
     )
-    return updated
+    # The update answers with only the fields it wrote. Keep the rest of the
+    # request: without its plan every photo was cropped 9:16 only, and sets with
+    # feed posts or carousels stopped for missing 4:5 crops (#5787).
+    return {**request, **updated, "fields": {**(request.get("fields") or {}), **(updated.get("fields") or {})}}
