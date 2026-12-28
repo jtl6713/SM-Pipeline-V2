@@ -5,13 +5,13 @@
   "required_cycles": 1,
   "expected_worker_version": "c79f3239-e854-4279-90d5-dad383c25cea",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "52248364969",
-  "source_release_sha": "f1cb0c1cd1766f59d4bcc707fe7f262cf6abed4f",
-  "source_artifact_id": "18030078732",
-  "source_artifact_digest": "sha256:11c67794e31e48984e9e62480cfc34418e9721646a54b76b182a61d346f9d299",
-  "source_min_observed_at": "2026-12-28T07:31:59Z",
+  "source_release_run": "52249275420",
+  "source_release_sha": "06d95d8416c005a8096c6b100243b41c822ff074",
+  "source_artifact_id": "18031756433",
+  "source_artifact_digest": "sha256:398a4f4259e5f9c10fccf905a2511326993060af0f0d5d9cf5ca5ecac4150fe0",
+  "source_min_observed_at": "2026-12-28T07:38:22Z",
   "previous_idea_slot": 29973755,
   "verify_agent_activity_snapshot_only": true,
   "tracked_factory_output_ids": [],
-  "wait_for_handoff_entry_seconds": 90
+  "wait_for_handoff_entry_seconds": 180
 }
