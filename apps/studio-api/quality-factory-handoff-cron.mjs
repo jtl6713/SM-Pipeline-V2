@@ -3,6 +3,7 @@ import {
   scanRecentProductionFactoryHandoffs,
   matchesStaleTikTokReviewSignature,
 } from "./quality-factory-handoff.mjs";
+import {retryHeartbeatReceipt} from "./recovery-heartbeat-watchdog.mjs";
 import {recordQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
 import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
 
@@ -167,7 +168,8 @@ export async function runQualityFactoryHandoffCron({activityBucket,...options}={
     return receipt;
   } finally {
     try {
-      const status=await recordQualityFactoryActivity(activityBucket,{startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates});
+      const observation={startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates};
+      const status=await retryHeartbeatReceipt(()=>recordQualityFactoryActivity(activityBucket,observation),outcome=>console.info("QA_HEARTBEAT_RETRY_5787",JSON.stringify(outcome)));
       if(status!=="recorded")console.warn("QA_FACTORY_ACTIVITY_5787",status);
     } catch { console.warn("QA_FACTORY_ACTIVITY_5787","unavailable"); }
   }
