@@ -1231,10 +1231,11 @@ export function factoryBatchTerminalRecoveryCandidates(jobs, nowMs = Date.now())
  * and ledger verifier; no family/audio/full error bag is required.
  */
 export async function factoryBatchRecoverExactRetirement(bucket, {
-  profileId, requestId, recordId, outputId, loadCanonical, owner = "factory-exact-retirement-" + crypto.randomUUID(),
+  profileId, requestId, recordId, outputId, loadCanonical, verifyApproval, owner = "factory-exact-retirement-" + crypto.randomUUID(),
 } = {}) {
   if (!await factoryBatchLock(bucket, profileId, owner, Date.now())) return "profile_busy";
   let disposition = "supabase_retirement_readback_unverified";
+  let approvalRow;
   try {
     await factoryBatchMarkDiscarded(bucket, {
       profileId, requestId, recordId, outputId,
@@ -1244,6 +1245,7 @@ export async function factoryBatchRecoverExactRetirement(bucket, {
         const row = rows[0];
         if (row.airtable_record_id !== recordId || Number(row.output_number) !== Number(outputId)) return null;
         if (!row.retirement) {
+          approvalRow = row;
           disposition = ["Skipped", "Cancelled"].includes(row.output_status)
             ? "supabase_failure_requires_manual_review" : "ordinary";
           return null;
@@ -1255,6 +1257,16 @@ export async function factoryBatchRecoverExactRetirement(bucket, {
     });
     return "authoritative_output_removed";
   } catch {
+    if (disposition === "ordinary" && approvalRow && verifyApproval) {
+      const job = await factoryBatchRead(bucket, profileId, requestId);
+      if (job && verifyApproval(approvalRow, job) === true) {
+        await factoryBatchMarkAlreadySatisfied(bucket, {
+          profileId, requestId, recordId, outputId,
+          verifySatisfied: () => verifyApproval(approvalRow, job),
+        });
+        return "already_authoritative_success";
+      }
+    }
     return disposition;
   } finally {
     await factoryBatchUnlock(bucket, profileId, owner);
