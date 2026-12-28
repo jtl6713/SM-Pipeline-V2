@@ -6,6 +6,7 @@ import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
   readyProductionRecordAdmissionDeferral, recordReadyCapacityRetryHint, readReadyCapacityRetryHint,
+  observeReadyAgedMonitor,
   readyProductionPressureWitnessDecision,
   readyProductionRecordPressureWitness,
   readyProductionWakePressureWitness,
@@ -1719,4 +1720,27 @@ test("#5787 a fully materialized cross-profile Production monitor can take a fir
  assert.equal(pick(monitor,{...plan,updated_at:new Date(nowMs-26*60000).toISOString()})[0],plan.idea_id);
  let nonMonitorTurn=nowMs+60000;while(readyProductionMonitorTurn(nonMonitorTurn))nonMonitorTurn+=60000;
  assert.equal(pick(monitor,plan,nonMonitorTurn)[0],plan.idea_id);
+});
+
+test("#5787 exact aged monitor survives rotating page and stale generations retire without a claim",async()=>{
+ const bucket=new FakeR2(),nowMs=Date.parse("2026-12-28T15:42:00Z"),prefix="studio/state/ready-production/v1/";
+ const fixture=(n,age,profile=n)=>({schema:"studio.ready-production.1",idea_id:"recMonitor000000"+n,profile_id:"recProfile000000"+profile,
+   production_request_id:"recRequest000000"+n,status:"awaiting_review",stage:"production_render_qa",owner:null,lease_expires_ms:0,attempts:2,
+   updated_at:new Date(nowMs-(age+3)*60000).toISOString(),next_attempt_ms:nowMs-age*60000,expected_output_count:3,output_count:3,missing_output_routes:[]});
+ const old=fixture(1,40),newer=fixture(2,20,1),other=fixture(3,35);
+ for(const j of [old,newer,other])await bucket.put(prefix+"jobs/"+j.idea_id+".json",JSON.stringify(j));
+ let calls=[];const get=bucket.get.bind(bucket);bucket.get=async key=>{calls.push(key);return get(key);};
+ assert.equal((await observeReadyAgedMonitor(bucket,[newer,old,other],nowMs)).idea_id,old.idea_id);
+ assert.equal(calls.filter(k=>k.includes("/jobs/")).length,0);
+ calls=[];assert.equal((await observeReadyAgedMonitor(bucket,[],nowMs+60000)).idea_id,old.idea_id);
+ assert.equal(calls.filter(k=>k.includes("/jobs/")).length,1);
+ await bucket.put(prefix+"jobs/"+old.idea_id+".json",JSON.stringify({...old,status:"completed",stage:"downstream_verification"}));
+ calls=[];assert.equal((await observeReadyAgedMonitor(bucket,[],nowMs+120000)).idea_id,other.idea_id);
+ assert.equal(calls.filter(k=>k.includes("/jobs/")).length,2);
+ const state=JSON.parse((await bucket.get(prefix+"aged-monitor-hint.json"))?await (await bucket.get(prefix+"aged-monitor-hint.json")).text():"{}");
+ assert.deepEqual(state.entries.map(r=>r.idea_id),[other.idea_id]);
+ const invalid={...newer,next_attempt_ms:nowMs+60_000};
+ assert.equal((await observeReadyAgedMonitor(bucket,[invalid],nowMs)).idea_id,other.idea_id);
+ const no=new FakeR2();assert.equal(await observeReadyAgedMonitor(no,[{...old,missing_output_routes:["missing"]}],nowMs),null);
+ assert.equal(no.rows.size,0);
 });

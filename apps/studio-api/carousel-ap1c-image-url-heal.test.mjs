@@ -5,7 +5,7 @@ import {
   carouselAp1cImageUrlHealPatch,
   carouselAp1cImageUrlHealCooling,
   AP1C_IMAGE_URL_HEAL_RECEIPT,
-  carouselAp1cMediaDecision, studioHealIgCarouselAp1cImageUrl,
+  carouselAp1cMediaDecision, carouselAp1cApprovalReason, studioHealIgCarouselAp1cImageUrl,
 } from "./carousel-ap1c-image-url-heal.mjs";
 import { deskHealOutputFilter } from "./supabase-pipeline-reads.mjs";
 
@@ -147,4 +147,23 @@ test("#4874 AP1C retained activity is a bounded unique-ID observation, not provi
  assert.ok(observed.recent.length<=40);assert.equal(new Set(observed.recent.map(r=>r.output_number)).size,observed.recent.length);
  assert.equal(observed.last_observation.outcome,"deferred");assert.equal(observed.last_observation.reason,"conditional_rearm_unconfirmed");
  assert.equal(JSON.stringify(observed).includes("unsafe"),false);assert.equal(reads.length,3);assert.equal(writes.length,1);
+});
+
+test("#4874 AP1C precise eligibility diagnostics preserve every approval and hold guard",()=>{
+ const {row,slides}=fixture();
+ for(const [patch,reason] of [
+   [{do_not_publish:true},"publication_explicitly_disabled"],[{do_not_publish:null},"publication_permission_unknown"],
+   [{publish_hold_reason:"existing hold"},"existing_publication_hold"],[{review_status:null},"factory_review_not_approved"],
+   [{output_status:"Ready for Review"},"output_not_approved_for_publishing"],[{publish_status:"Failed"},"publish_state_not_ready"],
+   [{auto_publish_enabled:false},"automatic_publishing_disabled"],[{auto_publish_enabled:null},"automatic_publishing_unknown"],
+   [{publish_method:"Manual"},"automatic_method_not_authorized"]
+ ]){
+   const current={...row,...patch};
+   assert.equal(carouselAp1cApprovalReason(current),reason);
+   assert.deepEqual(carouselAp1cMediaDecision(current,slides,now),{ok:false,reason});
+ }
+ assert.equal(carouselAp1cApprovalReason(row),null);
+ assert.equal(carouselAp1cMediaDecision({...row,publish_hold_set_at:"2026-12-26T00:00:00Z"},slides,now).reason,"existing_hold_not_released");
+ assert.equal(carouselAp1cMediaDecision({...row,scheduled_post_date:null},slides,now).reason,"schedule_unverified");
+ assert.equal(carouselAp1cMediaDecision({...row,error_messages:{...row.error_messages,Platform_Post_ID:"123456789"}},slides,now).reason,"saved_provider_evidence_present");
 });

@@ -148,6 +148,7 @@ import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
   readyProductionRecordAdmissionDeferral, recordReadyCapacityRetryHint, readReadyCapacityRetryHint,
+  observeReadyAgedMonitor,
   readyProductionRead,
   readyProductionEnqueue,
   readyProductionRecoverVerifiedVibeBridge,
@@ -12689,6 +12690,12 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if(!jobs.some(row=>row.idea_id===retry.idea_id))jobs.push(retry);
     }
   }catch{console.warn("Ready-production capacity retry hint unavailable");}
+  // Preserve one ordinary overdue complete-materialized monitor when the
+  // rotating page moves away. R2 selection hint only; claim/governor unchanged.
+  try {
+    const agedMonitor=await observeReadyAgedMonitor(env.STUDIO_MEDIA,jobs);
+    if(agedMonitor&&!jobs.some(row=>row.idea_id===agedMonitor.idea_id))jobs.push(agedMonitor);
+  } catch { console.warn("Ready-production aged-monitor hint unavailable"); }
   let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)), {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,

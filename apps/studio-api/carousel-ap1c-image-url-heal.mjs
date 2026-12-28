@@ -94,17 +94,32 @@ function cursorActivity(cursor,result,candidate,nowMs,last){
   return {schema:1,last,last_observation:observation,recent};
 }
 
+// Preserve every authorization condition, but retain the actual predicate
+// that stopped an already-discovered candidate. A missing/false flag is not
+// automatically a user-authorized hold or a permission to change approval.
+export function carouselAp1cApprovalReason(row){
+  if(row?.do_not_publish!==false)return row?.do_not_publish===true?"publication_explicitly_disabled":"publication_permission_unknown";
+  if(row.publish_hold_reason)return "existing_publication_hold";
+  if(row.review_status!=="Approved")return "factory_review_not_approved";
+  if(row.output_status!=="Approved for Publishing")return "output_not_approved_for_publishing";
+  if(row.publish_status!=="Ready to Publish")return "publish_state_not_ready";
+  if(row.auto_publish_enabled!==true)return row.auto_publish_enabled===false?"automatic_publishing_disabled":"automatic_publishing_unknown";
+  if(row.publish_method!=="Automated")return "automatic_method_not_authorized";
+  return null;
+}
 export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
   const bag=bagOf(row);
-  if(!carouselAp1cImageUrlSticky(row)||!REC.test(row.airtable_record_id||"")||
-      row.do_not_publish!==false||row.publish_hold_reason||row.review_status!=="Approved"||
-      row.output_status!=="Approved for Publishing"||row.publish_status!=="Ready to Publish"||
-      row.auto_publish_enabled!==true||row.publish_method!=="Automated"||
-      (row.publish_hold_set_at&&(!row.publish_hold_released_at||Date.parse(row.publish_hold_released_at)<Date.parse(row.publish_hold_set_at)))||!Number.isFinite(Date.parse(row.scheduled_post_date))||
-      Date.parse(row.scheduled_post_date)>nowMs||bag.Manual_Fallback_Required===true||
-      ["Publish_Locked_At","Publish_Locked_By","Platform_Post_ID","Platform_Media_ID",
-       "Manual_Published_URL","IG_Carousel_Parent_Container_ID","IG_Carousel_Published_Media_ID",
-       "IG_Carousel_Published_At"].some(k=>text(bag[k])))return blocked("approval_hold_or_provider_state_changed");
+  if(!carouselAp1cImageUrlSticky(row)||!REC.test(row.airtable_record_id||""))return blocked("candidate_state_changed");
+  const blockedApproval=carouselAp1cApprovalReason(row);
+  if(blockedApproval)return blocked(blockedApproval);
+  if(row.publish_hold_set_at&&(!row.publish_hold_released_at||Date.parse(row.publish_hold_released_at)<Date.parse(row.publish_hold_set_at)))
+    return blocked("existing_hold_not_released");
+  if(!Number.isFinite(Date.parse(row.scheduled_post_date)))return blocked("schedule_unverified");
+  if(Date.parse(row.scheduled_post_date)>nowMs)return blocked("not_yet_due");
+  if(bag.Manual_Fallback_Required===true)return blocked("manual_fallback_required");
+  if(["Publish_Locked_At","Publish_Locked_By"].some(k=>text(bag[k])))return blocked("publication_lock_present");
+  if(["Platform_Post_ID","Platform_Media_ID","Manual_Published_URL","IG_Carousel_Parent_Container_ID","IG_Carousel_Published_Media_ID",
+       "IG_Carousel_Published_At"].some(k=>text(bag[k])))return blocked("saved_provider_evidence_present");
   // Do not bypass retry cooldown or an active creative revision.
   if(carouselAp1cImageUrlHealCooling(row,nowMs)||Date.parse(bag.IG_Carousel_Next_Retry_At||"")>nowMs||
       bag.Studio_Render_Review_Hold_Active===true)return blocked("cooldown_or_creative_revision");
@@ -196,9 +211,8 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       const row=current[0];
       if(!carouselAp1cImageUrlSticky(row)||carouselAp1cImageUrlHealCooling(row,nowMs))return deferred("changed_or_cooldown");
       // Cheap fences before reading the existing 2–10 approved slides.
-      if(row.do_not_publish!==false||row.publish_hold_reason||row.review_status!=="Approved"||
-          row.output_status!=="Approved for Publishing"||row.publish_status!=="Ready to Publish"||
-          row.auto_publish_enabled!==true||row.publish_method!=="Automated")return deferred("approval_or_hold_changed");
+      const approvalReason=carouselAp1cApprovalReason(row);
+      if(approvalReason)return deferred(approvalReason);
       const slides=await read("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."
         +encodeURIComponent(JSON.stringify([row.output_number]))+"&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=current_order.asc,airtable_record_id.asc&limit=12");
       const decision=carouselAp1cMediaDecision(row,slides,nowMs);
