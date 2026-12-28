@@ -94,3 +94,10 @@ test('mapping uses exact canonical number/profile/platform and never releases a 
  assert.equal(after.factoryDiagnosticObservations[2].status,'canonical_identity_unverified');
  assert.deepEqual(dueFactoryDiagnostics(after,roster,now+2),[]);
 });
+
+test('an older long Story cohort cannot starve hold provenance observation within the same two positions',()=>{
+ const roster=[{number:1,profileId:profiles[0],platform:'Facebook',kind:'story'},
+  {number:2,profileId:profiles[0],platform:'Facebook',kind:'story'},
+  {number:99,profileId:profiles[0],platform:'Instagram',kind:'hold'}];
+ assert.deepEqual(dueFactoryDiagnostics(null,roster,now).map(r=>r.number),[1,99]);
+});

@@ -123,9 +123,13 @@ export async function enrollFactoryReceiptCohort(bucket,ledger,etag,cohort,versi
 export function dueFactoryDiagnostics(ledger,roster,now,limit=2){
  if(!Array.isArray(roster)||roster.length>103||new Set(roster.map(r=>r.number)).size!==roster.length)return [];
  const prior=new Map((ledger?.factoryDiagnosticObservations??[]).map(r=>[r.number,r]));
- return roster.filter(r=>Number.isSafeInteger(r.number)&&r.number>0&&RECORD.test(r.profileId)&&PLATFORMS.includes(r.platform)&&
+ const eligible=roster.filter(r=>Number.isSafeInteger(r.number)&&r.number>0&&RECORD.test(r.profileId)&&PLATFORMS.includes(r.platform)&&
   ['story','hold'].includes(r.kind)&&prior.get(r.number)?.status!=='story_registered'&&!(prior.get(r.number)?.nextCheckAt>now))
-  .sort((a,b)=>(prior.get(a.number)?.checkedAt??0)-(prior.get(b.number)?.checkedAt??0)||a.number-b.number).slice(0,limit);
+  .sort((a,b)=>(prior.get(a.number)?.checkedAt??0)-(prior.get(b.number)?.checkedAt??0)||a.number-b.number);
+ // Do not let a long Story backlog starve hold-provenance observation.
+ // Both share the same two existing diagnostic positions.
+ const selected=limit>=2?['story','hold'].map(kind=>eligible.find(r=>r.kind===kind)).filter(Boolean):[];
+ return [...selected,...eligible.filter(r=>!selected.includes(r))].slice(0,limit);
 }
 
 /** Canonical output-number identity is resolved only from the shared exact
