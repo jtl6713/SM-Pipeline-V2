@@ -1359,6 +1359,12 @@ test("operator-held-only monitoring retains the pending family with the longest 
  job=await readyProductionFinishClaim(bucket,lease,{status:"awaiting_review",stage:"production_render_qa",
    plan_check_reason:"planned_output_not_factory_ready",production_request_id:"recReadyReq000001"},now+300020);
  assert.equal(job.next_attempt_ms,now+300020+180000);
+ const verificationAt=job.next_attempt_ms;
+ lease=await readyProductionClaim(bucket,id,"verify-only",verificationAt);
+ job=await readyProductionFinishClaim(bucket,lease,{status:"awaiting_review",stage:"production_render_qa",
+   plan_check_reason:"planned_output_publication_verification_required",production_request_id:"recReadyReq000001"},verificationAt+10);
+ assert.equal(job.status,"awaiting_review");
+ assert.equal(job.next_attempt_ms,verificationAt+10+300000);
 });
 
 import {eligibleSnapshot,exactCompletionCandidate,prioritizeCompletionCandidate,reconcileExactCompletion,completionClaimGeneration,completionReceiptRestricted,completionReceiptFailure} from "./ready-production-completion-4874.mjs";
