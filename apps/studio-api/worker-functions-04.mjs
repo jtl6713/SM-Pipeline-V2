@@ -15069,8 +15069,9 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
         });
         outputFailures = { status: "ok", count: snapshot.count,
           scanned_at: snapshot.scanned_at, items: snapshot.items,
-          raw_diagnostic_count:snapshot.raw_diagnostic_count,
-          independently_verified_publication_exits:snapshot.independently_verified_publication_exits,
+          ...(Number.isSafeInteger(snapshot.raw_diagnostic_count)&&snapshot.independently_verified_publication_exits
+            ? {raw_diagnostic_count:snapshot.raw_diagnostic_count,
+                independently_verified_publication_exits:snapshot.independently_verified_publication_exits} : {}),
           verification_recovery: snapshot.verification_recovery };
         approvedPastDue = snapshot.approved_past_due;
         homeInventoryParity = snapshot.home_inventory_parity;

@@ -1781,6 +1781,12 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
     candidates_ids=[r["idea_id"] for r in candidates]+settled_candidates+selected_positive+[p["ideaId"] for p in sorted(proofs,key=lambda p:p["verifiedAt"],reverse=True)]
     extra=next((i for i in candidates_ids if i not in LIFECYCLE_TRACKED_IDEAS),None)
     selected=[*LIFECYCLE_TRACKED_IDEAS,*([extra] if extra else [])]
+    # At most four exact current selection hints, not a queue scan or claims. Keep the
+    # existing natural SLA nominee and historical acceptance readbacks intact.
+    monitor=aged_monitor_snapshot(records.get("aged_monitor_hint"),now)
+    hints=sorted(monitor.get("hints",[]),key=lambda r:(r["dueAt"],r["ideaId"]))[:4] if monitor.get("status")=="selection_hints_only" else []
+    hint_by_id={h["ideaId"]:h for h in hints}
+    selected+=[h["ideaId"] for h in hints if h["ideaId"] not in selected]
     reports=[]
     for idea in selected:
         try: job=read_job(idea)
@@ -1790,6 +1796,10 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
             reports.append(report);continue
         report["state"]="observed"
         report["agedMonitorEligibility"]=exact_aged_monitor_shape(job,now)
+        hint=hint_by_id.get(idea)
+        if hint:
+            matched=job.get("production_request_id")==hint["requestId"] and job.get("profile_id")==hint["profileId"] and job.get("expected_output_count")==hint["outputCount"]
+            report["agedMonitorHint"]={"sameRequestAndPlan":matched,"sameDueClock":matched and job.get("next_attempt_ms")==hint["dueAt"],"hintDueAt":hint["dueAt"],"hintPastDueMs":hint["pastDueMs"],"selectionOnly":True}
         for name in ("status","stage","last_admission_denial","plan_check_reason"):
             v=job.get(name);report[name]=v if isinstance(v,str) and re.fullmatch(r"[a-z_]{1,80}",v) else None
         for name in ("expected_output_count","output_count","consecutive_admission_deferrals"):
@@ -1856,13 +1866,31 @@ def lifecycle_receipt_snapshot(records, read_job, now, release_at):
         elif entry_proof and not any(r["request_id"]==request and r["selection_revision"]==entry["selection_revision"] for r in rows):
             report["timingAndCompletePlanVerified"]=entry_proof["status"]=="within_target" and entry_proof["outputCount"]==len(ids) and timestamp(entry_proof["entered_production_at"])<=at
         reports.append(report)
-    return {"scope":"two_historically_deferred_ideas_plus_at_most_one_natural_positive_receipt",
+    return {"scope":"two_historically_deferred_ideas_plus_at_most_one_natural_positive_and_four_exact_aged_monitors",
         "exactJobReads":len(selected),"trackedJobs":reports,"retainedEntryProof":retained,"postReleaseEntryProof":actual["handoffEntryProof"],
         "factoryAggregate":actual["factory"],"readyQueue":actual["readyQueue"],"quality":actual["quality"],
         "factoryTerminalRecovery":actual["factoryTerminalRecovery"],"overdue":actual["overdue"],
         "sourceNativeActivity":actual["sourceNativeActivity"],"supabaseReads":0,"providerWrites":0}
 
 class LifecycleReceiptTests(unittest.TestCase):
+    def test_exact_aged_hints_add_at_most_four_distinct_read_only_jobs(self):
+        now=1798443600000
+        hints=[{"idea_id":"recDDDDDDDDDDDDDD","profile_id":"recBBBBBBBBBBBBBB","request_id":"recAAAAAAAAAAAAAA","due_at_ms":now-3600000,"output_count":3},
+               {"idea_id":"recEEEEEEEEEEEEEE","profile_id":"recCCCCCCCCCCCCCC","request_id":"recFFFFFFFFFFFFFF","due_at_ms":now-2700000,"output_count":2},
+               {"idea_id":"recGGGGGGGGGGGGGG","profile_id":"recHHHHHHHHHHHHHH","request_id":"recIIIIIIIIIIIIII","due_at_ms":now-1800000,"output_count":6},
+               {"idea_id":"recJJJJJJJJJJJJJJ","profile_id":"recKKKKKKKKKKKKKK","request_id":"recLLLLLLLLLLLLLL","due_at_ms":now-900000,"output_count":6}]
+        called=[]
+        def read(idea):
+            called.append(idea)
+            h=next((r for r in hints if r["idea_id"]==idea),None)
+            if not h:return None
+            return {"idea_id":idea,"production_request_id":h["request_id"],"profile_id":h["profile_id"],"expected_output_count":h["output_count"],"output_count":h["output_count"],"next_attempt_ms":h["due_at_ms"] if idea==hints[0]["idea_id"] else now,"status":"awaiting_review","stage":"production_render_qa"}
+        report=lifecycle_receipt_snapshot({"aged_monitor_hint":{"schema":1,"entries":hints}},read,now,now-10000)
+        self.assertEqual(called,[*LIFECYCLE_TRACKED_IDEAS,*[h["idea_id"] for h in hints]])
+        self.assertEqual(report["exactJobReads"],6)
+        self.assertTrue(report["trackedJobs"][2]["agedMonitorHint"]["sameDueClock"])
+        self.assertFalse(report["trackedJobs"][3]["agedMonitorHint"]["sameDueClock"])
+        self.assertEqual(report["supabaseReads"],0);self.assertEqual(report["providerWrites"],0)
     def test_exact_monitor_shape_reports_legacy_identity_and_owned_generation(self):
         now=1798443600000
         row={"idea_id":LIFECYCLE_TRACKED_IDEAS[1],"profile_id":"recBBBBBBBBBBBBBB","production_request_id":"recAAAAAAAAAAAAAA","status":"awaiting_review","stage":"production_render_qa","owner":None,"lease_expires_ms":0,"attempts":54,"expected_output_count":3,"output_count":3,"missing_output_routes":[],"next_attempt_ms":now-3600000,"updated_at":datetime.fromtimestamp((now-3600000)/1000,timezone.utc).isoformat()}
