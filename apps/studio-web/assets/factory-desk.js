@@ -520,7 +520,8 @@
 
   let skipNoticeTimer;
   function setStatus(message, isError = false, temporarySkip = false) {
-    clearTimeout(skipNoticeTimer);
+    if (skipNoticeTimer != null) clearTimeout(skipNoticeTimer);
+    skipNoticeTimer = null;
     if (temporarySkip) {
       skipNoticeTimer = setTimeout(() => {
         if (state.batchSubmissionError) setStatus(state.batchSubmissionError, true);
