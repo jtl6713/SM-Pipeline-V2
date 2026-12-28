@@ -1,7 +1,8 @@
-"""Read-only view of two pipeline states that live only in Cloudflare (#4874).
+"""Read-only view of three pipeline states that live only in Cloudflare (#4874).
 
 1. Scheduling lanes that are locked, and the reservation that locked each one.
 2. Ready-production queue: counts by city and status, plus the exact ideas asked for.
+3. Automatic pickers: when each one last ran and whether a run never finished.
 
 Uses a short-lived helper Worker with GET-only code on an unguessable route,
 deleted in `finally`. It writes nothing to storage, the database or a provider.
@@ -44,9 +45,19 @@ async function queue(env){
   }
   return {total,counts,jobs};
 }
+async function pickers(env){
+  const out=[];
+  for(const lane of ['asset_ready_ideas','stuck_production','past_due','failed']){
+    const o=await env.STUDIO_MEDIA.get('studio/state/recovery-4874/priority-admission-v1/'+lane+'.json');
+    const s=o?JSON.parse(await o.text()):null;
+    out.push({lane,...pick(s,['schema','owner','epoch','lastSlot']),in_flight:pick(s?.inFlight,['slot','startedAt']),
+      last:pick(s?.lastReceipt,['slot','at','outcome']),native:pick(s?.lastReceipt?.native,['status','examined','queued','errors'])});
+  }
+  return out;
+}
 export default {async fetch(req,env){
   if(req.method!=='GET'||new URL(req.url).pathname!==ROUTE)return new Response('Not found',{status:404});
-  try{return Response.json({read_only:true,lanes:await lanes(env),queue:await queue(env)},{headers:{'Cache-Control':'no-store'}});}
+  try{return Response.json({read_only:true,lanes:await lanes(env),queue:await queue(env),pickers:await pickers(env)},{headers:{'Cache-Control':'no-store'}});}
   catch(e){return Response.json({read_only:true,error:String(e?.message||e).slice(0,200)});}
 }};
 """
@@ -147,6 +158,8 @@ def main():
         raise RuntimeError("no_result " + str((result or {}).get("error")))
     for lane in result["lanes"]["locked"]:
         print("LANE_LOCKED=" + json.dumps(lane, separators=(",", ":")))
+    for lane in result["pickers"]:
+        print("PICKER=" + json.dumps(lane, separators=(",", ":")))
     print("LANES=" + json.dumps({k: result["lanes"][k] for k in ("scanned", "truncated")}))
     print("QUEUE=" + json.dumps({k: result["queue"][k] for k in ("total", "counts")}, sort_keys=True))
     for job in result["queue"]["jobs"]:
