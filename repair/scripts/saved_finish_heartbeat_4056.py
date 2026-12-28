@@ -24,7 +24,7 @@ def validate(raw, now):
         raise ValueError("unsettled receipt")
     scheduled, checked = timestamp(item.get("scheduled_at")), timestamp(item.get("checked_at"))
     age = (now - checked).total_seconds()
-    if scheduled.minute % 5 != 1 or scheduled.second or scheduled.microsecond:
+    if scheduled.minute % 5 != 1:
         raise ValueError("not a natural saved-finish slot")
     if not 0 <= (checked - scheduled).total_seconds() <= 600 or not 0 <= age <= MAX_AGE_SECONDS:
         raise ValueError("stale or invalid receipt time")
@@ -66,7 +66,7 @@ def diagnose(raw, now):
         report["reason"] = "invalid_timestamp"
     else:
         scheduled, checked = timestamp(report["scheduled_at"]), timestamp(report["checked_at"])
-        if scheduled.minute % 5 != 1 or scheduled.second or scheduled.microsecond:
+        if scheduled.minute % 5 != 1:
             report["reason"] = "invalid_slot"
         elif not 0 <= (checked - scheduled).total_seconds() <= 600:
             report["reason"] = "invalid_settlement_interval"
@@ -99,6 +99,19 @@ class Tests(unittest.TestCase):
     def test_incomplete(self):
         self.item["results"].pop()
         with self.assertRaises(ValueError): self.evaluate()
+    def test_actual_natural_slot_with_nonzero_seconds(self):
+        # Exact live #5893 readback: the source contract checks the minute,
+        # not a zero second or millisecond field.
+        self.item["scheduled_at"] = "2026-12-28T20:01:50Z"
+        self.item["checked_at"] = "2026-12-28T20:01:56.725Z"
+        self.now = timestamp("2026-12-28T20:04:32Z")
+        result = self.evaluate()
+        self.assertEqual(result["scheduled_at"], "2026-12-28T20:01:50+00:00")
+        self.assertEqual(result["age_seconds"], 155)
+        self.assertFalse(result["provider_completion_verified"])
+    def test_fractional_scheduled_clock(self):
+        self.item["scheduled_at"] = "2026-12-28T19:06:01.123Z"
+        self.assertEqual(self.evaluate()["scheduled_at"], "2026-12-28T19:06:01.123000+00:00")
     def test_wrong_slot(self):
         self.item["scheduled_at"] = "2026-12-28T19:05:00Z"
         with self.assertRaises(ValueError): self.evaluate()
