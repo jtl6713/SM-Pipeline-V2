@@ -326,14 +326,15 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
 
   // A fresh record can still be incomplete. Never start a provider upload
   // merely because it is marked Ready to Publish.
-  const final = present(read("Final_File_URL", "final_file_url")) || present(read("Publish_Asset_URL", "publish_asset_url"));
+  const feedStill = outputType === "Instagram Feed Post" && /^https:\/\/media\.chicagoshining\.com\/.+\.(?:jpe?g|png|webp)(?:\?.*)?$/i.test(str(read("Publish_Asset_URL", "publish_asset_url") || read("Studio_Preview_URL", "studio_preview_url")));
+  const final = present(read("Final_File_URL", "final_file_url")) || present(read("Publish_Asset_URL", "publish_asset_url")) || feedStill;
   const imageCount = Number(read("Image_Count", "image_count") || 0);
   const readyCount = Number(read("Assets_Ready_Count", "assets_ready_count") || 0);
   // Restored native TikTok packages must carry the exact historical media and committed MAE evidence.
   const restoredPhoto = platform==="TikTok"&&outputType==="TikTok Slideshow"&&read("Studio_3096_TikTok_Original_Links_v1")!=null;
   if(restoredPhoto&&(!historicalRecovered||!restoredTikTokPhotoCount(row)))return block("tiktok_restored_package_not_ready");
   const ordinaryPhoto = platform==="TikTok"&&outputType==="TikTok Slideshow"&&!restoredPhoto&&ordinaryTikTokPhotoCount(row)>0;
-  const photo = restoredPhoto||ordinaryPhoto||/(?:Photo Set|Carousel|Photo|Image)/i.test(outputType);
+  const photo = restoredPhoto||ordinaryPhoto||outputType==="Instagram Feed Post"||/(?:Photo Set|Carousel|Photo|Image)/i.test(outputType);
   if (photo && !restoredPhoto && !ordinaryPhoto && !(readyCount > 0 && imageCount > 0 && readyCount >= imageCount) && !final)
     return block("media_not_ready");
   if (!photo && !final) return block("media_not_ready");

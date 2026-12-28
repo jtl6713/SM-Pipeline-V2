@@ -460,6 +460,16 @@ test("#3096 recovery never replays a prior dispatch or an ambiguous schedule tra
   assert.equal(conflict.entry().row.error_messages.Studio_Overdue_MAE_Recovery_Receipt,undefined);
 });
 
+test("Instagram Feed Post with a public still is media-ready for first publish", () => {
+  const row = fresh();
+  row.fields.Platform_Output_Type = "Instagram Feed Post";
+  delete row.fields.Publish_Asset_URL;
+  row.fields.Studio_Preview_URL = "https://media.chicagoshining.com/studio/previews/lettered/rec12345678901234/0.jpg";
+  assert.deepEqual(check(row), { eligible: true, reason: "fresh_approved_due_unattempted" });
+  row.fields.Studio_Preview_URL = "";
+  assert.equal(check(row).reason, "media_not_ready");
+});
+
 test("#3159 original Facebook partial Page side-effects survive new approval and zero counters", () => {
   for (const row of [fresh(), reconciledEarlyHold()]) {
     row.fields.Platform="Facebook";

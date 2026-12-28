@@ -21,11 +21,16 @@ export function freshVideoTickKey(slot,index=0){
   if(!Number.isInteger(slot)||!Number.isInteger(index)||index<0||index>=FRESH_VIDEO_MAX_PER_TICK)throw Error("invalid_fresh_video_budget");
   return FRESH_VIDEO_TICK_PREFIX+slot+(index===0?"":"-video-"+index)+".json";
 }
-const routes=new Map([["Facebook Reel",["Facebook","FBS3",["AP0","FBS1","FBS3"]]],["Facebook Story",["Facebook","FB-STORY-GRAPH",[]]],["Instagram Reel",["Instagram","AP1-IG",["AP0","AP1_IG"]]],["Instagram Story",["Instagram","AP1-IGS",["AP0","AP1_IGS"]]],["YouTube Short",["YouTube","YT0",["AP0","YT0"]]],["YouTube Longform",["YouTube","YT0",["AP0","YT0"]]],["TikTok Video",["TikTok","TTD0",["AP0","TTD0"]]],["TikTok Slideshow",["TikTok","TTD0",["TTD0","TTD1","TTD2","TTD3"]]]]);
+const routes=new Map([["Facebook Reel",["Facebook","FBS3",["AP0","FBS1","FBS3"]]],["Facebook Story",["Facebook","FB-STORY-GRAPH",[]]],["Instagram Reel",["Instagram","AP1-IG",["AP0","AP1_IG"]]],["Instagram Story",["Instagram","AP1-IGS",["AP0","AP1_IGS"]]],["Instagram Feed Post",["Instagram","IG-FEED-GRAPH",[]]],["YouTube Short",["YouTube","YT0",["AP0","YT0"]]],["YouTube Longform",["YouTube","YT0",["AP0","YT0"]]],["TikTok Video",["TikTok","TTD0",["AP0","TTD0"]]],["TikTok Slideshow",["TikTok","TTD0",["TTD0","TTD1","TTD2","TTD3"]]]]);
 /** Fresh-video discovery + virgin Past Due lookback (not galleries — those use Make APCAR after calendar immediate). */
 export const FRESH_VIDEO_OUTPUT_TYPES=Object.freeze([
-  "Facebook Reel","Facebook Story","Instagram Reel","Instagram Story","YouTube Short","YouTube Longform",
+  "Facebook Reel","Facebook Story","Instagram Reel","Instagram Story","Instagram Feed Post","YouTube Short","YouTube Longform",
 ]);
+const INSTAGRAM_FEED_CDN_STILL=/^https:\/\/media\.chicagoshining\.com\/.+\.(?:jpe?g|png|webp)(?:\?.*)?$/i;
+export function instagramFeedPublicStill(fields={}){
+  const url=String(fields.Publish_Asset_URL||fields.Studio_Preview_URL||"").trim();
+  return INSTAGRAM_FEED_CDN_STILL.test(url)?url:"";
+}
 // Original canonical receipts created before actor provenance was recorded.
 // The last observed such scheduled approval was Nov 22 21:11 UTC. Never
 // synthesize an actor or ignore an invalid receipt on a modern approval.
@@ -84,9 +89,10 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const f=record?.fields||{},route=routes.get(f.Platform_Output_Type),due=ms(f.Scheduled_Post_Date);
   const nativePhoto=f.Platform_Output_Type==="TikTok Slideshow",ordinaryPhoto=nativePhoto?ordinaryTikTokPhotoCount(record):0;
   const photoCount=nativePhoto?(ordinaryPhoto||restoredTikTokPhotoCount(record)):0;
+  const nativeFeed=f.Platform_Output_Type==="Instagram Feed Post";
   if(!id(record?.id)||!route||f.Platform!==route[0]||
     f.Output_Status!=="Approved for Publishing"||f.Review_Status!=="Approved"||
-    (nativePhoto?!photoCount:f.Render_Status!=="Rendered"||!has(f.Final_File_URL))||f.Publish_Method!=="Automated"||
+    (nativePhoto?!photoCount:nativeFeed?(f.Render_Status!=="Native Photo Route"||!instagramFeedPublicStill(f)):f.Render_Status!=="Rendered"||!has(f.Final_File_URL))||f.Publish_Method!=="Automated"||
     f.Auto_Publish_Enabled!==true||f.Do_Not_Publish!==false||
     renderingReviewHoldPresent(key=>f[key])||f.SM_2618_Creative_QA_Hold?.publishing_permitted===false)
     return no("fresh_approved_video_required");
@@ -104,6 +110,8 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     &&["Facebook","Instagram","YouTube"].includes(f.Platform);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
+  if(route[1]==="IG-FEED-GRAPH"&&!instagramFeedPublicStill(f))
+    return no("instagram_feed_public_preview_required");
   // A blank studio clock is not a different due time. Requiring it kept
   // approved Stories out of the virgin scan after the scheduled date passed.
   const studioClockPresent=has(f.Studio_Scheduled_At);
@@ -166,7 +174,7 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
   if(!g.ok)return g;
   if(g.historicalRecovery&&!historicalEvidence(entry,nowMs,{committed:true}).ok)return no("historical_canonical_state_changed");
   if(!r||r.airtable_record_id!==record.id||entry.profileId!==g.profile||r.do_not_publish!==false||
-    r.auto_publish_enabled!==true||r.publish_method!=="Automated"||r.render_status!==(g.photoCount?"Native Photo Route":"Rendered")||
+    r.auto_publish_enabled!==true||r.publish_method!=="Automated"||r.render_status!==(g.photoCount||g.target==="IG-FEED-GRAPH"?"Native Photo Route":"Rendered")||
     r.platform!==record.fields.Platform||r.platform_output_type!==record.fields.Platform_Output_Type||
     r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
     r.published_at||r.platform_post_url||r.publish_hold_reason||
@@ -174,7 +182,8 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
     ms(r.scheduled_post_date)!==g.due||((!has(r.studio_scheduled_at)!==!has(record.fields.Studio_Scheduled_At)||(has(r.studio_scheduled_at)&&ms(r.studio_scheduled_at)!==g.due))&&!(g.originalHold&&!has(r.studio_scheduled_at)))||
     (r.platform==="YouTube"&&ms(r.youtube_scheduled_publish_at)!==g.due)||
     (g.auditedYt0&&(r.youtube_stage!=="YT1"||r.publish_asset_url!==record.fields.Publish_Asset_URL||r.studio_preview_url!==record.fields.Studio_Preview_URL||r.output_caption!==record.fields.Output_Caption||r.output_title!==record.fields.Output_Title||r.platform_publish_response_text))||
-    (!g.photoCount&&r.final_file_url!==record.fields.Final_File_URL)||
+    (!g.photoCount&&g.target!=="IG-FEED-GRAPH"&&r.final_file_url!==record.fields.Final_File_URL)||
+    (g.target==="IG-FEED-GRAPH"&&String(r.publish_asset_url||r.studio_preview_url||"")!==String(record.fields.Publish_Asset_URL||record.fields.Studio_Preview_URL||""))||
     (g.photoCount&&(r.image_count!==g.photoCount||r.selected_clip_count!==g.photoCount||(!g.ordinaryPhoto&&r.tiktok_9x16_ready_count!==g.photoCount)||r.image_output_selected!==true||r.asset_aspect_family!=="9:16"||r.tiktok_draft_type!==(g.ordinaryPhoto&&g.photoCount===1?"Single Photo":"Photo Carousel")))||
     (g.ordinaryPhoto&&!ordinaryTikTokPhotoMatches(entry))||
     (g.target==="FB-STORY-GRAPH"&&String(r.publish_asset_url||r.studio_preview_url||"")!==String(record.fields.Publish_Asset_URL||record.fields.Studio_Preview_URL||""))||
