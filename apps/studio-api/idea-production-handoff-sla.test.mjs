@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla} from "./idea-production-handoff-sla.mjs";
+import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs} from "./idea-production-handoff-sla.mjs";
 
 const id=n=>"rec"+String(n).padStart(14,"0");
 const rev="12345678-1234-4234-8234-123456789abc";
@@ -84,4 +84,32 @@ test("arming before approval is not counted as an approved idea; stale selection
   assert.equal(canonicalArmingReceipt(i,{source:"native_selected_ready",ids,revision:rev,now:new Date(at(15)).toISOString()}),arming);
   i.fields.Studio_Matched_Media_Assets=ids.slice().reverse();assert.equal(ideaHandoffClock(i),null);
   delete i.fields.Studio_Idea_Arming_Receipt;assert.equal(canonicalArmingReceipt(i,{source:"native_selected_ready",ids,revision:rev,now:new Date(at(15)).toISOString()}),null);
+});
+
+
+test("Factory boundary receipt seals only exact unique complete saved outputs",()=>{
+  const r=request();r.fields.Request_Status="Promoted";
+  const rows=Array.from({length:6},(_,i)=>({id:id(10+i)}));
+  const c={complete:true,plan_check_reason:"all_planned_outputs_factory_ready",expected_output_count:6,output_count:6,missing_output_routes:[],pending_output_routes:[]};
+  const proof=buildFactoryBoundaryReceipt(r,c,rows,new Date(at(35)).toISOString());
+  assert.equal(proof.output_ids.length,6);
+  for(const patch of [{complete:false},{output_count:5},{pending_output_routes:["FB"]},{missing_output_routes:["YT"]}])
+    assert.equal(buildFactoryBoundaryReceipt(r,{...c,...patch},rows),null);
+  assert.equal(buildFactoryBoundaryReceipt(r,c,[...rows.slice(0,5),rows[0]]),null);
+  const job={...c,status:"completed",stage:"awaiting_final_approval",completed_reason:"awaiting_final_approval",
+    idea_id:id(1),profile_id:id(2),production_request_id:id(3),factory_boundary_receipt:proof};
+  assert.equal(readyJobAccountability(job,at(36)).status,"verified_factory_boundary");
+  for(const patch of [{production_request_id:id(9)},{factory_boundary_receipt:null},{output_count:5},{pending_output_routes:["FB"]}])
+    assert.equal(readyJobAccountability({...job,...patch},at(36)).status,"completion_evidence_unavailable");
+  assert.equal(readyJobAccountability({...job,status:"blocked",stage:"dependency_wait"},at(36)).status,"unresolved_blocked");
+  assert.equal(readyJobAccountability({...job,status:"awaiting_review"},at(36)).status,"open_queue_case");
+  assert.equal(readyJobAccountability({...job,status:"blocked",stage:"manual_production",completed_reason:"manual_production"},at(36)).status,"explicit_manual_route");
+});
+test("Exact scoped aggregate counts cases once, separates unverified and missing, never fabricates compliance",()=>{
+  const a={idea_id:id(1),found:true,handoff_sla:{status:"late"},accountability:{status:"unresolved_blocked"}};
+  const b={idea_id:id(2),found:true,handoff_sla:{status:"unknown"},accountability:{status:"completion_evidence_unavailable"}};
+  const s=summarizeExactHandoffs([a,a,b,{idea_id:id(3),found:false},{idea_id:id(4),found:false,read_error:"unavailable"}]);
+  assert.deepEqual([s.requested,s.found,s.late,s.unknown,s.not_found,s.unreadable,s.measured_completed,s.unresolved_blocked,s.completion_evidence_unavailable],[4,2,1,1,1,1,1,1,1]);
+  assert.equal(s.target_met_ratio,0);
+  assert.equal(summarizeExactHandoffs([b]).target_met_ratio,null);
 });

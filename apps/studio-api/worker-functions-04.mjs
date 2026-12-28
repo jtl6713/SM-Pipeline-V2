@@ -1,4 +1,4 @@
-import { ideaHandoffClock, jobHandoffSla } from "./idea-production-handoff-sla.mjs";
+import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs } from "./idea-production-handoff-sla.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
 import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
@@ -12129,6 +12129,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
         completed_reason: "awaiting_final_approval",
         production_request_id: requestRecord.id,
         ...handoffEvidence,
+        ...(monitored.factory_boundary_receipt?{factory_boundary_receipt:monitored.factory_boundary_receipt}:{}),
         output_count: monitored.output_count,
         expected_output_count: monitored.expected_output_count,
         plan_check_reason: monitored.plan_check_reason,
@@ -12893,6 +12894,7 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
       return {
         idea_id: id, found: true, status: job.status || null, stage: job.stage || null,
         handoff_sla:jobHandoffSla(job),
+        accountability:readyJobAccountability(job),
         attempts: Number(job.attempts || 0),
         consecutive_admission_deferrals: Number(job.consecutive_admission_deferrals || 0),
         consecutive_pressure_deferrals: Number(job.consecutive_pressure_deferrals || 0),
@@ -12920,6 +12922,7 @@ export async function getStudioReadyProductionDiagnostic(request, env, url) {
   return respond(request, env, {
     ok: true, read_only: true, source: "worker_r2_binding",
     inspected_at: new Date().toISOString(), heartbeat, jobs,
+    handoff_summary:summarizeExactHandoffs(jobs),
   });
 }
 

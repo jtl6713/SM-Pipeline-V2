@@ -136,3 +136,63 @@ export function jobHandoffSla(job, nowMs=Date.now()) {
   return measureHandoffSla(scoped,entry,nowMs,
     ["awaiting_review","completed"].includes(job?.status));
 }
+
+
+// #5787: seal the exact family only on the already-loaded canonical complete
+// plan/Factory readback, in the current queue claim's existing CAS. This is a
+// boundary observation (including prior verified approvals), not a publish
+// receipt, a new approval, or permission to abandon an incomplete family.
+export function buildFactoryBoundaryReceipt(request,coverage,outputs,now=new Date().toISOString()){
+  const f=request?.fields||{},idea=sole(f.Idea_Candidate),profile=sole(f.Content_Profile);
+  const ids=Array.isArray(outputs)?outputs.map(x=>x?.id):[];
+  if(f.Request_Status!=="Promoted"||f.Test_Run_ID||!rec.test(request?.id||"")||!rec.test(idea||"")||
+     !rec.test(profile||"")||!Number.isFinite(timestamp(now))||
+     coverage?.complete!==true||coverage.plan_check_reason!=="all_planned_outputs_factory_ready"||
+     !Array.isArray(coverage.missing_output_routes)||coverage.missing_output_routes.length||
+     !Array.isArray(coverage.pending_output_routes)||coverage.pending_output_routes.length||
+     !idsValid(ids)||ids.length>20||ids.length!==coverage.output_count||ids.length!==coverage.expected_output_count)return null;
+  return {schema:"studio.factory-boundary.1",source:"complete_saved_plan_readback",
+    idea_id:idea,profile_id:profile,request_id:request.id,output_ids:[...ids].sort(),
+    verified_at:iso(timestamp(now))};
+}
+export function readyJobAccountability(job,nowMs=Date.now()){
+  const proof=job?.factory_boundary_receipt;
+  const verified=job?.status==="completed"&&job.stage==="awaiting_final_approval"&&
+    job.completed_reason==="awaiting_final_approval"&&job.plan_check_reason==="all_planned_outputs_factory_ready"&&
+    proof?.schema==="studio.factory-boundary.1"&&proof.source==="complete_saved_plan_readback"&&
+    rec.test(job.idea_id||"")&&rec.test(job.profile_id||"")&&rec.test(job.production_request_id||"")&&
+    proof.idea_id===job.idea_id&&proof.profile_id===job.profile_id&&proof.request_id===job.production_request_id&&
+    idsValid(proof.output_ids)&&proof.output_ids.length<=20&&proof.output_ids.length===job.expected_output_count&&
+    proof.output_ids.length===job.output_count&&Array.isArray(job.missing_output_routes)&&!job.missing_output_routes.length&&
+    Array.isArray(job.pending_output_routes)&&!job.pending_output_routes.length&&
+    Number.isFinite(timestamp(proof.verified_at))&&timestamp(proof.verified_at)<=nowMs;
+  if(verified)return {status:"verified_factory_boundary",source:proof.source,verified_at:proof.verified_at,output_ids:proof.output_ids};
+  if(job?.status==="completed")return {status:"completion_evidence_unavailable"};
+  if(job?.status==="blocked"&&job.stage==="manual_production"&&job.completed_reason==="manual_production")
+    return {status:"explicit_manual_route"};
+  if(job?.status==="blocked")return {status:"unresolved_blocked",reason:job.completed_reason||job.stage||"unknown"};
+  if(["queued","running","retry_wait","awaiting_review"].includes(job?.status))
+    return {status:"open_queue_case",stage:job.stage||null};
+  return {status:"unverified"};
+}
+export function summarizeExactHandoffs(jobs){
+  const unique=new Map((jobs||[]).map(job=>[job.idea_id,job]));
+  const summary={scope:"requested_exact_idea_ids_only",requested:unique.size,found:0,not_found:0,unreadable:0,
+    within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0,
+    verified_factory_boundaries:0,unresolved_blocked:0,completion_evidence_unavailable:0};
+  for(const job of unique.values()){
+    if(job.read_error){summary.unreadable++;continue;}
+    if(!job.found){summary.not_found++;continue;}
+    summary.found++;
+    const status=job.handoff_sla?.status;
+    if(["within_target","late","awaiting_entry_verification","deadline_passed_entry_unverified"].includes(status))summary[status]++;
+    else summary.unknown++;
+    const accountable=job.accountability?.status;
+    if(accountable==="verified_factory_boundary")summary.verified_factory_boundaries++;
+    if(accountable==="unresolved_blocked")summary.unresolved_blocked++;
+    if(accountable==="completion_evidence_unavailable")summary.completion_evidence_unavailable++;
+  }
+  summary.measured_completed=summary.within_target+summary.late;
+  summary.target_met_ratio=summary.measured_completed?summary.within_target/summary.measured_completed:null;
+  return summary;
+}

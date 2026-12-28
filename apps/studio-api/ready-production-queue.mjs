@@ -883,6 +883,10 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     const next = {
       ...value,
       ...safeOutcome,
+      // A reopened/recompleted case must not inherit a historical Factory
+      // boundary receipt from a different observation or revision.
+      ...(value.factory_boundary_receipt!==undefined || safeOutcome.factory_boundary_receipt!==undefined ?
+        {factory_boundary_receipt:status==="completed" ? safeOutcome.factory_boundary_receipt??null : null} : {}),
       ...(deterministic || value.asset_wait!==undefined ? {asset_wait: deterministic ? {...deterministic,count} : null} : {}),
       pressure_change_witness:null,
       pressure_denial_witness:null,
