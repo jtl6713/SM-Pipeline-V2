@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {authorizedAgentActivityScope,summarizePriorityActivity,summarizeOverdueAccountability,readHomeAgentActivity,attachHomeAgentActivity} from "./recovery-agent-activity-home.mjs";
+const now=Date.parse("2026-12-27T23:00:00Z");
+const profiles=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"].map(id=>({id}));
+const row=(native,at=now-1)=>({owner:"agent",epoch:2,inFlight:false,desired:{owner:"agent",epoch:2},lastReceipt:{owner:"agent",epoch:2,at,outcome:"returned",native}});
+test("full exact profile scope only; never read global agent receipts for filtered or partial scopes",async()=>{
+ let reads=0;
+ const deps={readOwner:async()=>{reads++;},readLedger:async()=>{reads++;}};
+ for(const [scope,filter] of [[profiles.slice(1),{}],[profiles,{profileId:profiles[0].id}],[profiles,{platform:"Facebook"}],[profiles,{mode:"automatic"}],[profiles,{outputType:"Story"}]]){
+  assert.equal(await readHomeAgentActivity({get(){}},scope,filter,now,deps),null);
+ }
+ assert.equal(reads,0);assert.equal(authorizedAgentActivityScope(profiles,{}),true);
+});
+test("latest real owner settlement is distinct from stale, blocked, mismatched and in-flight evidence",()=>{
+ const live=summarizePriorityActivity("asset_ready_ideas","Ideas",row({status:"returned",examined:4,queued:2,errors:0}),now);
+ assert.equal(live.status,"recent_settlement");assert.equal(live.lastInvocation.queued,2);assert.equal(live.heartbeatAt,null);
+ assert.equal(summarizePriorityActivity("asset_ready_ideas","Ideas",row({status:"returned"},now-600000),now).status,"stale");
+ assert.equal(summarizePriorityActivity("asset_ready_ideas","Ideas",row({status:"busy"}),now).status,"blocked_or_degraded");
+ assert.equal(summarizePriorityActivity("asset_ready_ideas","Ideas",{...row({status:"returned"}),owner:"legacy"},now).lastSettledAt,null);
+ assert.equal(summarizePriorityActivity("asset_ready_ideas","Ideas",{...row({status:"returned"}),inFlight:true,startedAt:now-3000},now).status,"in_flight_unsettled");
+});
+test("case ledger retains verification-required cases; recent bounded verified exits not counted as pending",()=>{
+ const ledger={observedAt:now-60000,entries:[{id:"a",firstSeen:now-600000,state:"overdue"},{id:"b",firstSeen:now-120000,state:"verification_required"}],resolved:[{id:"c",resolvedAt:now-1000},{id:"c",resolvedAt:now-1000}]};
+ const s=summarizeOverdueAccountability(ledger,now);
+ assert.equal(s.open,2);assert.equal(s.awaitingVerification,1);assert.equal(s.recentVerifiedExits,1);assert.equal(s.oldestOpenSince,now-600000);
+});
+test("only five bounded reads, six explicit logical responsibilities, no synthetic Factory or QA activity",async()=>{
+ let reads=0;
+ const data=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async(_,id)=>{reads++;return id==="failed"?row({status:"checked",eligible:5,examined:2,attempted:1,metadataRepaired:["one"],downstreamCompletionVerified:false}):null;},readLedger:async()=>{reads++;return {ledger:{observedAt:now-1,entries:[],resolved:[]}};}});
+ assert.equal(reads,5);assert.equal(data.lanes.length,6);
+ assert.equal(data.lanes.find(x=>x.id==="failed").lastInvocation.downstreamCompletionVerified,false);
+ assert.equal(data.lanes.find(x=>x.id==="factory").status,"separate_responsibility_not_verified");
+ assert.equal(data.lanes.find(x=>x.id==="quality").status,"live_activity_unavailable");
+ const old={panels:[{id:"agents",title:"Historical",note:"Recorded history.",points:[],extras:[]},{id:"production",points:[]}]};
+ const report=attachHomeAgentActivity(old,data);
+ assert.equal(report.panels[0].title,"Individual Agent Activity");assert.equal(report.panels[0].agentActivity,data);assert.equal(old.panels[0].title,"Historical");
+ assert.equal(report.panels[1],old.panels[1]);
+});
