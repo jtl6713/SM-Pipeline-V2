@@ -290,3 +290,19 @@ test("complete operator-held-only family avoids producer and continuation work b
  assert.equal((await monitorReadyProductionRequest({},request,deps)).plan_check_reason,"planned_output_missing");
  assert.deepEqual([reads,enqueues,advances],[4,2,2]);
 });
+
+test("terminal Published label without Factory approval evidence does not requeue production or certify completion",async()=>{
+ const request={id:"recPlan",fields:{Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:JSON.stringify({schema_version:"item4.output-plan.1",production_request_record_id:"recPlan",items:[{platform:"YouTube",output_type:"Short"}]})}};
+ const published={id:"recYt",fields:{Platform:"YouTube",Studio_Output_Type:"Short",Output_Status:"Published",Publish_Status:"Published",Render_Status:"Rendered"}};
+ let enqueues=0,advances=0,reads=0,rows=[published];
+ const deps={f:(r,k)=>r.fields[k],listStudioContinuationCandidates:async()=>{reads++;return rows;},
+  readyProductionOutputsAwaitingFinalApproval:()=>false,productionNotesRevisionOpen:()=>false,
+  parseStudioProductionJob:()=>({step:"blocked"}),enqueueStudioProductionJob:async()=>{enqueues++;},
+  advanceStudioProductionOutputs:async()=>{advances++;}};
+ const result=await monitorReadyProductionRequest({},request,deps);
+ assert.equal(result.complete,false);assert.equal(result.plan_check_reason,"planned_output_publication_verification_required");
+ assert.deepEqual(result.pending_output_routes,["YouTube / Short"]);assert.deepEqual([reads,enqueues,advances],[1,0,0]);
+ rows=[{...published,fields:{...published.fields,Publish_Status:"Not Ready"}}];
+ assert.equal((await monitorReadyProductionRequest({},request,deps)).plan_check_reason,"planned_output_not_factory_ready");
+ assert.deepEqual([reads,enqueues,advances],[2,1,1]);
+});
