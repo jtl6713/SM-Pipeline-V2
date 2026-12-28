@@ -624,3 +624,24 @@ test("#4632 missing render stage distinguishes stale rows from live producer pro
   assert.equal(missingRenderStageIssue({...row,render_status:"Rendering"},stale,at),null);
   assert.equal(missingRenderStageIssue({...row,updated_at:"2026-12-14T05:28:00Z"},stale,at),null);
 });
+
+// #5787: real R5 siblings use null Review_Status. This is not a technical
+// incident by itself, and lack of actual Factory/deep media evidence remains unknown.
+test("canonical unreviewed statuses match formal Factory visibility without auto-clearance",()=>{
+  for (const status of [null,"","Pending","Pending Review","Review Sent"]) {
+    const all=source().map(row=>({...row,review_status:status}));
+    const partial=assessProductionFactoryHandoff({request:request(),outputs:all});
+    assert.equal(partial.status,"verification_required");
+    assert.equal(partial.ready_count,4);
+    assert.equal(partial.findings.some(f=>f.reason==="review_handoff_status_mismatch"),false);
+    assert.equal(partial.publishing_authorized,false);
+    const projections=all.map(row=>({kind:"output",id:row.airtable_record_id,output_id:row.output_number,output_status:row.output_status,review_status:status,publish_status:row.publish_status,do_not_publish:false,review_package_ready:true}));
+    assert.equal(auditFactoryCardProjection(projections,[]).length,4);
+    assert.equal(auditFactoryCardProjection(projections,cards(all)).length,0);
+  }
+  for (const status of ["Changes Requested","Rejected","Approved","unrecognized"]) {
+    const all=source();all[3].review_status=status;
+    const result=assessProductionFactoryHandoff({request:request(),outputs:all});
+    assert.ok(result.findings.some(f=>f.reason==="review_handoff_status_mismatch"));
+  }
+});

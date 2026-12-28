@@ -1,5 +1,6 @@
 import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn } from "./idea-production-handoff-sla.mjs";
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
+import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
 import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
@@ -10315,7 +10316,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
 }
 /*__STUDIO_WORKER_END:getStudioOperationsQueue__*/
 
-export async function getFactoryDesk(request, env, authorization) {
+export async function getFactoryDesk(request, env, authorization, ctx = null) {
   const [queueResponse, deskControls, ideaCandidates] = await Promise.all([
     getStudioOperationsQueue(request, env, authorization),
     readFactoryDeskControls(env),
@@ -10328,6 +10329,12 @@ export async function getFactoryDesk(request, env, authorization) {
   const part = partitionFactoryLanes(queue.rows || [], deskControls, { ideaCandidates });
   const handoffFindings = auditFactoryCardProjection(
     queue.rows || [], part.lanes.needs_eyes || []);
+  // Only ordinary authorized, complete canonical Factory responses contribute
+  // observational evidence. Never refresh Factory or issue new DB reads for QA.
+  if (ctx?.waitUntil && authorization?.permissions?.tenant_admin === true &&
+      queue.read_source === "supabase" && !queue.warning && !(queue.fetch_errors||[]).length) {
+    try { ctx.waitUntil(recordFactoryProjectionObservation(env.STUDIO_MEDIA,queue.rows,part.lanes.needs_eyes).catch(()=>console.warn("FACTORY_PROJECTION_5787","unavailable"))); } catch {/* telemetry only */}
+  }
   const warningBits = [];
   if (queue.warning) warningBits.push(queue.warning);
   return respond(request, env, {
