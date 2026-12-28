@@ -1114,6 +1114,7 @@ ACTIVITY_KEYS = {
     "quality":("studio/recovery/quality-factory-activity-5787.v1.json", 98304),
     "factory":("studio/recovery/factory-boundary-activity-5787.v1.json", 40960),
     "factory_projection":("studio/recovery/factory-projection-5787.v1.json", 24576),
+    "factory_terminal":("studio/state/recovery-4874/factory-terminal-recovery-5787.v1.json", 8192),
     "ready_run":("studio/state/ready-production/v1/last-run.json", 32768),
     "capacity_hint":("studio/state/ready-production/v1/capacity-retry-hint.json", 8192),
     "handoff_proof":("studio/recovery/handoff-entry-observations-5787.v1.json", 24576),
@@ -1184,6 +1185,9 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
         r=row.get("lastReceipt")
         n=r.get("native") if isinstance(r,dict) and isinstance(r.get("native"),dict) else {}
         at=time_value(r.get("at")) if state.get("receiptMatchesSettledSlot") else None
+        dead=row.get("deadClaim")
+        if isinstance(dead,dict) and integer(dead.get("slot")) and time_value(dead.get("startedAt")) is not None and time_value(dead.get("releasedAt")) is not None and dead["startedAt"]<=dead["releasedAt"] and integer(row.get("lastSlot")) and dead["slot"]<=row["lastSlot"]:
+            state["lastDeadClaimRelease"]={k:dead[k] for k in ("slot","startedAt","releasedAt")}
         state["lastSettledAt"]=at
         state["fresh"]=at is not None and now-at<600000
         state["afterRelease"]=at is not None and at>=release_at
@@ -1243,8 +1247,16 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
         if outcomes.get("state")=="verified":
             ready["settledUniqueIdeas"]=len(outcomes["results"])
             ready["settledStages"]={stage:sum(r["stage"]==stage for r in outcomes["results"]) for stage in {r["stage"] for r in outcomes["results"]} if stage is not None}
+    terminal={"status":"not_observed"}
+    native=records.get("factory_terminal")
+    if isinstance(native,dict) and native.get("schema")==1 and isinstance(native.get("entries"),list) and 0<len(native["entries"])<=24:
+        entries=native["entries"]
+        verified=("already_authoritative_success","authoritative_output_removed")
+        queued=("one_bounded_retry_queued","verified_supabase_outage_retry_queued","verified_original_intent_retry_queued")
+        if all(isinstance(e,dict) and integer(e.get("outputId")) and e["outputId"]>0 and time_value(e.get("at")) is not None and isinstance(e.get("outcome"),str) and re.fullmatch(r"[a-z_]{1,80}",e["outcome"]) for e in entries) and len({e["outputId"] for e in entries})==len(entries):
+            terminal={"status":"native_recovery_observed","uniqueOutputIds":len(entries),"latestAt":max(e["at"] for e in entries),"afterRelease":any(e["at"]>=release_at for e in entries),"verifiedPriorDisposition":sum(e["outcome"] in verified for e in entries),"retryQueued":sum(e["outcome"] in queued for e in entries),"unresolvedOrRouted":sum(e["outcome"] not in verified+queued for e in entries)}
     projection=factory_projection_snapshot(records.get("factory_projection"),now,release_at,tracked_factory_ids)
-    return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"factoryProjection":projection,"overdue":overdue,"readyQueue":ready,"capacityRetryHint":capacity,
+    return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"factoryTerminalRecovery":terminal,"factoryProjection":projection,"overdue":overdue,"readyQueue":ready,"capacityRetryHint":capacity,
             "handoffEntryProof":handoff_entry_snapshot(records.get("handoff_proof"),now,release_at),
             "targetDurableObjectHeartbeatVerified":False,"supabaseReads":0,"providerWrites":0}
 
