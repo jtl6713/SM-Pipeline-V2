@@ -11,5 +11,5 @@
   "source_artifact_digest": "sha256:969b396bbedd717508dc8cf1657390c595142b0e12ad13bb5444a3f7c9ba91c1",
   "source_min_observed_at": "2026-12-28T14:59:25Z",
   "previous_idea_slot": 29973755,
-  "verify_heartbeat_watch_only": true
+  "verify_lifecycle_receipts_only": true
 }
