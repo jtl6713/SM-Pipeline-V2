@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "operation": "refresh_all_active_telemetry_only",
+  "expected_worker_version": "9635771d-2bb7-4829-a253-3f9d08cd3f35",
+  "expected_source_version": "pinned_release_artifact",
+  "source_release_run": "52207514912",
+  "source_release_sha": "808a9c8488c90819fb9502a411bcd5eb3b5a78f2",
+  "source_artifact_id": "18014737647",
+  "source_artifact_digest": "sha256:0927902cd44818c3a60787f9ce5ac349d3eca5184e03372809c1c4b073f38eaf",
+  "target_config_sha256": "c11cece464353a978be428acd10308216d18d5afc7674f5662c67a501b56acb2"
+}
