@@ -990,3 +990,22 @@ test('archived rejection and legacy derived survivor requests cannot automatical
     assert.equal(h.factoryRecoveryEntries().length,0);
   }
 });
+
+test("only confirmed partial acceptance expires, preserving newer errors and desk warnings", () => {
+  assert.match(js, /outputs\.\$\{skippedNote\}`, false, true\);/);
+  const node = {classList:{toggle(_, value){node.error=value}}};
+  const state = {desk:{warning:"Desk warning"}};
+  let timer;
+  const status = new Function("$","state","setTimeout","clearTimeout",
+    js.slice(js.indexOf("let skipNoticeTimer;"),js.indexOf("function setBatchSubmissionError"))+"return setStatus;"
+  )(()=>node,state,(fn,ms)=>{assert.equal(ms,30000);return timer=fn},id=>{if(timer===id)timer=null});
+  status("4 skipped",false,true);
+  assert.equal(node.error,false);
+  timer();
+  assert.equal(node.textContent,"Desk warning");
+  status("4 skipped",false,true);
+  status("Unconfirmed",true);
+  assert.equal(timer,null);
+  assert.equal(node.error,true);
+  assert.equal(node.textContent,"Unconfirmed");
+});
