@@ -1363,8 +1363,22 @@ def ap1c_cursor_snapshot(cursor,now):
         return {"status":"decision_evidence_invalid",**position}
     counts={}
     for row in kept:counts[row["reason"]]=counts.get(row["reason"],0)+1
+    restored=cursor.get("provenance_restorations")
+    provenance={"status":"not_observed"}
+    if isinstance(restored,list) and len(restored)<=40:
+        proven=[]
+        for r in restored:
+            if not isinstance(r,dict) or not integer(r.get("output_number")) or r["output_number"]<=0 or not integer(r.get("slide_count")) or not 1<=r["slide_count"]<=10 or not isinstance(r.get("at"),str):
+                proven=None;break
+            try: at=datetime.fromisoformat(r["at"].replace("Z","+00:00")).timestamp()*1000
+            except (ValueError,OverflowError):proven=None;break
+            if not 0<at<=now:proven=None;break
+            proven.append({"outputNumber":r["output_number"],"slideCount":r["slide_count"],"at":r["at"]})
+        if proven is not None and len({r["outputNumber"] for r in proven})==len(proven):
+            provenance={"status":"bounded_metadata_restoration_readbacks","uniqueOutputs":len(proven),"lastVerifiedRepairSlideCount":sum(r["slideCount"] for r in proven),"receipts":proven,"publicationProof":False}
+        else:provenance={"status":"invalid"}
     return {"status":"bounded_distinct_decisions","lastObservation":last,"distinctOutputCount":len(kept),"reasonCounts":counts,
-            "rearmedUnique":sum(r["outcome"]=="rearmed" for r in kept),"providerPublicationProof":False,"recent":kept,**position}
+            "rearmedUnique":sum(r["outcome"]=="rearmed" for r in kept),"providerPublicationProof":False,"recent":kept,"provenanceRestorations":provenance,**position}
 
 def aged_monitor_snapshot(value,now):
     if not isinstance(value,dict) or value.get("schema")!=1 or not isinstance(value.get("entries"),list) or len(value["entries"])>4:
@@ -1435,6 +1449,10 @@ class CompactRecoveryEvidenceTests(unittest.TestCase):
         result=ap1c_cursor_snapshot(c,now)
         self.assertEqual(result["reasonCounts"],{"public_source_head_unverified":1})
         self.assertFalse(result["providerPublicationProof"])
+        restoration={"output_number":10043,"slide_count":4,"at":at}
+        proven=ap1c_cursor_snapshot({**c,"provenance_restorations":[restoration]},now)["provenanceRestorations"]
+        self.assertEqual((proven["uniqueOutputs"],proven["lastVerifiedRepairSlideCount"]),(1,4));self.assertFalse(proven["publicationProof"])
+        self.assertEqual(ap1c_cursor_snapshot({**c,"provenance_restorations":[restoration,restoration]},now)["provenanceRestorations"]["status"],"invalid")
         self.assertEqual(ap1c_cursor_snapshot({**c,"recent":[row,row]},now)["status"],"decision_evidence_invalid")
         self.assertEqual(ap1c_cursor_snapshot({"schema":1,"last":10043},now)["status"],"observed_position_only")
     def test_historical_receipt_prefix_exact_identity_and_not_current_proof(self):
