@@ -1,3 +1,4 @@
+import { directHandoffClock, isDirectHandoffSource, validDirectHandoffClock } from "./direct-production-handoff-sla.mjs";
 // #5787: SLA evidence is observational, never authorization to promote.
 // Versioned selected-VO acceptance is the first supported canonical arming event.
 export const IDEA_HANDOFF_TARGET_MS = 30 * 60_000;
@@ -53,7 +54,8 @@ export function canonicalArmingReceipt(idea,{source,requestId=null,ids,now=new D
   return {schema:"studio.idea-arming.1",source,idea_id:idea.id,profile_id:profile,request_id:requestId,
     selection_revision:r,selected_ids:[...ids],armed_at:iso(timestamp(now))};
 }
-export function ideaHandoffClock(idea){
+export function ideaHandoffClock(idea,request=null){
+  if(request){const direct=directHandoffClock(idea,request);if(direct)return direct;}
   const selected=selectedVoHandoffClock(idea);
   if(selected)return selected;
   const f=idea?.fields||{},r=f.Studio_Idea_Arming_Receipt,profile=sole(f.Content_Profile);
@@ -83,6 +85,7 @@ export function genericHandoffRequestMatches(clock,request,manifestIds){
 }
 
 export function validHandoffClock(clock, job) {
+  if(isDirectHandoffSource(clock?.source))return validDirectHandoffClock(clock,job);
   const vo=clock?.source==="selected_vo_acceptance";
   if (clock?.schema!=="studio.idea-handoff-clock.1" || (!vo&&!ARM_ROUTES.has(clock.source)) ||
       !rec.test(clock.idea_id||"") || !rec.test(clock.profile_id||"") || !rev.test(clock.selection_revision||"") ||

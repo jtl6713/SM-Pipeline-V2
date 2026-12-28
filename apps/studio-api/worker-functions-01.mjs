@@ -1,3 +1,4 @@
+import { buildDirectUploadAcceptance } from "./direct-production-handoff-sla.mjs";
 import { publicationSeason, inSeason } from "./seasonal-schedule.mjs";
 import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
 import { producerOwnsMetaGallery4522, completedMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
@@ -7028,11 +7029,13 @@ export async function completeItem4LargeVideoUploadSession(request, env, url, au
   let record = await loadAuthorizedProductionRequest(env, recordId, authorization);
   assertEditableProductionRequest(record);
   const body = await readJsonBody(request);
+  let directSlaIdea=null;
   if(dedicatedVibe) {
     const ideaIds=f(record,"Idea_Candidate");
     const idea=Array.isArray(ideaIds)&&ideaIds.length===1?await loadAuthorizedIdea(env,ideaIds[0],authorization):null;
     if(!verifiedVibeRequest(record,idea,f(idea,"Content_Profile")?.[0])||!vibeRequestOperationAllowed({operation:"complete",asset:assetId},record,body))
       throw new HttpError(409,"Dedicated Vibe Cut source or upload state changed; reconcile before retrying");
+    directSlaIdea=idea;
   }
   const parts = Array.isArray(body?.parts) ? body.parts : [];
   if (!parts.length) throw new HttpError(400, "parts are required");
@@ -7139,7 +7142,18 @@ export async function completeItem4LargeVideoUploadSession(request, env, url, au
     finalized.compression_status = "skipped";
   }
   const nextAssets = assets.map((row) => (String(row?.id || "") === String(draft.id) ? finalized : row));
+  // The accepted upload and canonical media state are written together. The
+  // DB transition stamps the final prerequisite even if the Runner later
+  // writes compression readiness. Observation must not delay media intake.
+  let directAcceptance=null;
+  if(dedicatedVibe||studioIsAzFinishedVideo(record))try{
+    if(!directSlaIdea){const ideaId=firstLinkedRecordId(f(record,"Idea_Candidate"));if(ideaId)directSlaIdea=await loadAuthorizedIdea(env,ideaId,authorization);}
+    directAcceptance=buildDirectUploadAcceptance({request:record,idea:directSlaIdea,actorId:authorization?.user?.record_id,
+      source:dedicatedVibe?"direct_vibe_upload":"direct_finished_video_upload",
+      existing:assets.filter(row=>String(row?.id||"")!==String(draft.id)),uploaded:[finalized]});
+  }catch{/* telemetry must not block a stored source */}
   record = await item4UpdateRequestState(env, recordId, {
+    ...(directAcceptance?{Studio_Direct_Upload_Acceptance:directAcceptance}:{}),
     Studio_Master_Assets_JSON: JSON.stringify(nextAssets),
     Studio_Master_Asset_Count: nextAssets.length,
     Studio_Master_Asset_Status: dedicatedVibe || needsCompress ? "Uploading" : "Ready",
@@ -7382,11 +7396,22 @@ export async function uploadItem4MasterAssets(request, env, url, authorization, 
           console.warn("Item 4 clip poster staging failed", error);
         }
       }
+      // Direct Finished Video's server-staged files are complete, including
+      // an optional cover; compression/Drive readiness is separate.
+      if(finishedVideo&&!automaticEzIntake&&studioIsAzFinishedVideo(record))row.upload_status="complete";
       uploaded.push(row);
     }
     const assets = [...existing, ...uploaded];
     const needsCompress = item4AssetsNeedStudioCompress(assets);
+    let directAcceptance=null;
+    if(finishedVideo&&!automaticEzIntake&&studioIsAzFinishedVideo(record))try{
+      const ideaId=firstLinkedRecordId(f(record,"Idea_Candidate"));
+      const idea=ideaId?await loadAuthorizedIdea(env,ideaId,authorization):null;
+      directAcceptance=buildDirectUploadAcceptance({request:record,idea,actorId:authorization?.user?.record_id,
+        source:"direct_finished_video_upload",existing,uploaded});
+    }catch{/* the saved source still proceeds */}
     record = await item4UpdateRequestState(env, recordId, {
+      ...(directAcceptance?{Studio_Direct_Upload_Acceptance:directAcceptance}:{}),
       Studio_Master_Assets_JSON: JSON.stringify(assets),
       Studio_Master_Asset_Count: assets.length,
       Studio_Master_Asset_Status: finishedVideo && !needsCompress ? "Ready" : "Uploading",

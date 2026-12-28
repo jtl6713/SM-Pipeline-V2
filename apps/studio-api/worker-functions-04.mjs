@@ -12118,7 +12118,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   if (delivery.blocked) return delivery.result;
   let requestRecord = delivery.requestRecord;
   if (requestRecord && String(f(requestRecord, "Request_Status") || "").trim() === "Promoted") {
-    const clock=ideaHandoffClock(idea);
+    const clock=ideaHandoffClock(idea,requestRecord);
     const entry=requestRecord.fields?.Studio_Production_Handoff_Receipt;
     const handoffEvidence=clock && entry ? {handoff_clock:clock,handoff_entry:entry} : {};
     const monitored = await monitorReadyProductionRequest(env, requestRecord);
@@ -12384,6 +12384,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
   // Align untouched auto companions only; preserve operator and QA authority.
   if(!acceptedEz && !listenerOwned)await reconcileAutonomousPlanOutputSpillover(env, requestRecord);
+  const directClock=verifiedVibeDraft?ideaHandoffClock(idea,requestRecord):null;
   const finished = await finishAutonomousProductionRequest(
     env,
     authorization,
@@ -12395,6 +12396,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   );
   return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
     status: finished.waiting ? "retry_wait" : "awaiting_review",
+    ...(directClock?{handoff_clock:directClock}:{}),
     stage: finished.waiting
       ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : finished.waiting_reason === "waiting_assets" ? "waiting_assets" : "waiting_variants")
       : "production_render_qa",
@@ -12600,7 +12602,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         ideaId,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
-        handoffClock:ideaHandoffClock(idea),
+        handoffClock:ideaHandoffClock(idea,draft),
         createdAt: f(idea, "Create_Date") || idea.createdTime || f(draft, "Created_At") || null,
       });
       if (result.created || result.revived) {
