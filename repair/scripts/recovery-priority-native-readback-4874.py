@@ -204,6 +204,21 @@ class Tests(unittest.TestCase):
         self.assertNotIn("recAAAAAAAAAAAAAA",json.dumps(out))
         self.assertNotIn("private",json.dumps(out))
 
+    def test_capacity_diagnostic_counts_unique_selected_and_suppresses_raw_idea_ids(self):
+        now=1797894002000
+        idea="recAAAAAAAAAAAAAA"
+        run={"schema":"studio.ready-production.cron.1","selected":[idea],"claimed":0,"admission_deferrals":[{"idea_id":idea,"reason":"global_capacity"},{"idea_id":idea,"reason":"global_capacity"}],
+             "capacity_retry_candidate":idea,"selected_handoff_sla":{"scope":"selected_queue_snapshots_only","selected":1,"within_target":0,"late":0,"awaiting_entry_verification":0,"deadline_passed_entry_unverified":0,"unknown":1,"jobs":[{"idea_id":idea,"status":"unknown"}]}}
+        hint={"schema":"studio.ready-capacity-retry.1","idea_id":idea,"denied_at_ms":now-120000,"retry_at_ms":now-30000,"expires_at_ms":now+35000}
+        report=activity_snapshot({"ready_run":run,"capacity_hint":hint},now,now-1000)
+        self.assertEqual(report["readyQueue"]["globalCapacityDeferredUniqueIdeas"],1)
+        self.assertEqual(report["readyQueue"]["selectedSlaCounts"]["unknown"],1)
+        self.assertEqual(report["capacityRetryHint"]["status"],"retry_window_open")
+        self.assertTrue(report["capacityRetryHint"]["candidateInLatestObservedRun"])
+        self.assertNotIn(idea,json.dumps(report))
+        run["selected_handoff_sla"]["unknown"]=2
+        self.assertNotIn("selectedSlaCounts",activity_snapshot({"ready_run":run},now,now-1)["readyQueue"])
+
     def row(self, lane, slot=29959000, phase="ideas_active"):
         owner, epoch = ("agent",2) if lane == LANES[0] or phase=="both_active" else ("legacy",1)
         native = {"status":"returned","examined":2,"queued":0,"errors":0} if lane==LANES[0] else {"status":"adapter_returned"} if owner=="legacy" else {"status":"adapter_evaluated","scanned":3,"examined":3,"attempted":1,"confirmedPromoted":0,"deferred":1,"scopeWithheld":0,"healthDeferred":False}
@@ -1083,6 +1098,8 @@ ACTIVITY_KEYS = {
     "overdue":("studio/state/recovery-4874/overdue-accountability-v1.json", 131072),
     "quality":("studio/recovery/quality-factory-activity-5787.v1.json", 98304),
     "factory":("studio/recovery/factory-boundary-activity-5787.v1.json", 40960),
+    "ready_run":("studio/state/ready-production/v1/last-run.json", 32768),
+    "capacity_hint":("studio/state/ready-production/v1/capacity-retry-hint.json", 8192),
 }
 def activity_snapshot(records, now, release_at):
     def time_value(v):
@@ -1135,7 +1152,25 @@ def activity_snapshot(records, now, release_at):
         overdue={"status":"observed","observedAt":d["observedAt"],"openUniqueOutputs":len(entries),
                  "awaitingVerification":sum(e.get("state")=="verification_required" for e in entries.values()),
                  "recentVerifiedExits":len({e["id"] for e in d["resolved"] if isinstance(e,dict) and rec(e.get("id")) and time_value(e.get("resolvedAt")) is not None})}
-    return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"overdue":overdue,
+    run=records.get("ready_run"); hint=records.get("capacity_hint")
+    ready={"status":"not_observed"};capacity={"status":"not_observed"}
+    if isinstance(run,dict) and run.get("schema")=="studio.ready-production.cron.1":
+        selected=run.get("selected")
+        if isinstance(selected,list) and len(selected)<=8 and all(rec(i) for i in selected) and len(selected)==len(set(selected)):
+            ready={"status":"observed","selectedUniqueIdeas":len(selected),"claimed":metric(run.get("claimed"))}
+            denials=run.get("admission_deferrals")
+            if isinstance(denials,list) and len(denials)<=8:
+                ready["globalCapacityDeferredUniqueIdeas"]=len({d["idea_id"] for d in denials if isinstance(d,dict) and d.get("idea_id") in selected and d.get("reason")=="global_capacity"})
+            evidence=run.get("selected_handoff_sla")
+            statuses=("within_target","late","awaiting_entry_verification","deadline_passed_entry_unverified","unknown")
+            if isinstance(evidence,dict) and evidence.get("scope")=="selected_queue_snapshots_only" and evidence.get("selected")==len(selected) and isinstance(evidence.get("jobs"),list) and len(evidence["jobs"])==len(selected) and all(isinstance(j,dict) and rec(j.get("idea_id")) and j.get("status") in statuses for j in evidence["jobs"]) and {j["idea_id"] for j in evidence["jobs"]}==set(selected):
+                counts={k:sum(j["status"]==k for j in evidence["jobs"]) for k in statuses}
+                if all(evidence.get(k)==v for k,v in counts.items()):ready["selectedSlaCounts"]=counts
+    if isinstance(hint,dict) and hint.get("schema")=="studio.ready-capacity-retry.1" and rec(hint.get("idea_id")) and time_value(hint.get("denied_at_ms")) is not None and hint.get("retry_at_ms")==hint["denied_at_ms"]+90000 and hint.get("expires_at_ms")==hint["denied_at_ms"]+155000:
+        capacity={"status":"expired" if now>=hint["expires_at_ms"] else "retry_window_open" if now>=hint["retry_at_ms"] else "awaiting_original_retry",
+            "deniedAt":hint["denied_at_ms"],"retryAt":hint["retry_at_ms"],"expiresAt":hint["expires_at_ms"],
+            "candidateInLatestObservedRun":isinstance(run,dict) and run.get("capacity_retry_candidate")==hint["idea_id"]}
+    return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"overdue":overdue,"readyQueue":ready,"capacityRetryHint":capacity,
             "targetDurableObjectHeartbeatVerified":False,"supabaseReads":0,"providerWrites":0}
 
 def main():
