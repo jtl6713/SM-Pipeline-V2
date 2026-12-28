@@ -242,3 +242,32 @@ test("abandoned future AP1C lock is cleared only with a definite first rejection
  assert.equal(carouselAp1cMediaDecision({...future,publish_status:"Ready to Publish",scheduled_post_date:row.scheduled_post_date},slides,now).reason,"publication_lock_present");
  assert.equal(carouselAp1cImageUrlHealPatch(future,now,{assetPrepOnly:true,orphanedLock:{locked_at:at}}),null);
 });
+
+
+test("#5787 exact owner source repair restores missing slide lineage before normal guarded AP0C; no approval or schedule mutation",async()=>{
+ for(const mode of ['success','catalog_conflict','slide_cas','readback','output_revision','owner_hold']){
+  const {row,slides}=fixture(),store=new Map(),reads=[],writes=[],slideWrites=[];
+  Object.assign(row,{publish_status:"Ready to Schedule",scheduled_post_date:"2027-01-25T17:30:00Z",publish_retry_eligible:false,content_profile_id:"fccfe7a8-c65d-4b48-a1a7-54d9df4f87f0",updated_at:"2026-12-01T12:00:00Z"});
+  row.selected_assets.authority="studio_owner_uploaded_exact_source";row.error_messages.Publish_Retry_Eligible=false;
+  if(mode==='owner_hold')row.do_not_publish=true;
+  const profile="recABCDEFGHIJKLMN";
+  const catalog=row.selected_assets.selected_clips.map(c=>({airtable_record_id:c.mediaAssetRecordId,google_drive_file_id:c.googleDriveFileId,active:true,do_not_use:false,asset_status:"Available",rights:"Owned",profile}));
+  if(mode==='catalog_conflict')catalog[1].rights="Unknown";
+  slides.forEach((s,i)=>{s.id="ffcfe7a8-c65d-4b48-a1a7-54d9df4f87f"+i;s.updated_at=row.updated_at;delete s.fields.Asset_Family_Key;delete s.fields["Google Drive File ID"];});
+  const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://fixture.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"fixture",STUDIO_MEDIA:{get:async k=>store.has(k)?{text:async()=>store.get(k)}:null,put:async(k,body)=>{store.set(k,body);return {etag:"stored"};}}};
+  const result=await studioHealIgCarouselAp1cImageUrl(env,{nowMs:now,lock:async(id,fn)=>fn(),read:async path=>{
+   reads.push(path);if(path.includes("output_number=gt."))return [{airtable_record_id:row.airtable_record_id,output_number:row.output_number}];
+   if(path.startsWith("content_profiles?"))return [{airtable_record_id:profile}];if(path.startsWith("media_assets?"))return catalog;
+   if(path.startsWith("carousel_slides?"))return mode==='readback'&&slideWrites.length?[{...slides[0],fields:{...slides[0].fields,Asset_Family_Key:null}},slides[1]]:slides;
+   if(path.includes("&updated_at=eq."))return mode==='output_revision'?[]:[{airtable_record_id:row.airtable_record_id,updated_at:row.updated_at}];return [row];
+  },verifyPublic:async()=>true,patchSlides:async(path,args)=>{
+   slideWrites.push([path,args]);assert.match(path,/updated_at=eq\./);assert.match(path,/deleted_from_carousel=eq.false&select=id/);
+   const s=slides.find(r=>path.includes(r.id));assert.ok(s);if(mode==='slide_cas')return [];
+   assert.equal(s.fields['Final Image URL'],args.body.fields['Final Image URL']);assert.equal(s.fields['Approved For Final'],args.body.fields['Approved For Final']);s.fields=args.body.fields;return [{id:s.id}];
+  },write:async(...args)=>{writes.push(args);return [{airtable_record_id:row.airtable_record_id}];}});
+  if(mode==='success'){
+   assert.equal(result.healed[0].proof,"owner_exact_source_provenance_repaired");assert.equal(slideWrites.length,2);assert.equal(writes.length,1);assert.equal(reads.length,7);
+   const body=writes[0][1].body;assert.equal(body.ig_carousel_status,"Ready for Asset Prep");assert.equal(body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].provenance_repaired_slide_count,2);assert.equal('scheduled_post_date' in body,false);assert.equal('review_status' in body,false);assert.equal('publish_retry_eligible' in body,false);
+  }else{assert.equal(writes.length,0,mode);assert.equal(result.healed.length,0,mode);if(mode==='catalog_conflict'||mode==='owner_hold')assert.equal(slideWrites.length,0,mode);}
+ }
+});

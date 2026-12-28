@@ -10,6 +10,7 @@
  * Status-only / schedule-free. Never creates Meta objects. Never Approves.
  */
 import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { proposeCarouselProvenanceRepair, repairCarouselSlideProvenance } from "./carousel-provenance-repair.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { renderingReviewHoldPresent, RENDER_REVIEW_HOLD_FIELDS } from "./rendering-review-publication-hold.mjs";
@@ -198,6 +199,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
   const read=options.read||((path)=>supabaseRest(env,path));
   const write=options.write||((path,args)=>patchOutputReceipts(env,path,args));
   const verifyPublic=options.verifyPublic||publicJpegAvailable;
+  const patchSlides=options.patchSlides||((path,args)=>supabaseRest(env,path,args));
   const lock=options.lock||((id,fn)=>withOutputApprovalLock(bucket,id,fn));
   const nowMs=Number.isFinite(options.nowMs)?options.nowMs:Date.now();
   const imageUrl=encodeURIComponent('"*image_url is required*"');
@@ -206,7 +208,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
     +"&ig_carousel_status=eq."+encodeURIComponent("Assets Ready")
     +"&error_messages->>IG_Carousel_Error_Message.ilike."+imageUrl;
   const fieldSelect=[
-    "id","airtable_record_id","output_number","platform","platform_output_type","studio_output_type",
+    "id","airtable_record_id","output_number","content_profile_id","platform","platform_output_type","studio_output_type",
     "test_run_id","published_at","platform_post_url","ig_carousel_status","do_not_publish","publish_hold_reason",
     "review_status","output_status","publish_status","publish_method","auto_publish_enabled","scheduled_post_date","publish_retry_eligible","publish_hold_set_at","publish_hold_released_at",
     "selected_assets","render_clip_list","selected_clip_count","error_messages:studio_home_overview_error_messages","updated_at",
@@ -241,21 +243,36 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       // Cheap fences before reading the existing 2–10 approved slides.
       const approvalReason=carouselAp1cApprovalReason(row,nowMs);
       if(approvalReason)return deferred(approvalReason);
-      const slides=await read("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."
-        +encodeURIComponent(JSON.stringify([row.output_number]))+"&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=current_order.asc,airtable_record_id.asc&limit=12");
-      const decision=carouselAp1cMediaDecision(row,slides,nowMs);
+      const readSlides=()=>read("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."
+        +encodeURIComponent(JSON.stringify([row.output_number]))+"&select=id,airtable_record_id,current_order,deleted_from_carousel,fields,updated_at&order=current_order.asc,airtable_record_id.asc&limit=12");
+      let slides=await readSlides();
+      let decision=carouselAp1cMediaDecision(row,slides,nowMs),provenanceRepaired=0,urlsVerified=false;
+      if(!decision.ok&&decision.reason==="native_gallery_source_provenance_unverified"){
+        const plan=proposeCarouselProvenanceRepair(row,slides);
+        if(!plan.ok)return deferred(plan.reason);
+        const proposed=carouselAp1cMediaDecision(row,plan.slides,nowMs);
+        // Only the proven first-child rejection / no saved session AP0C path.
+        if(!proposed.ok||proposed.stage!=="Ready for Asset Prep")return deferred("provenance_safe_asset_prep_unverified");
+        if(!(await Promise.all(proposed.urls.map(url=>verifyPublic(url)))).every(Boolean))return deferred("public_source_head_unverified");
+        urlsVerified=true;
+        const repaired=await repairCarouselSlideProvenance({row,slides,plan,read,patch:patchSlides,readSlides,at:new Date(nowMs).toISOString()});
+        if(!repaired.ok)return deferred(repaired.reason);
+        slides=repaired.slides;provenanceRepaired=repaired.repaired;
+        decision=carouselAp1cMediaDecision(row,slides,nowMs);
+      }
       if(!decision.ok)return deferred(decision.reason);
-      if(!(await Promise.all(decision.urls.map(url=>verifyPublic(url)))).every(Boolean))return deferred("public_source_head_unverified");
+      if(!urlsVerified&&!(await Promise.all(decision.urls.map(url=>verifyPublic(url)))).every(Boolean))return deferred("public_source_head_unverified");
       const patch=carouselAp1cImageUrlHealPatch(row,nowMs,{assetPrepOnly:decision.assetPrepOnly===true,orphanedLock:decision.orphanedLock??null});
       if(!patch)return deferred("retry_not_authorized");
       patch.body.ig_carousel_status=decision.stage;
       patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].proof=decision.proof;
       patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].slide_count=decision.urls.length;
+      if(provenanceRepaired)patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].provenance_repaired_slide_count=provenanceRepaired;
       const updated=await write("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)
         +"&published_at=is.null&ig_carousel_status=eq."+encodeURIComponent("Assets Ready"),
         {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Publish_Started_At","Last_Publish_Attempt_At","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs","IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count",...RENDER_REVIEW_HOLD_FIELDS,"SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]});
       return Array.isArray(updated)&&updated.length===1&&updated[0].airtable_record_id===id
-        ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:decision.proof}],deferred:[]}
+        ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:provenanceRepaired?"owner_exact_source_provenance_repaired":decision.proof}],deferred:[]}
         :deferred("conditional_rearm_unconfirmed");
     });}catch(error){result={healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified"};}
     // The position was already advanced before exact reads. This second
@@ -265,3 +282,4 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
     return result;
   });}catch(error){return {healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified"};}
 }
+
