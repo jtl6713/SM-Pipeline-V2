@@ -1,3 +1,5 @@
+import {nativeStoryEvent} from "./native-story-receipt-capture.mjs";
+import {recordNativeStoryCapture} from "./recovery-overdue-accountability.mjs";
 import { canonicalArmingReceipt, ideaHandoffClock } from "./idea-production-handoff-sla.mjs";
 import {postIncidentProductionRequest} from './recovery-priority-admission.mjs';
 import {distinctHighPhotoCount,automaticPhotoDiscoveryCount} from './existing-library-auto-selection.mjs';
@@ -14995,6 +14997,13 @@ export async function studioPulseAp1IgsPoll(env, record) {
     };
   }
   const skipped = payload?.status === "skipped";
+  const event = !skipped && nativeStoryEvent(record, payload?.details?.run, Date.now());
+  if (event) {
+    const capture = await recordNativeStoryCapture(env.STUDIO_MEDIA, event);
+    // An accepted provider publication must never be replayed because
+    // evidence journaling was unavailable. Surface only a sanitized status.
+    console.info("native Story verification handoff", JSON.stringify({status:capture.status}));
+  }
   return {
     ok: true,
     skipped: skipped ? (payload?.details?.run?.reason || "python-skip") : undefined,
