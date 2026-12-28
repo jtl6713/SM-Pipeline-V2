@@ -199,7 +199,8 @@ test('active Ideas readback needs new source-owned epoch2 actual native evaluati
 test('every supported recovery mode and maximum valid run/attempt has a unique bounded Cloudflare name',()=>{
  const run='999999999999999999',attempt='9999';
  const modes=Object.keys(RECOVERY_PROBE_SUFFIXES);
- assert.equal(modes.length,17);
+ assert.equal(modes.length,18);
+ assert.equal(recoveryProbeName(run,'inspect-active-runtime',attempt),'studio-recovery-4874-probe-'+run+'-'+attempt+'-peek-active');
  const names=modes.map(mode=>recoveryProbeName(run,mode,attempt));
  assert.equal(new Set(names).size,modes.length);
  for(const name of names){assert.ok(name.startsWith('studio-recovery-4874-probe-'));assert.ok(name.length<=63);}
@@ -272,4 +273,31 @@ test('staged Production diagnostic reports stale or degraded health without clai
  assert.equal(inspectStagedProductionRequestHealth(missing,now).ideasReceipt,null);
  assert.throws(()=>inspectIdeasRequestHealth(h,now));
  assert.equal(recoveryProbeName('50223508872','inspect-staged-production','1'),'studio-recovery-4874-probe-50223508872-1-peek-prod');
+});
+
+
+test("active runtime readback preserves four actual heartbeats and does not infer completions",async()=>{
+ const {inspectActiveRuntimeHealth,verifyAllActiveInspectionBindings}=await import("./recovery-shadow-canary-4874.mjs");
+ const now=Date.now(),modes={past_due:"action",failed:"action",asset_ready_ideas:"shadow",stuck_production:"shadow"};
+ const profiles=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"];
+ const v={schema:1,mutationsEnabled:true,agents:AGENTS.map((agent,i)=>({agent,mode:modes[agent],status:"shadow",mutationsEnabled:true,actionableCount:null,lastHeartbeatAt:now-1000,observedAt:now-2000,
+ rawCount:4,coverage:["home_exception_membership","home_exception_membership","unpromoted_inventory_only","active_inventory_only"][i],
+ byProfile:Object.fromEntries(profiles.map(id=>[id,1])),intervention:{status:"returned",owner:"agent",epoch:2,startedAt:now-900,finishedAt:now-800,secret:"private"}}))};
+ const rows=inspectActiveRuntimeHealth(v,now);
+ assert.equal(rows.length,4);assert.equal(rows[0].rawCount,4);assert.equal(rows[0].heartbeatFresh,true);
+ assert.equal(rows[0].intervention.currentHeartbeatBound,true);assert.equal(rows[0].downstreamCompletionVerified,false);assert.ok(!JSON.stringify(rows).includes("private"));
+ v.agents[0].lastHeartbeatAt=now-900000;v.agents[0].status="degraded";
+ assert.equal(inspectActiveRuntimeHealth(v,now)[0].rawCount,null);
+ v.agents[0].mutationsEnabled=false;assert.throws(()=>inspectActiveRuntimeHealth(v,now));
+ const values={RECOVERY_SHADOW_ENABLED:"true",RECOVERY_PAST_DUE_MODE:"action",RECOVERY_FAILED_MODE:"action",RECOVERY_IDEAS_MODE:"shadow",RECOVERY_PRODUCTION_MODE:"shadow",
+  RECOVERY_IDEAS_INTERVENTION:"true",RECOVERY_PRODUCTION_INTERVENTION:"true",RECOVERY_PRODUCTION_TRANSFER_PROTOCOL:"production-agent-epoch2-v1",
+  RECOVERY_PAST_DUE_INTERVENTION:"true",RECOVERY_PAST_DUE_TRANSFER_PROTOCOL:"past-due-readiness-agent-epoch2-v1",RECOVERY_FAILED_INTERVENTION:"true",RECOVERY_FAILED_TRANSFER_PROTOCOL:"failed-photo-route-agent-epoch2-v1"};
+ const bindings=[...Object.entries(values).map(([name,text])=>({name,type:"plain_text",text})),
+  {type:"service",name:"STUDIO_RECOVERY_SOURCE",service:"chicagoshining-studio-api",entrypoint:"RecoveryShadowSource"},
+  {type:"service",name:"STUDIO_RECOVERY_ACTIONS",service:"chicagoshining-studio-api",entrypoint:"RecoveryPriorityIntervention"},
+  {type:"durable_object_namespace",name:"RECOVERY_SHADOW_STATE"}];
+ const cron=[{cron:"*/5 * * * *"}],subdomain={enabled:false,previews_enabled:false};
+ assert.doesNotThrow(()=>verifyAllActiveInspectionBindings(bindings,cron,subdomain));
+ assert.throws(()=>verifyAllActiveInspectionBindings(bindings.filter(b=>b.name!=="RECOVERY_FAILED_TRANSFER_PROTOCOL"),cron,subdomain));
+ assert.throws(()=>verifyAllActiveInspectionBindings(bindings,cron,{...subdomain,enabled:true}));
 });
