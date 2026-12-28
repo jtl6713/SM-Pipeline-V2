@@ -11,7 +11,5 @@
   "source_artifact_digest": "sha256:398a4f4259e5f9c10fccf905a2511326993060af0f0d5d9cf5ca5ecac4150fe0",
   "source_min_observed_at": "2026-12-28T07:38:22Z",
   "previous_idea_slot": 29973755,
-  "verify_agent_activity_snapshot_only": true,
-  "tracked_factory_output_ids": [],
-  "wait_for_handoff_entry_seconds": 180
+  "verify_capacity_retry_jobs_only": true
 }

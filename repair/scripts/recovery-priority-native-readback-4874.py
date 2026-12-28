@@ -707,6 +707,55 @@ def bounded_dispatcher_outcomes(raw):
     if isinstance(raw.get("queue_only"),bool): out["queueOnly"]=raw["queue_only"]
     return out
 
+def capacity_observation(raw, read_job, now):
+    # Use only the latest finished two-slot receipt. Read exactly the selected
+    # durable job keys, never enumerate jobs, and never expose owner tokens.
+    out=bounded_dispatcher_outcomes(raw) if isinstance(raw,dict) else {"state":"unverified"}
+    if out.get("state")!="verified": return out
+    selected=out["selectedIds"]
+    deferrals=raw.get("admission_deferrals")
+    if not isinstance(deferrals,list) or len(deferrals)>2 or any(not isinstance(d,dict) or d.get("idea_id") not in selected or not isinstance(d.get("reason"),str) or not re.fullmatch(r"[a-z_]{1,64}",d["reason"]) for d in deferrals) or len({d["idea_id"] for d in deferrals})!=len(deferrals):
+        return {"state":"unverified"}
+    out["deferrals"]=[{"id":d["idea_id"],"reason":d["reason"]} for d in deferrals]
+    out["runUpdatedAt"]=raw.get("updated_at") if isinstance(raw.get("updated_at"),str) else None
+    out["jobs"]=[]
+    for idea in selected:
+        try: job=read_job(idea)
+        except (ValueError,KeyError,TypeError,AttributeError): job=None
+        if not isinstance(job,dict) or job.get("idea_id")!=idea:
+            out["jobs"].append({"id":idea,"state":"unavailable"});continue
+        safe={"id":idea,"state":"observed"}
+        for name in ("status","stage","last_admission_denial"):
+            value=job.get(name)
+            safe[name]=value if isinstance(value,str) and re.fullmatch(r"[a-z_]{1,64}",value) else None
+        for name in ("attempts","consecutive_admission_deferrals","next_attempt_ms","lease_expires_ms"):
+            value=job.get(name)
+            safe[name]=value if integer(value) and value>=0 else None
+        for name in ("updated_at","last_admission_denied_at"):
+            value=job.get(name)
+            safe[name]=value if isinstance(value,str) and re.fullmatch(r"[0-9TZ:.-]{20,30}",value) else None
+        safe["ownerPresent"]=job.get("owner") is not None
+        safe["completionReceiptOnly"]=bool(job.get("completion_receipt_only_4874"))
+        safe["dueNow"]=safe["next_attempt_ms"] is not None and safe["lease_expires_ms"] is not None and max(safe["next_attempt_ms"],safe["lease_expires_ms"])<=now
+        out["jobs"].append(safe)
+    return out
+
+class CapacityObservationTests(unittest.TestCase):
+    def test_exact_two_keys_and_no_token(self):
+        a,b="rec00000000000001","rec00000000000002"
+        calls=[]
+        raw={"status":"completed","stage":"finished","selected":[a,b],"claimed":0,"results":[],"admission_deferrals":[{"idea_id":a,"reason":"global_capacity"},{"idea_id":b,"reason":"global_capacity"}]}
+        def read_job(idea):
+            calls.append(idea)
+            return {"idea_id":idea,"status":"awaiting_review","stage":"production_render_qa","owner":"secret","lease_expires_ms":0,"next_attempt_ms":123,"last_admission_denial":"global_capacity","consecutive_admission_deferrals":2}
+        out=capacity_observation(raw,read_job,124)
+        self.assertEqual(calls,[a,b])
+        self.assertEqual(out["jobs"][0]["status"],"awaiting_review")
+        self.assertTrue(out["jobs"][0]["dueNow"])
+        self.assertNotIn("secret",json.dumps(out))
+        for bad in ([{"idea_id":"rec00000000000003","reason":"global_capacity"}],[{"idea_id":a,"reason":"global_capacity"}]*2):
+            calls.clear(); self.assertEqual(capacity_observation({**raw,"admission_deferrals":bad},read_job,124),{"state":"unverified"});self.assertEqual(calls,[])
+
 def exact_queue_heartbeat_status(read,now,include_outcomes=False):
     """One fixed-key receipt; unavailable is not proof of zero work."""
     try:
@@ -1350,6 +1399,25 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_capacity_retry_jobs_only") is True:
+        if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_capacity_retry_jobs_only" and v is True for k,v in m.items()):
+            raise ValueError("invalid_capacity_observation_marker")
+        def fixed(name):
+            key,cap=ACTIVITY_KEYS[name]
+            try: return get(prefix+quote(key,safe=""),cap)
+            except (ValueError,KeyError,TypeError): return None
+        raw=fixed("ready_run")
+        def read_job(idea):
+            if not IDEA_ID.fullmatch(idea): raise ValueError("invalid_idea_id")
+            return get(prefix+quote("studio/state/ready-production/v1/jobs/"+idea+".json",safe=""),65536)
+        observed=now_ms()
+        report={"schema":1,"operation":"capacity_retry_jobs_only","sourceVersion":expected_source,"targetVersion":expected_target,"observedAt":observed,"supabaseReads":0,"providerWrites":0,
+                "queue":capacity_observation(raw,read_job,observed),
+                "retainedHandoffEntryProof":handoff_entry_snapshot(fixed("handoff_proof"),observed,0)}
+        pins()
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:json.dump(report,out,indent=2)
+        print("CAPACITY_RETRY_JOBS_5787="+json.dumps(report,separators=(",",":")),flush=True)
+        return
     if m.get("verify_agent_activity_snapshot_only") is True:
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_agent_activity_snapshot_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_activity_snapshot_marker")
