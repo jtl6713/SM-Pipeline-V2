@@ -2,7 +2,7 @@
 // Reads the canonical row, asks the provider, and writes only the private
 // ledger. It never edits an output, retries a provider operation, moves a
 // schedule or releases a hold; unfinished outputs stay with their native owner.
-import {matchesStoryEvent,readCapturedStoryReceipt,nativeStoryProviderTimeMatches} from './native-story-receipt-capture.mjs';
+import {matchesStoryEvent,readCapturedStoryReceipt,nativeStoryProviderTimeMatches,capturedReceiptMatches} from './native-story-receipt-capture.mjs';
 import {newHistoricalStoryProof,hasHistoricalStoryProof,historicalStoryReceipt} from './recovery-historical-story-proof-5787.mjs';
 import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
 import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
@@ -178,6 +178,8 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
     outcome=changed?{id:entry.id,reason:'canonical_changed_during_verification'}:
      decideOverdueReceipt(entry,latest,identity,historical?(historicalStoryReceipt(entry,latest,identity,now())??{verified:false,evidence:'historical_story_receipt_mismatch'}):receipt,now());
     if(historical&&outcome.resolution)outcome.resolution.historicalProof=receipt.historicalProof;
+    if(capturing&&outcome.resolution&&!capturedReceiptMatches({schema:1,...outcome.resolution},entry,latest,identity,now()))
+     outcome={id:entry.id,reason:'native_story_receipt_contract_mismatch'};
     if(receipt?.capturedProofAt&&outcome.resolution)outcome.resolution.capturedProofAt=receipt.capturedProofAt;
    }
    add(entry,outcome);
