@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs} from "./idea-production-handoff-sla.mjs";
+import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn} from "./idea-production-handoff-sla.mjs";
 
 const id=n=>"rec"+String(n).padStart(14,"0");
 const rev="12345678-1234-4234-8234-123456789abc";
@@ -112,4 +112,19 @@ test("Exact scoped aggregate counts cases once, separates unverified and missing
   assert.deepEqual([s.requested,s.found,s.late,s.unknown,s.not_found,s.unreadable,s.measured_completed,s.unresolved_blocked,s.completion_evidence_unavailable],[4,2,1,1,1,1,1,1,1]);
   assert.equal(s.target_met_ratio,0);
   assert.equal(summarizeExactHandoffs([b]).target_met_ratio,null);
+});
+
+test("selected queue observation counts unique ideas, authoritative risk versus unknown and never includes selected media IDs",()=>{
+ const clock=selectedVoHandoffClock(idea());
+ const job={idea_id:id(1),profile_id:id(2),production_request_id:id(3),selected_photo_revision:rev,handoff_clock:clock,status:"queued"};
+ const historical={idea_id:id(9),status:"queued"};
+ const summary=summarizeSelectedHandoffTurn([job,job,historical],at(35));
+ assert.equal(summary.selected,2);
+ assert.equal(summary.deadline_passed_entry_unverified,1);
+ assert.equal(summary.unknown,1);
+ assert.equal(summary.late,0);
+ assert.equal(summary.jobs[0].deadline_at,clock.deadline_at);
+ assert.equal(summary.jobs[1].deadline_at,null);
+ assert.equal(summary.jobs[0].selected_ids,undefined);
+ assert.equal(summarizeSelectedHandoffTurn([job],at(20)).awaiting_entry_verification,1);
 });

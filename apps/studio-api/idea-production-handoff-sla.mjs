@@ -199,3 +199,21 @@ export function summarizeExactHandoffs(jobs){
   summary.target_met_ratio=summary.measured_completed?summary.within_target/summary.measured_completed:null;
   return summary;
 }
+
+// A bounded selection-time observation, not a corpus-wide SLA census or
+// proof that a queued Idea remains armed at claim time. No media IDs or
+// new database queries. Unknown evidence is never counted as a breach.
+export function summarizeSelectedHandoffTurn(jobs, nowMs=Date.now()){
+  const summary={scope:"selected_queue_snapshots_only",observed_at:iso(nowMs),
+    selected:0,within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0,jobs:[]};
+  for(const job of new Map((jobs||[]).filter(job=>rec.test(job?.idea_id||"")).map(job=>[job.idea_id,job])).values()){
+    const evidence=jobHandoffSla(job,nowMs);
+    const status=["within_target","late","awaiting_entry_verification","deadline_passed_entry_unverified"].includes(evidence.status)?evidence.status:"unknown";
+    summary.selected++;
+    summary[status]++;
+    summary.jobs.push({idea_id:job.idea_id,status,source:evidence.source??null,
+      eligible_at:evidence.eligible_at??null,deadline_at:evidence.deadline_at??null,
+      reason:evidence.reason??null});
+  }
+  return summary;
+}

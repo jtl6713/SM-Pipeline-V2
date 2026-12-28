@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
-  readyProductionRecordAdmissionDeferral,
+  readyProductionRecordAdmissionDeferral, recordReadyCapacityRetryHint, readReadyCapacityRetryHint,
   readyProductionPressureWitnessDecision,
   readyProductionRecordPressureWitness,
   readyProductionWakePressureWitness,
@@ -1556,4 +1556,37 @@ test("#5787 existing exact-revision retry receives original SLA clock once witho
   const version=bucket.version;
   await readyProductionEnqueue(bucket,{...opts,handoffClock});
   assert.equal(bucket.version,version);
+});
+
+test("#5787 capacity hint reconsiders a deferred job outside the rotating page only within its unchanged ordinary retry window",async()=>{
+ const bucket=new FakeR2(),ideaId="rec00000000000001",profileId="rec00000000000002",now=100_000;
+ const {job}=await readyProductionEnqueue(bucket,{ideaId,profileId});
+ const deferred=await readyProductionRecordAdmissionDeferral(bucket,job,"global_capacity",now);
+ assert.equal(deferred.attempts,0);
+ assert.equal(await recordReadyCapacityRetryHint(bucket,deferred,now),true);
+ assert.equal(await readReadyCapacityRetryHint(bucket,[],now+89_999),null);
+ assert.deepEqual(await readReadyCapacityRetryHint(bucket,[],now+120_000),deferred);
+ assert.deepEqual(await readReadyCapacityRetryHint(bucket,[deferred],now+120_000),deferred);
+ assert.equal(await readReadyCapacityRetryHint(bucket,[],now+155_000),null);
+ const {job:other}=await readyProductionEnqueue(bucket,{ideaId:"rec00000000000003",profileId});
+ const next=await readyProductionRecordAdmissionDeferral(bucket,other,"global_capacity",now+120_000);
+ assert.equal(await recordReadyCapacityRetryHint(bucket,next,now+120_000),false);
+ assert.equal(await recordReadyCapacityRetryHint(bucket,next,now+120_001),false);
+ const lease=await readyProductionClaim(bucket,ideaId,"owner",now+92_000,5_000);
+ assert.ok(lease);
+ assert.equal(await readReadyCapacityRetryHint(bucket,[],now+94_000),null);
+ assert.equal(await readyProductionRead(bucket,ideaId).then(row=>row.attempts),1);
+});
+test("#5787 never hints on other admission failures, monitors, special completion or mismatched journal evidence",async()=>{
+ const bucket=new FakeR2(),now=100_000;
+ const {job}=await readyProductionEnqueue(bucket,{ideaId:"rec00000000000001",profileId:"rec00000000000002"});
+ const denied=await readyProductionRecordAdmissionDeferral(bucket,job,"broker_timeout",now);
+ assert.equal(await recordReadyCapacityRetryHint(bucket,denied,now),false);
+ const next=await readyProductionRecordAdmissionDeferral(bucket,denied,"global_capacity",now+90_000);
+ assert.equal(await recordReadyCapacityRetryHint(bucket,{...next,status:"awaiting_review"},now+90_000),false);
+ assert.equal(await recordReadyCapacityRetryHint(bucket,{...next,completion_receipt_only_4874:"revision"},now+90_000),false);
+ assert.equal(await recordReadyCapacityRetryHint(bucket,{...next,owner:"owner"},now+90_000),false);
+ assert.equal(await recordReadyCapacityRetryHint(bucket,next,now+90_000),true);
+ assert.equal(await readReadyCapacityRetryHint(bucket,[{...next,attempts:99}],now+180_000),null);
+ assert.equal(await readReadyCapacityRetryHint(bucket,[{...next,production_request_id:"rec00000000000004"}],now+180_000),null);
 });

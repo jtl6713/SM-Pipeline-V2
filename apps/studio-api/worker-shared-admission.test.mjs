@@ -1,3 +1,5 @@
+import {summarizeSelectedHandoffTurn} from "./idea-production-handoff-sla.mjs";
+import {recordReadyCapacityRetryHint} from "./ready-production-queue.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -221,10 +223,13 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
     let busy=false;
     const deps={
       env:{},authorization:{},ctx:{},selected:jobs.map(idea_id=>({idea_id})),exactCompletion:null,
+      capacityRetryCandidate:null,summarizeSelectedHandoffTurn,recordReadyCapacityRetryHint,
       startedAt:new Date(Date.now()-(slow?46000:0)).toISOString(),
       recordRun:async(status,detail)=>{
         assert.equal(status,"running");
         assert.deepEqual(detail.selected,jobs);
+        assert.equal(detail.selected_handoff_sla.scope,"selected_queue_snapshots_only");
+        assert.equal(detail.capacity_retry_candidate,null);
         if(detail.claimed!==undefined)assert.ok(detail.claimed>=1&&detail.claimed<=jobs.length);
       },
       createProductionPressureReadCoalescer:fn=>fn,

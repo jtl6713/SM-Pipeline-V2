@@ -482,6 +482,51 @@ export async function readyProductionRecordAdmissionDeferral(bucket, snapshot, r
   });
 }
 
+// #5787: the rotating queue page can revisit a deferred Idea only after
+// the local Runner's short ready-turn window has expired. Carry one exact,
+// previously journaled capacity denial to its normal retry deadline. This
+// is only a discovery hint: it neither proves a Runner reservation nor
+// grants a lease, changes a retry time, or displaces committed I4/QA work.
+const CAPACITY_RETRY_HINT_KEY = `${READY_PRODUCTION_PREFIX}/capacity-retry-hint.json`;
+const CAPACITY_RETRY_WINDOW_MS = 155_000;
+const CAPACITY_RETRY_COOLDOWN_MS = 600_000;
+function capacityRetrySnapshot(job, deniedMs) {
+  return /^rec[A-Za-z0-9]{14}$/.test(job?.idea_id||"") &&
+    /^rec[A-Za-z0-9]{14}$/.test(job?.profile_id||"") &&
+    ["queued","retry_wait"].includes(job.status) && job.owner===null &&
+    job.lease_expires_ms===0 && !job.completion_receipt_only_4874 &&
+    job.last_admission_denial==="global_capacity" &&
+    Date.parse(job.last_admission_denied_at||"")===deniedMs &&
+    Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms===deniedMs+90_000;
+}
+export async function recordReadyCapacityRetryHint(bucket, job, deniedMs) {
+  if (!Number.isSafeInteger(deniedMs)||!capacityRetrySnapshot(job,deniedMs))return false;
+  const prior=await read(bucket,CAPACITY_RETRY_HINT_KEY);
+  // No refreshed reservation or repeated per-job priority from back-to-back denials.
+  if (prior&&Number.isSafeInteger(prior.value.expires_at_ms)&&
+      deniedMs<prior.value.expires_at_ms+CAPACITY_RETRY_COOLDOWN_MS)return false;
+  const hint={schema:"studio.ready-capacity-retry.1",idea_id:job.idea_id,profile_id:job.profile_id,
+    denied_at_ms:deniedMs,retry_at_ms:job.next_attempt_ms,expires_at_ms:deniedMs+CAPACITY_RETRY_WINDOW_MS,
+    request_id:job.production_request_id??null,selection_revision:job.selected_photo_revision??null,
+    attempts:job.attempts,consecutive_admission_deferrals:job.consecutive_admission_deferrals};
+  return Boolean(prior?await putMatch(bucket,CAPACITY_RETRY_HINT_KEY,hint,prior.etag):
+    await putAbsent(bucket,CAPACITY_RETRY_HINT_KEY,hint));
+}
+export async function readReadyCapacityRetryHint(bucket,jobs,nowMs=Date.now()) {
+  const hint=(await read(bucket,CAPACITY_RETRY_HINT_KEY))?.value;
+  if(hint?.schema!=="studio.ready-capacity-retry.1"||
+      !/^rec[A-Za-z0-9]{14}$/.test(hint.idea_id||"")||
+      !Number.isSafeInteger(hint.denied_at_ms)||hint.retry_at_ms!==hint.denied_at_ms+90_000||
+      hint.expires_at_ms!==hint.denied_at_ms+CAPACITY_RETRY_WINDOW_MS||
+      nowMs<hint.retry_at_ms||nowMs>=hint.expires_at_ms)return null;
+  const job=jobs.find(row=>row.idea_id===hint.idea_id)||await readyProductionRead(bucket,hint.idea_id);
+  if(!capacityRetrySnapshot(job,hint.denied_at_ms)||job.profile_id!==hint.profile_id||
+      (job.production_request_id??null)!==hint.request_id||(job.selected_photo_revision??null)!==hint.selection_revision||
+      job.attempts!==hint.attempts||job.consecutive_admission_deferrals!==hint.consecutive_admission_deferrals||
+      !readyProductionClaimDue(job,nowMs))return null;
+  return job;
+}
+
 /**
  * Scan one bounded segment of the durable job index. A persistent cursor in the
  * dispatcher rotates segments between minutes; always reading the first 500
