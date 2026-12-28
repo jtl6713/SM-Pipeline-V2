@@ -155,7 +155,7 @@ import { applyOwnerCarouselApprovals } from "./owner-carousel-approval-4874.mjs"
 import { applyOwnerLongStoryHolds } from "./owner-long-story-hold-4874.mjs";
 import { applyOwnerTikTokRetry } from "./owner-tiktok-retry-4874.mjs";
 import { applyOwnerPastDueClear } from "./owner-past-due-clear-4874.mjs";
-import { applyOwnerCarouselSlides } from "./owner-carousel-slides-4874.mjs";
+import { applyOwnerGalleryRelease } from "./owner-gallery-release-4874.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
   scheduleMissAirtableSyncTargets,
@@ -1627,7 +1627,7 @@ export default {
           // Previous release: 0.10.1395-stamped-photo-finalization-4874
           // Previous release: 0.10.1396-six-video-defaults-4874
           // Previous release: 0.10.1399-landmark-match-4874
-          version: "0.10.1501-factory-diagnostic-ownership-5787",
+          version: "0.10.1502-gallery-release-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5422,9 +5422,16 @@ export default {
           if (collectorMinute % 5 === 0) ctx.waitUntil(applyOwnerTikTokRetry(env)
             .then((results) => results.length && console.info("4874 owner TikTok retry", JSON.stringify(results)))
             .catch((error) => console.warn("4874 owner TikTok retry failed", String(error?.message || error))));
-          if (collectorMinute % 5 === 0) ctx.waitUntil(applyOwnerCarouselSlides(env)
-            .then((results) => results.length && console.info("4874 owner carousel slides", JSON.stringify(results)))
-            .catch((error) => console.warn("4874 owner carousel slides failed", String(error?.message || error))));
+          // One-time owner release of 12 repaired past-due galleries; remove when complete.
+          ctx.waitUntil(applyOwnerGalleryRelease(env)
+            .then(async (results) => {
+              if (!results.length) return;
+              console.info("4874 owner gallery release", JSON.stringify(results));
+              const ids = results.filter((row) => row.outcome === "moved").map((row) => row.id);
+              if (ids.length) await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                records: ids.map((id) => ({ id })) });
+            })
+            .catch((error) => console.warn("4874 owner gallery release failed", String(error?.message || error))));
           ctx.waitUntil(studioHealIgCarouselFailedParentRecreate(env, { limit: 2 })
             .then((result) => console.info("3159 guarded IG failed-parent recreate",
               JSON.stringify(result)))
