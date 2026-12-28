@@ -308,3 +308,18 @@ test("recovery scans use lean receipts and exact action reads stay full", () => 
   const reads = readFileSync(new URL("./supabase-pipeline-reads.mjs", import.meta.url), "utf8");
   assert.match(reads, /error_messages:studio_home_overview_error_messages,content_item_id/);
 });
+
+test("AP1C guarded receipt writes fence exact lock and package evidence without expanding other lanes",async(t)=>{
+ const prior=globalThis.fetch;const calls=[];t.after(()=>{globalThis.fetch=prior;});
+ globalThis.fetch=async(_url,init)=>{calls.push(JSON.parse(init.body));return Response.json(ID);};
+ const args={method:"PATCH",scannedBag:{IG_Carousel_Package_Revision:"rev1"},scannedRow:SCANNED,
+  body:{error_messages:{IG_Carousel_Package_Revision:"rev1",Healed:true}},
+  guardReceiptKeys:["Publish_Locked_By","IG_Carousel_Package_Revision"]};
+ assert.deepEqual(await patchOutputReceipts({SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test"},
+   "platform_outputs?airtable_record_id=eq."+ID,args),[{airtable_record_id:ID}]);
+ assert.equal(calls[0].p_expected_present.IG_Carousel_Package_Revision,"rev1");
+ assert.ok(calls[0].p_expected_absent.includes("Publish_Locked_By"));
+ await assert.rejects(()=>patchOutputReceipts({SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test"},
+   "platform_outputs?airtable_record_id=eq."+ID,{...args,guardReceiptKeys:["unknown"]}),/rejected additional guard key/);
+ assert.equal(calls.length,1);
+});

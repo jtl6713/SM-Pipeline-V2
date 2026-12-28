@@ -5,6 +5,7 @@ import {
   carouselAp1cImageUrlHealPatch,
   carouselAp1cImageUrlHealCooling,
   AP1C_IMAGE_URL_HEAL_RECEIPT,
+  carouselAp1cMediaDecision, studioHealIgCarouselAp1cImageUrl,
 } from "./carousel-ap1c-image-url-heal.mjs";
 import { deskHealOutputFilter } from "./supabase-pipeline-reads.mjs";
 
@@ -64,4 +65,62 @@ test("instagram_ap1c_ready desk excludes sticky image_url errors", () => {
   // PostgREST or=() requires column.not.ilike — not.column.ilike → PGRST100.
   assert.match(filter, /error_messages->>IG_Carousel_Error_Message\.not\.ilike/);
   assert.doesNotMatch(filter, /not\.error_messages->>IG_Carousel_Error_Message\.ilike/);
+});
+
+const now=Date.parse("2026-12-28T08:00:00Z");
+function fixture(){
+  const row={...structuredClone(sticky),do_not_publish:false,publish_hold_reason:null,
+    review_status:"Approved",output_status:"Approved for Publishing",publish_status:"Ready to Publish",
+    publish_method:"Automated",auto_publish_enabled:true,scheduled_post_date:"2026-12-27T08:00:00Z",publish_retry_eligible:true,
+    selected_clip_count:2,error_messages:{...sticky.error_messages,IG_Carousel_Retry_Count:1,IG_Carousel_Children_Ready_Count:0}};
+  const clips=[1,2].map(i=>({order:i,url:"https://media.chicagoshining.com/studio/previews/source/"+i+".jpg",
+    googleDriveFileId:"sourceMediaFile"+String(i).repeat(5),mediaAssetRecordId:"rec"+String(i).repeat(14)}));
+  row.selected_assets={selected_clips:clips};row.render_clip_list=structuredClone(clips);
+  const slides=clips.map(c=>({deleted_from_carousel:false,current_order:c.order,fields:{
+    "Slide Number":c.order,"Platform Output":[row.airtable_record_id],PO_Output_ID:[row.output_number],
+    "Final Image URL":c.url,Asset_4x5_Public_URL:c.url,Asset_4x5_Public_Status:"Ready",
+    "Google Drive File ID":c.googleDriveFileId,Asset_Family_Key:c.mediaAssetRecordId,
+    Shared_Asset_Approved:true,"Approved For Final":true,IG_Public_Asset_URL:c.url,IG_Public_Asset_Status:"Ready",
+    IG_Child_Container_Attempt_Count:c.order===1?1:0,IG_Child_Container_Status:c.order===1?"Retry Pending":"Not Created",
+  }}));
+  return {row,slides};
+}
+test("#4874 AP1C accepts only a genuinely complete approved package; a no-op placeholder is not proof",()=>{
+ const {row,slides}=fixture();
+ assert.equal(carouselAp1cMediaDecision(row,slides,now).stage,"Assets Ready");
+ assert.equal(carouselAp1cMediaDecision(row,[],now).reason,"native_gallery_slide_count_mismatch");
+ assert.equal(carouselAp1cMediaDecision({...row,do_not_publish:true},slides,now).ok,false);
+ assert.equal(carouselAp1cMediaDecision({...row,review_status:"Pending Review"},slides,now).ok,false);
+ assert.equal(carouselAp1cMediaDecision({...row,error_messages:{...row.error_messages,IG_Carousel_Parent_Container_ID:"123456789"}},slides,now).ok,false);
+});
+test("#4874 missing staged asset routes to existing AP0C only after definite rejection without saved children",()=>{
+ const {row,slides}=fixture();slides[0].fields.IG_Public_Asset_URL="";
+ assert.equal(carouselAp1cMediaDecision(row,slides,now).stage,"Ready for Asset Prep");
+ slides[1].fields.IG_Child_Container_ID="123456789";
+ assert.equal(carouselAp1cMediaDecision(row,slides,now).reason,"saved_or_ambiguous_child_activity");
+ delete slides[1].fields.IG_Child_Container_ID;
+ assert.equal(carouselAp1cMediaDecision({...row,error_messages:{...row.error_messages,IG_Carousel_Retry_Count:2}},slides,now).ok,false);
+ slides[0].fields.IG_Child_Container_Response_JSON='{"id":"123456789","error":"image_url is required"}';
+ assert.equal(carouselAp1cMediaDecision(row,slides,now).ok,false);
+});
+test("#4874 bounded owner rotates an unverified package and never clears error on a failed CDN check",async()=>{
+ const {row,slides}=fixture(),store=new Map(),reads=[],writes=[];
+ const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://fixture.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"fixture",
+ STUDIO_MEDIA:{get:async key=>store.has(key)?{text:async()=>store.get(key)}:null,put:async(key,body)=>{store.set(key,body);return {etag:"stored"};}}};
+ const opts={nowMs:now,lock:async(_id,fn)=>fn(),read:async path=>{
+   reads.push(path);
+   if(path.includes("output_number=gt.0"))return [{airtable_record_id:row.airtable_record_id,output_number:row.output_number}];
+   if(path.includes("output_number=gt."+row.output_number))return [];
+   if(path.startsWith("carousel_slides?"))return slides;
+   if(path.includes("airtable_record_id=eq."))return [row];
+   throw Error("unexpected read");
+ },verifyPublic:async()=>false,write:async(...args)=>{writes.push(args);return [{airtable_record_id:row.airtable_record_id}];}};
+ const first=await studioHealIgCarouselAp1cImageUrl(env,opts);
+ assert.equal(first.deferred[0].reason,"public_source_head_unverified");assert.equal(writes.length,0);assert.equal(reads.length,3);
+ const second=await studioHealIgCarouselAp1cImageUrl(env,opts);
+ assert.deepEqual(second.healed,[]);assert.equal(reads.length,4);
+ const third=await studioHealIgCarouselAp1cImageUrl(env,{...opts,verifyPublic:async()=>true});
+ assert.equal(third.healed[0].stage,"Assets Ready");assert.equal(writes.length,1);
+ assert.equal(writes[0][1].body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].proof,"exact_existing_approved_ig_assets");
+ assert.ok(writes[0][1].guardReceiptKeys.includes("Publish_Locked_By"));
 });
