@@ -564,6 +564,81 @@ export async function readReadyCapacityRetryHint(bucket,jobs,nowMs=Date.now()) {
   return null;
 }
 
+// Retain one exact oldest fully materialized monitor per profile across the
+// existing rotating R2 scan. This is selection evidence only, not a claim,
+// capacity reservation, retry shortening, or new source query.
+const AGED_MONITOR_KEY=`${READY_PRODUCTION_PREFIX}/aged-monitor-hint.json`;
+const AGED_MONITOR_MAX_PROFILES=4,AGED_MONITOR_MAX_EXACT=2;
+function readyMaterializedMonitor(job){
+  return job?.status==="awaiting_review"&&job.stage==="production_render_qa"&&job.owner===null&&job.lease_expires_ms===0&&
+    capacityId(job.idea_id)&&capacityId(job.profile_id)&&capacityId(job.production_request_id)&&
+    Number.isSafeInteger(job.attempts)&&job.attempts>0&&
+    Number.isSafeInteger(job.expected_output_count)&&job.expected_output_count>0&&job.expected_output_count<=20&&
+    job.output_count===job.expected_output_count&&Array.isArray(job.missing_output_routes)&&job.missing_output_routes.length===0&&
+    !job.completion_receipt_only_4874;
+}
+const monitorHint=(job,nowMs)=>{
+  if(!readyMaterializedMonitor(job)||!Number.isSafeInteger(job.next_attempt_ms)||job.next_attempt_ms<=0||
+      job.next_attempt_ms>nowMs-15*60_000||!Number.isFinite(Date.parse(job.updated_at||""))||Date.parse(job.updated_at)>nowMs||
+      !readyProductionClaimDue(job,nowMs))return null;
+  return {idea_id:job.idea_id,profile_id:job.profile_id,request_id:job.production_request_id,attempts:job.attempts,
+    updated_at:job.updated_at,due_at_ms:job.next_attempt_ms,output_count:job.output_count};
+};
+const agedMonitorOrder=(a,b)=>a.due_at_ms-b.due_at_ms||a.idea_id.localeCompare(b.idea_id);
+function validAgedMonitorHint(h,nowMs){
+  return h&&capacityId(h.idea_id)&&capacityId(h.profile_id)&&capacityId(h.request_id)&&Number.isSafeInteger(h.attempts)&&h.attempts>0&&
+    Number.isFinite(Date.parse(h.updated_at||""))&&Date.parse(h.updated_at)<=nowMs&&
+    Number.isSafeInteger(h.due_at_ms)&&h.due_at_ms>0&&h.due_at_ms<=nowMs-15*60_000&&
+    Number.isSafeInteger(h.output_count)&&h.output_count>0&&h.output_count<=20;
+}
+export async function observeReadyAgedMonitor(bucket,jobs,nowMs=Date.now()){
+  const prior=await read(bucket,AGED_MONITOR_KEY);
+  const rows=prior?.value?.entries;
+  // Never replace malformed state or enumerate outside the already-scanned page.
+  if(prior&&(!Array.isArray(rows)||prior.value.schema!==1||rows.length>AGED_MONITOR_MAX_PROFILES||
+      rows.some(h=>!validAgedMonitorHint(h,nowMs))||new Set(rows.map(h=>h.profile_id)).size!==rows.length))return null;
+  const available=Array.isArray(jobs)?jobs:[];
+  const byId=new Map(available.map(job=>[job.idea_id,job]));
+  const hints=new Map();
+  const add=h=>{
+    if(!h)return;
+    const old=hints.get(h.profile_id);
+    if(!old||agedMonitorOrder(h,old)<0)hints.set(h.profile_id,h);
+  };
+  for(const h of rows||[]){
+    if(!byId.has(h.idea_id))add(h);
+    else add(monitorHint(byId.get(h.idea_id),nowMs));
+  }
+  for(const job of available)add(monitorHint(job,nowMs));
+  const eligible=[...hints.values()].sort(agedMonitorOrder).slice(0,AGED_MONITOR_MAX_PROFILES);
+  let reads=0,candidate=null;
+  for(const h of eligible){
+    let job=byId.get(h.idea_id);
+    if(!job){
+      if(reads>=AGED_MONITOR_MAX_EXACT)break;
+      reads++;
+      job=await readyProductionRead(bucket,h.idea_id);
+    }
+    const current=monitorHint(job,nowMs);
+    if(!current||JSON.stringify(current)!==JSON.stringify(h)){
+      // A changed generation must be reobserved rather than inherited.
+      hints.delete(h.profile_id);
+      if(current&&current.profile_id===h.profile_id&&current.request_id===h.request_id)add(current);
+      continue;
+    }
+    candidate=job;break;
+  }
+  const entries=[...hints.values()].sort(agedMonitorOrder).slice(0,AGED_MONITOR_MAX_PROFILES);
+  if(JSON.stringify(entries)!==JSON.stringify(rows||[])){
+    const state={schema:1,entries};
+    if(prior)await putMatch(bucket,AGED_MONITOR_KEY,state,prior.etag);
+    else await putAbsent(bucket,AGED_MONITOR_KEY,state);
+  }
+  // Canonical claim, due time, owner and Runner/global governor still recheck
+  // the exact job before any native operation, even if the hint CAS lost.
+  return candidate;
+}
+
 /**
  * Scan one bounded segment of the durable job index. A persistent cursor in the
  * dispatcher rotates segments between minutes; always reading the first 500
@@ -814,12 +889,7 @@ export function readyProductionSelectJobs(jobs, {
     // turn across profiles for exact, fully materialized request families too.
     // Preserve committed I4 and approaching authoritative handoff priority,
     // exact capacity-turn ownership, and the same ordinary canonical claim.
-    const materializedMonitor=job=>job.stage==="production_render_qa"&&job.owner===null&&job.lease_expires_ms===0&&
-      capacityId(job.idea_id)&&capacityId(job.profile_id)&&capacityId(job.production_request_id)&&
-      Number.isSafeInteger(job.attempts)&&job.attempts>0&&
-      Number.isSafeInteger(job.expected_output_count)&&job.expected_output_count>0&&
-      job.output_count===job.expected_output_count&&Array.isArray(job.missing_output_routes)&&job.missing_output_routes.length===0&&
-      !job.completion_receipt_only_4874;
+    const materializedMonitor=readyMaterializedMonitor;
     const blockedMonitor=profileCap===1 && !committed(firstPlan) && !capacityWindow(firstPlan) && monitoring.find(job=>
       sameProfile(job)?(capacityWindow(job)||agedMonitor(job)):
         (capacityWindow(job)||(!approachingHandoffSla(firstPlan)&&agedMonitor(job)&&materializedMonitor(job))));
