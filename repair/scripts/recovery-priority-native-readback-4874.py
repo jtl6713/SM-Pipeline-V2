@@ -1306,6 +1306,21 @@ def main():
     if m.get("verify_agent_activity_snapshot_only") is True:
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_agent_activity_snapshot_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_activity_snapshot_marker")
+        wait_seconds=m.get("wait_for_handoff_entry_seconds",0)
+        if type(wait_seconds) is not int or wait_seconds not in (0,180):raise ValueError("invalid_sla_wait_budget")
+        # The one protected observer may wait up to three minutes for a natural
+        # successful entry. While waiting, read only this one bounded R2 key,
+        # at most seven times and never invoke any Worker or database operation.
+        if wait_seconds:
+            key,cap=ACTIVITY_KEYS["handoff_proof"]
+            stop=time.monotonic()+wait_seconds
+            for attempt in range(7):
+                pins()
+                try: raw_proof=get(prefix+quote(key,safe=""),cap)
+                except (ValueError, KeyError, TypeError): raw_proof=None
+                proof=handoff_entry_snapshot(raw_proof,now_ms(),min_at)
+                if proof.get("withinTarget") or proof.get("status")=="unverified" or time.monotonic()>=stop:break
+                if attempt<6:time.sleep(min(30,max(0,stop-time.monotonic())))
         records={}
         for name,(key,cap) in ACTIVITY_KEYS.items():
             try: records[name]=get(prefix+quote(key,safe=""),cap)
