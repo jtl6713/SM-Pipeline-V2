@@ -29,7 +29,7 @@ jobs:
           node --test apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/recovery-coordinator-health-5787.test.mjs apps/studio-api/recovery-agent-activity-home.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
           m=deploy/recovery-coordinator-heartbeat-5787.json
           if test -f "$m"; then
-            jq -e '.schema==1 and .operation=="refresh_all_active_telemetry_only" and (.expected_worker_version|test("^[a-f0-9-]{36}$")) and (.expected_source_version|test("^[a-f0-9-]{36}$")) and (.source_release_run|test("^[0-9]+$")) and (.source_release_sha|test("^[a-f0-9]{40}$")) and (.source_artifact_id|test("^[0-9]+$")) and (.source_artifact_digest|test("^sha256:[a-f0-9]{64}$")) and (.target_config_sha256|test("^[a-f0-9]{64}$"))' "$m"
+            jq -e '.schema==1 and .operation=="refresh_all_active_telemetry_only" and (.expected_worker_version|test("^[a-f0-9-]{36}$")) and (.expected_source_version=="pinned_release_artifact" or (.expected_source_version|test("^[a-f0-9-]{36}$"))) and (.source_release_run|test("^[0-9]+$")) and (.source_release_sha|test("^[a-f0-9]{40}$")) and (.source_artifact_id|test("^[0-9]+$")) and (.source_artifact_digest|test("^sha256:[a-f0-9]{64}$")) and (.target_config_sha256|test("^[a-f0-9]{64}$"))' "$m"
             printf '%s  %s\n' "$(jq -er '.target_config_sha256' "$m")" apps/studio-recovery-worker/wrangler.priority-all-active.jsonc | sha256sum -c -
           elif [[ "$GITHUB_EVENT_NAME" == push ]]; then exit 1; fi
       - name: Pinned Wrangler dry run
@@ -61,24 +61,20 @@ jobs:
           mkdir -p /tmp/coordinator-source-proof
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr" > /tmp/coordinator-source-proof/run.json
           jq -e --arg sha "$sha" '.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/deploy-cloudflare-worker-production.yml" and .head_sha==$sha' /tmp/coordinator-source-proof/run.json
+          attempt="$(jq -er .run_attempt /tmp/coordinator-source-proof/run.json)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr/attempts/$attempt" > /tmp/coordinator-source-proof/attempt.json
+          jq -e '.conclusion=="success"' /tmp/coordinator-source-proof/attempt.json
+          started="$(jq -er .run_started_at /tmp/coordinator-source-proof/attempt.json)"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > /tmp/coordinator-source-proof/artifact.json
-          jq -e --arg run "$sr" --arg sha "$sha" --arg digest "$digest" '(.workflow_run.id|tostring)==$run and .workflow_run.head_sha==$sha and .name==("studio-api-production-deploy-"+$run) and .digest==$digest and .expired==false' /tmp/coordinator-source-proof/artifact.json
+          jq -e --arg run "$sr" --arg sha "$sha" --arg digest "$digest" --arg started "$started" '(.workflow_run.id|tostring)==$run and .workflow_run.head_sha==$sha and .name==("studio-api-production-deploy-"+$run) and .created_at >= $started and .digest==$digest and .expired==false' /tmp/coordinator-source-proof/artifact.json
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > /tmp/coordinator-source-proof/source.zip
           printf '%s  %s\n' "$(printf '%s' "$digest" | sed 's/^sha256://')" /tmp/coordinator-source-proof/source.zip | sha256sum -c -
           unzip -p /tmp/coordinator-source-proof/source.zip postdeploy-contract-sanitized.json > /tmp/coordinator-source-proof/contract.json
           version="$(jq -er 'select(.core_ok==true) | .version_id' /tmp/coordinator-source-proof/contract.json)"
-          test "$version" = "$(jq -er .expected_source_version "$m")"
+          [[ "$version" =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]
+          jq -e --arg v "$version" '.expected_source_version=="pinned_release_artifact" or .expected_source_version==$v' "$m" >/dev/null
           echo "RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION=$version" >> "$GITHUB_ENV"
           echo "RECOVERY_SHADOW_EXPECTED_VERSION=$(jq -er .expected_worker_version "$m")" >> "$GITHUB_ENV"
-      - name: Verify exact all-active target, private bindings, cron, owner settlements
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          node repair/scripts/recovery-shadow-canary-4874.mjs inspect-active-runtime
-          mv recovery-shadow-4874-inspect-active-runtime.json coordinator-heartbeat-before.json
-          jq -e '.error==null and .temporaryBridgeDeleted==true and (.lastHealth|length)==4 and all(.lastHealth[]; .heartbeatFresh==true and .intervention.owner=="agent" and .intervention.epoch==2 and .intervention.currentHeartbeatBound==true)' coordinator-heartbeat-before.json
       - name: Deploy only target code with unchanged all-active configuration
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -88,6 +84,17 @@ jobs:
           mkdir -p /tmp/recovery-heartbeat-deploy-5787
           cd /tmp/recovery-heartbeat-deploy-5787
           npm install --no-save wrangler@4.123.0
+          # Keep this code refresh away from the natural five-minute tick.
+          # Do not cancel a running invocation or alter schedule/ownership.
+          phase=$(( $(date +%s) % 300 ))
+          if (( phase < 75 )); then sleep "$((75 - phase))"; elif (( phase > 200 )); then sleep "$((375 - phase))"; fi
+          cd "$GITHUB_WORKSPACE"
+          node repair/scripts/recovery-shadow-canary-4874.mjs inspect-active-runtime
+          mv recovery-shadow-4874-inspect-active-runtime.json coordinator-heartbeat-before.json
+          jq -e '.error==null and .temporaryBridgeDeleted==true and (.lastHealth|length)==4 and all(.lastHealth[]; .heartbeatFresh==true and .intervention.owner=="agent" and .intervention.epoch==2 and .intervention.currentHeartbeatBound==true)' coordinator-heartbeat-before.json
+          phase=$(( $(date +%s) % 300 ))
+          (( phase >= 75 && phase <= 225 ))
+          cd /tmp/recovery-heartbeat-deploy-5787
           ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.priority-all-active.jsonc" | tee "$GITHUB_WORKSPACE/coordinator-heartbeat-wrangler.txt"
           version="$(sed -n 's/.*Current Version ID: \([0-9a-f-]*\).*/\1/p' "$GITHUB_WORKSPACE/coordinator-heartbeat-wrangler.txt" | tail -1)"
           [[ "$version" =~ ^[0-9a-f-]{36}$ && "$version" != "$RECOVERY_SHADOW_EXPECTED_VERSION" ]]
