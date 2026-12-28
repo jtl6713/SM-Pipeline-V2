@@ -95,6 +95,18 @@ test("deploy's exact failed-output census reads the authoritative snapshot and l
   assert.deepEqual(r.output_failures,{status:"ok",count:2,scanned_at:snapshot.scanned_at,items:snapshot.items,verification_recovery:snapshot.verification_recovery});
   assert.deepEqual(r.approved_past_due,snapshot.approved_past_due);
 });
+test("live diagnostic census exposes optional exact publication exits without replacing raw candidate evidence",async()=>{
+  const {read,calls,snapshot}=qualityRoute();
+  snapshot.count=1;snapshot.items=[{output_id:2}];
+  snapshot.raw_diagnostic_count=2;
+  snapshot.independently_verified_publication_exits={status:"checked",count:1,output_numbers:[1]};
+  const r=await read("&failed_output_census_only=1");
+  assert.deepEqual(calls,["census"]);
+  assert.equal(r.output_failures.count,1);
+  assert.equal(r.output_failures.raw_diagnostic_count,2);
+  assert.deepEqual(r.output_failures.independently_verified_publication_exits,snapshot.independently_verified_publication_exits);
+  assert.deepEqual(r.output_failures.verification_recovery,snapshot.verification_recovery);
+});
 test("exact census never converts a failed snapshot or ledger into a clean count",async()=>{
   const denied=qualityRoute({loadStudioFailedOutputSnapshot:async()=>{throw Error("read failed");}});
   const unavailable=await denied.read("&failed_output_census_only=1");

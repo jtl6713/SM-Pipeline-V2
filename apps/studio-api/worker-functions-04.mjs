@@ -63,6 +63,7 @@ import { FACEBOOK_REEL_POLL_FORMULA, facebookReelPollVideoId, facebookReelPollEl
 import { scanApprovedPastDueOutputs, classifyApprovedPastDue, STALE_PUBLISHED_RECEIPT_FORMULA, publishedReceiptRepairReason } from "./approved-past-due-quality.mjs";
 import { QUALITY_RECOVERY_LEDGER_TABLE, persistVerifiedRecoveryInAirtable } from "./qa-recovery-ledger.mjs";
 import { scanOutstandingFailedOutputs, describeFailedOutput, facebookRateLimitResetReason, facebookSpamHeldRescheduleReason } from "./failed-output-monitor.mjs";
+import { excludeVerifiedFactoryPublications } from "./factory-verified-publication-exits.mjs";
 import { META_SPAM_HELD_CANDIDATES, runMetaSpamHeldSchedule } from "./meta-spam-autonomous-schedule.mjs";
 import { buildExceptionRecoveryCenter } from "./exception-recovery-center.mjs";
 import { classifyApprovedPastDueOutput } from "./approved-past-due-recovery-triage.mjs";
@@ -8030,14 +8031,23 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
         homeInventoryParity={status:"unavailable",findings:[],error:String(error?.message||error).slice(0,160)};
       }
     }
-    const items = rows.map((record) => {
+    // Frozen canonical parity and raw candidates remain immutable. For the
+    // live diagnostic view only, close independently verified public receipts
+    // against the exact current canonical published row. No extra DB/provider
+    // call, status edit, error erasure or change to the Home bucket predicates.
+    const visible = !observation && studioWriteSource(env)==="supabase" && studioSupabaseConfigured(env)
+      ? await excludeVerifiedFactoryPublications(rows,env.STUDIO_MEDIA,Date.now())
+      : {rows,rawCount:rows.length,verifiedOutputNumbers:[],status:"not_required"};
+    const items = visible.rows.map((record) => {
       const item = describeFailedOutput(record);
       return { ...item, profile_name: profileNames.get(item.profile_id) || item.profile_id };
     });
     return {
       status: "ok", scanned_at: observation ? observation.observed_at : new Date().toISOString(),
       ...(observation?{observation_id:observation.id}:{}),
-      count: rows.length, rows, items,
+      count: visible.rows.length, rows:visible.rows, items,
+      raw_diagnostic_count:visible.rawCount,
+      independently_verified_publication_exits:{status:visible.status,count:visible.verifiedOutputNumbers.length,output_numbers:visible.verifiedOutputNumbers},
       home_inventory_parity: homeInventoryParity,
       canonical_failed: { status: "ok", count: canonical.failed.length,
         items: canonical.failed.map((record) => {
@@ -15059,6 +15069,9 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
         });
         outputFailures = { status: "ok", count: snapshot.count,
           scanned_at: snapshot.scanned_at, items: snapshot.items,
+          ...(Number.isSafeInteger(snapshot.raw_diagnostic_count)&&snapshot.independently_verified_publication_exits
+            ? {raw_diagnostic_count:snapshot.raw_diagnostic_count,
+                independently_verified_publication_exits:snapshot.independently_verified_publication_exits} : {}),
           verification_recovery: snapshot.verification_recovery };
         approvedPastDue = snapshot.approved_past_due;
         homeInventoryParity = snapshot.home_inventory_parity;
