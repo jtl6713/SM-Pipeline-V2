@@ -663,7 +663,7 @@ export function auditFactoryCardProjection(sourceRows,needsEyesCards){
  * This sampler never runs from an untrusted public browser.
  */
 export async function scanRecentProductionFactoryHandoffs({
-  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",
+  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",onTechnicalCandidates=null,
 }={}) {
   if(typeof read!=="function") throw Error("authoritative Supabase read required");
   const n=Math.max(1,Math.min(8,Number(limit)||4));
@@ -734,6 +734,13 @@ export async function scanRecentProductionFactoryHandoffs({
       ?requestDestinations.filter(p=>p.production_request_id===request.id):null,
     outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
     gallerySlides:null,factoryCards:null,
+  }));
+  // Internal opt-in correlation from the existing bounded canonical rows only.
+  // Do not put output UUIDs / job identities in the public report or logs.
+  if(typeof onTechnicalCandidates==="function")onTechnicalCandidates(outputs.flatMap(output=>{
+    const owner=requests.find(request=>request.promoted_content_item_id===output.content_item_id);
+    return owner&&uuid(output.id)&&typeof output.remotion_job_id==="string"?
+      [{requestId:owner.airtable_record_id,contentId:output.content_item_id,outputId:output.id,recordId:output.airtable_record_id,jobId:output.remotion_job_id}]:[];
   }));
   const findings=reports.flatMap(report=>report.findings.map(row=>({
     ...row,content_item_id:report.content_item_id,request_id:report.request_id,

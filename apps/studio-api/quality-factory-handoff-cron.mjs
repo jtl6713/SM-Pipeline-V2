@@ -60,7 +60,7 @@ export function qualityFactoryHandoffCronReceipt(report) {
  */
 async function runQualityFactoryHandoffCronImpl({
   read,readPreview,logger=()=>{},limit=4,
-  canaryRecordId=null,repair=null,minute=null,renderClaimQa=null,onObservation=null,
+  canaryRecordId=null,repair=null,minute=null,renderClaimQa=null,onObservation=null,onTechnicalObservation=null,onTechnicalCandidates=null,
 }={}) {
   // Preserve the bounded read/preview budget. Dedicated ticks inspect both
   // ends of the completed Becky recovery inventory, using the durable heal
@@ -73,6 +73,7 @@ async function runQualityFactoryHandoffCronImpl({
     minute===12?"fanout_recovered_oldest":minute===42?"fanout_recovered_newest":"recent";
   if(renderClaimQa && typeof renderClaimQa.write==="function"){
     const result=await inspectNextSettledRender({read,readPreview,...renderClaimQa});
+    if(typeof onTechnicalObservation==="function")onTechnicalObservation({result,at:Date.now()});
     logger({signature:"QA-CONCURRENT-RENDER-4403",...result,
       approval_actions:0,publish_actions:0,schedule_actions:0});
   }
@@ -80,7 +81,7 @@ async function runQualityFactoryHandoffCronImpl({
   // include the original Miami 2026-12-12 8-request stalled stamp cohort.
   // The ordinary recent and recovered checks keep their previous read budgets.
   const scopedLimit=scope.startsWith("unresolved_")?Math.max(8,Number(limit)||4):limit;
-  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit:scopedLimit,scope});
+  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit:scopedLimit,scope,onTechnicalCandidates});
   if(typeof onObservation==="function")onObservation(report);
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);
@@ -160,13 +161,13 @@ async function runQualityFactoryHandoffCronImpl({
 export async function runQualityFactoryHandoffCron({activityBucket,...options}={}) {
   if(!activityBucket)return runQualityFactoryHandoffCronImpl(options);
   const startedAt=Date.now();
-  let report=null,receipt=null;
+  let report=null,receipt=null,technicalObservation=null,technicalCandidates=null;
   try {
-    receipt=await runQualityFactoryHandoffCronImpl({...options,onObservation:value=>{report=value;}});
+    receipt=await runQualityFactoryHandoffCronImpl({...options,onObservation:value=>{report=value;},onTechnicalObservation:value=>{technicalObservation=value;},onTechnicalCandidates:value=>{technicalCandidates=value;}});
     return receipt;
   } finally {
     try {
-      const status=await recordQualityFactoryActivity(activityBucket,{startedAt,settledAt:Date.now(),report,receipt});
+      const status=await recordQualityFactoryActivity(activityBucket,{startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates});
       if(status!=="recorded")console.warn("QA_FACTORY_ACTIVITY_5787",status);
     } catch { console.warn("QA_FACTORY_ACTIVITY_5787","unavailable"); }
   }

@@ -1,5 +1,6 @@
 // Private named Worker entrypoint, not a public HTTP route. No caller-provided
-// predicates, IDs, credentials, mutation methods, or fallback to retired data.
+// predicates, IDs, credentials, production mutation methods, or fallback to retired data.
+import {recordCoordinatorHealth} from './recovery-coordinator-health-5787.mjs';
 import {withSupabaseEgressLane} from './supabase-egress-sample.mjs';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { listSupabaseRecoveryScopeIds, studioHomeReadSource, studioSupabaseConfigured, supabaseCircuitOpen } from './supabase-pipeline-reads.mjs';
@@ -12,6 +13,8 @@ import {readScopeVerifiedRecoveryInventory,recoveryInventoryFailureReason} from 
 const PROFILE_IDS=Object.freeze(['recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recpNlNn6U6eq0M9r','recgtK8Z7eNADNtVy'].sort());
 export class RecoveryShadowSource extends WorkerEntrypoint {
   // Fixed, credential-free-to-caller, bounded private telemetry; no DB scan.
+  // Fixed telemetry-only R2 write by the existing private target binding.
+  async recordHeartbeat(health,capturedAt){return recordCoordinatorHealth(this.env.STUDIO_MEDIA,health,capturedAt);}
   async readWarmStatus() {return readDashboardWarmReceipts(this.env.STUDIO_MEDIA);}
   async readInventory(options) {
     try {

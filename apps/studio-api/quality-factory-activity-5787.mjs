@@ -1,6 +1,9 @@
 /** #5787: compact observed Quality scan evidence, no DB reads or action authority. */
 export const QUALITY_ACTIVITY_KEY="studio/recovery/quality-factory-activity-5787.v1.json";
-const CAP=128, FRESH_MS=10*60_000;
+const CAP=128, FRESH_MS=10*60_000, TECHNICAL_CAP=32;
+const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const JOB=/^job-[0-9]{14}-[a-f0-9]{8}-[a-f0-9]{32}$/;
+const TECHNICAL_REASONS=new Set(['independent_preview_sha256_match','independent_shared_preview_sha256_match']);
 const RECORD=/^rec[A-Za-z0-9]{14}$/;
 const OWNER_ID=/^(?:rec[A-Za-z0-9]{14}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const STATUS=new Set(["repair_required","blocked","verification_required","unavailable","in_progress","past_factory_review","awaiting_human_factory_approval","excluded_test"]);
@@ -22,13 +25,24 @@ function observedCases(report) {
  if(new Set(result.map(r=>r.requestId)).size!==result.length)return null;
  return result;
 }
+const validTechnical=(p,now)=>UUID.test(p?.outputId||"")&&UUID.test(p?.claimId||"")&&JOB.test(p?.jobId||"")&&time(p.verifiedAt,now)&&TECHNICAL_REASONS.has(p.reason);
+const technicalKey=p=>p.outputId+":"+p.jobId;
+function technicalProof(result,at){
+ if(result?.status!=="technical_verified"||result.preview_bytes_verified!==true||result.publishing_authorized!==false)return null;
+ const proof={outputId:result.output_id,claimId:result.claim_id,jobId:result.job_id,reason:result.reason,verifiedAt:at};
+ return validTechnical(proof,at)?proof:null;
+}
 function validState(v,now) {
  return v?.schema===1&&time(v.lastAttempt?.settledAt,now)&&time(v.lastAttempt?.startedAt,v.lastAttempt.settledAt)&&
   ["checked","unavailable"].includes(v.lastAttempt.status)&&Array.isArray(v.cases)&&v.cases.length<=CAP&&
   v.cases.every(c=>RECORD.test(c.requestId)&&(!c.contentId||OWNER_ID.test(c.contentId))&&OPEN.has(c.firstStatus)&&
    STATUS.has(c.lastStatus)&&time(c.firstSeen,now)&&time(c.lastSeen,now)&&c.lastSeen>=c.firstSeen)&&
   new Set(v.cases.map(key)).size===v.cases.length&&typeof v.coverageLimited==="boolean"&&
+  (v.technicalProofs===undefined||(Array.isArray(v.technicalProofs)&&v.technicalProofs.length<=TECHNICAL_CAP&&
+    v.technicalProofs.every(p=>validTechnical(p,now))&&new Set(v.technicalProofs.map(technicalKey)).size===v.technicalProofs.length))&&
   (v.lastScan===null||time(v.lastScan?.checkedAt,v.lastAttempt.settledAt)&&
+   (v.lastScan.technicalMatches===undefined||(Array.isArray(v.lastScan.technicalMatches)&&v.lastScan.technicalMatches.length<=TECHNICAL_CAP&&
+    v.lastScan.technicalMatches.every(m=>RECORD.test(m.requestId)&&RECORD.test(m.recordId)&&UUID.test(m.outputId)&&JOB.test(m.jobId)&&time(m.verifiedAt,now))))&&
    [v.lastScan.scanned,v.lastScan.repairRequired,v.lastScan.verificationRequired,v.lastScan.findings,v.lastScan.priorFactoryReview,
     v.lastScan.independentlyReadyForApproval].every(n=>count(n)!==null)&&v.lastScan.scanned<=8)&&
   (v.lastAttempt.status!=="checked"||v.lastScan!==null&&v.lastScan.checkedAt>=v.lastAttempt.startedAt);
@@ -42,7 +56,7 @@ export async function readQualityFactoryActivity(bucket,now=Date.now()) {
  if(!validState(state,now))throw Error("invalid_quality_activity_state");
  return {state,etag:object.etag};
 }
-export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt},now=Date.now()) {
+export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt,technicalObservation,technicalCandidates},now=Date.now()) {
  if(!time(startedAt,settledAt)||!time(settledAt,now))return null;
  // A late settlement from an old tick may not overwrite a newer invocation.
  if(previous&&startedAt<=previous.lastAttempt.startedAt)return null;
@@ -67,10 +81,24 @@ export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report
     firstStatus:row.status,lastStatus:row.status,lastStage:row.stage});
   }
  }
- const next={schema:1,lastAttempt,lastScan:checked?{checkedAt,scanned:report.scanned,
+ const technical=new Map((previous?.technicalProofs||[]).map(p=>[technicalKey(p),p]));
+ const evidence=technicalObservation&&time(technicalObservation.at,settledAt)&&technicalObservation.at>=startedAt?
+   technicalProof(technicalObservation.result,technicalObservation.at):null;
+ if(evidence)technical.set(technicalKey(evidence),evidence);
+ const technicalProofs=[...technical.values()].sort((a,b)=>b.verifiedAt-a.verifiedAt||technicalKey(a).localeCompare(technicalKey(b))).slice(0,TECHNICAL_CAP);
+ // Match only a current exact output/job in the already-read canonical sample
+ // and the retained proof for that same artifact. This is technical byte
+ // verification, not creative/location/rights or Factory visibility proof.
+ const proofByIdentity=new Map(technicalProofs.map(p=>[technicalKey(p),p]));
+ const matched=checked&&Array.isArray(technicalCandidates)&&technicalCandidates.length<=193?
+  [...new Map(technicalCandidates.filter(c=>rows.some(r=>r.requestId===c.requestId&&r.contentId===c.contentId)&&
+    RECORD.test(c.recordId||"")&&UUID.test(c.outputId||"")&&JOB.test(c.jobId||"")&&proofByIdentity.get(technicalKey(c))?.verifiedAt<=checkedAt)
+    .map(c=>[c.outputId,{requestId:c.requestId,recordId:c.recordId,outputId:c.outputId,jobId:c.jobId,verifiedAt:proofByIdentity.get(technicalKey(c)).verifiedAt}])).values()].slice(0,TECHNICAL_CAP):null;
+ const next={schema:1,lastAttempt,technicalProofs,lastScan:checked?{checkedAt,scanned:report.scanned,
   repairRequired:report.incomplete_count,verificationRequired:report.verification_required_count,
   findings:report.findings.length,priorFactoryReview:rows.filter(r=>r.status==="past_factory_review").length,
-  independentlyReadyForApproval:rows.filter(r=>r.status==="awaiting_human_factory_approval").length}:previous?.lastScan??null,
+  independentlyReadyForApproval:rows.filter(r=>r.status==="awaiting_human_factory_approval").length,
+  currentSampleTechnicalOutputIds:matched?.length??null,technicalMatches:matched??[]}:previous?.lastScan??null,
   cases:[...cases.values()],coverageLimited};
  return validState(next,now)?next:null;
 }
@@ -96,7 +124,8 @@ export function summarizeQualityFactoryActivity(state,now=Date.now()) {
   lastSettledAt:a.settledAt,lastSuccessfulScanAt:s?.checkedAt??null,
   lastInvocation:a.status==="checked"?{examined:s.scanned,repairRequired:s.repairRequired,verificationRequired:s.verificationRequired,
    findings:s.findings,priorFactoryReview:s.priorFactoryReview,independentlyReadyForApproval:s.independentlyReadyForApproval,
-   repairStatus:a.repairStatus}: {},
+   repairStatus:a.repairStatus,currentSampleTechnicalOutputIds:s.currentSampleTechnicalOutputIds??null}: {},
+  retainedTechnicalEvidence:{source:"independent_render_preview_sha256",uniqueOutputIds:new Set((state.technicalProofs||[]).map(p=>p.outputId)).size,distinctOutputJobRevisions:(state.technicalProofs||[]).length,creativeQaVerified:false,historyLimit:TECHNICAL_CAP},
   retainedCases:{source:"bounded_observed_request_cases",retained:state.cases.length,
    distinctRequests:new Set(state.cases.map(c=>c.requestId)).size,
    oldestSeen:state.cases.length?Math.min(...state.cases.map(c=>c.firstSeen)):null,

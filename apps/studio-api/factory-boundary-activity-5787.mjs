@@ -48,7 +48,18 @@ export function summarizeFactoryBoundaryActivity(state,qualityState,now=Date.now
  // latest observed issue provides useful cross-lane evidence, but no license
  // to erase technical/media/provider exceptions or human approval requirements.
  const matched=new Set((Array.isArray(qualityState?.cases)?qualityState.cases:[]).filter(c=>byRequest.get(c.requestId)?.verifiedAt>=c.lastSeen).map(c=>c.requestId));
- return {source:"complete_saved_plan_readback",latestVerifiedAt:proofs.length?Math.max(...proofs.map(p=>p.verifiedAt)):null,
+ // Correlate actual independent render-byte proof of the same exact current
+ // output/job from the latest Quality sample, not just matching request IDs.
+ // Both proofs are observations; creative QA and independent Factory runtime
+ // must still be proven before retiring any durable Quality case.
+ const matches=Array.isArray(qualityState?.lastScan?.technicalMatches)?qualityState.lastScan.technicalMatches:[];
+ const exactTechnical=new Set();
+ for(const m of matches){
+   const p=byRequest.get(m.requestId);
+   if(p&&p.outputIds.includes(m.recordId)&&time(m.verifiedAt,now)&&p.verifiedAt>=m.verifiedAt)
+     exactTechnical.add(m.recordId);
+ }
+ return {source:"complete_saved_plan_readback",technicalAndSavedPlanOutputIds:exactTechnical.size,latestVerifiedAt:proofs.length?Math.max(...proofs.map(p=>p.verifiedAt)):null,
    distinctRequests:proofs.length,uniqueOutputIds:new Set(proofs.flatMap(p=>p.outputIds)).size,
    observedQualityRequestsWithLaterBoundaryReadback:matched.size,historyLimit:LIMIT,creativeQaVerified:false,independentFactoryRuntimeVerified:false};
 }

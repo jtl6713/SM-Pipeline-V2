@@ -25,10 +25,10 @@ test("case ledger retains verification-required cases; recent bounded verified e
  const s=summarizeOverdueAccountability(ledger,now);
  assert.equal(s.open,2);assert.equal(s.awaitingVerification,1);assert.equal(s.recentVerifiedExits,1);assert.equal(s.oldestOpenSince,now-600000);
 });
-test("only seven bounded reads, six explicit logical responsibilities, no synthetic Factory or QA activity",async()=>{
+test("only eight bounded reads, six explicit logical responsibilities, no synthetic Factory or QA activity",async()=>{
  let reads=0;
- const data=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async(_,id)=>{reads++;return id==="failed"?row({status:"checked",eligible:5,examined:2,attempted:1,metadataRepaired:["one"],downstreamCompletionVerified:false}):null;},readLedger:async()=>{reads++;return {ledger:{observedAt:now-1,entries:[],resolved:[]}};},readQuality:async()=>{reads++;return null;},readBoundary:async()=>{reads++;return null;}});
- assert.equal(reads,7);assert.equal(data.lanes.length,6);
+ const data=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async(_,id)=>{reads++;return id==="failed"?row({status:"checked",eligible:5,examined:2,attempted:1,metadataRepaired:["one"],downstreamCompletionVerified:false}):null;},readLedger:async()=>{reads++;return {ledger:{observedAt:now-1,entries:[],resolved:[]}};},readQuality:async()=>{reads++;return null;},readBoundary:async()=>{reads++;return null;},readHeartbeat:async()=>{reads++;return null;}});
+ assert.equal(reads,8);assert.equal(data.lanes.length,6);
  assert.equal(data.lanes.find(x=>x.id==="failed").lastInvocation.downstreamCompletionVerified,false);
  assert.equal(data.lanes.find(x=>x.id==="factory").status,"separate_responsibility_not_verified");
  assert.equal(data.lanes.find(x=>x.id==="quality").status,"live_activity_unavailable");
@@ -61,4 +61,16 @@ test("historical quarantined slot never masquerades as a current hold; exact new
  assert.equal(mismatch.status,"no_verified_invocation");assert.equal(mismatch.lastSettledAt,null);
  const running=summarizePriorityActivity("asset_ready_ideas","Ideas",{...current,lastSlot:current.lastSlot+1,inFlight:true,startedAt:now-1,quarantinedSlot:historical},now);
  assert.equal(running.status,"in_flight_unsettled");assert.equal(running.lastSettledAt,current.lastReceipt.at);
+});
+
+test("Home displays independently received actual coordinator heartbeat separately from owner settlement, with age",async()=>{
+ const {compactCoordinatorHealth}=await import("./recovery-coordinator-health-5787.mjs");
+ const hs=compactCoordinatorHealth({schema:1,agents:["past_due","failed","asset_ready_ideas","stuck_production"].map(agent=>({agent,mode:"action",status:"shadow",lastHeartbeatAt:now-3000,observedAt:now-4000}))},now-2000,now);
+ const opts={readOwner:async()=>row({status:"returned"}),readLedger:async()=>null,readQuality:async()=>null,readBoundary:async()=>null,readHeartbeat:async()=>({state:hs})};
+ const activity=await readHomeAgentActivity({get(){}},profiles,{},now,opts);
+ const ideas=activity.lanes.find(l=>l.id==="asset_ready_ideas");
+ assert.equal(ideas.heartbeatAt,now-3000);assert.equal(ideas.lastSettledAt,now-1);assert.equal(ideas.coordinatorHealth.fresh,true);
+ assert.equal(activity.lanes.find(l=>l.id==="quality").heartbeatAt,null);
+ const aged=await readHomeAgentActivity({get(){}},profiles,{},now+600000,opts);
+ assert.equal(aged.lanes[0].coordinatorHealth.fresh,false);
 });
