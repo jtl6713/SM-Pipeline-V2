@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {OVERDUE_LEDGER_KEY,recordOverdueObservation,readOverdueLedger,applyOverdueOutcomes,overdueRetryDelay} from './recovery-overdue-accountability.mjs';
+import {OVERDUE_LEDGER_KEY,recordOverdueObservation,readOverdueLedger,applyOverdueOutcomes,overdueRetryDelay,enrollFactoryReceiptCohort} from './recovery-overdue-accountability.mjs';
 import {reconcileOverdueReceipts,overdueProviderIdentity,OVERDUE_RECEIPT_KEYS,overdueReceiptQuery} from './recovery-overdue-receipt-reconciliation.mjs';
 import {makeOverdueProviderVerifier} from './recovery-overdue-provider-receipts.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
@@ -307,4 +307,34 @@ test('a registered Story keeps a durable independent publication receipt only af
  state=(await readOverdueLedger(b,NOW+2000)).ledger;
  assert.equal(state.entries.length,0);
  assert.equal(state.factoryDiagnosticObservations[0].receipt.remoteId,'6660003');
+});
+
+test('exact historical expired Story proof settles via durable receipt without provider calls; holds stay untouched',async()=>{
+ const member={id:'rec84IjfUIcvTHDKc',profileId:'recgtK8Z7eNADNtVy',platform:'Instagram'};
+ const row=canonical(2627,'Instagram','Instagram Story',{IG_Story_Container_ID:'18134595583783117',IG_Story_Post_ID:'18121057825795225',Platform_Post_ID:'18121057825795225'},{
+  airtable_record_id:member.id,content_profile_id:PRODUCTION_PROFILE_UUIDS[member.profileId],
+  published_at:'2026-11-21T07:25:56Z',scheduled_post_date:'2026-11-13T08:31:00Z',
+  platform_post_url:'https://www.instagram.com/stories/newyorkshining/4035137750906687672',do_not_publish:true});
+ for(const mode of ['positive','changed','wrong_container','wrong_hold','wrong_time']){
+  const bucket=r2(),reads=[];
+  const enrolled=await enrollFactoryReceiptCohort(bucket,null,null,[member],1,NOW-1000);
+  assert.equal(enrolled.status,'enrolled');
+  await applyOverdueOutcomes(bucket,[{id:member.id,reason:'instagram_story_provider_unavailable'}],NOW);
+  const result=await reconcileOverdueReceipts({bucket,now:()=>NOW+1000,verify:()=>assert.fail('expired Story must not call provider'),
+   readRows:async query=>{
+    reads.push(query);return [{...row,...(mode==='changed'&&reads.length===2?{platform_post_url:'https://example.invalid'}:{}),
+     ...(mode==='wrong_container'?{IG_Story_Container_ID:'123456789'}:{}),
+     ...(mode==='wrong_hold'?{do_not_publish:false}:{}),...(mode==='wrong_time'?{published_at:'2026-11-21T07:25:57Z'}:{})}];
+   }});
+  assert.equal(result.providers,0);
+  assert.deepEqual(result.resolved,mode==='positive'?[member.id]:[]);
+  assert.equal(result.open,mode==='positive'?0:1);
+  if(mode==='positive'){
+   assert.equal(reads.length,2);assert.equal(row.do_not_publish,true);
+   const receipt=JSON.parse([...bucket.objects].find(([k])=>k.includes('overdue-resolutions-v1/'+member.id))[1].body);
+   assert.equal(receipt.historicalProof.runId,44887089214);
+   assert.equal(receipt.historicalProof.providerPublishedAt,Date.parse(row.published_at));
+   assert.equal(receipt.historicalProof.publicationTimeSource,'provider_timestamp');
+  }
+ }
 });
