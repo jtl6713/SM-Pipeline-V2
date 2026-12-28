@@ -1,3 +1,4 @@
+import {FACTORY_RECEIPT_COHORT,FACTORY_RECEIPT_COHORT_VERSION} from './recovery-factory-receipt-cohort.mjs';
 import {recordOverdueObservation} from './recovery-overdue-accountability.mjs';
 import {reconcileOverdueReceipts} from './recovery-overdue-receipt-reconciliation.mjs';
 import {makeOverdueProviderVerifier} from './recovery-overdue-provider-receipts.mjs';
@@ -152,7 +153,7 @@ async function settleOverdueAccountability(env,historical,healthy){
   const bucket=env.STUDIO_MEDIA;
   const observation=historical?await recordOverdueObservation(bucket,historical,Date.now()):{status:'not_observed'};
   const held=overdueFenceEnabled(env)?await readHeldOverdueCreates(bucket)??[]:[];
-  const receipts=await reconcileOverdueReceipts({bucket,healthy,held,
+  const receipts=await reconcileOverdueReceipts({bucket,healthy,held,factoryCohort:{rows:FACTORY_RECEIPT_COHORT,version:FACTORY_RECEIPT_COHORT_VERSION},
    readRows:query=>supabaseRest(env,query),
    verify:makeOverdueProviderVerifier({
     readProfile:(id,uuid)=>readSupabaseContentProfile(env,id,{expectedUuid:uuid}),
@@ -287,3 +288,4 @@ export async function runRecoveryPriorityFailed(env,scheduledAt,{actor='agent',t
  console.info('4874 Failed route admission',JSON.stringify({slot:Math.floor(scheduledAt/60000),status:admission.status}));
  return admission;
 }
+

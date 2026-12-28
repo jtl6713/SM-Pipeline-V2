@@ -34,7 +34,7 @@ export function reconcileOverdueAccountability(previous, handoff, now) {
  for(const row of fresh.rows){
   const old=prior.get(row.id);
   if(old&&(old.profileId!==row.profileId||old.platform!==row.platform))return null;
-  entries.set(row.id,{...(old?.state==='overdue'?old:{}),id:row.id,profileId:row.profileId,platform:row.platform,
+  entries.set(row.id,{...(old?.state==='overdue'?old:old?.source?{source:old.source}:{}),id:row.id,profileId:row.profileId,platform:row.platform,
    dueAt:row.dueAt,firstSeen:old?.firstSeen??fresh.observedAt,
    lastSeen:Math.max(old?.lastSeen??0,fresh.observedAt),state:'overdue'});
  }
@@ -42,7 +42,7 @@ export function reconcileOverdueAccountability(previous, handoff, now) {
  return [...entries.values()].sort((a,b)=>a.firstSeen-b.firstSeen||a.id.localeCompare(b.id));
 }
 
-const validLedger=(s,now)=>s?.schema===1&&time(s.observedAt)&&Array.isArray(s.entries)&&
+const validLedger=(s,now)=>s?.schema===1&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||s.factoryReceiptCohortVersion===1)&&Array.isArray(s.entries)&&
  s.entries.length<=MAX_ENTRIES&&s.entries.every(e=>validEntry(e,now)&&PLATFORMS.includes(e.platform)&&RECORD.test(e.profileId||''))&&
  new Set(s.entries.map(e=>e.id)).size===s.entries.length&&
  Array.isArray(s.resolved)&&s.resolved.length<=MAX_RESOLVED&&s.resolved.every(r=>RECORD.test(r?.id||'')&&time(r.resolvedAt));
@@ -74,9 +74,38 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
   const shape=list=>JSON.stringify(list.map(({lastSeen,...e})=>e));
   if(ledger&&shape(entries)===shape(previous)&&handoff.observedAt-ledger.observedAt<30*MINUTE)
    return {status:'unchanged',open:entries.length};
-  const next={schema:1,observedAt:handoff.observedAt,entries,resolved:ledger?.resolved??[]};
+  const next={...ledger,schema:1,observedAt:handoff.observedAt,entries,resolved:ledger?.resolved??[]};
   return {status:await write(bucket,next,etag)?'recorded':'contended',open:entries.length};
  }catch{return {status:'unavailable'};}
+}
+
+/** Enroll an exact, independently observed Factory cohort once, without
+ * replacing Home membership or treating its publication status as proof.
+ * The enrollment version is saved atomically with entries, and survives
+ * Home observations and the bounded recent-resolution ring.
+ */
+export async function enrollFactoryReceiptCohort(bucket,ledger,etag,cohort,version,now){
+ if(ledger?.factoryReceiptCohortVersion===version)return {status:'already_enrolled',ledger};
+ if(ledger?.factoryReceiptCohortVersion!==undefined||!Number.isSafeInteger(version)||version<1||
+    !Array.isArray(cohort)||!cohort.length||cohort.length>MAX_ENTRIES||
+    new Set(cohort.map(r=>r.id)).size!==cohort.length)return {status:'cohort_rejected',ledger};
+ const entries=new Map((ledger?.entries??[]).map(e=>[e.id,e]));
+ const resolved=new Map((ledger?.resolved??[]).map(e=>[e.id,e]));
+ for(const row of cohort){
+  if(!RECORD.test(row?.id||'')||!RECORD.test(row?.profileId||'')||!PLATFORMS.includes(row.platform))
+   return {status:'cohort_rejected',ledger};
+  const old=entries.get(row.id)??resolved.get(row.id);
+  if(old){
+   if(old.profileId!==row.profileId||old.platform!==row.platform)return {status:'cohort_identity_mismatch',ledger};
+   continue;
+  }
+  entries.set(row.id,{id:row.id,profileId:row.profileId,platform:row.platform,dueAt:null,
+   firstSeen:now,lastSeen:now,nextCheckAt:now,state:'verification_required',source:'factory_publication_reconciliation'});
+ }
+ if(entries.size>MAX_ENTRIES)return {status:'cohort_capacity_deferred',ledger};
+ const next={schema:1,observedAt:ledger?.observedAt??now,entries:[...entries.values()],
+  resolved:ledger?.resolved??[],factoryReceiptCohortVersion:version};
+ return await write(bucket,next,etag)?{status:'enrolled',ledger:next}:{status:'contended',ledger};
 }
 
 export function overdueEntriesDue(ledger,now,limit){
@@ -119,7 +148,7 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
       }
       if(stored.has(key)){
        closed.push({id:r.id,profileId:r.profileId,platform:r.platform,disposition:r.disposition,remoteId:r.remoteId,
-        evidence:r.evidence,publishedAt:r.publishedAt??null,checkedAt:r.checkedAt,firstSeen:entry.firstSeen,resolvedAt:now});
+        evidence:r.evidence,publishedAt:r.publishedAt??null,...(entry.source?{source:entry.source}:{}),checkedAt:r.checkedAt,firstSeen:entry.firstSeen,resolvedAt:now});
        continue;
       }
       reason='receipt_not_durable';
@@ -135,3 +164,4 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
   return {status:'contended',resolved:[]};
  }catch{return {status:'unavailable',resolved:[]};}
 }
+

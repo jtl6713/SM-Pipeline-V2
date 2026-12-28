@@ -6,7 +6,7 @@ import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
 import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
 import {savedPublicReceiptMatchesProvider} from './exception-recovery-actions.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
-import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue} from './recovery-overdue-accountability.mjs';
+import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue,enrollFactoryReceiptCohort} from './recovery-overdue-accountability.mjs';
 // Budget per five-minute tick: zero database reads when nothing is due, else one
 // projected primary-key read of at most 8 rows plus one per verified output.
 export const OVERDUE_RECEIPT_ROWS=8,OVERDUE_RECEIPT_PROVIDERS=3,OVERDUE_RECEIPT_BUDGET_MS=12000,OVERDUE_VERIFY_TIMEOUT_MS=10000;
@@ -79,7 +79,9 @@ export function decideOverdueReceipt(entry,row,identity,receipt,checkedAt){
  if(receipt.disposition==='delivered_to_inbox'?!tiktok:receipt.disposition!=='published')return open('provider_disposition_unsupported');
  if(!tiktok){
   if(!Number.isFinite(receipt.publishedAt)||receipt.publishedAt>checkedAt)return open('provider_publication_time_invalid');
-  if(receipt.publishedAt<entry.dueAt-DAY)return open('publication_predates_schedule');
+  const dueAt=entry.dueAt??Date.parse(row.scheduled_post_date);
+  if(!Number.isFinite(dueAt)||dueAt<=0)return open('canonical_schedule_unknown');
+  if(receipt.publishedAt<dueAt-DAY)return open('publication_predates_schedule');
   // Every saved link must be the same post. Stories have no comparable link.
   if(!/story|post/.test(identity.kind))for(const url of [row.platform_post_url,row.error_messages?.Manual_Published_URL].map(text).filter(Boolean))
    if(!url.includes(identity.remoteId)&&!savedPublicReceiptMatchesProvider({fields:{Platform_Post_URL:url}},{permalink:receipt.permalink,platform:entry.platform}))
@@ -92,15 +94,23 @@ export function decideOverdueReceipt(entry,row,identity,receipt,checkedAt){
  return {id:entry.id,resolution:{id:entry.id,profileId:entry.profileId,platform:entry.platform,disposition:receipt.disposition,
   kind:identity.kind,remoteId:receipt.remoteId,session:identity.session,accountId:receipt.accountId??null,postId:receipt.postId??null,
   permalink:receipt.permalink??null,publishedAt:receipt.publishedAt??null,canonicalPublishedAt:row.published_at??null,
-  evidence:receipt.evidence,checkedAt}};
+  evidence:receipt.evidence,checkedAt,...(entry.source?{source:entry.source,observedScheduleAt:Date.parse(row.scheduled_post_date)||null}:{})}};
 }
 
-export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],healthy=()=>true,now=Date.now,budgetMs=OVERDUE_RECEIPT_BUDGET_MS,verifyTimeoutMs=OVERDUE_VERIFY_TIMEOUT_MS}){
+export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],healthy=()=>true,now=Date.now,budgetMs=OVERDUE_RECEIPT_BUDGET_MS,verifyTimeoutMs=OVERDUE_VERIFY_TIMEOUT_MS,factoryCohort=null}){
  const started=now(),live=()=>healthy()&&now()-started<budgetMs;
  let ledger;
- try{({ledger}=await readOverdueLedger(bucket,started));}catch{return {status:'unavailable'};}
+ let enrollment;
+ try{
+  const current=await readOverdueLedger(bucket,started);
+  ledger=current.ledger;
+  if(factoryCohort&&live()&&ledger?.factoryReceiptCohortVersion!==factoryCohort.version){
+   const result=await enrollFactoryReceiptCohort(bucket,ledger,current.etag,factoryCohort.rows,factoryCohort.version,started);
+   enrollment=result.status;ledger=result.ledger;
+  }
+ }catch{return {status:'unavailable'};}
  const due=overdueEntriesDue(ledger,started,OVERDUE_RECEIPT_ROWS);
- if(!due.length)return {status:'idle',open:ledger?.entries.length??0};
+ if(!due.length)return {status:'idle',open:ledger?.entries.length??0,...(enrollment?{enrollment}:{})};
  if(!live())return {status:'deferred',open:ledger.entries.length};
  const read=async ids=>{
   const rows=foldReceiptKeys(await readRows(overdueReceiptQuery(ids)),OVERDUE_RECEIPT_KEYS);
@@ -133,7 +143,8 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
   if(!outcomes.length)return {status:'unavailable',open:ledger.entries.length};
  }
  const applied=await applyOverdueOutcomes(bucket,outcomes,now());
- return {status:applied.status,checked:outcomes.length,providers,open:applied.open??ledger.entries.length,
+ return {status:applied.status,...(enrollment?{enrollment}:{}),checked:outcomes.length,providers,open:applied.open??ledger.entries.length,
   resolved:applied.resolved.map(r=>r.id),
   reasons:outcomes.filter(o=>o.reason).reduce((n,o)=>({...n,[o.reason]:(n[o.reason]??0)+1}),{})};
 }
+

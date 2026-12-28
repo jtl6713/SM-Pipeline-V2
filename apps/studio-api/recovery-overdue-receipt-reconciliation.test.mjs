@@ -239,3 +239,31 @@ test('the canonical read is an exact projection and the lane has no write path',
  assert.equal(overdueProviderIdentity({platform:'Instagram',platform_output_type:'Instagram Story',error_messages:{IG_Story_Container_ID:'888'}}),null);
  assert.equal(typeof readHistoricalPastDuePriority,'function');
 });
+
+
+test('Factory-only cohort may settle only with independent provider receipt plus fresh exact canonical state',async()=>{
+ const [platform,type,bag]=SHAPES.carousel;
+ const cohort={version:1,rows:[{id:id(1),profileId:PROFILE,platform}]};
+ const bucket=r2(),row=canonical(1,platform,type,bag);
+ const reads=[],p=provider(),verify=makeOverdueProviderVerifier({readProfile:async pid=>({id:pid,fields:{}}),
+  readSettings:async()=>settings,fetcher:p.fetcher,now:()=>NOW+1000});
+ const result=await reconcileOverdueReceipts({bucket,verify,factoryCohort:cohort,now:()=>NOW+1000,
+  readRows:async query=>{reads.push(query);return [row];}});
+ assert.equal(result.enrollment,'enrolled');
+ assert.deepEqual(result.resolved,[id(1)]);
+ assert.equal(reads.length,2);
+ const ledger=(await readOverdueLedger(bucket,NOW+1000)).ledger;
+ assert.equal(ledger.entries.length,0);
+ assert.equal(ledger.resolved[0].source,'factory_publication_reconciliation');
+ const receipt=JSON.parse([...bucket.objects].find(([k])=>k.includes('overdue-resolutions-v1/'+id(1)))[1].body);
+ assert.equal(receipt.dueAt,null);
+ assert.equal(receipt.observedScheduleAt,DUE);
+ assert.equal((await reconcileOverdueReceipts({bucket,verify,factoryCohort:cohort,now:()=>NOW+2000,readRows:async()=>assert.fail('already enrolled')})).status,'idle');
+});
+test('historical publication without exact provider schedule or outcome remains owned, without any resend',async()=>{
+ const [platform,type,bag]=SHAPES.carousel,cohort={version:1,rows:[{id:id(1),profileId:PROFILE,platform}]};
+ const out=await run([],{factoryCohort:cohort,readRows:async()=>[canonical(1,platform,type,bag,{scheduled_post_date:null})]});
+ assert.deepEqual(out.result.resolved,[]);
+ assert.equal(entry(out,1).reason,'canonical_schedule_unknown');
+ assert.equal(entry(out,1).state,'verification_required');
+});

@@ -216,3 +216,29 @@ test("#5787 scheduled asset recovery under existing exact lease preserves all pu
  assert.ok(writes[0][1].guardReceiptKeys.includes("Studio_Review_Hold_ID"));
  assert.ok(writes[0][1].guardReceiptKeys.includes("SM_Creative_QA_Hold_2593"));
 });
+
+test("abandoned future AP1C lock is cleared only with a definite first rejection and exact matching attempt clocks",()=>{
+ const {row,slides}=fixture(),at="2026-11-15T19:01:58Z";
+ const future={...row,publish_status:"Ready to Schedule",scheduled_post_date:"2027-01-25T17:30:00Z",publish_retry_eligible:false,
+  error_messages:{...row.error_messages,Publish_Locked_At:at,Publish_Locked_By:null,Publish_Started_At:at,Last_Publish_Attempt_At:at}};
+ const d=carouselAp1cMediaDecision(future,slides,now);
+ assert.equal(d.proof,"orphaned_ap1c_lock_asset_prep_verified");
+ const p=carouselAp1cImageUrlHealPatch(future,now,{assetPrepOnly:true,orphanedLock:d.orphanedLock});
+ assert.equal(p.body.ig_carousel_status,"Ready for Asset Prep");
+ assert.equal(p.body.error_messages.Publish_Locked_At,null);
+ assert.equal(p.body.error_messages.Publish_Started_At,null);
+ assert.equal(p.body.error_messages.Last_Publish_Attempt_At,at);
+ assert.deepEqual(p.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].orphaned_lock,{locked_at:at,started_at:at,last_attempt_at:at});
+ assert.equal("scheduled_post_date" in p.body,false);
+ assert.equal("publish_retry_eligible" in p.body,false);
+ for(const bag of [{Publish_Locked_By:"AP1C"},{Publish_Started_At:null},{Last_Publish_Attempt_At:"2026-11-15T19:02:00Z"},{IG_Carousel_Error_Stage:"other"},
+   {Publish_Locked_At:new Date(now-60000).toISOString(),Publish_Started_At:new Date(now-60000).toISOString(),Last_Publish_Attempt_At:new Date(now-60000).toISOString()}]){
+  assert.equal(carouselAp1cMediaDecision({...future,error_messages:{...future.error_messages,...bag}},slides,now).reason,"publication_lock_present");
+ }
+ for(const bag of [{IG_Carousel_Child_Container_ID:"12345"},{IG_Carousel_Publish_Attempt_Count:1},{Platform_Post_ID:"12345"},{IG_Carousel_Retry_Count:2}]){
+  assert.equal(carouselAp1cMediaDecision({...future,error_messages:{...future.error_messages,...bag}},slides,now).ok,false);
+ }
+ assert.equal(carouselAp1cMediaDecision({...future,do_not_publish:true},slides,now).ok,false);
+ assert.equal(carouselAp1cMediaDecision({...future,publish_status:"Ready to Publish",scheduled_post_date:row.scheduled_post_date},slides,now).reason,"publication_lock_present");
+ assert.equal(carouselAp1cImageUrlHealPatch(future,now,{assetPrepOnly:true,orphanedLock:{locked_at:at}}),null);
+});
