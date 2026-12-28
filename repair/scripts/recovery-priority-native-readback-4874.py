@@ -1210,7 +1210,8 @@ ACTIVITY_KEYS = {
     "capacity_hint":("studio/state/ready-production/v1/capacity-retry-hint.json", 8192),
     "handoff_proof":("studio/recovery/handoff-entry-observations-5787.v1.json", 24576),
     "fb_story_release":("studio/state/fb-story-owner-resend-20261224/v1.json", 114688),
-    "ap1c_cursor":("studio/state/recovery-4874/ap1c-image-url-cursor-v2.json",2048),
+    "ap1c_cursor":("studio/state/recovery-4874/ap1c-image-url-cursor-v2.json",8192),
+    "watchdog":("studio/recovery/agent-heartbeat-watchdog.v1.json",8192),
 }
 def fb_story_release_snapshot(state,ledger,cohort,correction,now):
     # Slot claim precedes the canonical write; it is not a send, and not
@@ -1314,6 +1315,100 @@ def cohort_publication_snapshot(ledger, cohort, now):
             result["verifiedInbox"].append(number)
         else:result["conflict"].append(number)
     return result
+
+def ap1c_cursor_snapshot(cursor,now):
+    if not isinstance(cursor,dict) or cursor.get("schema")!=1 or not integer(cursor.get("last")):
+        return {"status":"not_observed_or_invalid"}
+    position={"lastOutputNumber":cursor["last"]}
+    def observation(r,empty=False):
+        if not isinstance(r,dict) or not isinstance(r.get("at"),str) or not isinstance(r.get("reason"),str) or not re.fullmatch(r"[a-z0-9_]{1,80}",r["reason"]):return None
+        try: at=datetime.fromisoformat(r["at"].replace("Z","+00:00")).timestamp()*1000
+        except (ValueError,OverflowError):return None
+        if not 0<at<=now:return None
+        n=r.get("output_number")
+        if r.get("outcome")=="empty" and empty and n is None:pass
+        elif r.get("outcome") not in ("deferred","rearmed","skipped") or not integer(n) or not 0<n:return None
+        return {"outputNumber":n,"at":r["at"],"outcome":r["outcome"],"reason":r["reason"]}
+    last=observation(cursor.get("last_observation"),True)
+    rows=cursor.get("recent")
+    if last is None or not isinstance(rows,list) or len(rows)>40:
+        return {"status":"observed_position_only",**position}
+    kept=[observation(r) for r in rows]
+    if any(r is None for r in kept) or len({r["outputNumber"] for r in kept})!=len(kept):
+        return {"status":"decision_evidence_invalid",**position}
+    counts={}
+    for row in kept:counts[row["reason"]]=counts.get(row["reason"],0)+1
+    return {"status":"bounded_distinct_decisions","lastObservation":last,"distinctOutputCount":len(kept),"reasonCounts":counts,
+            "rearmedUnique":sum(r["outcome"]=="rearmed" for r in kept),"providerPublicationProof":False,"recent":kept,**position}
+
+def historical_receipt_check(item,list_one,read_one,now):
+    # One exact output namespace and, only if listed, one immutable receipt.
+    # An immutable historical verification is not proof of current status or
+    # of actual ledger exit; the write precedes that exit's CAS.
+    prefix="studio/state/recovery-4874/overdue-resolutions-v1/"+item["id"]+"/"
+    try:
+        response=list_one(prefix)
+        rows=response.get("result");info=response.get("result_info") or {}
+        if response.get("success") is not True or not isinstance(rows,list) or len(rows)>1 or not isinstance(info,dict):
+            return {"number":item["number"],"status":"list_unverified"}
+        if not rows:
+            return {"number":item["number"],"status":"not_found_in_bounded_prefix" if info.get("is_truncated") is not True else "list_unverified"}
+        marker=rows[0];name=marker.get("key") if isinstance(marker,dict) else None
+        match=re.fullmatch(re.escape(prefix)+r"(\d{13})\.json",name or "")
+        if not match or not integer(marker.get("size")) or not 0<marker["size"]<=8192:
+            return {"number":item["number"],"status":"object_identity_unverified"}
+        receipt=read_one(name);checked=int(match.group(1))
+        if (not isinstance(receipt,dict) or receipt.get("schema")!=1 or receipt.get("id")!=item["id"] or
+            receipt.get("platform")!=item["platform"] or receipt.get("profileId")!=item["profileId"] or
+            receipt.get("checkedAt")!=checked or not 0<checked<=now or not integer(receipt.get("firstSeen")) or
+            not 0<receipt["firstSeen"]<=checked or not integer(receipt.get("dueAt")) or not 0<receipt["dueAt"]<=checked or
+            not isinstance(receipt.get("remoteId"),str) or not 0<len(receipt["remoteId"])<=200 or
+            not isinstance(receipt.get("evidence"),str) or not re.fullmatch(r"[a-z0-9_]{1,80}",receipt["evidence"])):
+            return {"number":item["number"],"status":"receipt_unverified"}
+        disposition=receipt.get("disposition")
+        if disposition=="published":
+            try:
+                c=receipt.get("canonicalPublishedAt");canon=datetime.fromisoformat(c.replace("Z","+00:00")).timestamp()*1000
+            except (ValueError,TypeError,AttributeError,OverflowError):canon=None
+            p=receipt.get("publishedAt")
+            if not canon or not 0<canon<=checked or (item["platform"]!="TikTok" and (not integer(p) or not 0<p<=checked)):
+                return {"number":item["number"],"status":"receipt_unverified"}
+        elif disposition!="delivered_to_inbox" or item["platform"]!="TikTok":
+            return {"number":item["number"],"status":"receipt_unverified"}
+        return {"number":item["number"],"status":"historical_independent_receipt","disposition":disposition,"checkedAt":checked,
+                    "currentResolutionVerified":False}
+    except ValueError as error:
+        status="authorization_or_endpoint_unavailable" if str(error) in ("cloudflare_read_http_401","cloudflare_read_http_403","cloudflare_read_http_404") else "read_unavailable"
+        return {"number":item["number"],"status":status}
+    except (TypeError,KeyError,AttributeError,OverflowError,OSError):
+        return {"number":item["number"],"status":"read_unavailable"}
+
+class CompactRecoveryEvidenceTests(unittest.TestCase):
+    def test_cursor_decisions_unique_and_never_provider_proof(self):
+        now=1798443600000;at=datetime.fromtimestamp((now-1000)/1000,timezone.utc).isoformat()
+        row={"at":at,"output_number":10043,"outcome":"deferred","reason":"public_source_head_unverified"}
+        c={"schema":1,"last":10043,"last_observation":row,"recent":[row]}
+        result=ap1c_cursor_snapshot(c,now)
+        self.assertEqual(result["reasonCounts"],{"public_source_head_unverified":1})
+        self.assertFalse(result["providerPublicationProof"])
+        self.assertEqual(ap1c_cursor_snapshot({**c,"recent":[row,row]},now)["status"],"decision_evidence_invalid")
+        self.assertEqual(ap1c_cursor_snapshot({"schema":1,"last":10043},now)["status"],"observed_position_only")
+    def test_historical_receipt_prefix_exact_identity_and_not_current_proof(self):
+        now=1798443600000;checked=now-1000
+        item={"id":"recAAAAAAAAAAAAAA","number":400,"profileId":"recBBBBBBBBBBBBBB","platform":"YouTube"}
+        key="studio/state/recovery-4874/overdue-resolutions-v1/"+item["id"]+"/"+str(checked)+".json"
+        calls=[]
+        def listing(prefix):
+            calls.append(prefix);return {"success":True,"result":[{"key":key,"size":1024}]}
+        receipt={"schema":1,"id":item["id"],"profileId":item["profileId"],"platform":item["platform"],"checkedAt":checked,"firstSeen":checked-2000,
+                "dueAt":checked-3000,"remoteId":"fixture","evidence":"verified_provider","disposition":"published","publishedAt":checked-2000,
+                "canonicalPublishedAt":datetime.fromtimestamp((checked-2000)/1000,timezone.utc).isoformat()}
+        def read(name):calls.append(name);return receipt
+        r=historical_receipt_check(item,listing,read,now)
+        self.assertEqual(r["status"],"historical_independent_receipt");self.assertFalse(r["currentResolutionVerified"])
+        self.assertEqual(calls,[key.rsplit("/",1)[0]+"/",key])
+        receipt["profileId"]="recCCCCCCCCCCCCCC"
+        self.assertEqual(historical_receipt_check(item,listing,read,now)["status"],"receipt_unverified")
 
 def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
@@ -1688,7 +1783,7 @@ def main():
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_lifecycle_receipts_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_lifecycle_receipt_marker")
         records={}
-        for name in ("handoff_proof","factory","factory_projection","ready_run","quality","factory_terminal","overdue","fb_story_release","ap1c_cursor",*ACTIVITY_LANES):
+        for name in ("handoff_proof","factory","factory_projection","ready_run","quality","factory_terminal","overdue","fb_story_release","ap1c_cursor","coordinator","watchdog",*ACTIVITY_LANES):
             key,cap=ACTIVITY_KEYS[name]
             try:records[name]=get(prefix+quote(key,safe=""),cap)
             except (ValueError,KeyError,TypeError):records[name]=None
@@ -1710,8 +1805,28 @@ def main():
         frozen_ids=frozen_match.group(1).split() if frozen_match else []
         if not frozen_ids or len(frozen_ids)!=len(set(frozen_ids)) or not all(IDEA_ID.fullmatch(i) for i in frozen_ids) or not correction_match:raise ValueError("invalid_frozen_story_cohort")
         report["fbStoryOwnerRelease"]=fb_story_release_snapshot(records.get("fb_story_release"),records.get("overdue"),set(frozen_ids),correction_match.group(1),observed)
-        cursor=records.get("ap1c_cursor")
-        report["ap1cCursor"]={"status":"observed_position_only","lastOutputNumber":cursor["last"]} if isinstance(cursor,dict) and cursor.get("schema")==1 and integer(cursor.get("last")) else {"status":"not_observed_or_invalid"}
+        report["ap1cCursor"]=ap1c_cursor_snapshot(records.get("ap1c_cursor"),observed)
+        report["heartbeatWatch"]=heartbeat_watch_snapshot(records,observed,min_at)
+        historical=m.get("tracked_historical_receipts",[])
+        if historical:
+            by_id={row["id"]:row for row in cohort}
+            if not isinstance(historical,list) or len(historical)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform","profileId"} or
+                not IDEA_ID.fullmatch(str(row.get("profileId",""))) or row.get("id") not in by_id or any(row[k]!=by_id[row["id"]][k] for k in ("number","platform")) for row in historical) or len({r["id"] for r in historical})!=len(historical):
+                raise ValueError("invalid_historical_receipt_scope")
+            def list_one(key):
+                return get(prefix[:-1]+"?per_page=1&prefix="+quote(key,safe=""),8192)
+            def read_one(key):
+                return get(prefix+quote(key,safe=""),8192)
+            history=[];end=time.monotonic()+65;unavailable=False
+            for item in historical:
+                if unavailable or time.monotonic()>=end:
+                    history.append({"number":item["number"],"status":"not_examined"})
+                else:
+                    result=historical_receipt_check(item,list_one,read_one,now_ms())
+                    history.append(result)
+                    unavailable=result["status"]=="authorization_or_endpoint_unavailable"
+            report["historicalPublicationReceipts"]={"scope":"exact_output_prefix_only","examined":sum(r["status"]!="not_examined" for r in history),
+                "historicalProofCount":sum(r["status"]=="historical_independent_receipt" for r in history),"currentResolutionVerified":False,"results":history}
         pins()
         with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:json.dump(report,out,indent=2)
         print("LIFECYCLE_RECEIPTS_5787="+json.dumps(report,separators=(",",":")),flush=True)

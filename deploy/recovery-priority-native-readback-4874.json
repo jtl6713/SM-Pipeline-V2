@@ -5,11 +5,400 @@
   "required_cycles": 1,
   "expected_worker_version": "c79f3239-e854-4279-90d5-dad383c25cea",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "52325767561",
-  "source_release_sha": "46426c01843f2883e1f5180b506f7d9e6560fe40",
-  "source_artifact_id": "18062557902",
-  "source_artifact_digest": "sha256:a4e94a694c6d665656644f04676f950bc3ce455bffd5f6036c6e8068d87e0605",
-  "source_min_observed_at": "2026-12-28T15:28:18Z",
+  "source_release_run": "52327161190",
+  "source_release_sha": "48da22e73c6f12e2ec0d766df5b92165d0eaa5d7",
+  "source_artifact_id": "18063207093",
+  "source_artifact_digest": "sha256:c3c946e8aa923804a575326ac54fb2cb5ae84c278fcccb2aa30cf959c7b21b4f",
+  "source_min_observed_at": "2026-12-28T15:36:02Z",
   "previous_idea_slot": 29973755,
-  "verify_lifecycle_receipts_only": true
+  "verify_lifecycle_receipts_only": true,
+  "tracked_publication_cohort": [
+    {
+      "number": 400,
+      "id": "recJHkc7ASQQk0PW7",
+      "platform": "YouTube"
+    },
+    {
+      "number": 906,
+      "id": "recNXJxP6ixgILVHw",
+      "platform": "Instagram"
+    },
+    {
+      "number": 976,
+      "id": "rec0tpRfm4wjlCRBo",
+      "platform": "Instagram"
+    },
+    {
+      "number": 1076,
+      "id": "recsq0S1FeqDP0pZb",
+      "platform": "Instagram"
+    },
+    {
+      "number": 1256,
+      "id": "reclzIZkun5Mj4WFT",
+      "platform": "Instagram"
+    },
+    {
+      "number": 1807,
+      "id": "rec0mwr0QiudNSQrn",
+      "platform": "YouTube"
+    },
+    {
+      "number": 1870,
+      "id": "rec0UQboC23fc3HNk",
+      "platform": "Instagram"
+    },
+    {
+      "number": 2627,
+      "id": "rec84IjfUIcvTHDKc",
+      "platform": "Instagram"
+    },
+    {
+      "number": 2684,
+      "id": "recims0qZBEA0lMnN",
+      "platform": "Instagram"
+    },
+    {
+      "number": 3218,
+      "id": "rec1vzRBecoCSPQYS",
+      "platform": "Instagram"
+    },
+    {
+      "number": 3230,
+      "id": "recfsogRwjTt6DQ37",
+      "platform": "Instagram"
+    },
+    {
+      "number": 3315,
+      "id": "recQcE9A2LdM4oUsq",
+      "platform": "Instagram"
+    },
+    {
+      "number": 3522,
+      "id": "reco2Iix0eaXJHMGD",
+      "platform": "Instagram"
+    },
+    {
+      "number": 4123,
+      "id": "recqX08bBrb1ub4ap",
+      "platform": "Instagram"
+    },
+    {
+      "number": 4179,
+      "id": "recP6XAk87U8f7qXP",
+      "platform": "Instagram"
+    },
+    {
+      "number": 4928,
+      "id": "recKFcUJ8W16Pqxrg",
+      "platform": "Instagram"
+    },
+    {
+      "number": 4975,
+      "id": "recn9Nj0t4MvaYAi1",
+      "platform": "Facebook"
+    },
+    {
+      "number": 5039,
+      "id": "recssYvd2nxOOqGgq",
+      "platform": "Instagram"
+    },
+    {
+      "number": 5047,
+      "id": "rec7IerfkxmU6Kmxb",
+      "platform": "Instagram"
+    },
+    {
+      "number": 5138,
+      "id": "rechPCJDNc9i4bE3v",
+      "platform": "Facebook"
+    },
+    {
+      "number": 5201,
+      "id": "recARfalxM25191R4",
+      "platform": "YouTube"
+    },
+    {
+      "number": 5244,
+      "id": "rec9FFAi9EAZ1gZ7w",
+      "platform": "Instagram"
+    },
+    {
+      "number": 5317,
+      "id": "recO926Yqtl6Ohcjc",
+      "platform": "Facebook"
+    },
+    {
+      "number": 5394,
+      "id": "rec5HzmR2ENCivIzK",
+      "platform": "Instagram"
+    },
+    {
+      "number": 5398,
+      "id": "recwhICXp1gI90Vv7",
+      "platform": "TikTok"
+    },
+    {
+      "number": 5458,
+      "id": "recOEiTqfiBNFrpAq",
+      "platform": "Instagram"
+    },
+    {
+      "number": 5691,
+      "id": "reca2UdPOFH8PMbII",
+      "platform": "Facebook"
+    },
+    {
+      "number": 7083,
+      "id": "rec0ZE1PcblAF5eJR",
+      "platform": "Instagram"
+    },
+    {
+      "number": 8991,
+      "id": "recKTPcPFXYbMok0U",
+      "platform": "Instagram"
+    },
+    {
+      "number": 9014,
+      "id": "rec1w3EcKKpqwJ20j",
+      "platform": "Facebook"
+    },
+    {
+      "number": 9304,
+      "id": "rec7Ye9C37FU7YWU7",
+      "platform": "Instagram"
+    },
+    {
+      "number": 10698,
+      "id": "recyZjlAVJ1WoliiA",
+      "platform": "Facebook"
+    },
+    {
+      "number": 11407,
+      "id": "recEbpSC0nU8zmxGx",
+      "platform": "Facebook"
+    },
+    {
+      "number": 11611,
+      "id": "recnf9HqYgEERO6OI",
+      "platform": "Facebook"
+    },
+    {
+      "number": 12876,
+      "id": "recgAIHDyECK8j7Pt",
+      "platform": "Instagram"
+    }
+  ],
+  "tracked_historical_receipts": [
+    {
+      "number": 400,
+      "id": "recJHkc7ASQQk0PW7",
+      "platform": "YouTube",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 906,
+      "id": "recNXJxP6ixgILVHw",
+      "platform": "Instagram",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 976,
+      "id": "rec0tpRfm4wjlCRBo",
+      "platform": "Instagram",
+      "profileId": "recgtK8Z7eNADNtVy"
+    },
+    {
+      "number": 1076,
+      "id": "recsq0S1FeqDP0pZb",
+      "platform": "Instagram",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 1256,
+      "id": "reclzIZkun5Mj4WFT",
+      "platform": "Instagram",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 1807,
+      "id": "rec0mwr0QiudNSQrn",
+      "platform": "YouTube",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 1870,
+      "id": "rec0UQboC23fc3HNk",
+      "platform": "Instagram",
+      "profileId": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "number": 2627,
+      "id": "rec84IjfUIcvTHDKc",
+      "platform": "Instagram",
+      "profileId": "recgtK8Z7eNADNtVy"
+    },
+    {
+      "number": 2684,
+      "id": "recims0qZBEA0lMnN",
+      "platform": "Instagram",
+      "profileId": "recgtK8Z7eNADNtVy"
+    },
+    {
+      "number": 3218,
+      "id": "rec1vzRBecoCSPQYS",
+      "platform": "Instagram",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 3230,
+      "id": "recfsogRwjTt6DQ37",
+      "platform": "Instagram",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 3315,
+      "id": "recQcE9A2LdM4oUsq",
+      "platform": "Instagram",
+      "profileId": "recgtK8Z7eNADNtVy"
+    },
+    {
+      "number": 3522,
+      "id": "reco2Iix0eaXJHMGD",
+      "platform": "Instagram",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 4123,
+      "id": "recqX08bBrb1ub4ap",
+      "platform": "Instagram",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 4179,
+      "id": "recP6XAk87U8f7qXP",
+      "platform": "Instagram",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 4928,
+      "id": "recKFcUJ8W16Pqxrg",
+      "platform": "Instagram",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 4975,
+      "id": "recn9Nj0t4MvaYAi1",
+      "platform": "Facebook",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 5039,
+      "id": "recssYvd2nxOOqGgq",
+      "platform": "Instagram",
+      "profileId": "recgtK8Z7eNADNtVy"
+    },
+    {
+      "number": 5047,
+      "id": "rec7IerfkxmU6Kmxb",
+      "platform": "Instagram",
+      "profileId": "recgtK8Z7eNADNtVy"
+    },
+    {
+      "number": 5138,
+      "id": "rechPCJDNc9i4bE3v",
+      "platform": "Facebook",
+      "profileId": "recF7UAn0LkMZZrWZ"
+    },
+    {
+      "number": 5201,
+      "id": "recARfalxM25191R4",
+      "platform": "YouTube",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 5244,
+      "id": "rec9FFAi9EAZ1gZ7w",
+      "platform": "Instagram",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 5317,
+      "id": "recO926Yqtl6Ohcjc",
+      "platform": "Facebook",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 5394,
+      "id": "rec5HzmR2ENCivIzK",
+      "platform": "Instagram",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 5398,
+      "id": "recwhICXp1gI90Vv7",
+      "platform": "TikTok",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 5458,
+      "id": "recOEiTqfiBNFrpAq",
+      "platform": "Instagram",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 5691,
+      "id": "reca2UdPOFH8PMbII",
+      "platform": "Facebook",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 7083,
+      "id": "rec0ZE1PcblAF5eJR",
+      "platform": "Instagram",
+      "profileId": "recgtK8Z7eNADNtVy"
+    },
+    {
+      "number": 8991,
+      "id": "recKTPcPFXYbMok0U",
+      "platform": "Instagram",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 9014,
+      "id": "rec1w3EcKKpqwJ20j",
+      "platform": "Facebook",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 9304,
+      "id": "rec7Ye9C37FU7YWU7",
+      "platform": "Instagram",
+      "profileId": "recgtK8Z7eNADNtVy"
+    },
+    {
+      "number": 10698,
+      "id": "recyZjlAVJ1WoliiA",
+      "platform": "Facebook",
+      "profileId": "recpNlNn6U6eq0M9r"
+    },
+    {
+      "number": 11407,
+      "id": "recEbpSC0nU8zmxGx",
+      "platform": "Facebook",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 11611,
+      "id": "recnf9HqYgEERO6OI",
+      "platform": "Facebook",
+      "profileId": "recT2rbKX3MF7cVFU"
+    },
+    {
+      "number": 12876,
+      "id": "recgAIHDyECK8j7Pt",
+      "platform": "Instagram",
+      "profileId": "recF7UAn0LkMZZrWZ"
+    }
+  ]
 }
