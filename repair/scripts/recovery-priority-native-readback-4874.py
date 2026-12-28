@@ -193,6 +193,21 @@ def safe_status(raw):
             "nativeStatus":status if status in ("legacy_checked","checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
+    def test_fb_story_release_counts_unique_ids_not_attempts_and_no_false_publication(self):
+        a="recAAAAAAAAAAAAAA"; b="recBBBBBBBBBBBBBB"; p="recCCCCCCCCCCCCCC"
+        now=1798443600000
+        state={"schema":1,"released":[{"id":a,"profile":p,"at":now-30},{"id":a,"profile":p,"at":now-20},{"id":b,"profile":p,"at":now-10}]}
+        ledger={"schema":1,"observedAt":now-1,"entries":[],"resolved":[{"id":a,"platform":"Facebook","disposition":"published","publishedAt":now-25,"checkedAt":now-5,"resolvedAt":now-2,"remoteId":"old-post","evidence":"meta_exact_receipt"}]}
+        report=fb_story_release_snapshot(state,ledger,{a,b},a,now)
+        self.assertEqual(report["releaseSlots"],3); self.assertEqual(report["uniqueReleased"],2)
+        self.assertEqual(report["verifiedPublicAfterLatestRelease"],0)
+        ledger["resolved"][0]["publishedAt"]=now-15
+        self.assertEqual(fb_story_release_snapshot(state,ledger,{a,b},a,now)["verifiedPublicAfterLatestRelease"],1)
+        self.assertNotIn(a,json.dumps(report));self.assertNotIn(p,json.dumps(report))
+        self.assertEqual(fb_story_release_snapshot(state,ledger,{a},a,now)["status"],"unverified")
+        self.assertEqual(fb_story_release_snapshot(state,ledger,{a,b},b,now)["status"],"unverified")
+        self.assertEqual(fb_story_release_snapshot(None,ledger,{a,b},a,now)["status"],"not_observed")
+
     def test_activity_snapshot_distinguishes_actual_coordinator_health_from_unsettled_control(self):
         now=1798443600000
         slot=now//60000-5
@@ -1194,7 +1209,32 @@ ACTIVITY_KEYS = {
     "ready_run":("studio/state/ready-production/v1/last-run.json", 32768),
     "capacity_hint":("studio/state/ready-production/v1/capacity-retry-hint.json", 8192),
     "handoff_proof":("studio/recovery/handoff-entry-observations-5787.v1.json", 24576),
+    "fb_story_release":("studio/state/fb-story-owner-resend-20261224/v1.json", 114688),
 }
+def fb_story_release_snapshot(state,ledger,cohort,correction,now):
+    # Slot claim precedes the canonical write; it is not a send, and not
+    # evidence of publication. Do not infer the 84 current diagnostic rows
+    # from the different historical frozen owner-approved ID cohort.
+    if state is None:return {"status":"not_observed"}
+    released=state.get("released") if isinstance(state,dict) and state.get("schema")==1 else None
+    if not cohort or correction not in cohort or not isinstance(released,list) or len(released)>min(1000,len(cohort)+1):
+        return {"status":"unverified"}
+    latest={}; counts={}; profiles=set()
+    for r in released:
+        if not isinstance(r,dict) or r.get("id") not in cohort or not isinstance(r.get("profile"),str) or not re.fullmatch(r"(?:rec[A-Za-z0-9]{14}|[0-9a-f-]{36})",r["profile"]) or not integer(r.get("at")) or not 0<r["at"]<=now:
+            return {"status":"unverified"}
+        identity=r["id"];counts[identity]=counts.get(identity,0)+1
+        if counts[identity]>(2 if identity==correction else 1):return {"status":"unverified"}
+        latest[identity]=max(latest.get(identity,0),r["at"]);profiles.add(r["profile"])
+    verified=set()
+    if isinstance(ledger,dict) and ledger.get("schema")==1 and integer(ledger.get("observedAt")) and 0<ledger["observedAt"]<=now and isinstance(ledger.get("resolved"),list) and len(ledger["resolved"])<=32 and isinstance(ledger.get("entries"),list) and len(ledger["entries"])<=256:
+        for identity,at in latest.items():
+            exits=[r for r in ledger["resolved"] if isinstance(r,dict) and r.get("id")==identity]
+            if len(exits)!=1 or any(isinstance(r,dict) and r.get("id")==identity for r in ledger["entries"]):continue
+            e=exits[0]
+            if e.get("platform")=="Facebook" and e.get("disposition")=="published" and all(integer(e.get(k)) for k in ("publishedAt","checkedAt","resolvedAt")) and at<=e["publishedAt"]<=e["checkedAt"]<=e["resolvedAt"]<=now and isinstance(e.get("remoteId"),str) and 0<len(e["remoteId"])<=200 and isinstance(e.get("evidence"),str) and re.fullmatch(r"[a-z0-9_]{1,80}",e["evidence"]):
+                verified.add(identity)
+    return {"status":"release_slots_observed","frozenCohortUnique":len(cohort),"releaseSlots":len(released),"uniqueReleased":len(latest),"profiles":len(profiles),"latestReleaseAt":max(latest.values(),default=None),"verifiedPublicAfterLatestRelease":len(verified),"notIndependentlyVerifiedInRetainedLedger":len(latest)-len(verified),"currentDiagnosticCohortMembershipVerified":False}
 def factory_projection_snapshot(raw, now, release_at, tracked=None):
     # Exact positive membership from an actual authorized Factory response;
     # the 64-row sample is not an exhaustive inventory or creative QA proof.
@@ -1494,6 +1534,15 @@ def main():
         cohort=m.get("tracked_publication_cohort",[])
         if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
         if cohort:result["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
+        from pathlib import Path
+        source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
+        frozen=(source_dir/"fb-story-owner-resend-cohort.mjs").read_text(encoding="utf-8")
+        owner=(source_dir/"fb-story-owner-resend.mjs").read_text(encoding="utf-8")
+        frozen_match=re.search(r"new Set\(\x60([\s\S]+?)\x60\.trim\(\)\.split",frozen)
+        correction_match=re.search(r'FB_STORY_PROVEN_UNSENT = Object\.freeze\(\{\s*id: "(rec[A-Za-z0-9]{14})"',owner)
+        frozen_ids=frozen_match.group(1).split() if frozen_match else []
+        if not frozen_ids or len(frozen_ids)!=len(set(frozen_ids)) or not all(IDEA_ID.fullmatch(i) for i in frozen_ids) or not correction_match:raise ValueError("invalid_frozen_story_cohort")
+        result["fbStoryOwnerRelease"]=fb_story_release_snapshot(records.get("fb_story_release"),records.get("overdue"),set(frozen_ids),correction_match.group(1),observed)
         pins()
         report={"schema":1,"operation":"agent_activity_snapshot_only","status":"observed_not_acceptance",
                 "sourceVersion":expected_source,"targetVersion":expected_target,"observedAt":observed,**result}
