@@ -1,3 +1,6 @@
+import {readPriorityOwnership} from "./recovery-priority-admission.mjs";
+import {readOverdueLedger} from "./recovery-overdue-accountability.mjs";
+import {readHomeAgentActivity,attachHomeAgentActivity} from "./recovery-agent-activity-home.mjs";
 import {checkHomeVisibilityFence,readHomeVisibilityFence,homeVisibilityFenceEnabled,readExistingHomeVisibilityReceipt,readHomeProofProfiles} from './home-visibility-fence-5098.mjs';
 import {supabaseRest} from './supabase-pipeline-reads.mjs';
 import {readDashboardMaeCapacity} from './home-dashboard-mae-capacity.mjs';
@@ -55,7 +58,9 @@ export async function dashboardV2Request(env,url,profiles,{readCapacity=readDash
   // (including presentation/timezone metadata) must match the authorized scope.
   const sameProfiles=JSON.stringify([...profiles].sort((a,b)=>a.id.localeCompare(b.id)))===JSON.stringify([...(data.profiles||[])].sort((a,b)=>a.id.localeCompare(b.id)));
   const evidence=!panelId&&sameProfiles?await checkHomeVisibilityFence(head.visibilityFence,head.scope,head.observedAt,readFence,{clock}):{sourceCurrentness:'unknown',sourceVerifiedAt:null};
-  return reply({ok:true,...evidence,source:'supabase',...data,cached:true,stale,refreshRequested:force,snapshotAgeMs:now-head.observedAt});
+  const activity=(!panelId||panelId==="agents")?await readHomeAgentActivity(bucket,profiles,{profileId,platform,outputType,mode},now,{readOwner:readPriorityOwnership,readLedger:readOverdueLedger}):null;
+  const reported=attachHomeAgentActivity(data,activity);
+  return reply({ok:true,...evidence,source:'supabase',...reported,cached:true,stale,refreshRequested:force,snapshotAgeMs:now-head.observedAt});
  }catch(error){
   console.warn('Home dashboard cache unavailable',String(error?.message||error).slice(0,160));
   return reply({ok:false,error:'Dashboard cache unavailable; use Table View or retry'},503);
