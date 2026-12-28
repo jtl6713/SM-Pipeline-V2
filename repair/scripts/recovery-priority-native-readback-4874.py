@@ -193,6 +193,23 @@ def safe_status(raw):
             "nativeStatus":status if status in ("legacy_checked","checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
+    def test_activity_snapshot_distinguishes_actual_coordinator_health_from_unsettled_control(self):
+        now=1798443600000
+        slot=now//60000-5
+        receipt={"slot":slot,"at":now-300000,"owner":"agent","epoch":2,"outcome":"returned","native":{"status":"busy"}}
+        records={"asset_ready_ideas":{"schema":1,"owner":"agent","epoch":2,"lastSlot":slot,"lastReceipt":None,
+                  "inFlight":{"token":"private","slot":slot,"startedAt":now-300001},
+                  "pendingSettlement":{"schema":1,"token":"private","startedAt":now-300001,"receipt":receipt}},
+                 "coordinator":{"schema":1,"source":"private_coordinator_do_get_health","capturedAt":now-1000,
+                  "agents":[{"agent":lane,"mode":"action","status":"shadow","heartbeatAt":now-2000,"sourceObservedAt":now-3000} for lane in ACTIVITY_LANES]}}
+        result=activity_snapshot(records,now,now-10000)
+        self.assertTrue(result["sourceNativeActivity"]["asset_ready_ideas"]["returnedReceiptAwaitingSettlement"])
+        self.assertTrue(result["targetDurableObjectHeartbeatVerified"])
+        self.assertEqual(result["coordinatorHealth"]["freshAgents"],4)
+        self.assertNotIn("private",json.dumps(result["sourceNativeActivity"]))
+        records["coordinator"]["agents"][0]["heartbeatAt"]=now+1000
+        self.assertFalse(activity_snapshot(records,now,now-10000)["targetDurableObjectHeartbeatVerified"])
+
     def test_handoff_proof_recomputes_exact_microsecond_sla_and_release_scope(self):
         row={"status":"within_target","source":"selected_vo_acceptance","idea_id":"recAAAAAAAAAAAAAA","profile_id":"recBBBBBBBBBBBBBB","request_id":"recCCCCCCCCCCCCCC","content_item_id":"recDDDDDDDDDDDDDD","selection_revision":"12345678-1234-4234-8234-123456789abc","approved_at":"2026-12-28T05:20:00Z","armed_at":"2026-12-28T05:28:07.825787+00:00","eligible_at":"2026-12-28T05:28:07.825787Z","entered_production_at":"2026-12-28T05:58:07.825787Z","elapsed_ms":1800000,"output_count":6,"observed_at":"2026-12-28T05:58:08Z"}
         raw={"schema":1,"source":"canonical_promoted_write_response","within_target":[row],"late":[]}
@@ -1115,6 +1132,7 @@ ACTIVITY_KEYS = {
     "factory":("studio/recovery/factory-boundary-activity-5787.v1.json", 40960),
     "factory_projection":("studio/recovery/factory-projection-5787.v1.json", 24576),
     "factory_terminal":("studio/state/recovery-4874/factory-terminal-recovery-5787.v1.json", 8192),
+    "coordinator":("studio/recovery/coordinator-heartbeats-5787.v1.json", 8192),
     "ready_run":("studio/state/ready-production/v1/last-run.json", 32768),
     "capacity_hint":("studio/state/ready-production/v1/capacity-retry-hint.json", 8192),
     "handoff_proof":("studio/recovery/handoff-entry-observations-5787.v1.json", 24576),
@@ -1188,6 +1206,14 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
         dead=row.get("deadClaim")
         if isinstance(dead,dict) and integer(dead.get("slot")) and time_value(dead.get("startedAt")) is not None and time_value(dead.get("releasedAt")) is not None and dead["startedAt"]<=dead["releasedAt"] and integer(row.get("lastSlot")) and dead["slot"]<=row["lastSlot"]:
             state["lastDeadClaimRelease"]={k:dead[k] for k in ("slot","startedAt","releasedAt")}
+        reconciliation=row.get("settlementReconciledSlot")
+        if integer(reconciliation) and integer(row.get("lastSlot")) and 0<=reconciliation<=now//60000:
+            state["lastReconciledSettlementSlot"]=reconciliation
+        pending=row.get("pendingSettlement")
+        claim=row.get("inFlight")
+        if isinstance(pending,dict) and pending.get("schema")==1 and isinstance(claim,dict) and isinstance(pending.get("receipt"),dict):
+            receipt=pending["receipt"]
+            state["returnedReceiptAwaitingSettlement"]=bool(pending.get("token") and pending["token"]==claim.get("token") and pending.get("startedAt")==claim.get("startedAt") and receipt.get("owner")==row.get("owner")=="agent" and receipt.get("epoch")==row.get("epoch")==2 and receipt.get("slot")==claim.get("slot")==row.get("lastSlot") and time_value(receipt.get("at")) is not None and time_value(claim.get("startedAt")) is not None and receipt["at"]>=claim["startedAt"] and receipt.get("outcome") in ("returned","blocked_before_execution"))
         state["lastSettledAt"]=at
         state["fresh"]=at is not None and now-at<600000
         state["afterRelease"]=at is not None and at>=release_at
@@ -1255,10 +1281,19 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
         queued=("one_bounded_retry_queued","verified_supabase_outage_retry_queued","verified_original_intent_retry_queued")
         if all(isinstance(e,dict) and integer(e.get("outputId")) and e["outputId"]>0 and time_value(e.get("at")) is not None and isinstance(e.get("outcome"),str) and re.fullmatch(r"[a-z_]{1,80}",e["outcome"]) for e in entries) and len({e["outputId"] for e in entries})==len(entries):
             terminal={"status":"native_recovery_observed","uniqueOutputIds":len(entries),"latestAt":max(e["at"] for e in entries),"afterRelease":any(e["at"]>=release_at for e in entries),"verifiedPriorDisposition":sum(e["outcome"] in verified for e in entries),"retryQueued":sum(e["outcome"] in queued for e in entries),"unresolvedOrRouted":sum(e["outcome"] not in verified+queued for e in entries)}
+    coordinator={"status":"not_observed"}
+    health=records.get("coordinator")
+    if isinstance(health,dict) and health.get("schema")==1 and health.get("source")=="private_coordinator_do_get_health" and time_value(health.get("capturedAt")) is not None and isinstance(health.get("agents"),list) and len(health["agents"])==len(ACTIVITY_LANES):
+        captured=health["capturedAt"]
+        agents=health["agents"]
+        if all(isinstance(a,dict) and a.get("agent") in ACTIVITY_LANES and a.get("mode") in ("paused","shadow","action") and a.get("status") in ("paused","shadow","degraded") and (a["mode"]=="paused")== (a["status"]=="paused") and (a.get("heartbeatAt") is None or time_value(a["heartbeatAt"]) is not None and a["heartbeatAt"]<=captured) and (a.get("sourceObservedAt") is None or time_value(a["sourceObservedAt"]) is not None and time_value(a.get("heartbeatAt")) is not None and a["sourceObservedAt"]<=a["heartbeatAt"]) and (a["status"]!="shadow" or time_value(a.get("sourceObservedAt")) is not None and time_value(a.get("heartbeatAt")) is not None and captured-a["heartbeatAt"]<600000) for a in agents) and len({a["agent"] for a in agents})==len(ACTIVITY_LANES):
+            rows=[{"agent":a["agent"],"mode":a["mode"],"status":a["status"],"heartbeatAt":a.get("heartbeatAt"),"fresh":a["mode"]!="paused" and time_value(a.get("heartbeatAt")) is not None and now-a["heartbeatAt"]<600000 and now-captured<600000} for a in agents]
+            coordinator={"status":"recorded_actual_coordinator_health","capturedAt":captured,"afterRelease":captured>=release_at,"agents":rows,"freshAgents":sum(a["fresh"] for a in rows)}
     projection=factory_projection_snapshot(records.get("factory_projection"),now,release_at,tracked_factory_ids)
     return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"factoryTerminalRecovery":terminal,"factoryProjection":projection,"overdue":overdue,"readyQueue":ready,"capacityRetryHint":capacity,
             "handoffEntryProof":handoff_entry_snapshot(records.get("handoff_proof"),now,release_at),
-            "targetDurableObjectHeartbeatVerified":False,"supabaseReads":0,"providerWrites":0}
+            "retainedHandoffEntryProof":handoff_entry_snapshot(records.get("handoff_proof"),now,0),
+            "coordinatorHealth":coordinator,"targetDurableObjectHeartbeatVerified":coordinator.get("freshAgents")==len(ACTIVITY_LANES),"supabaseReads":0,"providerWrites":0}
 
 def main():
     if os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME")!="push":
