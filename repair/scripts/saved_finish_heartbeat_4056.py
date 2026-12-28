@@ -27,7 +27,7 @@ def validate(raw, now):
     if scheduled.minute % 5 != 1 or scheduled.second or scheduled.microsecond:
         raise ValueError("not a natural saved-finish slot")
     if not 0 <= (checked - scheduled).total_seconds() <= 600 or not 0 <= age <= MAX_AGE_SECONDS:
-        raise ValueError("stale or invalid receipt time")
+        raise ValueError("invalid_receipt_clock" if not 0 <= (checked - scheduled).total_seconds() <= 600 or age < 0 else "stale_receipt")
     rows = item.get("results")
     if not isinstance(rows, list) or len(rows) != 2 or not all(isinstance(row, dict) for row in rows):
         raise ValueError("incomplete settlement")
@@ -56,7 +56,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(report["both_no_candidate"])
     def test_stale(self):
         self.now += dt.timedelta(minutes=25)
-        with self.assertRaises(ValueError): self.evaluate()
+        with self.assertRaisesRegex(ValueError, "^stale_receipt$"): self.evaluate()
     def test_future(self):
         self.now -= dt.timedelta(minutes=1)
         with self.assertRaises(ValueError): self.evaluate()
@@ -74,16 +74,44 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError): self.evaluate()
     def test_size(self):
         with self.assertRaises(ValueError): validate(b"x" * 8193, self.now)
+    def test_cli_failure_sanitized(self):
+        import subprocess, tempfile
+        self.item["status"] = "deferred"
+        self.item["private"] = "DO_NOT_LEAK"
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "receipt.json"
+            path.write_text(json.dumps(self.item))
+            result = subprocess.run([sys.executable, __file__, str(path)], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsettled receipt", result.stdout)
+        self.assertNotIn("DO_NOT_LEAK", result.stdout + result.stderr)
+        self.assertNotIn("output_id", result.stdout + result.stderr)
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         unittest.main(argv=[sys.argv[0]])
     else:
+        raw = b""
+        now = dt.datetime.now(dt.timezone.utc)
         try:
             path = pathlib.Path(sys.argv[1])
             with path.open("rb") as handle:
-                report = validate(handle.read(MAX_BYTES + 1), dt.datetime.now(dt.timezone.utc))
-        except (OSError, ValueError, TypeError, KeyError, IndexError):
+                raw = handle.read(MAX_BYTES + 1)
+                report = validate(raw, now)
+        except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+            # Never log raw JSON, candidate identity, provider details or exception text.
+            reasons = {"receipt size", "unsettled receipt", "timestamp", "UTC required", "not a natural saved-finish slot", "invalid_receipt_clock", "stale_receipt", "incomplete settlement", "unexpected modes", "invalid scan summary"}
+            diagnostic = {"reason": str(error) if str(error) in reasons else "unreadable_or_invalid_json_or_time"}
+            if len(raw) <= MAX_BYTES:
+                try:
+                    record = json.loads(raw)
+                    for name in ("scheduled_at", "checked_at"):
+                        stamp = timestamp(record.get(name))
+                        diagnostic[name] = stamp.isoformat()
+                    diagnostic["age_seconds"] = int((now - timestamp(record.get("checked_at"))).total_seconds())
+                except (ValueError, TypeError, AttributeError):
+                    pass
+            print("4056_HEARTBEAT_DIAGNOSTIC=" + json.dumps(diagnostic, separators=(",", ":")))
             raise SystemExit("4056_HEARTBEAT_UNVERIFIED: invalid, stale or missing durable settlement")
         print("4056_HEARTBEAT=" + json.dumps(report, separators=(",", ":")))
         print("4056_HEARTBEAT_PASS; actual recovery requires separate canonical and provider evidence")
