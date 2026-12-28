@@ -145,7 +145,12 @@ def main(qualifier,audit,proof_run):
         need(0<len(posts)<=400,'provider_post_count')
         allurls=set()
         for p0 in posts:
-            urls,uncertain,_=a.attachments(p0);need(not uncertain,'provider_attachment_incomplete');allurls.update(urls)
+            urls,uncertain,photo=a.attachments(p0);need(not uncertain,'provider_attachment_incomplete')
+            # Same scope as #5683. All captions, all photos, exclude only explicit video previews.
+            items=(p0.get('attachments') or {}).get('data') or []
+            if photo or not items or not all(str(z.get('media_type','')).lower() in ('video','video_inline','video_autoplay') and not z.get('subattachments') for z in items):
+                allurls.update(urls)
+        print('NYC_INVENTORY',len(posts),len(allurls),flush=True)
         need(0<len(allurls)<=900,'bounded_image_inventory')
         with ThreadPoolExecutor(max_workers=5) as pool:
             remote=list(pool.map(lambda u:a.fetch_img(u,False),sorted(allurls)))
