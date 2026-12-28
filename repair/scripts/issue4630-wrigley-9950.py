@@ -168,7 +168,11 @@ def main(qualifier,audit,proof_run):
                 allowed();q.owner(drive,src['id']);data,_=drive.download_file(src['id'],timeout=60);m['drive_bytes']+=len(data)
                 need(len(data)==src['bytes'] and hashlib.sha256(data).hexdigest()==src['sha256'] and m['drive_bytes']<=48*1024*1024,'reviewed_source_changed')
                 with Image.open(io.BytesIO(data)) as im:
+                    if im.width*im.height>24000000:
+                        im.draft('RGB',(1350,1350))
+                    if im.width*im.height>24000000:continue
                     original=ImageOps.exif_transpose(im)
+                    full=io.BytesIO();original.convert('RGB').save(full,'JPEG',quality=95,subsampling=0)
                     if original.width<1080 or original.height<1350:continue
                     buf=io.BytesIO();ImageOps.fit(original.convert('RGB'),(1080,1350),method=Image.Resampling.LANCZOS).save(buf,'JPEG',quality=95,subsampling=0)
                     cropped=buf.getvalue();ng._image_proof(cropped)
@@ -177,7 +181,7 @@ def main(qualifier,audit,proof_run):
 
 
 
-                source_fp=a.fingerprints(data);final_fp=a.fingerprints(final)
+                source_fp=a.fingerprints(full.getvalue());final_fp=a.fingerprints(final)
                 if any(a.candidate(a.scores(f,h)) for f in (source_fp,a.fingerprints(cropped),final_fp) for h in remote+fingers):continue
                 chosen.append(src);fingers.extend([source_fp,final_fp]);finals.append(final)
                 if len(chosen)==4:break
