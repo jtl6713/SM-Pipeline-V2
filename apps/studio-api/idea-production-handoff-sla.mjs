@@ -144,8 +144,23 @@ export function jobHandoffSla(job, nowMs=Date.now()) {
 // plan/Factory readback, in the current queue claim's existing CAS. This is a
 // boundary observation (including prior verified approvals), not a publish
 // receipt, a new approval, or permission to abandon an incomplete family.
-export function buildFactoryBoundaryReceipt(request,coverage,outputs,now=new Date().toISOString()){
+// A legacy request can omit its profile projection. Do not repair the
+// request or infer identity from a title/label. Require the existing exact
+// Idea, durable queue owner and every canonical linked output's same parent.
+export function factoryBoundaryProfile(request,outputs,ownerScope=null){
   const f=request?.fields||{},idea=sole(f.Idea_Candidate),profile=sole(f.Content_Profile);
+  if(!ownerScope)return rec.test(profile||"")?{profile}:null;
+  const expected=sole(ownerScope.idea?.fields?.Content_Profile);
+  if(ownerScope.idea?.id!==idea||!rec.test(expected||"")||ownerScope.profileId!==expected)return null;
+  if(profile)return profile===expected?{profile}:null;
+  if(f.Content_Profile!=null&&(!Array.isArray(f.Content_Profile)||f.Content_Profile.length!==0))return null;
+  const parent=sole(f.Promoted_Content_Item);
+  if(!rec.test(parent||"")||!Array.isArray(outputs)||!outputs.length||
+     !outputs.every(o=>sole(o?.fields?.Content_Profile)===expected&&sole(o?.fields?.Content_Item)===parent&&!o?.fields?.Test_Run_ID))return null;
+  return {profile:expected,evidence:"exact_idea_queue_owner_linked_family"};
+}
+export function buildFactoryBoundaryReceipt(request,coverage,outputs,now=new Date().toISOString(),ownerScope=null){
+  const f=request?.fields||{},idea=sole(f.Idea_Candidate),scope=factoryBoundaryProfile(request,outputs,ownerScope),profile=scope?.profile;
   const ids=Array.isArray(outputs)?outputs.map(x=>x?.id):[];
   if(f.Request_Status!=="Promoted"||f.Test_Run_ID||!rec.test(request?.id||"")||!rec.test(idea||"")||
      !rec.test(profile||"")||!Number.isFinite(timestamp(now))||
@@ -155,7 +170,7 @@ export function buildFactoryBoundaryReceipt(request,coverage,outputs,now=new Dat
      !idsValid(ids)||ids.length>20||ids.length!==coverage.output_count||ids.length!==coverage.expected_output_count)return null;
   return {schema:"studio.factory-boundary.1",source:"complete_saved_plan_readback",
     idea_id:idea,profile_id:profile,request_id:request.id,output_ids:[...ids].sort(),
-    verified_at:iso(timestamp(now))};
+    verified_at:iso(timestamp(now)),...(scope?.evidence?{profile_evidence:scope.evidence}:{})};
 }
 export function readyJobAccountability(job,nowMs=Date.now()){
   const proof=job?.factory_boundary_receipt;

@@ -1,4 +1,4 @@
-import { canonicalArmingReceipt, buildFactoryBoundaryReceipt } from "./idea-production-handoff-sla.mjs";
+import { canonicalArmingReceipt, buildFactoryBoundaryReceipt, factoryBoundaryProfile } from "./idea-production-handoff-sla.mjs";
 import {automaticNarratedCandidate} from './automatic-narrated-idea-readiness.mjs';
 import { qualifyNativePhotoSelection } from "./idea-photo-source-readiness.mjs";
 import { ideaAutoListenContentType, ideaManagePhotoPauseActive, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
@@ -239,10 +239,11 @@ export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdm
 // YouTube Short with blank Review_Status) is not a Factory approval receipt.
 // Retire only the redundant *Production monitor*, retaining a distinct
 // unverified downstream disposition. Never mint Factory/publisher evidence.
-export function observedPublishedProductionFamily(request,rows,coverage,job,now=Date.now()) {
+export function observedPublishedProductionFamily(request,rows,coverage,job,now=Date.now(),ownerScope=null) {
   const rec=/^rec[A-Za-z0-9]{14}$/, rf=request?.fields||{};
   const link=v=>Array.isArray(v)&&v.length===1&&rec.test(v[0]||"")?v[0]:null;
-  const parent=link(rf.Promoted_Content_Item),profile=link(rf.Content_Profile),idea=link(rf.Idea_Candidate);
+  const scope=factoryBoundaryProfile(request,rows,ownerScope);
+  const parent=link(rf.Promoted_Content_Item),profile=scope?.profile,idea=link(rf.Idea_Candidate);
   const epoch=v=>typeof v==="string"&&/T.*(?:Z|[+-]\d\d:\d\d)$/.test(v)?Date.parse(v):NaN;
   const url=v=>{try{const u=new URL(v);return u.protocol==="https:"&&!u.username&&!u.password&&u.pathname!=="/";}catch{return false;}};
   if(!rec.test(request?.id||"")||rf.Request_Status!=="Promoted"||rf.Test_Run_ID||!parent||!profile||!idea||
@@ -265,10 +266,10 @@ export function observedPublishedProductionFamily(request,rows,coverage,job,now=
   }
   return {schema:"studio.production-downstream-observation.1",source:"complete_saved_plan_rendered_canonical_published",
     request_id:request.id,idea_id:idea,profile_id:profile,output_ids:[...seen].sort(),observed_at:new Date(now).toISOString(),
-    factory_receipt_verified:false,provider_publication_verified:false};
+    factory_receipt_verified:false,provider_publication_verified:false,...(scope?.evidence?{profile_evidence:scope.evidence}:{})};
 }
 
-export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs}) {
+export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope=null}) {
   // Approved artifacts from a previous revision do not complete the open one.
   if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
     return {complete:false, blocked:true, reason:"factory_revision_open", plan_check_reason:"factory_revision_open",
@@ -281,12 +282,12 @@ export async function monitorReadyProductionRequest(env, requestRecord, {listStu
   });
   const coverage=readyProductionPlanCoverage(requestRecord,outputs,f,readyProductionOutputsAwaitingFinalApproval);
   if (coverage.complete) {
-    const factoryBoundaryReceipt=buildFactoryBoundaryReceipt(requestRecord,coverage,outputs);
+    const factoryBoundaryReceipt=buildFactoryBoundaryReceipt(requestRecord,coverage,outputs,undefined,ownerScope);
     return {...coverage,...(factoryBoundaryReceipt?{factory_boundary_receipt:factoryBoundaryReceipt}:{})};
   }
   const job = parseStudioProductionJob(requestRecord);
   const step = String(job?.step || "").trim();
-  const observedPublished=observedPublishedProductionFamily(requestRecord,outputs,coverage,job);
+  const observedPublished=observedPublishedProductionFamily(requestRecord,outputs,coverage,job,undefined,ownerScope);
   if(observedPublished)return {...coverage,complete:true,plan_check_reason:"all_planned_outputs_rendered_canonical_published",
     pending_output_routes:[],downstream_publication_observation:observedPublished};
   // Conflicting or missing plan identity is not authority to re-enqueue a

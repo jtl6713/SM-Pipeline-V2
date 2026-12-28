@@ -320,4 +320,15 @@ test("#5787 a completed producer with distinct rendered, locally Published saved
  assert.equal(observedPublishedProductionFamily(request,outputs.slice(1),coverage,job),null);
  assert.equal(observedPublishedProductionFamily(request,outputs,{...coverage,plan_check_reason:"output_identity_or_route_conflict"},job),null);
  assert.equal(observedPublishedProductionFamily(request,outputs,{...coverage,missing_output_routes:["TikTok / Video"]},job),null);
+ const legacy={...request,fields:{...request.fields,Content_Profile:[]}};
+ const scope={idea:{id:idea,fields:{Content_Profile:[profile]}},profileId:profile};
+ assert.equal(observedPublishedProductionFamily(legacy,outputs,coverage,job),null);
+ const recovered=observedPublishedProductionFamily(legacy,outputs,coverage,job,undefined,scope);
+ assert.equal(recovered.profile_id,profile);assert.equal(recovered.profile_evidence,"exact_idea_queue_owner_linked_family");
+ assert.equal(recovered.factory_receipt_verified,false);assert.equal(recovered.provider_publication_verified,false);
+ assert.equal(observedPublishedProductionFamily(legacy,outputs,coverage,job,undefined,{...scope,profileId:ids[8]}),null);
+ assert.equal(observedPublishedProductionFamily(legacy,[{...outputs[0],fields:{...outputs[0].fields,Content_Profile:[ids[8]]}},...outputs.slice(1)],coverage,job,undefined,scope),null);
+ const legacyReport=await monitorReadyProductionRequest({},legacy,{...deps,ownerScope:scope});
+ assert.equal(legacyReport.plan_check_reason,"all_planned_outputs_rendered_canonical_published");
+ assert.equal(legacyReport.factory_boundary_receipt,undefined);assert.deepEqual([reads,advances],[2,0]);
 });

@@ -173,3 +173,18 @@ test("positive bounded SLA observation requires returned committed receipt, reta
   assert.equal(result.within_target.length,1);
   assert.equal(result.late.length,1);
 });
+
+test("historical missing request profile seals only exact Idea, queue owner and same parent output family",()=>{
+  const r=request();r.fields.Request_Status="Promoted";r.fields.Content_Profile=[];r.fields.Promoted_Content_Item=[id(4)];
+  const scope={idea:idea(),profileId:id(2)};
+  const rows=[id(10),id(11)].map(id=>({id,fields:{Content_Profile:[scope.profileId],Content_Item:[r.fields.Promoted_Content_Item[0]]}}));
+  const c={complete:true,plan_check_reason:"all_planned_outputs_factory_ready",expected_output_count:2,output_count:2,missing_output_routes:[],pending_output_routes:[]};
+  const proof=buildFactoryBoundaryReceipt(r,c,rows,new Date(at(35)).toISOString(),scope);
+  assert.equal(proof.profile_id,id(2));assert.equal(proof.profile_evidence,"exact_idea_queue_owner_linked_family");
+  assert.equal(buildFactoryBoundaryReceipt(r,c,rows),null);
+  assert.equal(buildFactoryBoundaryReceipt(r,c,rows,undefined,{...scope,profileId:id(9)}),null);
+  for(const patch of [{Content_Profile:[id(9)]},{Content_Profile:[]},{Content_Item:[id(9)]},{Test_Run_ID:"test"}])
+    assert.equal(buildFactoryBoundaryReceipt(r,c,[rows[0],{...rows[1],fields:{...rows[1].fields,...patch}}],undefined,scope),null);
+  r.fields.Content_Profile=[id(9)];
+  assert.equal(buildFactoryBoundaryReceipt(r,c,rows,undefined,scope),null);
+});
