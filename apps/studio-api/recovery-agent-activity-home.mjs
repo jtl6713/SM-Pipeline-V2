@@ -1,6 +1,7 @@
 // #5787: report actual settled autonomous invocations and durable open
 // accountability, not a historical actor count or a synthetic heartbeat.
-// Four fixed owner reads and four compact R2 ledgers; no native DB operation.
+// Four fixed owner reads and six bounded R2 receipts; no native DB operation.
+import {classifyPriorityHeartbeat,classifyQualityHeartbeat,heartbeatIncidentForLane,readHeartbeatWatch} from "./recovery-heartbeat-watchdog.mjs";
 import {readCoordinatorHealth,coordinatorHeartbeatForLane} from './recovery-coordinator-health-5787.mjs';
 import {readQualityFactoryActivity,summarizeQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
 import {readFactoryBoundaryActivity,summarizeFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
@@ -79,27 +80,32 @@ export function summarizeOverdueAccountability(ledger,now){
    historyLimit:32};
 }
 export async function readHomeAgentActivity(bucket,profiles,filters,now=Date.now(),
- {readOwner,readLedger,readQuality=readQualityFactoryActivity,readBoundary=readFactoryBoundaryActivity,readHeartbeat=readCoordinatorHealth,readFactoryTerminal=readFactoryTerminalActivity}={}){
+ {readOwner,readLedger,readQuality=readQualityFactoryActivity,readBoundary=readFactoryBoundaryActivity,readHeartbeat=readCoordinatorHealth,readFactoryTerminal=readFactoryTerminalActivity,readWatch=readHeartbeatWatch}={}){
  if(!authorizedAgentActivityScope(profiles,filters)||!bucket?.get||typeof readOwner!=="function"||typeof readLedger!=="function")return null;
- const [owners,ledger,quality,boundary,heartbeat,terminal]=await Promise.all([
+ const [owners,ledger,quality,boundary,heartbeat,terminal,watch]=await Promise.all([
   Promise.all(LANES.map(([lane])=>Promise.resolve().then(()=>readOwner(bucket,lane)).catch(()=>null))),
   Promise.resolve().then(()=>readLedger(bucket,now)).catch(()=>null),
-  Promise.resolve().then(()=>readQuality(bucket,now)).catch(()=>null),
+  Promise.resolve().then(()=>readQuality(bucket,now)).catch(()=>({unavailable:true})),
   Promise.resolve().then(()=>readBoundary(bucket,now)).catch(()=>null),
-  Promise.resolve().then(()=>readHeartbeat(bucket,now)).catch(()=>null),
-  Promise.resolve().then(()=>readFactoryTerminal(bucket,now)).catch(()=>null)
+  Promise.resolve().then(()=>readHeartbeat(bucket,now)).catch(()=>({unavailable:true})),
+  Promise.resolve().then(()=>readFactoryTerminal(bucket,now)).catch(()=>null),
+  Promise.resolve().then(()=>readWatch(bucket,now)).catch(()=>null)
  ]);
  const lanes=LANES.map(([lane,label],i)=>{
   const activity=summarizePriorityActivity(lane,label,owners[i],now);
   const live=coordinatorHeartbeatForLane(heartbeat?.state,lane,now);
-  return live?{...activity,heartbeatAt:live.heartbeatAt,coordinatorHealth:live}:activity;
+  const observed=heartbeatIncidentForLane(watch,lane,classifyPriorityHeartbeat(live,{unavailable:heartbeat?.unavailable===true}));
+  return {...activity,heartbeatAt:live?.heartbeatAt??null,coordinatorHealth:live??undefined,heartbeatHealth:observed};
  });
  lanes.find(x=>x.id==="past_due").currentCaseOwnership=summarizeOverdueAccountability(ledger?.ledger,now);
  const q=summarizeQualityFactoryActivity(quality?.state,now);
+ const qWatch=watch?.state?.agents?.find(a=>a.id==="quality");
+ const qualityPaused=qWatch?.status==="paused"&&(!q?.lastSettledAt||q.lastSettledAt<=qWatch.changedAt);
+ const qHealth=heartbeatIncidentForLane(watch,"quality",classifyQualityHeartbeat(q,{disabled:qualityPaused,unavailable:quality?.unavailable===true}));
  const b=summarizeFactoryBoundaryActivity(boundary?.state,quality?.state,now);
  lanes.push({id:"quality",label:"Independent Quality Agent (scheduled scan)",owner:q?"quality_agent":null,status:q?.status??"live_activity_unavailable",
    lastSettledAt:q?.lastSettledAt??null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,lastInvocation:q?.lastInvocation??{},
-   sourceVersion:q?.sourceVersion??null,heartbeatAt:null,currentCaseOwnership:null,observedRequestCases:q?.retainedCases??null,technicalEvidence:q?.retainedTechnicalEvidence??null},
+   sourceVersion:q?.sourceVersion??null,heartbeatAt:qHealth.heartbeatAt,heartbeatHealth:qHealth,currentCaseOwnership:null,observedRequestCases:q?.retainedCases??null,technicalEvidence:q?.retainedTechnicalEvidence??null},
    {id:"factory",label:"Factory Exception & Handoff (existing recovery)",owner:terminal?"factory_approval_recovery":null,
     status:terminal?(terminal.fresh?"native_recovery_observed":"native_recovery_stale"):"separate_responsibility_not_verified",lastSettledAt:terminal?.latestAt??null,currentCaseOwnership:null,terminalRecovery:terminal,
     observedBy:q?"quality_agent":null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,verifiedBoundary:b});
@@ -114,8 +120,7 @@ function laneExtra(lane){
   (lane.historicalQuarantinedSlot!==null&&lane.historicalQuarantinedSlot!==undefined?"; historical quarantined slot retained":"")+
   (lane.recoveredSettlementSlot!==null&&lane.recoveredSettlementSlot!==undefined?"; prior returned receipt reconciled":"")+
   (lane.lastDeadClaimReleaseAt?"; last dead-claim release "+iso(lane.lastDeadClaimReleaseAt):"");
- const health=lane.coordinatorHealth;
- const heartbeat=health?"; coordinator heartbeat "+iso(health.heartbeatAt)+" ("+(health.fresh?health.status:"stale or paused")+")":"";
+ const heartbeat=lane.heartbeatHealth; const heartbeatText=heartbeat?"; "+(lane.id==="quality"?"scheduled Quality heartbeat":"coordinator heartbeat")+" "+iso(heartbeat.heartbeatAt)+" ("+heartbeat.status+"); next: "+heartbeat.nextAction.replaceAll("_"," ")+(heartbeat.detectedAt?"; detected "+iso(heartbeat.detectedAt):"")+(heartbeat.lastRecoveryAt?"; last verified heartbeat recovery "+iso(heartbeat.lastRecoveryAt):""):"";
  const n=lane.lastInvocation||{};
  const [suffix,value]=lane.id==="asset_ready_ideas"?["Ideas queued in last invocation",n.queued]:
   lane.id==="stuck_production"?["Promotions confirmed in last invocation",n.confirmedPromoted]:
@@ -123,7 +128,7 @@ function laneExtra(lane){
   lane.id==="past_due"?["Open durable cases (latest recorded ledger)",lane.currentCaseOwnership?.open]:
   lane.id==="quality"?["Requests inspected in latest settled scan",n.examined]:
   lane.id==="factory"?["Unique output IDs in latest bounded native recovery evidence",lane.terminalRecovery?.uniqueOutputIds]:["",null];
- return metric(label+heartbeat+(suffix?" — "+suffix:""),count(value),lane.status==="recent_settlement"?"blue":"gray");
+ return metric(label+heartbeatText+(suffix?" — "+suffix:""),count(value),heartbeat&&["missing","stale","degraded","unavailable"].includes(heartbeat.status)?"amber":lane.status==="recent_settlement"?"blue":"gray");
 }
 export function attachHomeAgentActivity(data,activity){
  if(!activity||!Array.isArray(data?.panels))return data;
@@ -156,7 +161,7 @@ export function attachHomeAgentActivity(data,activity){
   if(overdue)extras.push(metric("Past Due awaiting independent verification",overdue.awaitingVerification,"amber"),
     metric("Past Due recently verified exits (up to 32 retained)",overdue.recentVerifiedExits,"green"),
     metric("Oldest open Past Due case: "+iso(overdue.oldestOpenSince)+"; ledger observed "+iso(overdue.observedAt)));
-  return {...panel,title:"Individual Agent Activity",note:panel.note+" Separate latest operational evidence below is all four authorized profiles. A settled invocation is not a heartbeat, and queued or repaired work is not independently verified downstream completion. Quality findings retain request identity across samples; technical exit proof is not yet connected and native Factory recovery evidence is distinct from a separately verified coordinator runtime.",extras,agentActivity:activity};
+  return {...panel,title:"Individual Agent Activity",note:panel.note+" Separate latest operational evidence below is all four authorized profiles. Coordinator heartbeats are independent of native settlements; Quality uses only its actual scheduled scan settlement. Missing or stale heartbeat never authorizes native work replay; and queued or repaired work is not independently verified downstream completion. Quality findings retain request identity across samples; technical exit proof is not yet connected and native Factory recovery evidence is distinct from a separately verified coordinator runtime.",extras,agentActivity:activity};
  })};
 }
 
