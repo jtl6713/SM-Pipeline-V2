@@ -209,6 +209,23 @@ test("explicit original held-until note survives absent legacy mirror; missing n
     const x=structuredClone(e);x.record.fields[k]=v;assert.equal(freshVideoEntryGate(x,at).ok,false,k);
   }
 });
+test("Instagram Feed Post admits a Native Photo Route CDN still after the five-minute window",()=>{
+  const e=fixture(),f=e.record.fields;
+  e.row.platform="Instagram";e.row.platform_output_type="Instagram Feed Post";e.row.render_status="Native Photo Route";
+  e.row.final_file_url=null;e.row.publish_asset_url="https://media.chicagoshining.com/studio/previews/lettered/recAAAAAAAAAAAAAA/0.jpg";
+  e.row.studio_preview_url=e.row.publish_asset_url;
+  f.Platform="Instagram";f.Platform_Output_Type="Instagram Feed Post";f.Render_Status="Native Photo Route";
+  delete f.Final_File_URL;f.Publish_Asset_URL=e.row.publish_asset_url;f.Studio_Preview_URL=e.row.studio_preview_url;
+  const gate=freshVideoEntryGate(e,at+600000);
+  assert.equal(gate.ok,true);
+  assert.equal(gate.target,"IG-FEED-GRAPH");
+  assert.equal(gate.virginPastDue,true);
+  const missing=structuredClone(e);
+  missing.row.publish_asset_url="";missing.row.studio_preview_url="";
+  missing.record.fields.Publish_Asset_URL="";missing.record.fields.Studio_Preview_URL="";
+  assert.equal(freshVideoEntryGate(missing,at).ok,false);
+});
+
 test("Facebook Story requires matching owned public preview and verified destination before a fence",async()=>{
   const e=fixture(),f=e.record.fields;
   e.row.platform="Facebook";e.row.platform_output_type="Facebook Story";f.Platform="Facebook";f.Platform_Output_Type="Facebook Story";
