@@ -3,7 +3,7 @@ import './recovery-priority-failed-contract.test.mjs';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {releaseDeadPriorityClaim,DEAD_CLAIM_MS,postIncidentProductionRequest,reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
+import {reconcileReturnedPrioritySettlement,releaseDeadPriorityClaim,DEAD_CLAIM_MS,postIncidentProductionRequest,reserveIdeasAgentWatchSlot,runIdeasNativeBusyRetry,runPriorityAdmission,readPriorityOwnership,PRIORITY_OWNERS,nativePriorityReceipt,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
 const IDEAS='asset_ready_ideas',PROD='stuck_production',at=Date.parse('2026-12-17T15:00:00Z');
 const bucket=()=>{const data=new Map();let revision=0;return {
  get:async key=>{const v=data.get(key);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
@@ -488,4 +488,63 @@ test('#4874 a late owner cannot reclaim a released claim, and other lanes or sta
  assert.equal(await releaseDeadPriorityClaim(b,IDEAS,later,{now:()=>later}),true);
  finish();assert.equal((await slow).status,'settlement_unconfirmed');
  assert.equal((await readPriorityOwnership(b,IDEAS)).inFlight,false);
+});
+
+test('all four epoch-2 agents reconcile only an exact journaled return, preserve original receipt, and never replay the callback',async()=>{
+ for(const lane of [IDEAS,PROD,'past_due','failed']){
+  const b=bucket(),policy=PRIORITY_OWNERS[lane],key='studio/state/recovery-4874/priority-admission-v1/'+lane+'.json';
+  const initial={schema:1,epoch:2,owner:'agent',lastSlot:Math.floor(at/60000)-5,inFlight:null,lastReceipt:null};
+  await b.put(key,JSON.stringify(initial),{onlyIf:{etagDoesNotMatch:'*'}});
+  const realPut=b.put;let writes=0,called=0;
+  b.put=async(...args)=>{writes++;if(writes===3||writes===4)throw Error('final settlement lost');return realPut(...args);};
+  const opts={guardedFailed:true,guardedIdeas:true,guardedProduction:true};
+  assert.equal((await run(b,lane,'agent',at,()=>{called++;return {status:'busy'};},policy,opts)).status,'settlement_unconfirmed');
+  const after=await readPriorityOwnership(b,lane);
+  assert.equal(after.inFlight,true);assert.equal(after.settlementRecoveryAvailable,true);
+  const next=at+300000;
+  assert.equal((await preflightPriorityAdmissionDenial(b,lane,'agent',next,{...opts,policy,now:()=>next})).status,'settlement_recovery_available');
+  assert.equal(await releaseDeadPriorityClaim(b,lane,at+DEAD_CLAIM_MS,{now:()=>at+DEAD_CLAIM_MS}),false);
+  const settled=await reconcileReturnedPrioritySettlement(b,lane,'agent',next,{...opts,policy,now:()=>next});
+  assert.equal(settled.status,'settlement_reconciled');assert.equal(settled.originalSlot,Math.floor(at/60000));
+  const verified=await readPriorityOwnership(b,lane);
+  assert.equal(verified.inFlight,false);assert.equal(verified.lastReceipt.slot,Math.floor(at/60000));
+  assert.equal(verified.lastReceipt.at,at);assert.equal(verified.lastReceipt.native.status,'busy');
+  assert.equal(verified.settlementReconciledSlot,Math.floor(next/60000));assert.equal(called,1);
+  assert.equal((await run(b,lane,'agent',next,()=>assert.fail('same slot replay'),policy,opts)).status,'duplicate_or_stale_slot');
+  assert.equal((await run(b,lane,'agent',next+300000,()=>{called++;return {status:'busy'};},policy,opts)).status,'returned');
+  assert.equal(called,2);
+ }
+});
+test('mismatched positive receipt is not recovery authority and cannot be discarded by dead-claim code',async()=>{
+ const b=bucket(),policy=PRIORITY_OWNERS[IDEAS],key='studio/state/recovery-4874/priority-admission-v1/'+IDEAS+'.json';
+ const slot=Math.floor(at/60000),inFlight={token:'original',owner:'agent',epoch:2,slot,startedAt:at};
+ await b.put(key,JSON.stringify({schema:1,owner:'agent',epoch:2,lastSlot:slot,inFlight,lastReceipt:null,
+  pendingSettlement:{schema:1,token:'different',startedAt:at,receipt:{slot,at,outcome:'returned',owner:'agent',epoch:2,native:{status:'busy'}}}}),{onlyIf:{etagDoesNotMatch:'*'}});
+ const t=at+DEAD_CLAIM_MS;
+ assert.equal((await reconcileReturnedPrioritySettlement(b,IDEAS,'agent',t,{policy,now:()=>t})).status,'unsettled');
+ assert.equal(await releaseDeadPriorityClaim(b,IDEAS,t,{now:()=>t}),false);
+ assert.equal((await run(b,IDEAS,'agent',t,()=>assert.fail('no replay'),policy)).status,'unsettled');
+});
+test('direct active call reconciles a returned journal without calling native work; failed CAS cannot be treated as success',async()=>{
+ const b=bucket(),policy=PRIORITY_OWNERS[PROD],key='studio/state/recovery-4874/priority-admission-v1/'+PROD+'.json';
+ const slot=Math.floor(at/60000),inFlight={token:'original',owner:'agent',epoch:2,slot,startedAt:at};
+ await b.put(key,JSON.stringify({schema:1,owner:'agent',epoch:2,lastSlot:slot,inFlight,lastReceipt:null,
+  pendingSettlement:{schema:1,token:inFlight.token,startedAt:at,receipt:{slot,at,outcome:'returned',owner:'agent',epoch:2,native:{status:'busy'}}}}),{onlyIf:{etagDoesNotMatch:'*'}});
+ const next=at+300000;
+ assert.equal((await run({...b,put:async()=>null},PROD,'agent',next,()=>assert.fail('no replay'),policy)).status,'contended');
+ assert.equal((await readPriorityOwnership(b,PROD)).inFlight,true);
+ assert.equal((await run(b,PROD,'agent',next,()=>assert.fail('settlement only'),policy)).status,'settlement_reconciled');
+ assert.equal((await readPriorityOwnership(b,PROD)).inFlight,false);
+});
+
+test('active returned journal and final settlement recover lost response without executing again',async()=>{
+ for(const missingResponse of [2,3]){
+  const b=bucket(),policy=PRIORITY_OWNERS[PROD],key='studio/state/recovery-4874/priority-admission-v1/'+PROD+'.json';
+  await b.put(key,JSON.stringify({schema:1,owner:'agent',epoch:2,lastSlot:Math.floor(at/60000)-5,inFlight:null,lastReceipt:null}),{onlyIf:{etagDoesNotMatch:'*'}});
+  const original=b.put;let writes=0,calls=0;
+  b.put=async(...args)=>{const result=await original(...args);if(++writes===missingResponse)throw Error('lost successful response');return result;};
+  assert.equal((await run(b,PROD,'agent',at,()=>{calls++;return {status:'busy'};},policy)).status,'returned');
+  assert.equal(calls,1);assert.equal((await readPriorityOwnership(b,PROD)).inFlight,false);
+  assert.equal((await readPriorityOwnership(b,PROD)).lastReceipt.native.status,'busy');
+ }
 });

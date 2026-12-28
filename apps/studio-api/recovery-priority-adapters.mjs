@@ -20,7 +20,13 @@ import {withSupabaseEgressLane} from './supabase-egress-sample.mjs';
 // #4874: two fixed existing recovery adapters. Legacy and dedicated callers
 // must cross the same durable admission boundary; no new producer or provider.
 import {exactProductionAgentProfiles,PRODUCTION_AGENT_PROFILE_IDS,productionTransferProtocolAllowed,unarmedProductionDenial} from './recovery-priority-production-contract.mjs';
-import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry,releaseDeadPriorityClaim,preflightPriorityAdmissionDenial} from './recovery-priority-admission.mjs';
+import {runPriorityAdmission,readPriorityOwnership,runIdeasNativeBusyRetry,releaseDeadPriorityClaim,preflightPriorityAdmissionDenial,reconcileReturnedPrioritySettlement} from './recovery-priority-admission.mjs';
+// Keep the deployed coordinator's closed transport contract: the current tick
+// started no native work. The original positive receipt remains in source R2.
+async function reconcileAgentSettlement(...args){
+ const result=await reconcileReturnedPrioritySettlement(...args);
+ return result.status==='settlement_reconciled'?{...result,status:'blocked_before_execution',settledPreviousSlot:true}:result;
+}
 import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
 import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
 import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
@@ -52,6 +58,7 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
    if(!healthy())return {status:'unavailable'};
    if(await releaseDeadPriorityClaim(env.STUDIO_MEDIA,'asset_ready_ideas',scheduledAt))return {status:'draining'};
    const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt,{guardedIdeas:true});
+   if(denial?.status==='settlement_recovery_available')return reconcileAgentSettlement(env.STUDIO_MEDIA,'asset_ready_ideas',actor,scheduledAt,{guardedIdeas:true});
    if(denial)return denial;
    if(!await exactAgentScope(env))return {status:'unavailable'};
    const auth=await resolveStudioCronAuthorization(env);
@@ -106,6 +113,7 @@ export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='
  if(actor==='agent')try{
   if(!healthy())return {status:'unavailable'};
   const denial=await preflightPriorityAdmissionDenial(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt,{guardedProduction:guarded===true});
+   if(denial?.status==='settlement_recovery_available')return reconcileAgentSettlement(env.STUDIO_MEDIA,'stuck_production',actor,scheduledAt,{guardedProduction:guarded===true});
   if(denial)return denial;
   if(!await verifyAgentAuthorization())return {status:'unavailable'};
  }
@@ -174,6 +182,7 @@ export async function runRecoveryPreDue(env,scheduledAt,transferProtocol=null,{d
    if(!healthy())return {status:'unavailable'};
    if(await releaseDeadPriorityClaim(bucket,'past_due',scheduledAt))return {status:'draining'};
    const denial=await preflightPriorityAdmissionDenial(bucket,'past_due','agent',scheduledAt);
+   if(denial?.status==='settlement_recovery_available')return reconcileAgentSettlement(bucket,'past_due','agent',scheduledAt);
    // An unsettled claim blocks recovery actions, not read-only verification.
    if(denial?.status==='unsettled'&&denial.owner==='agent')await after(null);
    if(denial)return denial;
@@ -243,6 +252,7 @@ export async function runRecoveryPriorityFailed(env,scheduledAt,{actor='agent',t
  if(!healthy())return {status:'unavailable'};
  if(actor==='agent')try{
   const denial=await preflightPriorityAdmissionDenial(bucket,'failed',actor,scheduledAt,{guardedFailed:true});
+   if(denial?.status==='settlement_recovery_available')return reconcileAgentSettlement(bucket,'failed',actor,scheduledAt,{guardedFailed:true});
   if(denial)return denial;
   const ownership=await readPriorityOwnership(bucket,'failed');
   if(!ownership||ownership.inFlight)return {status:'unavailable'};
