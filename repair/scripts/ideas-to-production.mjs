@@ -55,7 +55,8 @@ export async function run({ batch, env, rest, shape, openRequests, authorize, de
     if (!Array.isArray(open) || open.length || f["Production Requests"]?.length) stop("already has a Production request");
     const platforms = defaults(idea).platforms;
     const saved = f.Production_Target_Platforms || [];
-    if (!platforms.length || platforms.length !== new Set(saved).size || saved.some((p) => !platforms.includes(p))) stop("platforms not verified");
+    // No saved platforms means the standard set, the same as Studio's automatic route.
+    if (!platforms.length || (saved.length && (platforms.length !== new Set(saved).size || saved.some((p) => !platforms.includes(p))))) stop("platforms not verified");
     // Throws for a held, promoted or photo-waiting idea, or a changed photo selection.
     const intent = buildSelectedVoIntent({ idea, authorization, ids: want.photos, profileId: f.Content_Profile[0], id: uuid(), now: now() });
     ready.push({ want, row, intent, productionRoute: { content_type: "Vertical Short Video", platforms } });

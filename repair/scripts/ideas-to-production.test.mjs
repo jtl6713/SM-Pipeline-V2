@@ -54,6 +54,12 @@ test("running it twice sends nothing the second time", async () => {
   assert.equal(w.calls.length, batch.ideas.length);
 });
 
+test("an idea with no saved platforms gets the standard four", async () => {
+  const w = world((rows) => { delete rows[0].payload.Production_Target_Platforms; });
+  assert.equal(await w.go(), batch.ideas.length);
+  assert.deepEqual([...w.rows[0].payload.Production_Target_Platforms].sort(), ["Facebook", "Instagram", "TikTok", "YouTube"]);
+});
+
 const last = (rows) => rows.at(-1);
 for (const [name, edit] of Object.entries({
   "changed photos": (r) => { last(r).payload.Studio_Matched_Media_Assets.reverse(); },
