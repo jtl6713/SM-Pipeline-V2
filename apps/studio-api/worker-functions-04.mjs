@@ -12664,7 +12664,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)), {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
-    priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds, ...(capacityRetryCandidate?[capacityRetryCandidate]:[])])],
+    priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
     selectedReadyIds,
     exactFirstClaimIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
@@ -12684,8 +12684,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     stage="authorization";await recordRun("running");
     authorization=await resolveStudioCronAuthorization(env);
   }
-  const selectedHandoffSla=summarizeSelectedHandoffTurn(selected);
   stage = "claim";
+  const selectedHandoffSla=summarizeSelectedHandoffTurn(selected);
   await recordRun("running",{selected:selected.map(job=>job.idea_id),selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate});
   const claims = [];
   const claimConflicts = [];
