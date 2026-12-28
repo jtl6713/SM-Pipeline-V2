@@ -1,6 +1,7 @@
 import {recordScheduledHomeInventoryAudit} from "./home-inventory-zero-parity.mjs";
 import {validateExistingCandidateAssignment} from './idea-auto-selected-admission.mjs';
 import { recoverCompletedCaptions } from "./completed-caption-recovery.mjs";
+import {observeAgentHeartbeats} from "./recovery-heartbeat-watchdog.mjs";
 import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
@@ -1626,7 +1627,7 @@ export default {
           // Previous release: 0.10.1395-stamped-photo-finalization-4874
           // Previous release: 0.10.1396-six-video-defaults-4874
           // Previous release: 0.10.1399-landmark-match-4874
-          version: "0.10.1491-ap1c-evidence-4874",
+          version: "0.10.1492-five-agent-heartbeats-5787",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5033,6 +5034,13 @@ export default {
       ctx.waitUntil(recordStudioAirtableCollectorHeartbeat(env).catch(error =>
         console.warn("airtable_retirement_collector_heartbeat_unavailable",
           String(error?.message || error))));
+    }
+    // #5787: use the existing minute cron independently of recovery/QA work.
+    // Five-agent watchdog; exact R2 receipts only, no scan or dispatch.
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 1 && Number.isFinite(scheduledAt) && scheduledAt <= Date.now() && Date.now()-scheduledAt<60000) {
+      ctx.waitUntil(observeAgentHeartbeats(env.STUDIO_MEDIA,{qualityDisabled:env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED === "true"}).then(result=>{
+        if(result.status!=="unchanged")console.info("RECOVERY_AGENT_HEARTBEAT_WATCH_5787",JSON.stringify(result));
+      }).catch(()=>console.warn("RECOVERY_AGENT_HEARTBEAT_WATCH_5787 unavailable")));
     }
     // #4874: existing minute cron, R2-only idle discovery of one changed
     // Failed native-photo route. No new provider or rendering work.
