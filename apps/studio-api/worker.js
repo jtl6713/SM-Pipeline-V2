@@ -1626,7 +1626,7 @@ export default {
           // Previous release: 0.10.1395-stamped-photo-finalization-4874
           // Previous release: 0.10.1396-six-video-defaults-4874
           // Previous release: 0.10.1399-landmark-match-4874
-          version: "0.10.1490-ready-capacity-fair-retry-5787",
+          version: "0.10.1491-ap1c-evidence-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5432,10 +5432,7 @@ export default {
               JSON.stringify(result)))
             .catch((error) => console.warn("3159 guarded IG parent-ready restore failed",
               String(error?.message || error))));
-          ctx.waitUntil(studioHealIgCarouselAp1cImageUrl(env, {
-            limit: 4,
-            ensureSlides: studioEnsureNativePublishSlides,
-          })
+          ctx.waitUntil(studioHealIgCarouselAp1cImageUrl(env)
             .then((result) => console.info("3159 guarded IG AP1C image_url heal",
               JSON.stringify(result)))
             .catch((error) => console.warn("3159 guarded IG AP1C image_url heal failed",

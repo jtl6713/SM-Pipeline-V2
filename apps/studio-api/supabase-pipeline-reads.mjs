@@ -969,10 +969,15 @@ export function leanReceiptExpectedTyped(pathAndQuery, scannedRow, columns = {})
   return expected;
 }
 
-function fenceScannedReceiptEvidence(scannedBag, expectedPresent, expectedAbsent) {
+function fenceScannedReceiptEvidence(scannedBag, expectedPresent, expectedAbsent, guardReceiptKeys = []) {
+  const approvedExtra = new Set(["Publish_Locked_At","Publish_Locked_By","Manual_Published_URL","Platform_Media_ID",
+    "IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count",
+    "IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","Studio_Render_Review_Hold_Active"]);
+  if(!Array.isArray(guardReceiptKeys)||guardReceiptKeys.length>approvedExtra.size||
+      !guardReceiptKeys.every(key=>approvedExtra.has(key)))throw Error("lean receipt write rejected additional guard key");
   const bag = receiptObject(scannedBag);
   const absent = new Set(expectedAbsent);
-  for (const key of LEAN_RECEIPT_EVIDENCE) {
+  for (const key of new Set([...LEAN_RECEIPT_EVIDENCE,...guardReceiptKeys])) {
     if (LEAN_RECEIPT_PROJECTION_DROPS.includes(key)) {
       throw new Error(`lean receipt write cannot fence dropped evidence ${key}`);
     }
@@ -1026,7 +1031,7 @@ export async function patchOutputReceipts(env, pathAndQuery, options = {}) {
   const expectedTyped = leanReceiptExpectedTyped(pathAndQuery, options.scannedRow, columns);
   const recordId = expectedTyped.airtable_record_id;
   const delta = receiptWriteDelta(options.scannedBag, body.error_messages);
-  fenceScannedReceiptEvidence(options.scannedBag, delta.expectedPresent, delta.expectedAbsent);
+  fenceScannedReceiptEvidence(options.scannedBag, delta.expectedPresent, delta.expectedAbsent, options.guardReceiptKeys);
   const writtenId = await supabaseRest(env, "rpc/studio_lean_receipt_write", {
     method: "POST",
     body: {

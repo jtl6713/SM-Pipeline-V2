@@ -10,6 +10,8 @@
  * Status-only / schedule-free. Never creates Meta objects. Never Approves.
  */
 import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
+import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
+import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 
 export const AP1C_IMAGE_URL_HEAL_RECEIPT = "Studio_Carousel_Ap1c_Image_Url_Heal_v1";
 /** Skip re-clear within 6h after a heal that still left image_url sticky. */
@@ -63,64 +65,133 @@ export function carouselAp1cImageUrlHealPatch(row, nowMs = Date.now()) {
   };
 }
 
+// The existing ensureSlides helper returns its argument when it has no
+// clips or when the original producer owns the package. A non-throwing
+// placeholder is NOT evidence that any image was staged.
+const REC=/^rec[A-Za-z0-9]{14}$/;
+const CDN=/^https:\/\/media\.chicagoshining\.com\/studio\/previews\/[A-Za-z0-9_./-]+\.(?:jpg|jpeg|png|webp)$/i;
+const CURSOR_KEY="studio/state/recovery-4874/ap1c-image-url-cursor-v2.json";
+const CHILD_REJECTION=/^AP1C child creation failed for slide ([1-9]|10)\. HTTP 400: \(#100\) The parameter image_url is required\.?$/i;
+const text=value=>String(value??"").trim();
+const blocked=reason=>({ok:false,reason});
+export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
+  const bag=bagOf(row);
+  if(!carouselAp1cImageUrlSticky(row)||!REC.test(row.airtable_record_id||"")||
+      row.do_not_publish!==false||row.publish_hold_reason||row.review_status!=="Approved"||
+      row.output_status!=="Approved for Publishing"||row.publish_status!=="Ready to Publish"||
+      row.auto_publish_enabled!==true||row.publish_method!=="Automated"||
+      (row.publish_hold_set_at&&(!row.publish_hold_released_at||Date.parse(row.publish_hold_released_at)<Date.parse(row.publish_hold_set_at)))||!Number.isFinite(Date.parse(row.scheduled_post_date))||
+      Date.parse(row.scheduled_post_date)>nowMs||bag.Manual_Fallback_Required===true||
+      ["Publish_Locked_At","Publish_Locked_By","Platform_Post_ID","Platform_Media_ID",
+       "Manual_Published_URL","IG_Carousel_Parent_Container_ID","IG_Carousel_Published_Media_ID",
+       "IG_Carousel_Published_At"].some(k=>text(bag[k])))return blocked("approval_hold_or_provider_state_changed");
+  // Do not bypass retry cooldown or an active creative revision.
+  if(carouselAp1cImageUrlHealCooling(row,nowMs)||Date.parse(bag.IG_Carousel_Next_Retry_At||"")>nowMs||
+      bag.Studio_Render_Review_Hold_Active===true)return blocked("cooldown_or_creative_revision");
+  const rejection=CHILD_REJECTION.exec(text(bag.IG_Carousel_Error_Message));
+  if(!rejection||Number(bag.IG_Carousel_Retry_Count)!==1)return blocked("exact_first_rejection_unverified");
+  const pkg=inspectNativeGalleryPublicationPackage(row,slides);
+  if(!pkg.applicable||!pkg.eligible)return blocked(pkg.reason||"native_gallery_unverified");
+  const sources=slides.map(slide=>slide.fields.Asset_4x5_Public_URL);
+  if(sources.some(url=>!CDN.test(url)))return blocked("approved_source_url_unverified");
+  const staged=slides.every(slide=>slide.fields.IG_Public_Asset_Status==="Ready"&&
+    slide.fields.IG_Public_Asset_URL===slide.fields.Asset_4x5_Public_URL);
+  if(staged)return {ok:true,stage:"Assets Ready",proof:"exact_existing_approved_ig_assets",urls:sources};
+  // AP0C resets child/parent fields; route back only for a definite first
+  // child parameter rejection and an exact package with no saved sessions.
+  // A missing ID by itself is never proof that a prior Graph call failed.
+  let children=bag.IG_Carousel_Children_JSON;
+  if(typeof children==="string"&&children.trim()){try{children=JSON.parse(children);}catch{return blocked("saved_child_state_unverified");}}
+  if(children&& (typeof children!=="object"||Array.isArray(children)||Object.keys(children).some(k=>!["ready_count","expected_count","verified_at"].includes(k))))return blocked("saved_child_state_unverified");
+  if(Number(rejection[1])!==1||
+      Number(bag.IG_Carousel_Children_Ready_Count||0)!==0||
+      slides.some((slide,i)=>{
+        const f=slide.fields;
+        const count=Number(f.IG_Child_Container_Attempt_Count||0);
+        const status=text(f.IG_Child_Container_Status).toLowerCase();
+        const reply=text(f.IG_Child_Container_Response_JSON);
+        return text(f.IG_Child_Container_ID)||!Number.isSafeInteger(count)||count<0||count>(i===0?1:0)||
+          !["","not created","retry pending","failed","error"].includes(status)||
+          (reply&&!(i===0&&/image_url is required/i.test(reply)&&!/"id"\s*:/.test(reply)));
+      }))return blocked("saved_or_ambiguous_child_activity");
+  return {ok:true,stage:"Ready for Asset Prep",proof:"definite_first_child_rejection_approved_sources",urls:sources};
+}
+async function publicJpegAvailable(url,fetcher=fetch) {
+  try {
+    const response=await fetcher(url,{method:"HEAD",redirect:"error",signal:AbortSignal.timeout(4000)});
+    return response.ok&&/^image\//i.test(response.headers.get("content-type")||"");
+  }catch{return false;}
+}
 /**
- * Clear sticky image_url errors only after CDN slide refresh succeeds.
- * Without ensureSlides, leave the sticky error so AP1C desk stays excluded.
+ * Existing scheduled owner only. One indexed candidate, two exact narrow
+ * reads, at most ten CDN HEADs, one conditional output receipt write.
+ * The cursor rotates even when a historical record has insufficient proof.
+ * No slide creation, approval, media_publish, render or new scheduler.
  */
 export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
-  if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
-    return { healed: [], skipped: "source_unavailable" };
-  }
-  const limit = Math.max(1, Math.min(8, Number(options.limit || 4)));
-  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
-  const ensureSlides = typeof options.ensureSlides === "function" ? options.ensureSlides : null;
-  if (!ensureSlides) return { healed: [], skipped: "ensure_slides_required" };
-  const select = [
-    "id", "airtable_record_id", "output_number", "platform", "platform_output_type",
-    "test_run_id", "published_at", "platform_post_url", "ig_carousel_status",
-    "do_not_publish", "publish_hold_reason", "review_status", "output_status",
-    "publish_status", "auto_publish_enabled", "scheduled_post_date", "publish_retry_eligible",
-    "error_messages:studio_home_overview_error_messages", "updated_at",
+  if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env))return {healed:[],skipped:"source_unavailable"};
+  const bucket=env.STUDIO_MEDIA;
+  if(!bucket?.get||!bucket?.put)return {healed:[],skipped:"cursor_unavailable"};
+  const read=options.read||((path)=>supabaseRest(env,path));
+  const write=options.write||((path,args)=>patchOutputReceipts(env,path,args));
+  const verifyPublic=options.verifyPublic||publicJpegAvailable;
+  const lock=options.lock||((id,fn)=>withOutputApprovalLock(bucket,id,fn));
+  const nowMs=Number.isFinite(options.nowMs)?options.nowMs:Date.now();
+  const imageUrl=encodeURIComponent('"*image_url is required*"');
+  const scope="platform_outputs?test_run_id=is.null&published_at=is.null&platform_post_url=is.null"
+    +"&platform=eq.Instagram&platform_output_type=eq."+encodeURIComponent("Instagram Carousel")
+    +"&ig_carousel_status=eq."+encodeURIComponent("Assets Ready")
+    +"&error_messages->>IG_Carousel_Error_Message.ilike."+imageUrl;
+  const fieldSelect=[
+    "id","airtable_record_id","output_number","platform","platform_output_type","studio_output_type",
+    "test_run_id","published_at","platform_post_url","ig_carousel_status","do_not_publish","publish_hold_reason",
+    "review_status","output_status","publish_status","publish_method","auto_publish_enabled","scheduled_post_date","publish_retry_eligible","publish_hold_set_at","publish_hold_released_at",
+    "selected_assets","render_clip_list","selected_clip_count","error_messages:studio_home_overview_error_messages","updated_at",
   ].join(",");
-  // PostgREST: spaced ilike values must be double-quoted (PGRST100).
-  const imageUrl = encodeURIComponent('"*image_url is required*"');
-  const rows = await supabaseRest(
-    env,
-    `platform_outputs?test_run_id=is.null&published_at=is.null&platform_post_url=is.null`
-      + `&platform=eq.Instagram`
-      + `&platform_output_type=eq.${encodeURIComponent("Instagram Carousel")}`
-      + `&ig_carousel_status=eq.${encodeURIComponent("Assets Ready")}`
-      + `&error_messages->>IG_Carousel_Error_Message.ilike.${imageUrl}`
-      + `&select=${select}&order=scheduled_post_date.asc.nullslast&limit=${limit}`,
-  ).catch(() => []);
-  const healed = [];
-  const deferred = [];
-  for (const row of Array.isArray(rows) ? rows : []) {
-    if (!carouselAp1cImageUrlSticky(row)) continue;
-    if (carouselAp1cImageUrlHealCooling(row, nowMs)) {
-      deferred.push({ airtable_record_id: row.airtable_record_id, reason: "cooldown" });
-      continue;
+  try{return await lock("recAp1cImageUrlRecoverySweep",async()=>{
+    const stored=await bucket.get(CURSOR_KEY);
+    const cursor=stored?JSON.parse(await stored.text()):{schema:1,last:0};
+    if(cursor?.schema!==1||!Number.isSafeInteger(cursor.last)||cursor.last<0)return {healed:[],skipped:"invalid_cursor"};
+    const rows=await read(scope+"&output_number=gt."+cursor.last+"&select=airtable_record_id,output_number&order=output_number.asc&limit=1");
+    if(!Array.isArray(rows)||rows.length>1)return {healed:[],skipped:"candidate_read_unverified"};
+    const candidate=rows[0];
+    if(!candidate){
+      if(cursor.last!==0)await bucket.put(CURSOR_KEY,JSON.stringify({schema:1,last:0}));
+      return {healed:[],deferred:[]};
     }
-    const patch = carouselAp1cImageUrlHealPatch(row, nowMs);
-    if (!patch) continue;
-    try {
-      await ensureSlides(env, { id: row.airtable_record_id, fields: {} });
-    } catch {
-      deferred.push({ airtable_record_id: row.airtable_record_id, reason: "ensure_slides_failed" });
-      continue;
-    }
-    const updated = await patchOutputReceipts(
-      env,
-      `platform_outputs?airtable_record_id=eq.${encodeURIComponent(row.airtable_record_id)}`
-        + `&published_at=is.null&ig_carousel_status=eq.${encodeURIComponent("Assets Ready")}`,
-      { method: "PATCH", body: patch.body, headers: { Prefer: "return=minimal" }, scannedBag: row.error_messages, scannedRow: row },
-    ).catch(() => null);
-    if (updated !== null) {
-      healed.push({
-        airtable_record_id: row.airtable_record_id,
-        output_number: row.output_number ?? null,
-      });
-    }
-  }
-  return { healed, deferred };
+    if(!REC.test(candidate.airtable_record_id||"")||!Number.isSafeInteger(candidate.output_number)||candidate.output_number<=cursor.last)
+      return {healed:[],skipped:"candidate_identity_unverified"};
+    // Advance before evaluating this one exact candidate; no tight loop over
+    // the oldest failed package. A failed/changed lease keeps its diagnosis.
+    const saved=await bucket.put(CURSOR_KEY,JSON.stringify({schema:1,last:candidate.output_number}));
+    if(!saved)return {healed:[],skipped:"cursor_write_unverified"};
+    const id=candidate.airtable_record_id, deferred=reason=>({healed:[],deferred:[{airtable_record_id:id,reason}]});
+    return lock(id,async()=>{
+      const current=await read("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)+"&select="+fieldSelect+"&limit=1");
+      if(!Array.isArray(current)||current.length!==1||current[0].airtable_record_id!==id||
+          current[0].output_number!==candidate.output_number)return deferred("exact_output_unverified");
+      const row=current[0];
+      if(!carouselAp1cImageUrlSticky(row)||carouselAp1cImageUrlHealCooling(row,nowMs))return deferred("changed_or_cooldown");
+      // Cheap fences before reading the existing 2–10 approved slides.
+      if(row.do_not_publish!==false||row.publish_hold_reason||row.review_status!=="Approved"||
+          row.output_status!=="Approved for Publishing"||row.publish_status!=="Ready to Publish"||
+          row.auto_publish_enabled!==true||row.publish_method!=="Automated")return deferred("approval_or_hold_changed");
+      const slides=await read("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."
+        +encodeURIComponent(JSON.stringify([row.output_number]))+"&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=current_order.asc,airtable_record_id.asc&limit=12");
+      const decision=carouselAp1cMediaDecision(row,slides,nowMs);
+      if(!decision.ok)return deferred(decision.reason);
+      if(!(await Promise.all(decision.urls.map(url=>verifyPublic(url)))).every(Boolean))return deferred("public_source_head_unverified");
+      const patch=carouselAp1cImageUrlHealPatch(row,nowMs);
+      if(!patch)return deferred("retry_not_authorized");
+      patch.body.ig_carousel_status=decision.stage;
+      patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].proof=decision.proof;
+      patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].slide_count=decision.urls.length;
+      const updated=await write("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)
+        +"&published_at=is.null&ig_carousel_status=eq."+encodeURIComponent("Assets Ready"),
+        {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","Studio_Render_Review_Hold_Active"]});
+      return Array.isArray(updated)&&updated.length===1&&updated[0].airtable_record_id===id
+        ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:decision.proof}],deferred:[]}
+        :deferred("conditional_rearm_unconfirmed");
+    });
+  });}catch(error){return {healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified"};}
 }
