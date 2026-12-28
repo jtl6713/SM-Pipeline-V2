@@ -193,6 +193,17 @@ def safe_status(raw):
             "nativeStatus":status if status in ("legacy_checked","checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
+    def test_agent_activity_snapshot_no_false_clearance_or_raw_identifiers(self):
+        now=1797894002000
+        idea=self.row("asset_ready_ideas",slot=now//60000-1,phase="both_active")
+        out=activity_snapshot({"asset_ready_ideas":idea,"quality":{"schema":1,"lastAttempt":{"startedAt":now-10,"settledAt":now-1,"status":"checked"},"lastScan":{"checkedAt":now-9,"scanned":1,"repairRequired":1,"verificationRequired":0,"findings":1,"priorFactoryReview":0,"independentlyReadyForApproval":0},"cases":[{"requestId":"recAAAAAAAAAAAAAA"},{"requestId":"recAAAAAAAAAAAAAA"}],"coverageLimited":False}},now,now-10000)
+        self.assertEqual(out["quality"]["distinctRetainedRequestIds"],1)
+        self.assertEqual(out["factory"]["status"],"not_observed")
+        self.assertFalse(out["targetDurableObjectHeartbeatVerified"])
+        self.assertEqual(out["supabaseReads"],0)
+        self.assertNotIn("recAAAAAAAAAAAAAA",json.dumps(out))
+        self.assertNotIn("private",json.dumps(out))
+
     def row(self, lane, slot=29959000, phase="ideas_active"):
         owner, epoch = ("agent",2) if lane == LANES[0] or phase=="both_active" else ("legacy",1)
         native = {"status":"returned","examined":2,"queued":0,"errors":0} if lane==LANES[0] else {"status":"adapter_returned"} if owner=="legacy" else {"status":"adapter_evaluated","scanned":3,"examined":3,"attempted":1,"confirmedPromoted":0,"deferred":1,"scopeWithheld":0,"healthDeferred":False}
@@ -1063,6 +1074,70 @@ class FailedLegacyReceiptTests(unittest.TestCase):
         for key,value in [("state","in_flight"),("id","recCCCCCCCCCCCCCC"),("settledAt",at+1),("output",0)]:
             self.assertIsNone(failed_route_operation_receipt({**op,key:value},rid,good))
 
+# Fixed #5787 operational readback: sanitized actual source-native settlements,
+# Quality receipts, and complete-saved-plan Factory-boundary history. No DB,
+# list, worker invocation, Home refresh, or requested mutation.
+ACTIVITY_LANES = (*LANES, "failed", "past_due")
+ACTIVITY_KEYS = {
+    **{lane:(PREFIX+lane+".json", 16384) for lane in ACTIVITY_LANES},
+    "overdue":("studio/state/recovery-4874/overdue-accountability-v1.json", 131072),
+    "quality":("studio/recovery/quality-factory-activity-5787.v1.json", 98304),
+    "factory":("studio/recovery/factory-boundary-activity-5787.v1.json", 40960),
+}
+def activity_snapshot(records, now, release_at):
+    def time_value(v):
+        return v if integer(v) and 0<v<=now else None
+    def metric(v):
+        return v if integer(v) else None
+    def rec(v):
+        return isinstance(v,str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",v) is not None
+    source={}
+    for lane in ACTIVITY_LANES:
+        row=records.get(lane)
+        if not isinstance(row,dict):
+            source[lane]={"status":"unavailable"};continue
+        state=safe_status(row)
+        r=row.get("lastReceipt")
+        n=r.get("native") if isinstance(r,dict) and isinstance(r.get("native"),dict) else {}
+        at=time_value(r.get("at")) if state.get("receiptMatchesSettledSlot") else None
+        state["lastSettledAt"]=at
+        state["fresh"]=at is not None and now-at<600000
+        state["afterRelease"]=at is not None and at>=release_at
+        state["status"]="in_flight_unsettled" if state.get("inFlight") else "recent_settlement" if state["fresh"] and state.get("receiptOutcome")=="returned" and state["nativeStatus"] not in ("unknown","busy","unavailable","scope_or_health_unverified","unverified","scan_unavailable","not_executed") else "stale_or_unverified"
+        allowed={"asset_ready_ideas":("examined","queued","errors"),"stuck_production":("scanned","examined","attempted","confirmedPromoted","deferred","scopeWithheld"),
+                 "failed":("eligible","examined","attempted"),"past_due":("eligible","committed")}
+        state["nativeCounts"]={k:metric(n.get(k)) for k in allowed[lane] if metric(n.get(k)) is not None} if at is not None else {}
+        source[lane]=state
+    q=records.get("quality"); quality={"status":"not_observed"}
+    if isinstance(q,dict) and q.get("schema")==1 and isinstance(q.get("lastAttempt"),dict) and isinstance(q.get("cases"),list) and len(q["cases"])<=128:
+        attempt=q["lastAttempt"]; settled=time_value(attempt.get("settledAt"));started=time_value(attempt.get("startedAt"))
+        if settled is not None and started is not None and started<=settled and attempt.get("status") in ("checked","unavailable"):
+            scan=q.get("lastScan")
+            scan_time=time_value(scan.get("checkedAt")) if isinstance(scan,dict) else None
+            ids={v.get("requestId") for v in q["cases"] if isinstance(v,dict) and rec(v.get("requestId"))}
+            quality={"status":attempt["status"],"settledAt":settled,"afterRelease":settled>=release_at,
+                     "fresh":now-settled<600000,"lastSuccessfulScanAt":scan_time,"distinctRetainedRequestIds":len(ids),
+                     "coverageLimited":q.get("coverageLimited") is True,"independentExitProofConnected":False}
+            if attempt["status"]=="checked" and scan_time is not None and started<=scan_time<=settled:
+                quality["sampleCounts"]={k:metric(scan.get(k)) for k in ("scanned","repairRequired","verificationRequired","findings","priorFactoryReview","independentlyReadyForApproval")}
+    f=records.get("factory"); factory={"status":"not_observed"}
+    if isinstance(f,dict) and f.get("schema")==1 and isinstance(f.get("proofs"),list) and len(f["proofs"])<=32:
+        proofs=f["proofs"]
+        valid=all(isinstance(p,dict) and all(rec(p.get(k)) for k in ("requestId","ideaId","profileId")) and time_value(p.get("verifiedAt")) is not None and isinstance(p.get("outputIds"),list) and 0<len(p["outputIds"])<=20 and all(rec(i) for i in p["outputIds"]) and len(set(p["outputIds"]))==len(p["outputIds"]) for p in proofs)
+        if valid and len({p["requestId"] for p in proofs})==len(proofs):
+            factory={"status":"verified_saved_plan_readback" if proofs else "not_observed","distinctRequests":len(proofs),
+                "uniqueOutputIds":len({i for p in proofs for i in p["outputIds"]}),
+                "latestVerifiedAt":max((p["verifiedAt"] for p in proofs),default=None),
+                "afterRelease":any(p["verifiedAt"]>=release_at for p in proofs),"separateRuntimeVerified":False,"creativeQaVerified":False}
+    d=records.get("overdue"); overdue={"status":"not_observed"}
+    if isinstance(d,dict) and d.get("schema")==1 and time_value(d.get("observedAt")) is not None and isinstance(d.get("entries"),list) and len(d["entries"])<=256 and isinstance(d.get("resolved"),list) and len(d["resolved"])<=32:
+        entries={e["id"]:e for e in d["entries"] if isinstance(e,dict) and rec(e.get("id"))}
+        overdue={"status":"observed","observedAt":d["observedAt"],"openUniqueOutputs":len(entries),
+                 "awaitingVerification":sum(e.get("state")=="verification_required" for e in entries.values()),
+                 "recentVerifiedExits":len({e["id"] for e in d["resolved"] if isinstance(e,dict) and rec(e.get("id")) and time_value(e.get("resolvedAt")) is not None})}
+    return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"overdue":overdue,
+            "targetDurableObjectHeartbeatVerified":False,"supabaseReads":0,"providerWrites":0}
+
 def main():
     if os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME")!="push":
         raise ValueError("protected_context_required")
@@ -1118,6 +1193,21 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_agent_activity_snapshot_only") is True:
+        if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_agent_activity_snapshot_only" and v is True for k,v in m.items()):
+            raise ValueError("invalid_activity_snapshot_marker")
+        records={}
+        for name,(key,cap) in ACTIVITY_KEYS.items():
+            try: records[name]=get(prefix+quote(key,safe=""),cap)
+            except (ValueError, KeyError, TypeError): records[name]=None
+        observed=now_ms()
+        result=activity_snapshot(records,observed,min_at)
+        pins()
+        report={"schema":1,"operation":"agent_activity_snapshot_only","status":"observed_not_acceptance",
+                "sourceVersion":expected_source,"targetVersion":expected_target,"observedAt":observed,**result}
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:json.dump(report,out,indent=2)
+        print("AGENT_ACTIVITY_SNAPSHOT_5787="+json.dumps(report,separators=(",",":")),flush=True)
+        return
     if m.get("verify_failed_source_status_only") is True:
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k not in ("verify_failed_source_status_only","verify_home_counts") and v is True for k,v in m.items()):
             raise ValueError("invalid_failed_status_marker")
@@ -1463,3 +1553,4 @@ if __name__=="__main__":
             msg=str(e)
             print(msg if re.fullmatch(r"[a-z][a-z0-9_]{0,79}",msg) else "native_readback_unavailable",file=sys.stderr)
             sys.exit(1)
+
