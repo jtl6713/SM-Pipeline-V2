@@ -1,5 +1,6 @@
 import { calendarStore, upcomingDates } from "./key-dates.mjs";
 import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn } from "./idea-production-handoff-sla.mjs";
+import { readyProductionCronJournal } from "./ready-production-cron-journal.mjs";
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
@@ -12449,12 +12450,18 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     try {
       const key="studio/state/ready-production/v1/last-run.json";
       const prior=await env.STUDIO_MEDIA.get(key);
-      // Never let an older overlapping minute overwrite the newer run.
-      if(prior&&(!prior.etag||String(JSON.parse(await prior.text())?.started_at||"")>startedAt))return;
-      await env.STUDIO_MEDIA.put(key, JSON.stringify({
+      if(prior&&!prior.etag)return;
+      const previous=prior?JSON.parse(await prior.text()):null;
+      // Preserve the latest real settlement during in-flight/idle turns.
+      // An older overlap may only add its historical settlement, never
+      // replace the live heartbeat. Keep the existing exact-key CAS.
+      const journal=readyProductionCronJournal(previous,{
         schema: "studio.ready-production.cron.1", started_at: startedAt,
         updated_at: new Date().toISOString(), status, stage, queue_only:queueOnly, ...detail,
-      }), { httpMetadata: { contentType: "application/json" }, onlyIf:prior?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"} });
+      });
+      if(!journal)return;
+      await env.STUDIO_MEDIA.put(key, JSON.stringify(journal),
+        { httpMetadata: { contentType: "application/json" }, onlyIf:prior?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"} });
     } catch (error) {
       console.warn("Ready-to-produce cron journal unavailable", String(error?.message || error).slice(0, 120));
     }
