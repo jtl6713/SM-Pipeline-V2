@@ -20,6 +20,10 @@ export const READY_PRODUCTION_RETRY_MAX_MS = 30 * 60 * 1000;
 
 const ID = /^rec[A-Za-z0-9]+$/;
 const ACTIVE = new Set(["queued", "retry_wait", "running", "awaiting_review"]);
+// Production-only completion does not mean Factory/publication independent proof.
+// Both terminal dispositions must resist rediscovery and cannot restart the producer.
+const finishedProductionReason=value=>["awaiting_final_approval","production_complete_downstream_unverified"].includes(value);
+
 // Only verified catalog failures, never transport ambiguity, capacity, or
 // render/QA errors. Recheck at a bounded cadence if a catalog-only correction
 // has no Idea change event. An explicit material selection change wakes early.
@@ -176,11 +180,11 @@ export async function readyProductionEnqueue(bucket, options) {
         (prior.value.production_request_id && prior.value.production_request_id!==job.production_request_id))
       throw Error("Selected-photo delivery request conflicts with existing job");
     if (ACTIVE.has(prior.value.status)) return {job:prior.value,created:false};
-    if (prior.value.status==="completed" && prior.value.completed_reason==="awaiting_final_approval")
+    if (prior.value.status==="completed" && finishedProductionReason(prior.value.completed_reason))
       return {job:prior.value,created:false};
     const adopted=await cas(bucket,key,value=>{
       if (value.selected_photo_revision!==undefined || ACTIVE.has(value.status) ||
-          (value.status==="completed"&&value.completed_reason==="awaiting_final_approval") ||
+          (value.status==="completed"&&finishedProductionReason(value.completed_reason)) ||
           (value.owner&&Number(value.lease_expires_ms||0)>Date.now()) ||
           (value.profile_id&&value.profile_id!==job.profile_id) ||
           (value.production_request_id&&value.production_request_id!==job.production_request_id)) return null;
@@ -302,11 +306,12 @@ export async function readyProductionEnqueue(bucket, options) {
   // A prior nonterminal observation may have gone dormant (hold, missing assets,
   // etc.). Fresh Airtable eligibility revives it. Truly completed promoted work
   // never appears in the discovery query again.
-  if (!ACTIVE.has(prior.value.status) && prior.value.completed_reason !== "awaiting_final_approval") {
+  if (!ACTIVE.has(prior.value.status) && !finishedProductionReason(prior.value.completed_reason)) {
     const revived = await cas(bucket, key, (value) => {
+      if (ACTIVE.has(value.status)||finishedProductionReason(value.completed_reason))return null;
       if (value.selected_photo_revision!==undefined &&
           (!selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id) || ACTIVE.has(value.status) ||
-           value.completed_reason==="awaiting_final_approval" || (value.owner&&Number(value.lease_expires_ms||0)>Date.now()))) return null;
+           finishedProductionReason(value.completed_reason) || (value.owner&&Number(value.lease_expires_ms||0)>Date.now()))) return null;
       return {
       ...value,
       profile_id: job.profile_id || value.profile_id || null,
@@ -387,7 +392,7 @@ export async function retireUnownedReadyDiscovery(bucket,{ideaId,profileId,snaps
     value.profile_id===profileId&&!value.production_request_id&&!value.selected_photo_revision&&
     ["queued","retry_wait","running"].includes(value.status)&&
     (!value.owner||Number(value.lease_expires_ms||0)<=nowMs)&&
-    value.completed_reason!=="awaiting_final_approval";
+    !finishedProductionReason(value.completed_reason);
   if(!safe(snapshot))return {retired:false,job:snapshot};
   const job=await cas(bucket,key,value=>{
     if(!safe(value)||value.updated_at!==snapshot.updated_at||value.owner!==snapshot.owner||
@@ -973,6 +978,8 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       // boundary receipt from a different observation or revision.
       ...(value.factory_boundary_receipt!==undefined || safeOutcome.factory_boundary_receipt!==undefined ?
         {factory_boundary_receipt:status==="completed" ? safeOutcome.factory_boundary_receipt??null : null} : {}),
+      ...(value.downstream_publication_observation!==undefined || safeOutcome.downstream_publication_observation!==undefined ?
+        {downstream_publication_observation:status==="completed" ? safeOutcome.downstream_publication_observation??null : null} : {}),
       ...(deterministic || value.asset_wait!==undefined ? {asset_wait: deterministic ? {...deterministic,count} : null} : {}),
       pressure_change_witness:null,
       pressure_denial_witness:null,

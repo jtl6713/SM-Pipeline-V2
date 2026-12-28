@@ -12150,10 +12150,12 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     const handoffEvidence=clock && entry ? {handoff_clock:clock,handoff_entry:entry} : {};
     const monitored = await monitorReadyProductionRequest(env, requestRecord);
     if (monitored.complete) {
+      const downstream=monitored.downstream_publication_observation;
       return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
         status: "completed",
-        stage: "awaiting_final_approval",
-        completed_reason: "awaiting_final_approval",
+        stage: downstream ? "downstream_verification" : "awaiting_final_approval",
+        completed_reason: downstream ? "production_complete_downstream_unverified" : "awaiting_final_approval",
+        ...(downstream?{downstream_publication_observation:downstream}:{}),
         production_request_id: requestRecord.id,
         ...handoffEvidence,
         ...(monitored.factory_boundary_receipt?{factory_boundary_receipt:monitored.factory_boundary_receipt}:{}),

@@ -234,6 +234,40 @@ export async function validateAutomaticSelection(env,idea,lease,plan,selectedAdm
   return null;
 }
 
+// #5787: the native producer may be done and every enabled target already
+// rendered and locally published, but an old review decision (e.g. historical
+// YouTube Short with blank Review_Status) is not a Factory approval receipt.
+// Retire only the redundant *Production monitor*, retaining a distinct
+// unverified downstream disposition. Never mint Factory/publisher evidence.
+export function observedPublishedProductionFamily(request,rows,coverage,job,now=Date.now()) {
+  const rec=/^rec[A-Za-z0-9]{14}$/, rf=request?.fields||{};
+  const link=v=>Array.isArray(v)&&v.length===1&&rec.test(v[0]||"")?v[0]:null;
+  const parent=link(rf.Promoted_Content_Item),profile=link(rf.Content_Profile),idea=link(rf.Idea_Candidate);
+  const epoch=v=>typeof v==="string"&&/T.*(?:Z|[+-]\d\d:\d\d)$/.test(v)?Date.parse(v):NaN;
+  const url=v=>{try{const u=new URL(v);return u.protocol==="https:"&&!u.username&&!u.password&&u.pathname!=="/";}catch{return false;}};
+  if(!rec.test(request?.id||"")||rf.Request_Status!=="Promoted"||rf.Test_Run_ID||!parent||!profile||!idea||
+      job?.step!=="done"||job.paused||job.lease_token||!/^spj-[a-zA-Z0-9_-]{5,80}$/.test(job.job_id||"")||
+      coverage?.complete||coverage?.plan_check_reason!=="planned_output_not_factory_ready"||
+      !Array.isArray(coverage.missing_output_routes)||coverage.missing_output_routes.length||
+      !Array.isArray(coverage.pending_output_routes)||!coverage.pending_output_routes.length||
+      !Array.isArray(rows)||!rows.length||rows.length>20||rows.length!==coverage.expected_output_count||rows.length!==coverage.output_count)return null;
+  const seen=new Set(),numbers=new Set();
+  for(const row of rows){
+    const f=row?.fields||{},n=Number(f.Output_ID),at=epoch(f.Published_At);
+    if(!rec.test(row?.id||"")||seen.has(row.id)||!Number.isSafeInteger(n)||n<=0||numbers.has(n)||
+       link(f.Content_Item)!==parent||link(f.Content_Profile)!==profile||
+       f.Output_Status!=="Published"||f.Publish_Status!=="Published"||f.Render_Status!=="Rendered"||
+       !["","Approved"].includes(String(f.Review_Status??""))||f.Do_Not_Publish!==false||f.Test_Run_ID||
+       f.Publish_Hold_Reason||f.Studio_Render_Review_Hold_Active||f.Factory_Review_Handoff_Safety_Hold_At||
+       !/^job-[a-zA-Z0-9_-]{8,160}$/.test(f.Remotion_Job_ID||"")||
+       !url(f.Final_File_URL)||!url(f.Studio_Preview_URL)||!Number.isFinite(at)||at<=0||at>now)return null;
+    seen.add(row.id);numbers.add(n);
+  }
+  return {schema:"studio.production-downstream-observation.1",source:"complete_saved_plan_rendered_canonical_published",
+    request_id:request.id,idea_id:idea,profile_id:profile,output_ids:[...seen].sort(),observed_at:new Date(now).toISOString(),
+    factory_receipt_verified:false,provider_publication_verified:false};
+}
+
 export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs}) {
   // Approved artifacts from a previous revision do not complete the open one.
   if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
@@ -252,6 +286,9 @@ export async function monitorReadyProductionRequest(env, requestRecord, {listStu
   }
   const job = parseStudioProductionJob(requestRecord);
   const step = String(job?.step || "").trim();
+  const observedPublished=observedPublishedProductionFamily(requestRecord,outputs,coverage,job);
+  if(observedPublished)return {...coverage,complete:true,plan_check_reason:"all_planned_outputs_rendered_canonical_published",
+    pending_output_routes:[],downstream_publication_observation:observedPublished};
   // Conflicting or missing plan identity is not authority to re-enqueue a
   // producer. Preserve it for the existing owner and expose the actual issue.
   const ambiguous=["plan_unverified","plan_route_missing_or_duplicate","output_identity_or_route_conflict"].includes(coverage.plan_check_reason);
