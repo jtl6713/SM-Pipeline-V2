@@ -1,3 +1,4 @@
+import { directHandoffClock, directHandoffRequestMatches, isDirectHandoffSource } from "./direct-production-handoff-sla.mjs";
 import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla } from "./idea-production-handoff-sla.mjs";
 import { selectedVoDeliveryRequestMatches } from "./selected-voiceover-intake.mjs";
 import { promotionReadAttempts, promotionHandoffNotStarted } from "./submitted-approval-recovery.mjs";
@@ -3392,6 +3393,7 @@ export function mapProductionRequest(record, ideaTitle = null) {
     : rawStudioOutputPlan;
   return {
     id: record.id,
+    ...(studioIsVibeCut(record)||studioIsAzFinishedVideo(record)?{handoff_sla:measureHandoffSla(directHandoffClock(null,record),f(record,"Studio_Production_Handoff_Receipt"),Date.now(),f(record,"Request_Status")==="Promoted")}:{}),
     production_request_id: f(record, "Production_Request_ID"),
     test_run_id: f(record, "Test_Run_ID") || null,
     idea_candidate_links: links("Idea_Candidate"),
@@ -13311,11 +13313,12 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       throw new HttpError(409,
         `Platform Output creation has not been verified in Supabase (${reason}). Production remains in progress; publishing is not authorized.`);
     }
-    const clock=ideaHandoffClock(ideaRecord);
+    const clock=ideaHandoffClock(ideaRecord,requestRecord);
     // Use the existing exact canonical fanout read and the same Promoted write.
     // Measurements must never prevent the production transition.
     if (clock) try {
       if (clock.source==="selected_vo_acceptance"?selectedVoDeliveryRequestMatches(ideaRecord.fields,requestRecord):
+          isDirectHandoffSource(clock.source)?directHandoffRequestMatches(clock,requestRecord):
           genericHandoffRequestMatches(clock,requestRecord,item4AssetManifest(requestRecord).map(a=>a.media_asset_record_id)))
         handoffEntry=buildHandoffEntry(clock,requestRecord,contentItemId,committed);
     } catch {}
