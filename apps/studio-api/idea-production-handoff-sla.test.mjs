@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn} from "./idea-production-handoff-sla.mjs";
+import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn,recordCommittedHandoffObservation} from "./idea-production-handoff-sla.mjs";
 
 const id=n=>"rec"+String(n).padStart(14,"0");
 const rev="12345678-1234-4234-8234-123456789abc";
@@ -127,4 +127,49 @@ test("selected queue observation counts unique ideas, authoritative risk versus 
  assert.equal(summary.jobs[1].deadline_at,null);
  assert.equal(summary.jobs[0].selected_ids,undefined);
  assert.equal(summarizeSelectedHandoffTurn([job],at(20)).awaiting_entry_verification,1);
+});
+
+test("canonical PostgreSQL UTC microseconds are measured at their exact instant, not truncated or restamped",()=>{
+  const i=idea();
+  i.fields.Approved_At="2026-12-28T05:20:00+00:00";
+  i.fields.Studio_Selected_VO_Receipt.accepted_at="2026-12-28T05:28:07.825787+00:00";
+  const c=selectedVoHandoffClock(i);
+  assert.equal(c.armed_at,"2026-12-28T05:28:07.825787Z");
+  assert.equal(c.deadline_at,"2026-12-28T05:58:07.825787Z");
+  assert.ok(validHandoffClock(c));
+  const now=Date.parse("2026-12-28T06:00:00Z");
+  const entry=buildHandoffEntry(c,request(),id(7),fanout,"2026-12-28T05:58:07.825787+00:00");
+  assert.equal(measureHandoffSla(c,entry,now).elapsed_ms,1800000);
+  assert.equal(measureHandoffSla(c,entry,now).status,"within_target");
+  const late={...entry,entered_production_at:"2026-12-28T05:58:07.825788Z"};
+  assert.equal(measureHandoffSla(c,late,now).elapsed_ms,1800000.001);
+  assert.equal(measureHandoffSla(c,late,now).status,"late");
+  assert.equal(measureHandoffSla(c,null,now,true).status,"unknown");
+  for(const bad of ["2026-02-30T05:28:07.825787+00:00","2026-12-28T24:00:00Z","2026-12-28T05:28:07.825787+01:00","2026-12-28T05:28:07.825787-00:00","2026-12-28T05:28:07.825787","2026-12-28T05:28:07.8257871Z",1234]){
+    i.fields.Studio_Selected_VO_Receipt.accepted_at=bad;
+    assert.equal(selectedVoHandoffClock(i),null);
+  }
+});
+
+test("positive bounded SLA observation requires returned committed receipt, retaining successes independently of breaches",async()=>{
+  let raw=null,etag="etag1",writes=0;
+  const bucket={get:async()=>raw===null?null:{etag,text:async()=>raw},put:async(_key,value,opts)=>{
+    assert.deepEqual(opts.onlyIf,raw===null?{etagDoesNotMatch:"*"}:{etagMatches:etag});raw=value;writes++;return {etag};}};
+  const clock=selectedVoHandoffClock(idea()),r=request(),entry=buildHandoffEntry(clock,r,id(7),fanout,new Date(at(20)).toISOString());
+  assert.equal(await recordCommittedHandoffObservation(bucket,clock,entry,r,at(40)),false);
+  Object.assign(r.fields,{Request_Status:"Promoted",Promoted_Content_Item:[id(7)],Studio_Production_Handoff_Receipt:{...entry,output_count:5}});
+  assert.equal(await recordCommittedHandoffObservation(bucket,clock,entry,r,at(40)),false);
+  r.fields.Studio_Production_Handoff_Receipt=entry;
+  assert.equal(await recordCommittedHandoffObservation(bucket,clock,entry,r,at(40)),true);
+  assert.equal(await recordCommittedHandoffObservation(bucket,clock,entry,r,at(40)),true);
+  assert.equal(writes,1);
+  assert.equal(JSON.parse(raw).within_target[0].elapsed_ms,16*60000);
+  assert.equal(JSON.parse(raw).within_target[0].output_count,6);
+  const clock2={...clock,request_id:id(8)},r2=request();r2.id=id(8);
+  const late=buildHandoffEntry(clock2,r2,id(9),fanout,new Date(at(40)).toISOString());
+  Object.assign(r2.fields,{Request_Status:"Promoted",Promoted_Content_Item:[id(9)],Studio_Production_Handoff_Receipt:late});
+  assert.equal(await recordCommittedHandoffObservation(bucket,clock2,late,r2,at(41)),true);
+  const result=JSON.parse(raw);
+  assert.equal(result.within_target.length,1);
+  assert.equal(result.late.length,1);
 });

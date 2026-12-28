@@ -1,5 +1,5 @@
 import { directHandoffClock, directHandoffRequestMatches, isDirectHandoffSource } from "./direct-production-handoff-sla.mjs";
-import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla } from "./idea-production-handoff-sla.mjs";
+import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla, recordCommittedHandoffObservation } from "./idea-production-handoff-sla.mjs";
 import { selectedVoDeliveryRequestMatches } from "./selected-voiceover-intake.mjs";
 import { promotionReadAttempts, promotionHandoffNotStarted } from "./submitted-approval-recovery.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
@@ -13268,7 +13268,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
   }
   let directiveBridge = null;
   let outputFanout = null;
-  let handoffEntry = null;
+  let handoffEntry = null, handoffClock = null;
 
   if (contentItemId) {
     // Platform Pipeline routing is authoritative for a successful promotion.
@@ -13321,6 +13321,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
           isDirectHandoffSource(clock.source)?directHandoffRequestMatches(clock,requestRecord):
           genericHandoffRequestMatches(clock,requestRecord,item4AssetManifest(requestRecord).map(a=>a.media_asset_record_id)))
         handoffEntry=buildHandoffEntry(clock,requestRecord,contentItemId,committed);
+      if(handoffEntry)handoffClock=clock;
     } catch {}
     promotionTrace("committed_output_verified", {
       enabled: committed.enabled, linked: committed.linked, committed: committed.committed,
@@ -13345,6 +13346,12 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
   promotionTrace("promoted_write_start");
   requestRecord = await updateProductionRequestPromotionState(env, requestRecordId, fields);
   promotionTrace("promoted_write_complete");
+  if(handoffEntry&&handoffClock&&env.STUDIO_MEDIA){
+    const observation=recordCommittedHandoffObservation(env.STUDIO_MEDIA,handoffClock,handoffEntry,requestRecord)
+      .catch(()=>false);
+    if(typeof ctx?.waitUntil==="function"){try{ctx.waitUntil(observation);}catch{/* telemetry only */}}
+    else await observation;
+  }
 
   if (contentItemId) {
     // Photo-wait recovery already has a durable producer at stamp and may

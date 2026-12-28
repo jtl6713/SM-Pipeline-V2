@@ -1590,3 +1590,17 @@ test("#5787 never hints on other admission failures, monitors, special completio
  assert.equal(await readReadyCapacityRetryHint(bucket,[{...next,attempts:99}],now+180_000),null);
  assert.equal(await readReadyCapacityRetryHint(bucket,[{...next,production_request_id:"rec00000000000004"}],now+180_000),null);
 });
+
+test("#5787 verified capacity-window retry wins ordinary planning and retains committed I4 precedence and due fences",async()=>{
+ const b=new FakeR2(),profileId="rec00000000000002",ideaId="rec00000000000001",now=Date.parse("2026-12-28T06:00:00Z");
+ const {job}=await readyProductionEnqueue(b,{ideaId,profileId});
+ const retry=await readyProductionRecordAdmissionDeferral(b,job,"global_capacity",now);
+ const normal={...job,idea_id:"rec00000000000003",next_attempt_ms:0,updated_at:new Date(now-3600000).toISOString()};
+ const committed={...normal,idea_id:"rec00000000000004",production_request_id:"rec00000000000005",stage:"awaiting_i4"};
+ const opts={nowMs:now+120000,maxConcurrency:2,maxPerProfile:1,capacityRetryIdeaId:ideaId};
+ assert.deepEqual(readyProductionSelectJobs([normal,retry],opts).map(j=>j.idea_id),[ideaId]);
+ assert.deepEqual(readyProductionSelectJobs([normal,retry,committed],opts).map(j=>j.idea_id),[committed.idea_id]);
+ assert.deepEqual(readyProductionSelectJobs([normal,retry],{...opts,nowMs:now+89000}).map(j=>j.idea_id),[normal.idea_id]);
+ assert.deepEqual(readyProductionSelectJobs([normal,retry],{...opts,nowMs:now+155000}).map(j=>j.idea_id),[normal.idea_id]);
+ assert.deepEqual(readyProductionSelectJobs([normal,{...retry,last_admission_denial:"broker_timeout"}],opts).map(j=>j.idea_id),[normal.idea_id]);
+});
