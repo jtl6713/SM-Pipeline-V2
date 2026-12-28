@@ -528,7 +528,7 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
     for (let offset = 0; offset < 3000; offset += pageSize) {
       const query = "platform_outputs?content_profile_id=eq." + encodeURIComponent(entry.profileUuid)
         + "&platform=eq." + encodeURIComponent(row.platform)
-        + "&scheduled_post_date=gte." + encodeURIComponent(from.toISOString())
+        + (from === now ? "&scheduled_post_date=gt." : "&scheduled_post_date=gte.") + encodeURIComponent(from.toISOString())
         + "&scheduled_post_date=lt." + encodeURIComponent(until.toISOString())
         + "&select=airtable_record_id,scheduled_post_date"
         + "&order=scheduled_post_date.asc,id.asc&limit=" + pageSize + "&offset=" + offset;
