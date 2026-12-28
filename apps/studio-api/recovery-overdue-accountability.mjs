@@ -310,14 +310,20 @@ export async function settleNativeStoryCapture(bucket,event,outcome,now=Date.now
     const saved=await bucket.get(key);
     const actual=saved?await saved.json():null;
     // An identical immutable proof is idempotent across CAS contention.
-    if(actual&&JSON.stringify(actual)===body){status='verified';nextEvent=null;}
+    if(actual&&(JSON.stringify(actual)===body||
+      (r.capturedProofAt===actual.checkedAt&&sameStoryEvent(r,actual)&&r.canonicalPublishedAt===actual.canonicalPublishedAt&&
+       r.observedScheduleAt===actual.observedScheduleAt&&r.evidence===actual.evidence&&r.publishedAt===actual.publishedAt&&
+       r.permalink===actual.permalink&&r.accountId===actual.accountId))){status='verified';nextEvent=null;}
     else nextEvent.reason='receipt_not_durable';
    }else if(now-current.eventAt>=24*60*MINUTE){
     const key=storyReceiptKey(current.id,current.remoteId,current.session).replace('/native-story-receipts-v1/','/native-story-unverified-v1/');
     const body=JSON.stringify({schema:1,...current,reason:nextEvent.reason,checkedAt:now,verified:false});
     await bucket.put(key,body,{onlyIf:{etagDoesNotMatch:'*'},...meta});
     const saved=await bucket.get(key);
-    if(saved&&JSON.stringify(await saved.json())===body){status='expired_unverified';nextEvent=null;}
+    const actual=saved?await saved.json():null;
+    if(actual?.schema===1&&actual.verified===false&&sameStoryEvent(actual,current)&&actual.eventAt===current.eventAt){
+     status='expired_unverified';nextEvent=null;
+    }
    }
    const next={...ledger,nativeStoryCaptures:queue.flatMap(e=>e.id!==event.id?[e]:nextEvent?[nextEvent]:[]),
     nativeStoryCaptureLast:{id:event.id,status,checkedAt:now,reason:nextEvent?.reason??null}};
