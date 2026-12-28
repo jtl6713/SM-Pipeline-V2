@@ -482,49 +482,81 @@ export async function readyProductionRecordAdmissionDeferral(bucket, snapshot, r
   });
 }
 
-// #5787: the rotating queue page can revisit a deferred Idea only after
-// the local Runner's short ready-turn window has expired. Carry one exact,
-// previously journaled capacity denial to its normal retry deadline. This
-// is only a discovery hint: it neither proves a Runner reservation nor
-// grants a lease, changes a retry time, or displaces committed I4/QA work.
+// #5787: a rotating queue page can miss the Runner's short ready-turn
+// window. Preserve one journaled candidate per profile in the same bounded
+// R2 key, rather than dropping the second profile's denial. A hint is only
+// discovery/order: it does not reserve a Runner slot or change any deadline.
 const CAPACITY_RETRY_HINT_KEY = `${READY_PRODUCTION_PREFIX}/capacity-retry-hint.json`;
 const CAPACITY_RETRY_WINDOW_MS = 155_000;
 const CAPACITY_RETRY_COOLDOWN_MS = 600_000;
+const CAPACITY_RETRY_MAX_PROFILES = 4;
+const CAPACITY_RETRY_MAX_EXACT_READS = 2;
+const capacityId = value => /^rec[A-Za-z0-9]{14}$/.test(value||"");
 function capacityRetrySnapshot(job, deniedMs) {
-  return /^rec[A-Za-z0-9]{14}$/.test(job?.idea_id||"") &&
-    /^rec[A-Za-z0-9]{14}$/.test(job?.profile_id||"") &&
-    ["queued","retry_wait"].includes(job.status) && job.owner===null &&
-    job.lease_expires_ms===0 && !job.completion_receipt_only_4874 &&
-    job.last_admission_denial==="global_capacity" &&
+  const unowned = job?.owner===null && job.lease_expires_ms===0;
+  const monitor = job?.status==="awaiting_review" && job.stage==="production_render_qa" &&
+    capacityId(job.production_request_id) && Number.isSafeInteger(job.attempts) && job.attempts>0;
+  return capacityId(job?.idea_id) && capacityId(job?.profile_id) &&
+    unowned && (["queued","retry_wait"].includes(job.status)||monitor) &&
+    !job.completion_receipt_only_4874 && job.last_admission_denial==="global_capacity" &&
     Date.parse(job.last_admission_denied_at||"")===deniedMs &&
     Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms===deniedMs+90_000;
 }
+function validCapacityHint(hint) {
+  return hint?.schema==="studio.ready-capacity-retry.1" &&
+    capacityId(hint.idea_id) && capacityId(hint.profile_id) &&
+    Number.isSafeInteger(hint.denied_at_ms) && hint.retry_at_ms===hint.denied_at_ms+90_000 &&
+    hint.expires_at_ms===hint.denied_at_ms+CAPACITY_RETRY_WINDOW_MS;
+}
+function capacityHintEntries(value) {
+  // The original singleton remains readable during rollout; keep the first
+  // entry as the top-level compatibility projection for existing observers.
+  const candidates=Array.isArray(value?.entries)?value.entries.slice(0,CAPACITY_RETRY_MAX_PROFILES):[value];
+  const seen=new Set();
+  return candidates.filter(entry=>validCapacityHint(entry) && !seen.has(entry.profile_id) && seen.add(entry.profile_id));
+}
 export async function recordReadyCapacityRetryHint(bucket, job, deniedMs) {
   if (!Number.isSafeInteger(deniedMs)||!capacityRetrySnapshot(job,deniedMs))return false;
-  const prior=await read(bucket,CAPACITY_RETRY_HINT_KEY);
-  // No refreshed reservation or repeated per-job priority from back-to-back denials.
-  if (prior&&Number.isSafeInteger(prior.value.expires_at_ms)&&
-      deniedMs<prior.value.expires_at_ms+CAPACITY_RETRY_COOLDOWN_MS)return false;
   const hint={schema:"studio.ready-capacity-retry.1",idea_id:job.idea_id,profile_id:job.profile_id,
     denied_at_ms:deniedMs,retry_at_ms:job.next_attempt_ms,expires_at_ms:deniedMs+CAPACITY_RETRY_WINDOW_MS,
     request_id:job.production_request_id??null,selection_revision:job.selected_photo_revision??null,
-    attempts:job.attempts,consecutive_admission_deferrals:job.consecutive_admission_deferrals};
-  return Boolean(prior?await putMatch(bucket,CAPACITY_RETRY_HINT_KEY,hint,prior.etag):
-    await putAbsent(bucket,CAPACITY_RETRY_HINT_KEY,hint));
+    attempts:job.attempts,consecutive_admission_deferrals:job.consecutive_admission_deferrals,
+    status:job.status,stage:job.stage,updated_at:job.updated_at};
+  // Cooldown stays exact per profile; a different profile's denial must not
+  // overwrite or extend it. Bound concurrent R2 CAS retries and storage.
+  for(let attempt=0;attempt<CAPACITY_RETRY_MAX_PROFILES;attempt++){
+    const prior=await read(bucket,CAPACITY_RETRY_HINT_KEY);
+    const entries=capacityHintEntries(prior?.value).filter(entry=>
+      deniedMs<entry.expires_at_ms+CAPACITY_RETRY_COOLDOWN_MS);
+    if(entries.some(entry=>entry.profile_id===job.profile_id)||entries.length>=CAPACITY_RETRY_MAX_PROFILES)return false;
+    entries.push(hint);
+    entries.sort((a,b)=>a.retry_at_ms-b.retry_at_ms||a.idea_id.localeCompare(b.idea_id));
+    const value={...entries[0],entries};
+    if(prior?await putMatch(bucket,CAPACITY_RETRY_HINT_KEY,value,prior.etag):
+      await putAbsent(bucket,CAPACITY_RETRY_HINT_KEY,value))return true;
+  }
+  return false;
 }
 export async function readReadyCapacityRetryHint(bucket,jobs,nowMs=Date.now()) {
-  const hint=(await read(bucket,CAPACITY_RETRY_HINT_KEY))?.value;
-  if(hint?.schema!=="studio.ready-capacity-retry.1"||
-      !/^rec[A-Za-z0-9]{14}$/.test(hint.idea_id||"")||
-      !Number.isSafeInteger(hint.denied_at_ms)||hint.retry_at_ms!==hint.denied_at_ms+90_000||
-      hint.expires_at_ms!==hint.denied_at_ms+CAPACITY_RETRY_WINDOW_MS||
-      nowMs<hint.retry_at_ms||nowMs>=hint.expires_at_ms)return null;
-  const job=jobs.find(row=>row.idea_id===hint.idea_id)||await readyProductionRead(bucket,hint.idea_id);
-  if(!capacityRetrySnapshot(job,hint.denied_at_ms)||job.profile_id!==hint.profile_id||
-      (job.production_request_id??null)!==hint.request_id||(job.selected_photo_revision??null)!==hint.selection_revision||
-      job.attempts!==hint.attempts||job.consecutive_admission_deferrals!==hint.consecutive_admission_deferrals||
-      !readyProductionClaimDue(job,nowMs))return null;
-  return job;
+  const value=(await read(bucket,CAPACITY_RETRY_HINT_KEY))?.value;
+  const candidates=capacityHintEntries(value).filter(hint=>nowMs>=hint.retry_at_ms&&nowMs<hint.expires_at_ms)
+    .sort((a,b)=>a.expires_at_ms-b.expires_at_ms||a.idea_id.localeCompare(b.idea_id));
+  let exactReads=0;
+  for(const hint of candidates){
+    let job=jobs.find(row=>row.idea_id===hint.idea_id);
+    if(!job){
+      if(exactReads>=CAPACITY_RETRY_MAX_EXACT_READS)continue;
+      exactReads++;
+      job=await readyProductionRead(bucket,hint.idea_id);
+    }
+    if(!capacityRetrySnapshot(job,hint.denied_at_ms)||job.profile_id!==hint.profile_id||
+        (job.production_request_id??null)!==hint.request_id||(job.selected_photo_revision??null)!==hint.selection_revision||
+        job.attempts!==hint.attempts||job.consecutive_admission_deferrals!==hint.consecutive_admission_deferrals||
+        (hint.status!==undefined&&(job.status!==hint.status||job.stage!==hint.stage||job.updated_at!==hint.updated_at))||
+        !readyProductionClaimDue(job,nowMs))continue;
+    return job;
+  }
+  return null;
 }
 
 /**
@@ -748,7 +780,8 @@ export function readyProductionSelectJobs(jobs, {
     .sort((left, right) => rank(right)-rank(left) ||
       (approachingHandoffSla(left) && approachingHandoffSla(right)
         ? firstHandoffSince(left)-firstHandoffSince(right) : oldestDue(left,right)));
-  const monitoring = available.filter((job) => job.status === "awaiting_review").sort(oldestDue);
+  const monitoring = available.filter((job) => job.status === "awaiting_review")
+    .sort((left,right)=>Number(capacityWindow(right))-Number(capacityWindow(left))||oldestDue(left,right));
   const take = (candidates, quota) => {
     let taken = 0;
     for (const job of candidates) {
@@ -768,10 +801,11 @@ export function readyProductionSelectJobs(jobs, {
     // on alternating turns so new Ideas also keep moving, but never preempt an exact committed I4 handoff. A successful monitor
     // receives its existing next deadline, allowing planning to resume.
     const firstPlan=planning[0];
-    const blockedMonitor=profileCap===1 && !committed(firstPlan) && !capacityWindow(firstPlan) && readyProductionMonitorTurn(nowMs) && monitoring.find(job=>
+    const blockedMonitor=profileCap===1 && !committed(firstPlan) && !capacityWindow(firstPlan) && monitoring.find(job=>
       String(job.profile_id||"unscoped")===String(firstPlan.profile_id||"unscoped") &&
-      Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
-      readyProductionDueSince(job)<=nowMs-15*60_000);
+      (capacityWindow(job)||(readyProductionMonitorTurn(nowMs) &&
+        Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
+        readyProductionDueSince(job)<=nowMs-15*60_000)));
     if (blockedMonitor) {
       take([blockedMonitor],1);
       take(planning,cap-1);
