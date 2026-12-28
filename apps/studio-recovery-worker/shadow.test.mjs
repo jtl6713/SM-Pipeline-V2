@@ -256,3 +256,16 @@ test('active intervention always requests full current scope verification even w
  assert.equal((await (await state.fetch(tick(t))).json()).status,'observed');
  assert.equal(called,1);assert.equal(actions,1);
 });
+
+test("natural scheduled target forwards actual persisted coordinator health only after tick; reporting failure cannot alter ownership",async()=>{
+ const h={schema:1,agents:AGENTS.map(agent=>({agent,mode:"action",status:"shadow",lastHeartbeatAt:Date.now()-10,observedAt:Date.now()-20}))};
+ const persisted={...h,agents:h.agents.map(a=>({...a,rawCount:1,intervention:{private:"not forwarded"}}))};
+ let calls=[],pending;
+ const stub={async fetch(url){calls.push(new URL(url).pathname);return Response.json(url.endsWith("/tick")?{status:"observed"}:persisted);}};
+ const env={RECOVERY_SHADOW_ENABLED:"true",RECOVERY_SHADOW_IDEAS_MODE:"action",RECOVERY_SHADOW_STATE:{idFromName:x=>x,get:()=>stub},
+  STUDIO_RECOVERY_SOURCE:{async recordHeartbeat(value,at){calls.push("record");assert.deepEqual(value,h);assert.ok(at>=h.agents[0].lastHeartbeatAt);throw Error("test telemetry failure");}}};
+ // Use the exact mode flag names defined by the target's actual config.
+ Object.assign(env,JSON.parse(fs.readFileSync(new URL("./wrangler.priority-all-active.jsonc",import.meta.url),"utf8")).vars);
+ await worker.scheduled({cron:"*/5 * * * *",scheduledTime:Date.now()},env,{waitUntil:p=>{pending=p;}});
+ assert.ok(pending);await pending;assert.deepEqual(calls,["/tick","/health","record"]);
+});

@@ -49,3 +49,22 @@ test("exact one fixed R2 key and conditional writes prevent lost updates",async(
  assert.equal(await recordQualityFactoryActivity(b,obs([item()],at-100,at+5),at+5),"stale_or_invalid");
  assert.equal(writes,2);
 });
+
+test("only independently verified exact present render job evidence correlates to the current sample; never clears Quality cases",()=>{
+ const outputId="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",claimId="cccccccc-cccc-cccc-cccc-cccccccccccc";
+ const jobId="job-20261228010000-12345678-1234567890abcdef1234567890abcdef";
+ const candidate={requestId:id,contentId,outputId,recordId:other,jobId};
+ const result={status:"technical_verified",output_id:outputId,claim_id:claimId,job_id:jobId,reason:"independent_preview_sha256_match",preview_bytes_verified:true,publishing_authorized:false};
+ const observation={...obs([item()]),technicalObservation:{result,at:at-10},technicalCandidates:[candidate,candidate]};
+ const s=mergeQualityFactoryActivity(null,observation,at);
+ assert.equal(s.technicalProofs.length,1);assert.equal(s.lastScan.currentSampleTechnicalOutputIds,1);
+ assert.equal(s.cases.length,1);
+ const summary=summarizeQualityFactoryActivity(s,at);
+ assert.equal(summary.retainedTechnicalEvidence.uniqueOutputIds,1);assert.equal(summary.retainedTechnicalEvidence.creativeQaVerified,false);
+ assert.equal(summary.retainedCases.independentExitProofConnected,false);
+ const later={...obs([item(id,"past_factory_review","complete")],at+10,at+20),technicalCandidates:[{...candidate,jobId:jobId.replace("12345678","abcdef01")}]};
+ const next=mergeQualityFactoryActivity(s,later,at+20);
+ assert.equal(next.lastScan.currentSampleTechnicalOutputIds,0);assert.equal(next.cases.length,1);
+ const fake=mergeQualityFactoryActivity(null,{...observation,technicalObservation:{result:{...result,preview_bytes_verified:false},at:at-10}},at);
+ assert.equal(fake.technicalProofs.length,0);assert.equal(fake.lastScan.currentSampleTechnicalOutputIds,0);
+});

@@ -37,3 +37,11 @@ test("proof refresh replaces same request, output counts are distinct IDs not re
  const summary=summarizeFactoryBoundaryActivity(state,{cases:[{requestId:rec("A"),lastSeen:at+10}]},at);
  assert.equal(summary.uniqueOutputIds,3);assert.equal(summary.observedQualityRequestsWithLaterBoundaryReadback,0);
 });
+
+test("independent technical and later saved-plan evidence correlate only exact unique outputs, never creative clearance",async()=>{
+ const b=bucket();assert.equal(await recordFactoryBoundaryActivity(b,job(),at),"recorded");
+ const state=(await readFactoryBoundaryActivity(b,at)).state;
+ const shared={requestId:rec("A"),recordId:rec("B"),verifiedAt:at-2};
+ const report=summarizeFactoryBoundaryActivity(state,{lastScan:{technicalMatches:[shared,shared,{...shared,requestId:rec("X")},{...shared,recordId:rec("C"),verifiedAt:at}]}},at);
+ assert.equal(report.technicalAndSavedPlanOutputIds,1);assert.equal(report.creativeQaVerified,false);assert.equal(report.independentFactoryRuntimeVerified,false);
+});

@@ -1,0 +1,126 @@
+name: Recovery Worker 5787 Protected All-Active Telemetry Refresh
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/recovery-coordinator-heartbeat-5787.yml'
+      - 'deploy/recovery-coordinator-heartbeat-5787.json'
+      - 'apps/studio-recovery-worker/worker.mjs'
+      - 'apps/studio-api/recovery-coordinator-health-5787.mjs'
+  push:
+    branches: [main]
+    paths: ['deploy/recovery-coordinator-heartbeat-5787.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'studio-recovery-worker-protected-release' || format('recovery-5787-pr-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify natural tick and private source receipt contract
+        run: |
+          set -euo pipefail
+          node --test apps/studio-recovery-worker/shadow.test.mjs apps/studio-api/recovery-coordinator-health-5787.test.mjs apps/studio-api/recovery-agent-activity-home.test.mjs repair/scripts/recovery-shadow-canary-4874.test.mjs
+          m=deploy/recovery-coordinator-heartbeat-5787.json
+          if test -f "$m"; then
+            jq -e '.schema==1 and .operation=="refresh_all_active_telemetry_only" and (.expected_worker_version|test("^[a-f0-9-]{36}$")) and (.expected_source_version|test("^[a-f0-9-]{36}$")) and (.source_release_run|test("^[0-9]+$")) and (.source_release_sha|test("^[a-f0-9]{40}$")) and (.source_artifact_id|test("^[0-9]+$")) and (.source_artifact_digest|test("^sha256:[a-f0-9]{64}$")) and (.target_config_sha256|test("^[a-f0-9]{64}$"))' "$m"
+            printf '%s  %s\n' "$(jq -er '.target_config_sha256' "$m")" apps/studio-recovery-worker/wrangler.priority-all-active.jsonc | sha256sum -c -
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then exit 1; fi
+      - name: Pinned Wrangler dry run
+        run: |
+          mkdir -p /tmp/recovery-heartbeat-5787
+          cd /tmp/recovery-heartbeat-5787
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.priority-all-active.jsonc" --dry-run --outdir dryrun
+  refresh:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin exact successful source-first protected deployment artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          m=deploy/recovery-coordinator-heartbeat-5787.json
+          sr="$(jq -er .source_release_run "$m")"
+          aid="$(jq -er .source_artifact_id "$m")"
+          sha="$(jq -er .source_release_sha "$m")"
+          digest="$(jq -er .source_artifact_digest "$m")"
+          mkdir -p /tmp/coordinator-source-proof
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr" > /tmp/coordinator-source-proof/run.json
+          jq -e --arg sha "$sha" '.event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/deploy-cloudflare-worker-production.yml" and .head_sha==$sha' /tmp/coordinator-source-proof/run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > /tmp/coordinator-source-proof/artifact.json
+          jq -e --arg run "$sr" --arg sha "$sha" --arg digest "$digest" '(.workflow_run.id|tostring)==$run and .workflow_run.head_sha==$sha and .name==("studio-api-production-deploy-"+$run) and .digest==$digest and .expired==false' /tmp/coordinator-source-proof/artifact.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > /tmp/coordinator-source-proof/source.zip
+          printf '%s  %s\n' "$(printf '%s' "$digest" | sed 's/^sha256://')" /tmp/coordinator-source-proof/source.zip | sha256sum -c -
+          unzip -p /tmp/coordinator-source-proof/source.zip postdeploy-contract-sanitized.json > /tmp/coordinator-source-proof/contract.json
+          version="$(jq -er 'select(.core_ok==true) | .version_id' /tmp/coordinator-source-proof/contract.json)"
+          test "$version" = "$(jq -er .expected_source_version "$m")"
+          echo "RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "RECOVERY_SHADOW_EXPECTED_VERSION=$(jq -er .expected_worker_version "$m")" >> "$GITHUB_ENV"
+      - name: Verify exact all-active target, private bindings, cron, owner settlements
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          node repair/scripts/recovery-shadow-canary-4874.mjs inspect-active-runtime
+          mv recovery-shadow-4874-inspect-active-runtime.json coordinator-heartbeat-before.json
+          jq -e '.error==null and .temporaryBridgeDeleted==true and (.lastHealth|length)==4 and all(.lastHealth[]; .heartbeatFresh==true and .intervention.owner=="agent" and .intervention.epoch==2 and .intervention.currentHeartbeatBound==true)' coordinator-heartbeat-before.json
+      - name: Deploy only target code with unchanged all-active configuration
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/recovery-heartbeat-deploy-5787
+          cd /tmp/recovery-heartbeat-deploy-5787
+          npm install --no-save wrangler@4.123.0
+          ./node_modules/.bin/wrangler deploy --config "$GITHUB_WORKSPACE/apps/studio-recovery-worker/wrangler.priority-all-active.jsonc" | tee "$GITHUB_WORKSPACE/coordinator-heartbeat-wrangler.txt"
+          version="$(sed -n 's/.*Current Version ID: \([0-9a-f-]*\).*/\1/p' "$GITHUB_WORKSPACE/coordinator-heartbeat-wrangler.txt" | tail -1)"
+          [[ "$version" =~ ^[0-9a-f-]{36}$ && "$version" != "$RECOVERY_SHADOW_EXPECTED_VERSION" ]]
+          echo "RECOVERY_SHADOW_EXPECTED_VERSION=$version" >> "$GITHUB_ENV"
+          echo "COORDINATOR_ACTIVATED_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Verify actual next natural tick and corresponding private receipt
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          now=$(date +%s)
+          sleep "$((300 - now % 300 + 50))"
+          node repair/scripts/recovery-shadow-canary-4874.mjs inspect-active-runtime
+          mv recovery-shadow-4874-inspect-active-runtime.json coordinator-heartbeat-after.json
+          jq -e --argjson t "$COORDINATOR_ACTIVATED_MS" '.error==null and .temporaryBridgeDeleted==true and (.lastHealth|length)==4 and all(.lastHealth[]; .heartbeatFresh==true and .heartbeatAt>=$t and .intervention.owner=="agent" and .intervention.epoch==2 and .intervention.currentHeartbeatBound==true)' coordinator-heartbeat-after.json
+          root="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          curl -fsS --max-time 15 --max-filesize 2097152 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$root/workers/scripts/chicagoshining-studio-api/versions/$RECOVERY_SHADOW_EXPECTED_SOURCE_VERSION" > /tmp/coordinator-source-version.json
+          bucket="$(jq -er '[.result.resources.bindings[]|select(.name=="STUDIO_MEDIA" and .type=="r2_bucket")]|select(length==1)|.[0].bucket_name' /tmp/coordinator-source-version.json)"
+          [[ "$bucket" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]
+          curl -fsS --max-time 15 --max-filesize 8192 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$root/r2/buckets/$bucket/objects/studio%2Frecovery%2Fcoordinator-heartbeats-5787.v1.json" > /tmp/coordinator-actual-heartbeat.json
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const health=JSON.parse(fs.readFileSync('coordinator-heartbeat-after.json')).lastHealth;
+          const receipt=JSON.parse(fs.readFileSync('/tmp/coordinator-actual-heartbeat.json'));
+          assert.equal(receipt.source,'private_coordinator_do_get_health');assert.equal(receipt.schema,1);assert.equal(receipt.agents.length,4);
+          assert.ok(receipt.capturedAt>=Number(process.env.COORDINATOR_ACTIVATED_MS));
+          for(const row of health){const a=receipt.agents.filter(x=>x.agent===row.agent);assert.equal(a.length,1);assert.equal(a[0].heartbeatAt,row.heartbeatAt);assert.equal(a[0].sourceObservedAt,row.observedAt);}
+          console.log('actual_four_agent_coordinator_heartbeat_forwarding=PASS');
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coordinator-heartbeat-5787-protected-refresh
+          path: coordinator-heartbeat-*.json
+          if-no-files-found: warn

@@ -121,6 +121,20 @@ export default {
       try {
         const response=await stub.fetch('https://internal/tick',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scheduledTime:event.scheduledTime})});
         console.info('RECOVERY_SHADOW_4874',JSON.stringify(await response.json()));
+        // Observe the actual persisted DO health after the natural tick.
+        // Telemetry only, never affect native ownership, settlement, or retry.
+        try{
+          if(response.ok&&typeof env.STUDIO_RECOVERY_SOURCE?.recordHeartbeat==='function'){
+            const health=await stub.fetch('https://internal/health');
+            if(health.ok){
+              const persisted=await health.json();
+              const compact={schema:persisted?.schema,agents:Array.isArray(persisted?.agents)?persisted.agents.map(a=>({
+                agent:a.agent,mode:a.mode,status:a.status,lastHeartbeatAt:a.lastHeartbeatAt,observedAt:a.observedAt
+              })):null};
+              await env.STUDIO_RECOVERY_SOURCE.recordHeartbeat(compact,Date.now());
+            }
+          }
+        }catch{console.warn('RECOVERY_COORDINATOR_HEARTBEAT_5787 unavailable');}
       }catch{console.warn('RECOVERY_SHADOW_4874 coordinator_unavailable');}
     })());
   },
