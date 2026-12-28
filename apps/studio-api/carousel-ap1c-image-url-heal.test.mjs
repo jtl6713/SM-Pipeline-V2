@@ -167,3 +167,52 @@ test("#4874 AP1C precise eligibility diagnostics preserve every approval and hol
  assert.equal(carouselAp1cMediaDecision({...row,scheduled_post_date:null},slides,now).reason,"schedule_unverified");
  assert.equal(carouselAp1cMediaDecision({...row,error_messages:{...row.error_messages,Platform_Post_ID:"123456789"}},slides,now).reason,"saved_provider_evidence_present");
 });
+
+test("#5787 future Ready to Schedule gallery can recover media only through due-gated AP0C",()=>{
+ const {row,slides}=fixture();
+ const future={...row,publish_status:"Ready to Schedule",scheduled_post_date:"2027-01-25T17:30:00Z",publish_retry_eligible:false};
+ const decision=carouselAp1cMediaDecision(future,slides,now);
+ assert.equal(decision.stage,"Ready for Asset Prep");assert.equal(decision.assetPrepOnly,true);
+ assert.equal(decision.proof,"future_scheduled_asset_prep_verified");
+ const patch=carouselAp1cImageUrlHealPatch(future,now,{assetPrepOnly:true});
+ assert.equal(patch.body.ig_carousel_status,"Ready for Asset Prep");
+ for(const field of ["publish_status","scheduled_post_date","publish_retry_eligible","auto_publish_enabled","review_status","do_not_publish"])
+  assert.equal(Object.hasOwn(patch.body,field),false,field);
+ assert.equal(Object.hasOwn(patch.body.error_messages,"Publish_Retry_Eligible"),false);
+ assert.equal(carouselAp1cMediaDecision({...future,scheduled_post_date:row.scheduled_post_date},slides,now).reason,"publish_state_not_ready");
+ assert.equal(carouselAp1cMediaDecision({...future,publish_status:"Ready to Publish"},slides,now).reason,"not_yet_due");
+ for(const kind of ["instagram_ap0c_ready","instagram_ap1c_ready"])
+  assert.match(deskHealOutputFilter(kind),/scheduled_post_date=lte\.now\(\)/);
+});
+
+test("#5787 future asset prep refuses ambiguous child attempts or any explicit render/creative hold",()=>{
+ const {row,slides}=fixture(),future={...row,publish_status:"Ready to Schedule",scheduled_post_date:"2027-01-25T17:30:00Z"};
+ for(const key of ["Studio_Render_Review_Hold_ID","Studio_Review_Hold_ID","Studio_Render_Review_Hold_Owner","Studio_Render_Review_Session_ID","Studio_Review_Hold_Owner","SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]){
+  const held={...future,error_messages:{...future.error_messages,[key]:"retained_owner_hold"}};
+  assert.equal(carouselAp1cMediaDecision(held,slides,now).reason,"existing_publication_hold",key);
+ }
+ assert.equal(carouselAp1cMediaDecision({...future,publish_method:"Manual"},slides,now).reason,"automatic_method_not_authorized");
+ assert.equal(carouselAp1cMediaDecision({...future,review_status:"Pending Review"},slides,now).reason,"factory_review_not_approved");
+ slides[1].fields.IG_Child_Container_ID="123456789";
+ assert.equal(carouselAp1cMediaDecision(future,slides,now).reason,"saved_or_ambiguous_child_activity");
+});
+
+test("#5787 scheduled asset recovery under existing exact lease preserves all publication authority",async()=>{
+ const {row,slides}=fixture(),store=new Map(),writes=[],reads=[];
+ Object.assign(row,{publish_status:"Ready to Schedule",scheduled_post_date:"2027-01-25T17:30:00Z",publish_retry_eligible:false});
+ row.error_messages.Publish_Retry_Eligible=false;
+ const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://fixture.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"fixture",STUDIO_MEDIA:{get:async k=>store.has(k)?{text:async()=>store.get(k)}:null,put:async(k,body)=>{store.set(k,body);return {etag:"stored"};}}};
+ const opts={nowMs:now,lock:async(id,fn)=>fn(),read:async path=>{
+  reads.push(path);return path.includes("output_number=gt.")?[{airtable_record_id:row.airtable_record_id,output_number:row.output_number}]:path.startsWith("carousel_slides?")?slides:[row];
+ },verifyPublic:async()=>true,write:async(...args)=>{writes.push(args);return [{airtable_record_id:row.airtable_record_id}];}};
+ const result=await studioHealIgCarouselAp1cImageUrl(env,opts);
+ assert.equal(result.healed[0].proof,"future_scheduled_asset_prep_verified");
+ assert.equal(reads.length,3);assert.equal(writes.length,1);
+ const body=writes[0][1].body;
+ assert.deepEqual(Object.keys(body).sort(),["error_messages","ig_carousel_status","updated_at"]);
+ assert.equal(body.error_messages.Publish_Retry_Eligible,false);
+ assert.equal(body.ig_carousel_status,"Ready for Asset Prep");
+ assert.equal(writes[0][1].scannedRow.scheduled_post_date,row.scheduled_post_date);
+ assert.ok(writes[0][1].guardReceiptKeys.includes("Studio_Review_Hold_ID"));
+ assert.ok(writes[0][1].guardReceiptKeys.includes("SM_Creative_QA_Hold_2593"));
+});

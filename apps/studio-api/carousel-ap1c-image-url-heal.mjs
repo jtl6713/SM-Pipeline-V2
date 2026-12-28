@@ -12,6 +12,7 @@
 import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
+import { renderingReviewHoldPresent, RENDER_REVIEW_HOLD_FIELDS } from "./rendering-review-publication-hold.mjs";
 
 export const AP1C_IMAGE_URL_HEAL_RECEIPT = "Studio_Carousel_Ap1c_Image_Url_Heal_v1";
 /** Skip re-clear within 6h after a heal that still left image_url sticky. */
@@ -39,20 +40,20 @@ export function carouselAp1cImageUrlHealCooling(row, nowMs = Date.now()) {
   return Number.isFinite(at) && nowMs - at < AP1C_IMAGE_URL_HEAL_COOLDOWN_MS;
 }
 
-export function carouselAp1cImageUrlHealPatch(row, nowMs = Date.now()) {
+export function carouselAp1cImageUrlHealPatch(row, nowMs = Date.now(), {assetPrepOnly = false} = {}) {
   if (!carouselAp1cImageUrlSticky(row)) return null;
   if (carouselAp1cImageUrlHealCooling(row, nowMs)) return null;
   const bag = bagOf(row);
   return {
     body: {
-      ig_carousel_status: "Assets Ready",
-      publish_retry_eligible: true,
+      ig_carousel_status: assetPrepOnly ? "Ready for Asset Prep" : "Assets Ready",
+      ...(assetPrepOnly ? {} : {publish_retry_eligible: true}),
       error_messages: {
         ...bag,
         IG_Carousel_Error_Stage: "",
         IG_Carousel_Error_Message: "",
         IG_Carousel_Next_Retry_At: "",
-        Publish_Retry_Eligible: true,
+        ...(assetPrepOnly ? {} : {Publish_Retry_Eligible: true}),
         [AP1C_IMAGE_URL_HEAL_RECEIPT]: {
           at: new Date(nowMs).toISOString(),
           output_number: row.output_number ?? null,
@@ -97,12 +98,18 @@ function cursorActivity(cursor,result,candidate,nowMs,last){
 // Preserve every authorization condition, but retain the actual predicate
 // that stopped an already-discovered candidate. A missing/false flag is not
 // automatically a user-authorized hold or a permission to change approval.
-export function carouselAp1cApprovalReason(row){
+// Ready to Schedule is not publication authority. A future-dated, already
+// approved and explicitly automatic record can recover its media via AP0C,
+// never via AP1C directly. The existing AP0C selector remains due-only.
+const futureScheduledAP0C=(row,nowMs)=>row?.publish_status==="Ready to Schedule"&&
+  Number.isFinite(Date.parse(row.scheduled_post_date))&&Date.parse(row.scheduled_post_date)>nowMs;
+export function carouselAp1cApprovalReason(row,nowMs=Date.now()){
   if(row?.do_not_publish!==false)return row?.do_not_publish===true?"publication_explicitly_disabled":"publication_permission_unknown";
-  if(row.publish_hold_reason)return "existing_publication_hold";
+  const bag=bagOf(row);
+  if(row.publish_hold_reason||renderingReviewHoldPresent(k=>bag[k]))return "existing_publication_hold";
   if(row.review_status!=="Approved")return "factory_review_not_approved";
   if(row.output_status!=="Approved for Publishing")return "output_not_approved_for_publishing";
-  if(row.publish_status!=="Ready to Publish")return "publish_state_not_ready";
+  if(row.publish_status!=="Ready to Publish"&&!futureScheduledAP0C(row,nowMs))return "publish_state_not_ready";
   if(row.auto_publish_enabled!==true)return row.auto_publish_enabled===false?"automatic_publishing_disabled":"automatic_publishing_unknown";
   if(row.publish_method!=="Automated")return "automatic_method_not_authorized";
   return null;
@@ -110,12 +117,13 @@ export function carouselAp1cApprovalReason(row){
 export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
   const bag=bagOf(row);
   if(!carouselAp1cImageUrlSticky(row)||!REC.test(row.airtable_record_id||""))return blocked("candidate_state_changed");
-  const blockedApproval=carouselAp1cApprovalReason(row);
+  const assetPrepOnly=futureScheduledAP0C(row,nowMs);
+  const blockedApproval=carouselAp1cApprovalReason(row,nowMs);
   if(blockedApproval)return blocked(blockedApproval);
   if(row.publish_hold_set_at&&(!row.publish_hold_released_at||Date.parse(row.publish_hold_released_at)<Date.parse(row.publish_hold_set_at)))
     return blocked("existing_hold_not_released");
   if(!Number.isFinite(Date.parse(row.scheduled_post_date)))return blocked("schedule_unverified");
-  if(Date.parse(row.scheduled_post_date)>nowMs)return blocked("not_yet_due");
+  if(Date.parse(row.scheduled_post_date)>nowMs&&!assetPrepOnly)return blocked("not_yet_due");
   if(bag.Manual_Fallback_Required===true)return blocked("manual_fallback_required");
   if(["Publish_Locked_At","Publish_Locked_By"].some(k=>text(bag[k])))return blocked("publication_lock_present");
   if(["Platform_Post_ID","Platform_Media_ID","Manual_Published_URL","IG_Carousel_Parent_Container_ID","IG_Carousel_Published_Media_ID",
@@ -123,6 +131,9 @@ export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
   // Do not bypass retry cooldown or an active creative revision.
   if(carouselAp1cImageUrlHealCooling(row,nowMs)||Date.parse(bag.IG_Carousel_Next_Retry_At||"")>nowMs||
       bag.Studio_Render_Review_Hold_Active===true)return blocked("cooldown_or_creative_revision");
+  if(assetPrepOnly&&(["IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs"].some(k=>text(bag[k])&&!["[]","{}"].includes(text(bag[k])))||
+      ["IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count"].some(k=>Number(bag[k]||0)!==0)))
+    return blocked("saved_or_ambiguous_child_activity");
   const rejection=CHILD_REJECTION.exec(text(bag.IG_Carousel_Error_Message));
   if(!rejection||Number(bag.IG_Carousel_Retry_Count)!==1)return blocked("exact_first_rejection_unverified");
   const pkg=inspectNativeGalleryPublicationPackage(row,slides);
@@ -131,7 +142,7 @@ export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
   if(sources.some(url=>!CDN.test(url)))return blocked("approved_source_url_unverified");
   const staged=slides.every(slide=>slide.fields.IG_Public_Asset_Status==="Ready"&&
     slide.fields.IG_Public_Asset_URL===slide.fields.Asset_4x5_Public_URL);
-  if(staged)return {ok:true,stage:"Assets Ready",proof:"exact_existing_approved_ig_assets",urls:sources};
+  if(staged&&!assetPrepOnly)return {ok:true,stage:"Assets Ready",proof:"exact_existing_approved_ig_assets",urls:sources};
   // AP0C resets child/parent fields; route back only for a definite first
   // child parameter rejection and an exact package with no saved sessions.
   // A missing ID by itself is never proof that a prior Graph call failed.
@@ -149,7 +160,7 @@ export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
           !["","not created","retry pending","failed","error"].includes(status)||
           (reply&&!(i===0&&/image_url is required/i.test(reply)&&!/"id"\s*:/.test(reply)));
       }))return blocked("saved_or_ambiguous_child_activity");
-  return {ok:true,stage:"Ready for Asset Prep",proof:"definite_first_child_rejection_approved_sources",urls:sources};
+  return {ok:true,stage:"Ready for Asset Prep",proof:assetPrepOnly?"future_scheduled_asset_prep_verified":"definite_first_child_rejection_approved_sources",urls:sources,...(assetPrepOnly?{assetPrepOnly:true}:{})};
 }
 async function publicJpegAvailable(url,fetcher=fetch) {
   try {
@@ -211,21 +222,21 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       const row=current[0];
       if(!carouselAp1cImageUrlSticky(row)||carouselAp1cImageUrlHealCooling(row,nowMs))return deferred("changed_or_cooldown");
       // Cheap fences before reading the existing 2–10 approved slides.
-      const approvalReason=carouselAp1cApprovalReason(row);
+      const approvalReason=carouselAp1cApprovalReason(row,nowMs);
       if(approvalReason)return deferred(approvalReason);
       const slides=await read("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."
         +encodeURIComponent(JSON.stringify([row.output_number]))+"&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=current_order.asc,airtable_record_id.asc&limit=12");
       const decision=carouselAp1cMediaDecision(row,slides,nowMs);
       if(!decision.ok)return deferred(decision.reason);
       if(!(await Promise.all(decision.urls.map(url=>verifyPublic(url)))).every(Boolean))return deferred("public_source_head_unverified");
-      const patch=carouselAp1cImageUrlHealPatch(row,nowMs);
+      const patch=carouselAp1cImageUrlHealPatch(row,nowMs,{assetPrepOnly:decision.assetPrepOnly===true});
       if(!patch)return deferred("retry_not_authorized");
       patch.body.ig_carousel_status=decision.stage;
       patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].proof=decision.proof;
       patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].slide_count=decision.urls.length;
       const updated=await write("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)
         +"&published_at=is.null&ig_carousel_status=eq."+encodeURIComponent("Assets Ready"),
-        {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","Studio_Render_Review_Hold_Active"]});
+        {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs","IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count",...RENDER_REVIEW_HOLD_FIELDS,"SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]});
       return Array.isArray(updated)&&updated.length===1&&updated[0].airtable_record_id===id
         ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:decision.proof}],deferred:[]}
         :deferred("conditional_rearm_unconfirmed");
