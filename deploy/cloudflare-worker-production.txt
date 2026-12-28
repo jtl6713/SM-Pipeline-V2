@@ -170,3 +170,5 @@
 2026-12-27 CT — 0.10.1481-factory-projection-parity-5787: align independent Quality detection with formal Factory unreviewed statuses; retain exact positive card evidence from existing authorized complete Factory responses only. No extra SQL, output field, refresh, cron, provider, hold, approval, capacity or Renderer/Runner changes. Actual proof is bounded, current and separate from independent rights/creative/source validation. Observed positive card membership alone never retires a case.
 
 2026-12-27 CT — 0.10.1482-factory-overflow-5814: Extend Factory approval beyond a full 30-day calendar after balanced overflow. Retain seasonal and platform protections. No renderer changes.
+
+2026-12-27 CT — 0.10.1483-factory-stale-approval-11832: Reconcile verified newer Factory receipts against failed predecessor ledgers. No rescheduling, media, renderer or provider changes.

@@ -178,7 +178,7 @@ import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discove
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
 import {
   factoryOutputClaimInspect, factoryOutputClaimReserve, factoryOutputClaimReclaimIfSafe,
-  factoryOutputClaimAssertNotTransferred,
+  factoryOutputClaimAssertNotTransferred, factoryResolvePreviousFailure, factoryCurrentApprovalProof,
 } from "./factory-approval-output-claims.mjs";
 import {
   factoryApprovalGroupPlan, factoryApprovalGroupEnqueue, factoryApprovalGroupRead,
@@ -15280,7 +15280,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
               // without ever triggering an additional approval or publish.
               await checkpoint("supabase_approval_started");
               await checkpoint("output_claim_check_started");
-              await factoryOutputClaimAssertNotTransferred(env.STUDIO_MEDIA, {
+              const previousOwner = await factoryOutputClaimAssertNotTransferred(env.STUDIO_MEDIA, {
                 profileId, requestId: parentId || requestId, id,
               });
               await checkpoint("output_claim_check_finished");
@@ -15314,6 +15314,16 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
                 onTiming: checkpoint,
               });
               await checkpoint("supabase_approval_finished");
+              if (previousOwner) {
+                try {
+                  await factoryResolvePreviousFailure(env.STUDIO_MEDIA, profileId, previousOwner,
+                    parentId || requestId, id, (recordId, number) =>
+                      supabaseRest(env, "platform_outputs?airtable_record_id=eq." + encodeURIComponent(recordId)
+                        + "&output_number=eq." + number + "&select=airtable_record_id,output_number,content_profile_id,output_status,review_status,publish_status,do_not_publish,auto_publish_enabled,scheduled_post_date,published_at,approval:error_messages->SM_Factory_Supabase_Approval_Receipt,retirement:error_messages->Studio_Factory_Exact_Retirement_2959,profile:content_profiles!platform_outputs_content_profile_id_fkey(airtable_record_id),content:content_items!platform_outputs_content_item_id_fkey(content_profile_id)&limit=2"));
+                } catch {
+                  console.warn("Factory predecessor bookkeeping deferred to terminal sweep", id);
+                }
+              }
               return result;
             });
           },
@@ -16023,8 +16033,9 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
     if (!missingNumber) {
       const outcome = await factoryBatchRecoverExactRetirement(env.STUDIO_MEDIA, {
         profileId, requestId, recordId:item.id, outputId:item.output_id,
+        verifyApproval: (row, job) => factoryCurrentApprovalProof(row, profileId, item.id, item.output_id, job.created_at),
         loadCanonical: async (recordId, outputId) => {
-          const fields = "id,airtable_record_id,output_number,content_profile_id,content_item_id,output_status,review_status,publish_status,do_not_publish,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,retirement:error_messages->Studio_Factory_Exact_Retirement_2959,profile:content_profiles!platform_outputs_content_profile_id_fkey(airtable_record_id),content:content_items!platform_outputs_content_item_id_fkey(content_profile_id)";
+          const fields = "id,airtable_record_id,output_number,content_profile_id,content_item_id,output_status,review_status,publish_status,do_not_publish,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,retirement:error_messages->Studio_Factory_Exact_Retirement_2959,profile:content_profiles!platform_outputs_content_profile_id_fkey(airtable_record_id),content:content_items!platform_outputs_content_item_id_fkey(content_profile_id),approval:error_messages->SM_Factory_Supabase_Approval_Receipt";
           return supabaseRest(env, "platform_outputs?airtable_record_id=eq." + encodeURIComponent(recordId)
             + "&output_number=eq." + encodeURIComponent(outputId) + "&select=" + fields + "&limit=2");
         },

@@ -21,7 +21,7 @@
  * migration fails closed, never silently treating an old approved output as new.
  */
 import {
-  FACTORY_BATCH_PREFIX, factoryBatchRead, factoryBatchCounts,
+  FACTORY_BATCH_PREFIX, factoryBatchRead, factoryBatchCounts, factoryBatchMarkAlreadySatisfied,
 } from "./factory-approval-queue.mjs";
 import { factoryApprovalGroupRead } from "./factory-approval-groups.mjs";
 
@@ -224,6 +224,7 @@ export async function factoryOutputClaimAssertNotTransferred(bucket, { profileId
   const claim = registry.value.outputs[id];
   if (claim?.source === "safe_reclaim" && claim.request_id !== requestId)
     throw Error("Factory approval ownership transferred to a newer request; historical attempt cannot approve");
+  return claim?.source === "safe_reclaim" ? claim.previous_request_id : undefined;
 }
 
 async function claimOwnerLedgerState(bucket, profileId, ownerRequestId, conflictIds) {
@@ -381,4 +382,51 @@ export async function factoryOutputClaimReclaimIfSafe(bucket, {
     }
   }
   throw Error("Concurrent Factory claim reclaim; retry with the same request ID");
+}
+
+// A later owner can satisfy the output, never the original submission's intent.
+// Only update failed ledger bookkeeping. The caller holds the profile lease.
+export function factoryCurrentApprovalProof(row, profileId, id, number, since, owner = null) {
+  const proof = row?.approval;
+  const approved = Date.parse(proof?.approved_at);
+  if (!Number.isSafeInteger(Number(number)) || Number(number) <= 0 ||
+      row?.airtable_record_id !== id || Number(row.output_number) !== Number(number) ||
+      !row.content_profile_id || row.profile?.airtable_record_id !== profileId ||
+      row.content?.content_profile_id !== row.content_profile_id ||
+      row.retirement || row.review_status !== "Approved" ||
+      proof?.authority !== "supabase" || !RID.test(proof.request_id || "") ||
+      (owner && proof.request_id !== owner) ||
+      proof.profile_record_id !== profileId || proof.output_record_id !== id ||
+      Number(proof.output_number) !== Number(number) ||
+      !(approved >= Date.parse(since) && approved <= Date.now())) return false;
+  if (row.output_status === "Published")
+    return row.publish_status === "Published" && Number.isFinite(Date.parse(row.published_at));
+  return ["Approved for Publishing", "Scheduled"].includes(row.output_status) &&
+    ["Ready to Schedule", "Scheduled", "Ready to Publish"].includes(row.publish_status) &&
+    row.auto_publish_enabled === true && row.do_not_publish === false && !row.published_at &&
+    proof.scheduled === true && Date.parse(proof.scheduled_for) === Date.parse(row.scheduled_post_date);
+}
+
+export async function factoryResolvePreviousFailure(bucket, profileId, previous, owner, id, load) {
+  if (!previous || !RID.test(previous) || previous === owner) return false;
+  const parent = await factoryApprovalGroupRead(bucket, previous);
+  const children = parent?.children?.filter(child => child.profile_id === profileId &&
+    child.records?.some(record => record.id === id));
+  if (parent && (parent.request_id !== previous || children?.length !== 1)) return false;
+  const requestId = parent ? children[0].request_id : previous;
+  const job = await factoryBatchRead(bucket, profileId, requestId);
+  if (job?.profile_id !== profileId || job.request_id !== requestId ||
+      (job.group_request_id || requestId) !== previous ||
+      !["failed","completed"].includes(job.status) || factoryBatchCounts(job).pending_count) return false;
+  const matches = job.items.filter(item => item.id === id);
+  if (matches.length !== 1 || matches[0].status !== "failed") return false;
+  await factoryBatchMarkAlreadySatisfied(bucket, {
+    profileId, requestId, recordId:id, outputId:matches[0].output_id,
+    verifySatisfied: async (recordId, number) => {
+      const rows = await load(recordId, number);
+      return rows?.length === 1 && factoryCurrentApprovalProof(rows[0], profileId,
+        recordId, number, job.created_at, owner);
+    },
+  });
+  return true;
 }
