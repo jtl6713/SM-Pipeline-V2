@@ -89,7 +89,7 @@ export async function readHomeAgentActivity(bucket,profiles,filters,now=Date.now
  const b=summarizeFactoryBoundaryActivity(boundary?.state,quality?.state,now);
  lanes.push({id:"quality",label:"Independent Quality Agent (scheduled scan)",owner:q?"quality_agent":null,status:q?.status??"live_activity_unavailable",
    lastSettledAt:q?.lastSettledAt??null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,lastInvocation:q?.lastInvocation??{},
-   sourceVersion:q?.sourceVersion??null,heartbeatAt:null,currentCaseOwnership:null,observedRequestCases:q?.retainedCases??null},
+   sourceVersion:q?.sourceVersion??null,heartbeatAt:null,currentCaseOwnership:null,observedRequestCases:q?.retainedCases??null,technicalEvidence:q?.retainedTechnicalEvidence??null},
    {id:"factory",label:"Factory Exception & Handoff (Quality Agent observation)",owner:null,
     status:"separate_responsibility_not_verified",lastSettledAt:null,currentCaseOwnership:null,
     observedBy:q?"quality_agent":null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,verifiedBoundary:b});
@@ -125,10 +125,14 @@ export function attachHomeAgentActivity(data,activity){
     metric("Factory: requests observed past review in latest Quality sample (not independent QA clearance)",count(n.priorFactoryReview)),
     metric("Latest successful Quality/Factory sample: "+iso(quality.lastSuccessfulScanAt)));
   }
+  const technical=quality?.technicalEvidence;
+  if(technical)extras.push(metric("Quality: distinct retained output IDs with independent render-byte evidence (not creative clearance)",technical.uniqueOutputIds),
+    metric("Quality: current sampled output IDs matching independent render-byte evidence",count(quality.lastInvocation?.currentSampleTechnicalOutputIds)));
   const boundary=activity.lanes.find(l=>l.id==="factory")?.verifiedBoundary;
   if(boundary)extras.push(metric("Factory: distinct requests with verified saved-plan boundary (last 32 retained)",boundary.distinctRequests,"green"),
    metric("Factory: unique output IDs in retained boundary proofs (not retry attempts)",boundary.uniqueOutputIds,"green"),
    metric("Quality: previously observed requests with later saved-plan boundary evidence (not independent QA clearance)",boundary.observedQualityRequestsWithLaterBoundaryReadback),
+   metric("Shared exact output IDs in current technical and later saved-plan observations (not full QA clearance)",count(boundary.technicalAndSavedPlanOutputIds)),
    metric("Latest verified saved-plan boundary: "+iso(boundary.latestVerifiedAt)));
   if(overdue)extras.push(metric("Past Due awaiting independent verification",overdue.awaitingVerification,"amber"),
     metric("Past Due recently verified exits (up to 32 retained)",overdue.recentVerifiedExits,"green"),
