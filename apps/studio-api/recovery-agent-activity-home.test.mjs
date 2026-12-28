@@ -25,10 +25,10 @@ test("case ledger retains verification-required cases; recent bounded verified e
  const s=summarizeOverdueAccountability(ledger,now);
  assert.equal(s.open,2);assert.equal(s.awaitingVerification,1);assert.equal(s.recentVerifiedExits,1);assert.equal(s.oldestOpenSince,now-600000);
 });
-test("only five bounded reads, six explicit logical responsibilities, no synthetic Factory or QA activity",async()=>{
+test("only seven bounded reads, six explicit logical responsibilities, no synthetic Factory or QA activity",async()=>{
  let reads=0;
- const data=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async(_,id)=>{reads++;return id==="failed"?row({status:"checked",eligible:5,examined:2,attempted:1,metadataRepaired:["one"],downstreamCompletionVerified:false}):null;},readLedger:async()=>{reads++;return {ledger:{observedAt:now-1,entries:[],resolved:[]}};}});
- assert.equal(reads,5);assert.equal(data.lanes.length,6);
+ const data=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async(_,id)=>{reads++;return id==="failed"?row({status:"checked",eligible:5,examined:2,attempted:1,metadataRepaired:["one"],downstreamCompletionVerified:false}):null;},readLedger:async()=>{reads++;return {ledger:{observedAt:now-1,entries:[],resolved:[]}};},readQuality:async()=>{reads++;return null;},readBoundary:async()=>{reads++;return null;}});
+ assert.equal(reads,7);assert.equal(data.lanes.length,6);
  assert.equal(data.lanes.find(x=>x.id==="failed").lastInvocation.downstreamCompletionVerified,false);
  assert.equal(data.lanes.find(x=>x.id==="factory").status,"separate_responsibility_not_verified");
  assert.equal(data.lanes.find(x=>x.id==="quality").status,"live_activity_unavailable");
@@ -36,4 +36,15 @@ test("only five bounded reads, six explicit logical responsibilities, no synthet
  const report=attachHomeAgentActivity(old,data);
  assert.equal(report.panels[0].title,"Individual Agent Activity");assert.equal(report.panels[0].agentActivity,data);assert.equal(old.panels[0].title,"Historical");
  assert.equal(report.panels[1],old.panels[1]);
+});
+
+
+test("actual Quality scan reported separately from Factory runtime, stale scan not counted as fresh",async()=>{
+ const sample={schema:1,lastAttempt:{startedAt:now-2000,settledAt:now-1000,status:"checked",repairStatus:"unknown"},
+  lastScan:{checkedAt:now-1900,scanned:2,repairRequired:1,verificationRequired:1,findings:1,priorFactoryReview:0,independentlyReadyForApproval:0},
+  cases:[],coverageLimited:false};
+ const report=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async()=>null,readLedger:async()=>null,readQuality:async()=>({state:sample})});
+ const quality=report.lanes.find(l=>l.id==="quality"),factory=report.lanes.find(l=>l.id==="factory");
+ assert.equal(quality.status,"recent_settlement");assert.equal(quality.lastInvocation.examined,2);assert.equal(quality.heartbeatAt,null);
+ assert.equal(factory.observedBy,"quality_agent");assert.equal(factory.lastSettledAt,null);assert.equal(factory.status,"separate_responsibility_not_verified");
 });

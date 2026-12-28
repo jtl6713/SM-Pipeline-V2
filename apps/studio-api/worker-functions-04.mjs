@@ -1,4 +1,5 @@
 import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs } from "./idea-production-handoff-sla.mjs";
+import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
 import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
@@ -12789,6 +12790,13 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       });
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
+      // Existing claim settlement is durable; only complete saved-plan readback
+      // earns Factory evidence. Reporting never holds or retries production.
+      if(job?.status==="completed"&&readyJobAccountability(job).status==="verified_factory_boundary"&&ctx?.waitUntil){
+        try {ctx.waitUntil(recordFactoryBoundaryActivity(env.STUDIO_MEDIA,job).then(status=>{
+          if(!["recorded","already_recorded"].includes(status))console.warn("FACTORY_BOUNDARY_ACTIVITY_5787",status);
+        }).catch(()=>console.warn("FACTORY_BOUNDARY_ACTIVITY_5787","unavailable")));}catch{/* telemetry only */}
+      }
       return { idea_id: lease.job.idea_id, status: job?.status || "unknown", stage: job?.stage || null };
     } catch (error) {
       // A lost local OR global owner must never finish a durable R2 claim.

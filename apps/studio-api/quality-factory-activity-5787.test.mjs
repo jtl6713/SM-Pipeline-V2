@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {QUALITY_ACTIVITY_KEY,recordQualityFactoryActivity,readQualityFactoryActivity,mergeQualityFactoryActivity,summarizeQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
+const at=Date.parse("2026-12-28T01:00:00Z"),id="recAAAAAAAAAAAAAA",other="recBBBBBBBBBBBBBB",contentId="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+const item=(request_id=id,status="repair_required",stage="factory")=>({request_id,content_item_id:contentId,status,stage});
+const obs=(rows,startedAt=at-10,settledAt=at,checked=true)=>({startedAt,settledAt,report:{status:"ok",checked_at:new Date(startedAt+1).toISOString(),scanned:rows.length,reports:rows,
+ incomplete_count:rows.filter(r=>["repair_required","blocked"].includes(r.status)).length,verification_required_count:rows.filter(r=>r.status==="verification_required").length,findings:rows.map(()=>({ignored:"secret"}))},receipt:{status:checked?"checked":"unavailable",repair:{status:"repaired"}}});
+test("actual scanned cases counted once, no raw findings nor synthetic independent closure",()=>{
+ const s=mergeQualityFactoryActivity(null,obs([item()]),at);
+ assert.equal(s.cases.length,1);
+ assert.equal(s.lastScan.scanned,1);
+ assert.equal(s.lastAttempt.repairStatus,"repaired");
+ assert(!JSON.stringify(s).includes("secret"));
+ const update=mergeQualityFactoryActivity(s,obs([item(other,"past_factory_review","complete")],at+10,at+20),at+20);
+ assert.equal(update.cases.length,1);
+ assert.equal(update.lastScan.priorFactoryReview,1);
+ assert.equal(summarizeQualityFactoryActivity(update,at+20).retainedCases.independentExitProofConnected,false);
+ const priorSeen=mergeQualityFactoryActivity(update,obs([item(id,"past_factory_review","complete")],at+30,at+40),at+40);
+ assert.equal(priorSeen.cases.length,1);assert.equal(priorSeen.cases[0].lastStatus,"past_factory_review");
+ assert.equal(priorSeen.cases[0].firstSeen,at-9);
+});
+test("unavailable/duplicate/stale attempts cannot imply clearance or refresh positive evidence",()=>{
+ const s=mergeQualityFactoryActivity(null,obs([item()]),at);
+ const no=mergeQualityFactoryActivity(s,obs([item(),item()],at+10,at+20),at+20);
+ assert.equal(no.lastAttempt.status,"unavailable");
+ assert.equal(no.lastScan.checkedAt,s.lastScan.checkedAt);
+ assert.equal(no.cases.length,1);
+ assert.deepEqual(summarizeQualityFactoryActivity(no,at+20).lastInvocation,{});
+ assert.equal(mergeQualityFactoryActivity(no,obs([item(other)],at-5,at+30),at+30),null);
+ assert.equal(summarizeQualityFactoryActivity(no,at+600021).status,"stale");
+});
+test("bounded capacity is visible; never silently evict previously retained identities",()=>{
+ let s=null;
+ for(let i=0;i<17;i++){
+  const rows=Array.from({length:8},(_,j)=>item("rec"+String(i*8+j).padStart(14,"0")));
+  s=mergeQualityFactoryActivity(s,obs(rows,at+i*100,at+i*100+20),at+i*100+20);
+ }
+ assert.equal(s.cases.length,128);assert.equal(s.coverageLimited,true);
+ assert.equal(s.cases[0].requestId,"rec00000000000000");
+ assert.equal(summarizeQualityFactoryActivity(s,at+1700).retainedCases.distinctRequests,128);
+});
+test("exact one fixed R2 key and conditional writes prevent lost updates",async()=>{
+ let v=null,etag=null,writes=0;
+ const b={async get(key){assert.equal(key,QUALITY_ACTIVITY_KEY);return v===null?null:{etag,size:v.length,json:async()=>JSON.parse(v)};},
+  async put(key,value,opts){assert.equal(key,QUALITY_ACTIVITY_KEY);writes++;assert.deepEqual(opts.onlyIf,etag?{etagMatches:etag}:{etagDoesNotMatch:"*"});v=value;etag="etag"+writes;return {etag};}};
+ assert.equal(await recordQualityFactoryActivity(b,obs([item()]),at),"recorded");
+ assert.equal(await recordQualityFactoryActivity(b,obs([item(other)],at+1,at+3),at+3),"recorded");
+ assert.equal((await readQualityFactoryActivity(b,at+3)).state.cases.length,2);
+ assert.equal(await recordQualityFactoryActivity(b,obs([item()],at-100,at+5),at+5),"stale_or_invalid");
+ assert.equal(writes,2);
+});
