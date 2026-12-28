@@ -25,10 +25,10 @@ test("case ledger retains verification-required cases; recent bounded verified e
  const s=summarizeOverdueAccountability(ledger,now);
  assert.equal(s.open,2);assert.equal(s.awaitingVerification,1);assert.equal(s.recentVerifiedExits,1);assert.equal(s.oldestOpenSince,now-600000);
 });
-test("only eight bounded reads, six explicit logical responsibilities, no synthetic Factory or QA activity",async()=>{
+test("only nine bounded reads, six explicit logical responsibilities, no synthetic Factory or QA activity",async()=>{
  let reads=0;
- const data=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async(_,id)=>{reads++;return id==="failed"?row({status:"checked",eligible:5,examined:2,attempted:1,metadataRepaired:["one"],downstreamCompletionVerified:false}):null;},readLedger:async()=>{reads++;return {ledger:{observedAt:now-1,entries:[],resolved:[]}};},readQuality:async()=>{reads++;return null;},readBoundary:async()=>{reads++;return null;},readHeartbeat:async()=>{reads++;return null;}});
- assert.equal(reads,8);assert.equal(data.lanes.length,6);
+ const data=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async(_,id)=>{reads++;return id==="failed"?row({status:"checked",eligible:5,examined:2,attempted:1,metadataRepaired:["one"],downstreamCompletionVerified:false}):null;},readLedger:async()=>{reads++;return {ledger:{observedAt:now-1,entries:[],resolved:[]}};},readQuality:async()=>{reads++;return null;},readBoundary:async()=>{reads++;return null;},readHeartbeat:async()=>{reads++;return null;},readFactoryTerminal:async()=>{reads++;return null;}});
+ assert.equal(reads,9);assert.equal(data.lanes.length,6);
  assert.equal(data.lanes.find(x=>x.id==="failed").lastInvocation.downstreamCompletionVerified,false);
  assert.equal(data.lanes.find(x=>x.id==="factory").status,"separate_responsibility_not_verified");
  assert.equal(data.lanes.find(x=>x.id==="quality").status,"live_activity_unavailable");
@@ -73,4 +73,12 @@ test("Home displays independently received actual coordinator heartbeat separate
  assert.equal(activity.lanes.find(l=>l.id==="quality").heartbeatAt,null);
  const aged=await readHomeAgentActivity({get(){}},profiles,{},now+600000,opts);
  assert.equal(aged.lanes[0].coordinatorHealth.fresh,false);
+});
+
+test("authenticated Home shows real native Factory recovery separately from independent QA and coordinator heartbeat",async()=>{
+ const terminal={latestAt:now-1000,fresh:true,uniqueOutputIds:3,verifiedPriorDisposition:1,retryQueued:1,unresolvedOrRouted:1,historyLimit:24};
+ const report=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async()=>null,readLedger:async()=>null,readFactoryTerminal:async()=>terminal});
+ const factory=report.lanes.find(l=>l.id==="factory");
+ assert.equal(factory.owner,"factory_approval_recovery");assert.equal(factory.status,"native_recovery_observed");assert.equal(factory.lastSettledAt,terminal.latestAt);
+ assert.equal(factory.terminalRecovery.unresolvedOrRouted,1);assert.equal(factory.heartbeatAt,undefined);
 });

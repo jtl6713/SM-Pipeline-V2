@@ -10,6 +10,7 @@ import {
   factoryBatchRetryTransientOnce, factoryBatchRetrySupabaseOutageOnce, factoryBatchMarkAlreadySatisfied, factoryBatchRetryOriginalIntentOnce,
   factoryBatchItemProgress, factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
   factoryBatchReconcileSupabaseApprovalReceipts, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates,
+  factoryBatchSelectTerminalFailure, factoryBatchClaimTerminalProbe, factoryBatchFinishTerminalProbe, factoryBatchRecordTerminalActivity, readFactoryTerminalActivity,
 } from "./factory-approval-queue.mjs";
 
 class FakeR2 {
@@ -1283,4 +1284,60 @@ test("exact owner discard retains failed attempt, leaves sibling approval unchan
   assert.equal(factoryBatchSummary(result).items[0].discard_receipt.reason,"owner_discard_wrong_market_20261219");
   assert.deepEqual(await factoryBatchMarkDiscarded(bucket,{...args,verifyDiscarded:async()=>{throw Error("unnecessary read");}}),result);
   await assert.rejects(factoryBatchMarkDiscarded(bucket,{...args,recordId:sibling.id,outputId:sibling.output_id,verifyDiscarded:async()=>canonical}),/Only a failed item/);
+});
+
+test("terminal recovery keeps unresolved failures visible, fences concurrent probes, and rotates to other due failures", async () => {
+  const bucket = new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,2)});
+  await factoryBatchDrain(bucket,{profileId,requestId,approve:async()=>{throw Error("deterministic validation failure");},maxItems:2,makeOwner:()=>"terminal-probe"});
+  const job=await factoryBatchRead(bucket,profileId,requestId);
+  const now=Date.parse("2026-12-28T07:00:00Z");
+  const item=factoryBatchSelectTerminalFailure(job,now);
+  assert.ok(item);
+  const args={profileId,requestId,item,nowMs:now};
+  const claims=await Promise.all([factoryBatchClaimTerminalProbe(bucket,args),factoryBatchClaimTerminalProbe(bucket,args)]);
+  assert.equal(claims.filter(Boolean).length,1);
+  const probe=claims.find(Boolean);
+  const during=await factoryBatchRead(bucket,profileId,requestId);
+  assert.notEqual(factoryBatchSelectTerminalFailure(during,now).id,item.id);
+  await factoryBatchFinishTerminalProbe(bucket,{...args,probe,outcome:"supabase_failure_awaiting_schedule_reconciliation",nowMs:now+1000});
+  const after=await factoryBatchRead(bucket,profileId,requestId);
+  const observed=factoryBatchSummary(after).items.find(row=>row.id===item.id);
+  assert.equal(observed.status,"failed");
+  assert.equal(observed.terminal_recovery.outcome,"supabase_failure_awaiting_schedule_reconciliation");
+  assert.equal(observed.terminal_recovery.next_check_at,new Date(now+121000).toISOString());
+  assert.equal(observed.terminal_recovery.token,undefined);
+  assert.equal(await factoryBatchClaimTerminalProbe(bucket,{...args,nowMs:now+119000}),null);
+  const next=await factoryBatchClaimTerminalProbe(bucket,{...args,nowMs:now+122000});
+  assert.equal(next.checks,2);
+  await factoryBatchFinishTerminalProbe(bucket,{...args,probe,outcome:"stale",nowMs:now+123000});
+  assert.equal((await factoryBatchRead(bucket,profileId,requestId)).items.find(row=>row.id===item.id).terminal_recovery.token,next.token);
+  await factoryBatchFinishTerminalProbe(bucket,{...args,probe:next,outcome:"supabase_failure_awaiting_system_repair",nowMs:now+124000});
+  assert.equal(factoryBatchSummary(await factoryBatchRead(bucket,profileId,requestId)).items.find(row=>row.id===item.id).terminal_recovery.next_check_at,new Date(now+424000).toISOString());
+});
+test("terminal probe cannot overwrite independently reconciled success or newly failed generations",async()=>{
+  const bucket=new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,1)});
+  await factoryBatchDrain(bucket,{profileId,requestId,approve:async()=>{throw Error("deterministic failure");},maxItems:1,makeOwner:()=>"terminal-success"});
+  const before=await factoryBatchRead(bucket,profileId,requestId),item=before.items[0];
+  const args={profileId,requestId,item,nowMs:Date.now()};
+  const probe=await factoryBatchClaimTerminalProbe(bucket,args);
+  await factoryBatchMarkAlreadySatisfied(bucket,{profileId,requestId,recordId:item.id,outputId:item.output_id,verifySatisfied:async()=>true});
+  await factoryBatchFinishTerminalProbe(bucket,{...args,probe,outcome:"supabase_failure_requires_manual_review"});
+  const after=await factoryBatchRead(bucket,profileId,requestId);
+  assert.equal(after.items[0].status,"already_satisfied");
+  assert.equal(factoryBatchSummary(after).items[0].terminal_recovery,null);
+  assert.equal(await factoryBatchClaimTerminalProbe(bucket,args),null);
+});
+
+test("native Factory terminal activity retains unique output IDs, not attempts; older writes never replace newer evidence",async()=>{
+ const bucket=new FakeR2(),now=Date.parse("2026-12-28T07:30:00Z");
+ assert.equal(await readFactoryTerminalActivity(bucket,now),null);
+ const item=records[0];
+ await factoryBatchRecordTerminalActivity(bucket,{item,outcome:"terminal_probe_unavailable",nowMs:now-3000});
+ await factoryBatchRecordTerminalActivity(bucket,{item,outcome:"already_authoritative_success",nowMs:now-2000});
+ assert.equal(await factoryBatchRecordTerminalActivity(bucket,{item,outcome:"terminal_probe_unavailable",nowMs:now-2500}),false);
+ await factoryBatchRecordTerminalActivity(bucket,{item:records[1],outcome:"verified_original_intent_retry_queued",nowMs:now-1000});
+ await factoryBatchRecordTerminalActivity(bucket,{item:records[2],outcome:"supabase_failure_awaiting_system_repair",nowMs:now-500});
+ assert.deepEqual(await readFactoryTerminalActivity(bucket,now),{latestAt:now-500,fresh:true,uniqueOutputIds:3,verifiedPriorDisposition:1,retryQueued:1,unresolvedOrRouted:1,historyLimit:24});
 });
