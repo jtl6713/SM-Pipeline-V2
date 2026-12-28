@@ -81,6 +81,7 @@ test("scheduled Worker cron has no producer/approval/publisher side effects in t
   assert.match(snippet,/shouldRunQualityFactoryHandoffCron/);
   assert.match(snippet,/QUALITY_FACTORY_HANDOFF_CRON_DISABLED/);
   assert.match(snippet,/read: path=>adminHoldSupabaseRest\(env,path\)/);
+  assert.match(snippet,/runQualityFactoryHandoffCron\(\{\s*activityBucket:env\.STUDIO_MEDIA/);
   assert.doesNotMatch(snippet,/enqueueStudioProductionJob|fanoutProductionRequestOutputs|PATCH|publishNow|studioPublish|approveOutput/);
 });
 
@@ -322,6 +323,7 @@ test("guarded scheduler preserves all QA scope rotations and independently reads
   assert.match(guarded,/minute: guardedQualityFactoryHandoffMinute\(collectorMinute\)/);
   assert.match(guarded,/readPreview: \(key,size\) => readQualityFactoryPreview\(env.STUDIO_MEDIA,key,size\)/);
   assert.doesNotMatch(guarded,/repair:|canaryRecordId:/);
+  assert.match(guarded,/runQualityFactoryHandoffCron\(\{\s*activityBucket:env\.STUDIO_MEDIA/);
 });
 
 test("3094 claim QA uses authenticated exact preview bytes only when binding unavailable",async()=>{
@@ -386,7 +388,6 @@ test("3094 claim QA uses authenticated exact preview bytes only when binding una
 
 
 test("scheduled observation persists actual bounded scan, manual path doesn't emit autonomous telemetry",async()=>{
- const {runObservedQualityFactoryHandoffCron}=await import("./quality-factory-handoff-cron.mjs");
  const {readQualityFactoryActivity}=await import("./quality-factory-activity-5787.mjs");
  let value=null,etag=null,writes=0,reads=0;
  const activityBucket={async get(){return value===null?null:{etag,size:value.length,json:async()=>JSON.parse(value)}},
@@ -394,14 +395,14 @@ test("scheduled observation persists actual bounded scan, manual path doesn't em
  const read=async()=>{reads++;return []};
  await runQualityFactoryHandoffCron({read,minute:2});
  assert.equal(writes,0);assert.equal(reads,1);
- await runObservedQualityFactoryHandoffCron({read,minute:2,activityBucket});
+ await runQualityFactoryHandoffCron({read,minute:2,activityBucket});
  assert.equal(writes,1);assert.equal(reads,2);
  const saved=(await readQualityFactoryActivity(activityBucket)).state;
  assert.equal(saved.lastAttempt.status,"checked");assert.equal(saved.lastScan.scanned,0);
  // The real failing read remains a failure, and cannot overwrite the earlier
  // successful scan with a synthetic fresh zero or trigger a second read.
  await new Promise(resolve=>setTimeout(resolve,5));
- await assert.rejects(runObservedQualityFactoryHandoffCron({read:async()=>{reads++;throw Error("unavailable")},activityBucket,minute:2}));
+ await assert.rejects(runQualityFactoryHandoffCron({read:async()=>{reads++;throw Error("unavailable")},activityBucket,minute:2}));
  assert.equal(reads,3);assert.equal(writes,2);
  const unavailable=(await readQualityFactoryActivity(activityBucket)).state;
  assert.equal(unavailable.lastAttempt.status,"unavailable");assert.deepEqual(unavailable.lastScan,saved.lastScan);

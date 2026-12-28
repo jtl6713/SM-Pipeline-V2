@@ -59,7 +59,6 @@ import { supabaseRest as adminHoldSupabaseRest, supabaseCircuitOpen as recoveryS
 import {
   shouldRunQualityFactoryHandoffCron,
   runQualityFactoryHandoffCron,
-  runObservedQualityFactoryHandoffCron,
   guardedQualityFactoryHandoffMinute,
   readQualityFactoryPreview,
   readClaimQualityPreview,
@@ -5739,7 +5738,7 @@ export default {
             }
             // No exact-canary repair callback in this recovery phase.
             if (env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true") {
-              await runObservedQualityFactoryHandoffCron({
+              await runQualityFactoryHandoffCron({
                 activityBucket:env.STUDIO_MEDIA,
                 read: path => adminHoldSupabaseRest(env, path),
                 readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
@@ -6032,7 +6031,7 @@ export default {
       configured: studioSupabaseConfigured(env),
       disabled: env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true",
     })) {
-      ctx.waitUntil(runObservedQualityFactoryHandoffCron({
+      ctx.waitUntil(runQualityFactoryHandoffCron({
         activityBucket:env.STUDIO_MEDIA,
         read: path=>adminHoldSupabaseRest(env,path),
         readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),

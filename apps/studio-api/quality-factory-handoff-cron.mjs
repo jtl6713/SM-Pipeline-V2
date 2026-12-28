@@ -58,7 +58,7 @@ export function qualityFactoryHandoffCronReceipt(report) {
  * This loop never calls I3/I4, R4/R5, gallery generation, approval or provider
  * writes. Existing zero-output and render claim-governed healers stay separate.
  */
-export async function runQualityFactoryHandoffCron({
+async function runQualityFactoryHandoffCronImpl({
   read,readPreview,logger=()=>{},limit=4,
   canaryRecordId=null,repair=null,minute=null,renderClaimQa=null,onObservation=null,
 }={}) {
@@ -157,11 +157,12 @@ export async function runQualityFactoryHandoffCron({
 
 // Only existing scheduled callers use this wrapper. Manual canaries cannot
 // counterfeit the autonomous heartbeat. Recording failures do not trigger repairs.
-export async function runObservedQualityFactoryHandoffCron({activityBucket,...options}={}) {
+export async function runQualityFactoryHandoffCron({activityBucket,...options}={}) {
+  if(!activityBucket)return runQualityFactoryHandoffCronImpl(options);
   const startedAt=Date.now();
   let report=null,receipt=null;
   try {
-    receipt=await runQualityFactoryHandoffCron({...options,onObservation:value=>{report=value;}});
+    receipt=await runQualityFactoryHandoffCronImpl({...options,onObservation:value=>{report=value;}});
     return receipt;
   } finally {
     try {
