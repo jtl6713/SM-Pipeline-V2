@@ -25,6 +25,7 @@ import { originalIntentCoversGallery, originalIntentCoversSupabaseOutage } from 
 import { generatedAudioSource, originalAudioIntentIssue } from "./factory-audio-intent.mjs";
 import { factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
+  maeZonedDateTimeParts, maeZonedWallToUtcMs,
   maeScheduleNextSlot, maeNormalizeTimeZone, maeTimeZoneFromTheme, MAE_SUGGEST_HORIZON_DAYS,
 } from "./mae-schedule.mjs";
 import { factoryBatchRolloutAcceptsOutput } from "./factory-batch-rollout.mjs";
@@ -518,34 +519,59 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
   const clock = new Date();
   const window = seasonalWindow(row, zone, MAE_SUGGEST_HORIZON_DAYS, clock);
   const now = window.now || clock;
-  const until = new Date(now.getTime() + ((window.horizonDays ?? MAE_SUGGEST_HORIZON_DAYS) + 2) * 86400000);
-  await onTiming("mae_occupancy_started");
+  const days = window.horizonDays ?? MAE_SUGGEST_HORIZON_DAYS;
   const occupancy = [];
-  const pageSize = 500;
-  let complete = false;
-  for (let offset = 0; offset < 3000; offset += pageSize) {
-    const query = "platform_outputs?content_profile_id=eq." + encodeURIComponent(entry.profileUuid)
-      + "&platform=eq." + encodeURIComponent(row.platform)
-      + "&scheduled_post_date=gt." + encodeURIComponent(now.toISOString())
-      + "&scheduled_post_date=lt." + encodeURIComponent(until.toISOString())
-      + "&select=airtable_record_id,scheduled_post_date"
-      + "&order=scheduled_post_date.asc&limit=" + pageSize + "&offset=" + offset;
-    const existing = await supabaseRest(env, query);
-    if (!Array.isArray(existing)) throw Error("Cannot approve: Supabase schedule occupancy unavailable");
-    for (const other of existing) {
-      if (other.airtable_record_id === row.airtable_record_id) continue;
-      const at = Date.parse(String(other.scheduled_post_date || ""));
-      if (Number.isFinite(at)) occupancy.push(at);
+  async function readRange(from, until) {
+    await onTiming("mae_occupancy_started");
+    const pageSize = 500;
+    let complete = false;
+    for (let offset = 0; offset < 3000; offset += pageSize) {
+      const query = "platform_outputs?content_profile_id=eq." + encodeURIComponent(entry.profileUuid)
+        + "&platform=eq." + encodeURIComponent(row.platform)
+        + "&scheduled_post_date=gte." + encodeURIComponent(from.toISOString())
+        + "&scheduled_post_date=lt." + encodeURIComponent(until.toISOString())
+        + "&select=airtable_record_id,scheduled_post_date"
+        + "&order=scheduled_post_date.asc,id.asc&limit=" + pageSize + "&offset=" + offset;
+      const existing = await supabaseRest(env, query);
+      if (!Array.isArray(existing)) throw Error("Cannot approve: Supabase schedule occupancy unavailable");
+      for (const other of existing) {
+        if (other.airtable_record_id === row.airtable_record_id) continue;
+        const at = Date.parse(String(other.scheduled_post_date || ""));
+        if (Number.isFinite(at)) occupancy.push(at);
+      }
+      if (existing.length < pageSize) { complete = true; break; }
     }
-    if (existing.length < pageSize) { complete = true; break; }
+    if (!complete) throw Error("Cannot approve: future scheduling occupancy cannot be verified completely");
+    await onTiming("mae_occupancy_finished");
   }
-  if (!complete) throw Error("Cannot approve: future scheduling occupancy cannot be verified completely");
-  await onTiming("mae_occupancy_finished");
+  let until = new Date(now.getTime() + (days + 2) * 86400000);
+  await readRange(now, until);
   await onTiming("mae_slot_calculation_started");
-  const slot = maeScheduleNextSlot({
+  let slot = maeScheduleNextSlot({
     timeZone: zone, now, occupiedMs: occupancy, platformOccupiedMs: occupancy,
-    horizonDays: window.horizonDays ?? MAE_SUGGEST_HORIZON_DAYS,
+    horizonDays: days,
   });
+  // Exhaust standard and balanced overflow first. Then check each additional
+  // local day in order so a distant standard slot cannot outrank tomorrow's gap.
+  if (slot.capacity) {
+    const limit = seasonalWindow(row, zone, 90, clock).horizonDays ?? 90;
+    const local = maeZonedDateTimeParts(now, zone);
+    for (let day = days; day < limit && slot.capacity; day++) {
+      const civil = new Date(Date.UTC(local.year, local.month - 1, local.day + day));
+      const midnight = new Date(maeZonedWallToUtcMs(civil.getUTCFullYear(),
+        civil.getUTCMonth() + 1, civil.getUTCDate(), 0, 0, zone));
+      // Include adjacent reservations across midnight and DST changes.
+      if (until.getTime() < midnight.getTime() + 27 * 3600000) {
+        const end = new Date(now.getTime() + (Math.min(day + 30, limit) + 2) * 86400000);
+        await readRange(until, end);
+        until = end;
+      }
+      slot = maeScheduleNextSlot({
+        timeZone: zone, now: midnight, occupiedMs: occupancy, platformOccupiedMs: occupancy,
+        horizonDays: 1,
+      });
+    }
+  }
   await onTiming("mae_slot_calculation_finished");
   const at = Date.parse(String(slot.iso || ""));
   if (!slot.ok || !Number.isFinite(at) || at <= now.getTime()) {
