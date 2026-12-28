@@ -1,4 +1,4 @@
-import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs } from "./idea-production-handoff-sla.mjs";
+import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn } from "./idea-production-handoff-sla.mjs";
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
 import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
@@ -144,7 +144,7 @@ import {
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
-  readyProductionRecordAdmissionDeferral,
+  readyProductionRecordAdmissionDeferral, recordReadyCapacityRetryHint, readReadyCapacityRetryHint,
   readyProductionRead,
   readyProductionEnqueue,
   readyProductionRecoverVerifiedVibeBridge,
@@ -12650,10 +12650,21 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     try { jobs[index]=await wakeCommittedStamp(env.STUDIO_MEDIA,job,path=>supabaseRest(env,path)); }
     catch { console.warn("Committed stamp receipt unavailable"); }
   }
+  // Revisit one exact global-capacity denial inside the already-existing
+  // retry window even if the rotating R2 page moved on. No canonical reads,
+  // new scheduler, claim override or early retry.
+  let capacityRetryCandidate=null;
+  try{
+    const retry=await readReadyCapacityRetryHint(env.STUDIO_MEDIA,jobs);
+    if(retry){
+      capacityRetryCandidate=retry.idea_id;
+      if(!jobs.some(row=>row.idea_id===retry.idea_id))jobs.push(retry);
+    }
+  }catch{console.warn("Ready-production capacity retry hint unavailable");}
   let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)), {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
-    priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
+    priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds, ...(capacityRetryCandidate?[capacityRetryCandidate]:[])])],
     selectedReadyIds,
     exactFirstClaimIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
@@ -12673,8 +12684,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     stage="authorization";await recordRun("running");
     authorization=await resolveStudioCronAuthorization(env);
   }
+  const selectedHandoffSla=summarizeSelectedHandoffTurn(selected);
   stage = "claim";
-  await recordRun("running",{selected:selected.map(job=>job.idea_id)});
+  await recordRun("running",{selected:selected.map(job=>job.idea_id),selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate});
   const claims = [];
   const claimConflicts = [];
   const deferredByGovernor = [];
@@ -12683,7 +12695,10 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     try {
       const generation=exactCompletion?.idea_id===job.idea_id?completionClaimGeneration(job):null;
       if(exactCompletion?.idea_id===job.idea_id&&!generation)return;
-      await readyProductionRecordAdmissionDeferral(env.STUDIO_MEDIA, job, reason, undefined, generation);
+      const deniedMs=Date.now();
+      const deferred=await readyProductionRecordAdmissionDeferral(env.STUDIO_MEDIA, job, reason, deniedMs, generation);
+      if(reason==="global_capacity"&&!generation)
+        await recordReadyCapacityRetryHint(env.STUDIO_MEDIA,deferred,deniedMs);
     } catch {
       // An unavailable journal is not permission to admit or drop this job.
       console.warn("Ready-production denial journal unavailable", job.idea_id);
@@ -12754,7 +12769,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
     if (!lease) continue;
     stage = "process";
-    await recordRun("running",{selected:selected.map(job=>job.idea_id),claimed:claims.length});
+    await recordRun("running",{selected:selected.map(job=>job.idea_id),claimed:claims.length,selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate});
     settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874));
   }
   async function processClaim(lease, owner, globalClaim, index, completionOnly = false) {
@@ -12856,6 +12871,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     selected: outcome.selected, claim_conflicts: outcome.claim_conflicts,
     optional_draft_read_errors: draftReadErrors,
     admission_deferrals: outcome.admission_deferrals,
+    selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate,
     results: outcome.results.map(row => ({
       idea_id: row.idea_id, status: row.status,
       stage: row.stage || null, error: String(row.error || "").slice(0, 180) || null,
