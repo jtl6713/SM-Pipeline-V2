@@ -57,6 +57,9 @@ class Tests(unittest.TestCase):
     def test_stale(self):
         self.now += dt.timedelta(minutes=25)
         with self.assertRaisesRegex(ValueError, "^stale_receipt$"): self.evaluate()
+    def test_utc_required(self):
+        self.item["checked_at"] = "2026-12-28T19:06:05"
+        with self.assertRaisesRegex(ValueError, "UTC required"): self.evaluate()
     def test_future(self):
         self.now -= dt.timedelta(minutes=1)
         with self.assertRaises(ValueError): self.evaluate()
