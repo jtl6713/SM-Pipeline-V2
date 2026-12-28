@@ -806,11 +806,23 @@ export function readyProductionSelectJobs(jobs, {
     // on alternating turns so new Ideas also keep moving, but never preempt an exact committed I4 handoff. A successful monitor
     // receives its existing next deadline, allowing planning to resume.
     const firstPlan=planning[0];
+    const sameProfile=job=>String(job.profile_id||"unscoped")===String(firstPlan.profile_id||"unscoped");
+    const agedMonitor=job=>readyProductionMonitorTurn(nowMs)&&Number.isSafeInteger(job.next_attempt_ms)&&
+      job.next_attempt_ms>0&&readyProductionDueSince(job)<=nowMs-15*60_000;
+    // A selected second job may never start: this dispatch loop stops after
+    // a failed or long first operation. Apply the existing alternating first
+    // turn across profiles for exact, fully materialized request families too.
+    // Preserve committed I4 and approaching authoritative handoff priority,
+    // exact capacity-turn ownership, and the same ordinary canonical claim.
+    const materializedMonitor=job=>job.stage==="production_render_qa"&&job.owner===null&&job.lease_expires_ms===0&&
+      capacityId(job.idea_id)&&capacityId(job.profile_id)&&capacityId(job.production_request_id)&&
+      Number.isSafeInteger(job.attempts)&&job.attempts>0&&
+      Number.isSafeInteger(job.expected_output_count)&&job.expected_output_count>0&&
+      job.output_count===job.expected_output_count&&Array.isArray(job.missing_output_routes)&&job.missing_output_routes.length===0&&
+      !job.completion_receipt_only_4874;
     const blockedMonitor=profileCap===1 && !committed(firstPlan) && !capacityWindow(firstPlan) && monitoring.find(job=>
-      String(job.profile_id||"unscoped")===String(firstPlan.profile_id||"unscoped") &&
-      (capacityWindow(job)||(readyProductionMonitorTurn(nowMs) &&
-        Number.isSafeInteger(job.next_attempt_ms) && job.next_attempt_ms>0 &&
-        readyProductionDueSince(job)<=nowMs-15*60_000)));
+      sameProfile(job)?(capacityWindow(job)||agedMonitor(job)):
+        (capacityWindow(job)||(!approachingHandoffSla(firstPlan)&&agedMonitor(job)&&materializedMonitor(job))));
     if (blockedMonitor) {
       take([blockedMonitor],1);
       take(planning,cap-1);

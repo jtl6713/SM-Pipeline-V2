@@ -20,6 +20,7 @@ import {
   readyProductionAssetWaitOnSameSelection,
   readyProductionRetryDelayMs,
   readyProductionSelectJobs,
+  readyProductionMonitorTurn,
   overduePhotoReadyClaim,
   readyProductionClaimDue,
   readyProductionRecoverPhotoReadyRematch,
@@ -1700,4 +1701,22 @@ test("#5787 downstream-observed completed production is not rediscovered, replay
  const re=await readyProductionEnqueue(bucket,{ideaId,profileId,now:new Date(start+2000).toISOString()});
  assert.equal(re.job.status,"completed");assert.equal(re.job.completed_reason,"production_complete_downstream_unverified");
  assert.equal(await readyProductionClaim(bucket,ideaId,"owner2",start+3000),null);
+});
+
+test("#5787 a fully materialized cross-profile Production monitor can take a first turn before an ordinary planner",()=>{
+ const nowMs=Date.parse("2026-12-21T03:00:00Z");
+ const request="recRequest0000001",profile="recProfile0000001";
+ const plan={idea_id:"recPlanner0000001",profile_id:"recProfile0000002",status:"queued",stage:"discovered",owner:null,
+   attempts:0,lease_expires_ms:0,next_attempt_ms:0,updated_at:new Date(nowMs-1000).toISOString(),created_at:new Date(nowMs-1000).toISOString()};
+ const monitor={idea_id:"recMonitor0000001",profile_id:profile,production_request_id:request,status:"awaiting_review",stage:"production_render_qa",
+   owner:null,lease_expires_ms:0,attempts:4,next_attempt_ms:nowMs-16*60000,expected_output_count:3,output_count:3,missing_output_routes:[]};
+ const pick=(m=monitor,p=plan,at=nowMs)=>readyProductionSelectJobs([p,m],{nowMs:at,maxConcurrency:2,maxPerProfile:1}).map(j=>j.idea_id);
+ assert.deepEqual(pick(),[monitor.idea_id,plan.idea_id]);
+ for(const patch of [{production_request_id:null},{expected_output_count:4},{missing_output_routes:["missing"]},{attempts:0},{stage:"another_monitor"},
+  {owner:"active"},{lease_expires_ms:nowMs+1000},{next_attempt_ms:nowMs-14*60000},{completion_receipt_only_4874:true}])
+   assert.equal(pick({...monitor,...patch})[0],plan.idea_id);
+ assert.equal(pick(monitor,{...plan,status:"retry_wait",stage:"awaiting_i4",production_request_id:request})[0],plan.idea_id);
+ assert.equal(pick(monitor,{...plan,updated_at:new Date(nowMs-26*60000).toISOString()})[0],plan.idea_id);
+ let nonMonitorTurn=nowMs+60000;while(readyProductionMonitorTurn(nonMonitorTurn))nonMonitorTurn+=60000;
+ assert.equal(pick(monitor,plan,nonMonitorTurn)[0],plan.idea_id);
 });

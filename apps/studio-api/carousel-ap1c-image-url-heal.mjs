@@ -74,6 +74,26 @@ const CURSOR_KEY="studio/state/recovery-4874/ap1c-image-url-cursor-v2.json";
 const CHILD_REJECTION=/^AP1C child creation failed for slide ([1-9]|10)\. HTTP 400: \(#100\) The parameter image_url is required\.?$/i;
 const text=value=>String(value??"").trim();
 const blocked=reason=>({ok:false,reason});
+const AP1C_OUTCOME_REASON=/^[a-z0-9_]{1,80}$/;
+const safeCursorOutcome=(result,candidate,nowMs)=>{
+  const healed=result?.healed?.[0],deferred=result?.deferred?.[0];
+  const reason=healed?.proof||deferred?.reason||result?.skipped||"no_matching_output";
+  return {at:new Date(nowMs).toISOString(),output_number:candidate?.output_number??null,
+    outcome:healed?"rearmed":deferred?"deferred":result?.skipped?"skipped":"empty",
+    reason:AP1C_OUTCOME_REASON.test(reason)?reason:"unverified"};
+};
+// Compact last decision + unique recent outputs, not retry-attempt counts.
+// Output numbers and enumerated diagnostics only: no provider payloads/media URLs.
+function cursorActivity(cursor,result,candidate,nowMs,last){
+  const observation=safeCursorOutcome(result,candidate,nowMs),prior=cursor?.recent;
+  const retained=Array.isArray(prior)?[...new Map(prior.slice(-40).filter(r=>r&&Number.isSafeInteger(r.output_number)&&r.output_number>0&&
+    typeof r.at==="string"&&Number.isFinite(Date.parse(r.at))&&Date.parse(r.at)<=nowMs&&
+    ["rearmed","deferred","skipped"].includes(r.outcome)&&typeof r.reason==="string"&&AP1C_OUTCOME_REASON.test(r.reason)&&r.output_number!==observation.output_number)
+    .map(r=>[r.output_number,{at:r.at,output_number:r.output_number,outcome:r.outcome,reason:r.reason}])).values()]:[];
+  const recent=observation.output_number!==null?[...retained.slice(-39),observation]:retained.slice(-40);
+  return {schema:1,last,last_observation:observation,recent};
+}
+
 export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
   const bag=bagOf(row);
   if(!carouselAp1cImageUrlSticky(row)||!REC.test(row.airtable_record_id||"")||
@@ -156,17 +176,20 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
     if(!Array.isArray(rows)||rows.length>1)return {healed:[],skipped:"candidate_read_unverified"};
     const candidate=rows[0];
     if(!candidate){
-      if(cursor.last!==0)await bucket.put(CURSOR_KEY,JSON.stringify({schema:1,last:0}));
-      return {healed:[],deferred:[]};
+      const result={healed:[],deferred:[]};
+      // One bounded R2 observation; no database read or provider action.
+      await bucket.put(CURSOR_KEY,JSON.stringify(cursorActivity(cursor,result,null,nowMs,0)));
+      return result;
     }
     if(!REC.test(candidate.airtable_record_id||"")||!Number.isSafeInteger(candidate.output_number)||candidate.output_number<=cursor.last)
       return {healed:[],skipped:"candidate_identity_unverified"};
     // Advance before evaluating this one exact candidate; no tight loop over
     // the oldest failed package. A failed/changed lease keeps its diagnosis.
-    const saved=await bucket.put(CURSOR_KEY,JSON.stringify({schema:1,last:candidate.output_number}));
+    const saved=await bucket.put(CURSOR_KEY,JSON.stringify({...cursor,last:candidate.output_number}));
     if(!saved)return {healed:[],skipped:"cursor_write_unverified"};
     const id=candidate.airtable_record_id, deferred=reason=>({healed:[],deferred:[{airtable_record_id:id,reason}]});
-    return lock(id,async()=>{
+    let result;
+    try{result=await lock(id,async()=>{
       const current=await read("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)+"&select="+fieldSelect+"&limit=1");
       if(!Array.isArray(current)||current.length!==1||current[0].airtable_record_id!==id||
           current[0].output_number!==candidate.output_number)return deferred("exact_output_unverified");
@@ -192,6 +215,11 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       return Array.isArray(updated)&&updated.length===1&&updated[0].airtable_record_id===id
         ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:decision.proof}],deferred:[]}
         :deferred("conditional_rearm_unconfirmed");
-    });
+    });}catch(error){result={healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified"};}
+    // The position was already advanced before exact reads. This second
+    // small R2 write never retries a provider call or modifies canonical rows.
+    await bucket.put(CURSOR_KEY,JSON.stringify(cursorActivity(cursor,result,candidate,nowMs,candidate.output_number)))
+      .catch(()=>console.warn("AP1C activity receipt unavailable"));
+    return result;
   });}catch(error){return {healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified"};}
 }
