@@ -12130,8 +12130,8 @@ function autonomousHasUsableItem4Plan(requestRecord) {
     && Array.isArray(plan?.items) && plan.items.length > 0;
 }
 
-async function monitorReadyProductionRequest(env,requestRecord){
-  return monitorReadyProductionRequestImpl(env,requestRecord,{listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs});
+async function monitorReadyProductionRequest(env,requestRecord,ownerScope){
+  return monitorReadyProductionRequestImpl(env,requestRecord,{listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope});
 }
 
 async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
@@ -12148,7 +12148,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     const clock=ideaHandoffClock(idea,requestRecord);
     const entry=requestRecord.fields?.Studio_Production_Handoff_Receipt;
     const handoffEvidence=clock && entry ? {handoff_clock:clock,handoff_entry:entry} : {};
-    const monitored = await monitorReadyProductionRequest(env, requestRecord);
+    const monitored = await monitorReadyProductionRequest(env, requestRecord,{idea,profileId:lease.job.profile_id});
     if (monitored.complete) {
       return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
         status: "completed",
