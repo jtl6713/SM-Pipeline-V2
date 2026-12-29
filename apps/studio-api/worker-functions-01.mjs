@@ -1,7 +1,7 @@
 import { buildDirectUploadAcceptance } from "./direct-production-handoff-sla.mjs";
 import { publicationSeason, inSeason } from "./seasonal-schedule.mjs";
 import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
-import { producerOwnsMetaGallery4522, completedMetaGallery4522 } from "./native-gallery-lifecycle-4522.mjs";
+import { producerOwnsMetaGallery4522, completedMetaGallery4522, legacyOwnedGalleryPendingReview4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { automaticIdeaRouteDefaults } from "./idea-auto-selected-admission.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
@@ -2195,7 +2195,8 @@ export async function studioPatchExistingNativeSlides(env, record, slideIds, cli
 export async function studioEnsureNativePublishSlides(env, record) {
   // The exact Studio producer owns both pending and final linked inventory.
   // Never create synthetic Final Approved slides or mutate its package here.
-  if (producerOwnsMetaGallery4522(record?.fields)) return record;
+  // Legacy owned recovery packages stay pending until the authenticated Factory click.
+  if (producerOwnsMetaGallery4522(record?.fields) || legacyOwnedGalleryPendingReview4522(record?.fields)) return record;
   const clips = selectedVisualClips(record);
   const igCarousel = String(f(record, "Platform") || "").trim() === "Instagram"
     && /carousel/i.test(String(f(record, "Platform_Output_Type") || f(record, "Studio_Output_Type") || ""));

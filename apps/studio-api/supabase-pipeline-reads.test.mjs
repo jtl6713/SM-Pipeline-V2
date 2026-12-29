@@ -3129,8 +3129,16 @@ test("carousel slides and plan schedules map and read Supabase", async () => {
       Slide_Voiceover_Text: "hello",
       Creative_Directives_JSON: JSON.stringify({ include: true, overlay: { text: "gold" } }),
       "Final Image URL": "https://example.test/slide.jpg",
+      "Google Drive File ID": "driveFileId123456",
+      "Asset_Family_Key": "recFamily00000001",
+      "Approved For Final": false,
+      SM_4630_Legacy_Owned_Replacement_v1: { package_sha256: "abc", human_approval_required: true },
     },
   });
+  assert.equal(slide.fields["Google Drive File ID"], "driveFileId123456");
+  assert.equal(slide.fields.Asset_Family_Key, "recFamily00000001");
+  assert.equal(slide.fields["Approved For Final"], false);
+  assert.equal(slide.fields.SM_4630_Legacy_Owned_Replacement_v1.human_approval_required, true);
   assert.equal(slide.current_order, 2);
   assert.equal(slide.deleted_from_carousel, false);
   assert.equal(slide.ig_child_container_id, "child-1");
