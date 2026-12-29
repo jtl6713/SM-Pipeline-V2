@@ -5,9 +5,10 @@ import {
   carouselAp1cImageUrlHealPatch,
   carouselAp1cImageUrlHealCooling,
   AP1C_IMAGE_URL_HEAL_RECEIPT,
-  carouselAp1cMediaDecision, carouselAp1cApprovalReason, studioHealIgCarouselAp1cImageUrl,publicJpegAvailable,
+  carouselAp1cMediaDecision, carouselAp1cApprovalReason, studioHealIgCarouselAp1cImageUrl,publicJpegAvailable,verifyPublicSources,exactExternalHeadR2Proof,externalPriorityCandidates,AP1C_PUBLIC_HEAD_TTL_MS,
 } from "./carousel-ap1c-image-url-heal.mjs";
 import { deskHealOutputFilter } from "./supabase-pipeline-reads.mjs";
+import { AP1C_PUBLIC_HEAD_OBSERVATIONS,AP1C_PUBLIC_HEAD_PRIORITY } from "./carousel-ap1c-external-head-5787.mjs";
 
 const sticky = {
   airtable_record_id: "recPqnG5yxu0TD3E4",
@@ -275,8 +276,67 @@ test("#5787 exact owner source repair restores missing slide lineage before norm
 });
 
 test("HEAD diagnostics do not treat unreachable or non-image media as public proof",async()=>{
- for(const [status,type,expected] of [[404,"text/html","public_source_head_http_404"],[403,"text/html","public_source_head_http_403"],[200,"text/html","public_source_head_non_image"]]){
+ for(const [status,type,expected] of [[204,"image/jpeg","public_source_head_http_204"],[404,"text/html","public_source_head_http_404"],[403,"text/html","public_source_head_http_403"],[200,"text/html","public_source_head_non_image"]]){
   const result=await publicJpegAvailable("https://media.chicagoshining.com/studio/previews/example.jpg",async(_u,opts)=>{assert.equal(opts.method,"HEAD");return new Response(null,{status,headers:{"content-type":type}})});assert.deepEqual(result,{ok:false,reason:expected});
  }
  assert.deepEqual(await publicJpegAvailable("https://media.chicagoshining.com/studio/previews/example.jpg",async()=>new Response(null,{status:200,headers:{"content-type":"image/jpeg"}})),{ok:true});
+});
+
+test("public HEAD is manually fenced with a live controller and does not follow redirects",async()=>{
+ const url="https://media.chicagoshining.com/studio/previews/example.jpg";
+ const redirect=await publicJpegAvailable(url,async(_u,opts)=>{
+  assert.equal(opts.method,"HEAD");assert.equal(opts.redirect,"manual");assert.ok(opts.signal instanceof AbortSignal);
+  return new Response(null,{status:302,headers:{location:"https://example.com/redirect"}});
+ });
+ assert.deepEqual(redirect,{ok:false,reason:"public_source_head_http_302"});
+ let called=false;
+ assert.deepEqual(await publicJpegAvailable("https://media.chicagoshining.com/studio/previews/../secret.jpg",async()=>{called=true}),{ok:false,reason:"public_source_head_unverified"});
+ assert.equal(called,false);
+});
+test("only a transport ambiguity can use fresh exact independently observed public HEAD plus matching R2 metadata",async()=>{
+ const now=1798514000000, row={output_number:111,airtable_record_id:"recAAAAAAAAAAAAAA"};
+ const key="studio/previews/lettered/"+row.airtable_record_id+"/0.jpg",url="https://media.chicagoshining.com/"+key;
+ const evidence={number:111,order:1,url,etag:"abcdef0123456789abcdef0123456789",size:12345,checkedAt:now-1000};
+ const observations=[evidence];
+ let reads=0;const bucket={head:async k=>{reads++;assert.equal(k,key);return {key,etag:evidence.etag,size:evidence.size,httpMetadata:{contentType:"image/jpeg"}}}};
+ assert.equal(await exactExternalHeadR2Proof(bucket,row,url,now,observations),true);
+ assert.deepEqual(await verifyPublicSources([url],async()=>({ok:false,reason:"public_source_head_unverified"}),{bucket,row,nowMs:now,observations}),{ok:true,externalProofCount:1});
+ assert.equal(reads,2);
+ for(const reason of ["public_source_head_http_404","public_source_head_http_403","public_source_head_http_302","public_source_head_http_204","public_source_head_invalid_response","public_source_head_non_image"]){
+  assert.deepEqual(await verifyPublicSources([url],async()=>({ok:false,reason}),{bucket,row,nowMs:now,observations}),{ok:false,reason,externalProofCount:0});
+ }
+ assert.equal(reads,2,"explicit rejection must never reach fallback");
+ assert.equal(await exactExternalHeadR2Proof(bucket,row,url,now+AP1C_PUBLIC_HEAD_TTL_MS,observations),false);
+ assert.equal(await exactExternalHeadR2Proof(bucket,{...row,output_number:112},url,now,observations),false);
+ for(const head of [null,{key,etag:"wrong",size:evidence.size},{key,etag:evidence.etag,size:1},{key,etag:evidence.etag,size:evidence.size,httpMetadata:{contentType:"text/html"}}])
+  assert.equal(await exactExternalHeadR2Proof({head:async()=>head},row,url,now,observations),false);
+ assert.equal(await exactExternalHeadR2Proof(bucket,row,url,now,[{...evidence,checkedAt:now+1}]),false);
+ assert.equal(await exactExternalHeadR2Proof(bucket,row,url,now,[{...evidence,order:2}]),false);
+});
+test("external HEAD bootstrap has a single time-limited priority pass and preserves ordinary cursor",()=>{
+ const now=1798514000000, mk=number=>({number,checkedAt:now-1000,etag:"abcdef0123456789abcdef0123456789",size:12345});
+ const observations=[mk(10),mk(20),{...mk(30),checkedAt:now+1000}];
+ assert.deepEqual(externalPriorityCandidates({last:9999},now,observations,[10,20,30]),[10,20]);
+ assert.deepEqual(externalPriorityCandidates({last:9999,external_priority_last:10},now,observations,[10,20,30]),[20]);
+ assert.deepEqual(externalPriorityCandidates({last:9999,external_priority_complete:true},now,observations,[10,20,30]),[]);
+ assert.deepEqual(externalPriorityCandidates({last:9999},now+AP1C_PUBLIC_HEAD_TTL_MS+2000,observations,[10,20,30]),[]);
+});
+test("public verification never exceeds two simultaneous HEAD operations",async()=>{
+ let active=0,max=0,calls=0;
+ const result=await verifyPublicSources(Array.from({length:10},(_,i)=>"url"+i),async()=>{
+  calls++;max=Math.max(max,++active);await new Promise(resolve=>setTimeout(resolve,2));active--;return {ok:true};
+ });
+ assert.equal(max,2);assert.equal(calls,10);assert.deepEqual(result,{ok:true,externalProofCount:0});
+});
+
+test("exact external bootstrap includes only fully measured packages; no fabricated timestamp or duplicate source",()=>{
+ assert.equal(AP1C_PUBLIC_HEAD_PRIORITY.length,13);
+ assert.equal(AP1C_PUBLIC_HEAD_OBSERVATIONS.length,61);
+ assert.equal(new Set(AP1C_PUBLIC_HEAD_OBSERVATIONS.map(x=>x.url)).size,61);
+ assert.ok(!AP1C_PUBLIC_HEAD_PRIORITY.includes(10488));
+ assert.deepEqual(externalPriorityCandidates({},Math.max(...AP1C_PUBLIC_HEAD_OBSERVATIONS.map(x=>x.checkedAt))+1),AP1C_PUBLIC_HEAD_PRIORITY);
+ for(const n of AP1C_PUBLIC_HEAD_PRIORITY){
+  const rows=AP1C_PUBLIC_HEAD_OBSERVATIONS.filter(x=>x.number===n);
+  assert.deepEqual(rows.map(x=>x.order),Array.from({length:rows.length},(_,i)=>i+1));
+ }
 });
