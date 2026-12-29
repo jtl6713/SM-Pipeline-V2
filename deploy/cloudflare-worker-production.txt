@@ -274,3 +274,5 @@
 2026-12-29 CT — 0.10.1533-factory-retirement-4874: Protected release of merged #5992 (26/26 hosted CI, 33 local focused tests and nine exact live canonical resolutions). Recognize existing owner-retired carousel outputs from the same live failed census; preserve raw and frozen parity, history, assignments and all disabled/scheduling/publishing state. No new recurring Supabase queries or provider/renderer operations. Report observed retirement exits independently from public receipt exits; verify live diagnostic and agent ownership after deployment.
 
 2026-12-29 CT — 0.10.1534-key-dates-200: Raise Key Dates capacity from 40 to 200 per organization. Preserve calendar data, permissions, Factory review, the 24-occurrence lookup and single admission per pass. No renderer changes.
+
+2026-12-29 CT — 0.10.1535-quality-one-count: Save one Quality Agent list (active posts with an unresolved error plus blocked or repair review packages) with the existing Home snapshot, count it hourly for Home and serve it read-only to Factory. No added database read, and no change to the failure census, statuses, approvals or publishing.

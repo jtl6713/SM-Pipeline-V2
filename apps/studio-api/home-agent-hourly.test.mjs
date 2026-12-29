@@ -11,7 +11,7 @@ const head=(at,c)=>({observedAt:at,agentAttention:c});
 test('counts only items in bad condition',()=>{
  const row=(state,moved,owner='system',job=null)=>({productionDiagnostic:{state,owner},lastRecordUpdateAt:iso(moved),productionRequestEvidence:job?{jobUpdatedAt:iso(job)}:null});
  const index={observedAt:T,homePastDueCount:4,members:{'attention.failed':['f1','f2'],'ideas.total':['ready','fresh','photos'],
-  'production.total':['blocked','idle','moving','jobMoving','user'],'factory.stage.2':['q1'],'factory.stage.3':['q1','q2']},
+  'production.total':['blocked','idle','moving','jobMoving','user'],},qualityAttention:[{id:'q1'},{id:'q2'}],
   priorityIdeas:{ready:'native_selection_candidate',fresh:'native_selection_candidate',photos:'unsupported_or_unqualified_route'},
   priorityIdeaRevisions:{ready:iso(T-31*60_000),fresh:iso(T-29*60_000),photos:iso(T-9*H)},
   records:{blocked:row('blocked',T),idle:row('queued',T-H),moving:row('submitted',T-H+1),jobMoving:row('preparing',T-5*H,'system',T-60_000),user:row('blocked',T-9*H,'user')}};
@@ -33,6 +33,8 @@ test('a missed hour is shown as missing, never guessed',async()=>{
  await recordAgentHourly(b,profiles,head(T-2*H+1,counts(9)));await recordAgentHourly(b,profiles,head(T+1,counts(5)));
  assert.deepEqual((await readAgentHourly(b,profiles,T+2)).agents[0],{id:'past_due',current:5,previous:null});
  assert.equal((await readAgentHourly(b,profiles,T+2*H)).late,true);
+ const old=JSON.parse([...b.m.values()][0].body);for(const e of old.entries)delete e.qualityRule;const k=[...b.m.keys()][0];b.m.set(k,{body:JSON.stringify(old),etag:'x'});
+ const changed=(await readAgentHourly(b,profiles,T+2)).agents;assert.equal(changed[0].current,5);assert.equal(changed[4].current,null,'a sample under the old quality rule reads as missing');
  const none=await readAgentHourly(bucket(),profiles,T);assert.equal(none.hourEnd,null);assert.equal(none.agents[0].current,null);
  assert.equal((await recordAgentHourly(b,profiles,{observedAt:T+H})).status,'unavailable');
 });

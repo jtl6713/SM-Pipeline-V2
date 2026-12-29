@@ -38,6 +38,16 @@ export async function dashboardV2Request(env,url,profiles,{readCapacity=readDash
   try{return reply({ok:true,...await readAgentHourly(bucket,profiles,now)});}
   catch{return reply({ok:false,error:'Agent summary unavailable'},503);}
  }
+ // Factory page: the exact list behind Home's Quality Agent count.
+ if(q.has('quality_attention')){
+  if(url.pathname!=='/api/profiles/overview/v2'||q.get('quality_attention')!=='1'||[...q.keys()].length!==1)
+   return reply({ok:false,error:'Invalid quality list request'},400);
+  try{
+   const saved=bucket?.get?await readDashboardHead(bucket,profiles,now):null;
+   if(!Array.isArray(saved?.qualityAttention))return reply({ok:false,error:'Quality list unavailable'},503);
+   return reply({ok:true,observedAt:saved.observedAt,count:saved.qualityAttention.length,items:saved.qualityAttention});
+  }catch{return reply({ok:false,error:'Quality list unavailable'},503);}
+ }
  const panelId=q.get('panel')||'';
  if(q.has('panel')&&(url.pathname!=='/api/profiles/overview/v2'||!panelIds.has(panelId)||[...q.keys()].some(k=>!['panel','profile','platform','type','mode','days'].includes(k))||q.getAll('panel').length!==1))return reply({ok:false,error:'Invalid section request'},400);
  if(url.pathname.endsWith('/capacity')){

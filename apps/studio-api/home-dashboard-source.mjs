@@ -1,4 +1,5 @@
 // #3289: strict read-only Supabase source. No legacy fallback, writes or job triggers.
+import {qualityErrorIds} from './quality-attention.mjs';
 import {supabaseRest,airtableShapedOutputFromSupabase,airtableShapedIdeaFromSupabase,stripDeletedDuplicateOutputRecords,readHomeFactoryReviewInventory,projectHomeFactoryReviewInventory} from './supabase-pipeline-reads.mjs';
 import {mapOutput,mapIdea} from './worker-functions-01.mjs';
 import {ideaPriorityTriage} from './recovery-shadow-idea-triage.mjs';
@@ -115,5 +116,5 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  };
  const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory,ownerPart:selectedOutputFields===outputSelect?legacyOwnerEmbed:'content_item_id,'+ownerSelect,ownerVersionPart:selectedOutputFields===outputSelect?'':ownerVersionSelect}).catch(()=>null);
  if(analytics?.publication)analytics.publication=analytics.publication.map(row=>({...row,publicationEvidence:dashboardPublicationEvidence({...row,output_status:row.recorded_output_status,publish_status:row.recorded_publish_status},analytics.from,analytics.to)}));
- return {source:'supabase',sourceVisibilityComplete:sourceVisibilityComplete&&analytics?.sourceVisibilityComplete===true,outputs,ideas,analytics,priorityIdeas,priorityIdeaRevisions,failedPhotoRouteHints,failedMetadataRepairHints,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
+ return {source:'supabase',qualityErrorIds:qualityErrorIds(stripDeletedDuplicateOutputRecords(outputRows)),sourceVisibilityComplete:sourceVisibilityComplete&&analytics?.sourceVisibilityComplete===true,outputs,ideas,analytics,priorityIdeas,priorityIdeaRevisions,failedPhotoRouteHints,failedMetadataRepairHints,recoveryProfileMap:profiles.map(p=>({id:p.airtable_record_id,uuid:p.id}))};
 }

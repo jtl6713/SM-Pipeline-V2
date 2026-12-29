@@ -15,6 +15,7 @@ import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
 import {homeApprovedCalendarCounts} from './home-approved-calendar-counts.mjs';
 import {readDashboardSource} from './home-dashboard-source.mjs';
 import {agentAttentionCounts} from './home-agent-hourly.mjs';
+import {buildQualityAttention} from './quality-attention.mjs';
 import {maeNormalizeTimeZone,maeTimeZoneFromTheme,maeZonedDateTimeParts,maeCivilKey,maeAddCivilDays} from './mae-schedule.mjs';
 export const FRESH_MS=DASHBOARD_UI_FRESH_MS;
 export const MAX_AGE_MS=24*60*60*1000;
@@ -89,7 +90,7 @@ export function makeDashboardIndex(source,profiles,observedAt,base){
  const priorityFailedMetadataRepairs=failedMetadataRepairHints===undefined?undefined:
   failedMetadataRepairHints&&failedMetadataRepairHints.length<=FAILED_ROUTE_HINT_MAX?failedMetadataRepairHints:null;
  const homePastDueCount=homeApprovedCalendarCounts(source.outputs,observedAt).past_due;
- return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,priorityIdeas,priorityIdeaRevisions,priorityFailedPhotoRoutes,...(priorityFailedMetadataRepairs!==undefined?{priorityFailedMetadataRepairs}:{}),recoveryProfileMap:source.recoveryProfileMap??null};
+ return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members,homePastDueCount,qualityAttention:buildQualityAttention(source.qualityErrorIds,source.outputs,members,records),priorityIdeas,priorityIdeaRevisions,priorityFailedPhotoRoutes,...(priorityFailedMetadataRepairs!==undefined?{priorityFailedMetadataRepairs}:{}),recoveryProfileMap:source.recoveryProfileMap??null};
 }
 export function projectDashboardIndex(index,f,panelId=''){
  if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
@@ -160,7 +161,7 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  await bucket.put(indexKey(key,base),JSON.stringify(index),meta);
  const previous=await readJson(bucket,key+'/head.json');
  if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
- const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,agentAttention:agentAttentionCounts(index),visibilityFence,priorityFailedPhotoRoutes:makeFailedPhotoRouteHead(index,aggregate),...(index.priorityFailedMetadataRepairs!==undefined?{priorityFailedMetadataRepairs:makeFailedMetadataRepairHead(index,aggregate)}:{}),priorityPreDueMembership:makePreDueMembershipHead(index,aggregate),priorityPostIncidentIdeas:makePostIncidentIdeaHead(index,aggregate)}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
+ const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,agentAttention:agentAttentionCounts(index),qualityAttention:index.qualityAttention??null,visibilityFence,priorityFailedPhotoRoutes:makeFailedPhotoRouteHead(index,aggregate),...(index.priorityFailedMetadataRepairs!==undefined?{priorityFailedMetadataRepairs:makeFailedMetadataRepairHead(index,aggregate)}:{}),priorityPreDueMembership:makePreDueMembershipHead(index,aggregate),priorityPostIncidentIdeas:makePostIncidentIdeaHead(index,aggregate)}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
  return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
 }
 

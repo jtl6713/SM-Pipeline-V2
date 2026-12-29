@@ -43,7 +43,11 @@ export function mountAgentPanel(root,{fetcher=fetch,doc=document}={}){
   if(id==='failed'){go('outputs');doc.querySelector('[data-pipeline-quick-view="failed"]')?.click();}
   if(id==='ideas')go('ideas');
   if(id==='production')go('content');
-  if(id==='quality')go('factory');
+  if(id==='quality'){
+   go('factory');
+   const findings=doc.getElementById('factoryBatchQuality');
+   if(findings){findings.open=true;findings.scrollIntoView({behavior:'smooth',block:'start'});}
+  }
  });
  return {ready:load()};
 }

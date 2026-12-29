@@ -22,7 +22,7 @@ test("Retry Failed shows original batch failures and demands an accepted receipt
 });
 
 test("Quality Agent shows bounded actionable records with filters and no blind republish", () => {
-  assert.match(quality, /failureFilter: "action", failureShown: 8/);
+  assert.match(quality, /failureFilter: "attention", failureShown: 8/);
   assert.match(quality, /const pageFailures = filteredFailures\.slice\(0, state\.failureShown\)/);
   assert.match(quality, /data-qa-filter/);
   assert.match(quality, /data-qa-show-more/);
