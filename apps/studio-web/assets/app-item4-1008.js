@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1238-pipeline-download";
+  const BUILD_ID = "item4-0.6.1239-save-photos";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -26124,53 +26124,80 @@ function timedScriptAssetLabel(asset, index) {
 
     function pipelineFinishedFile(row) {
       if (row.file_released) return "";
-      const drive = id => /^[\w-]{10,}$/.test(id || "") ? "https://drive.google.com/uc?export=download&id=" + id : "";
-      if (drive(row.final_file_id)) return drive(row.final_file_id);
+      let id = row.final_file_id;
       for (const value of [row.final_file_url, row.publish_asset_url, row.output_url]) {
         if (!value) continue;
         try {
           const url = new URL(value);
           if (url.username || url.password) continue;
           if (url.origin === "https://drive.google.com") {
-            const link = drive(url.pathname.match(/^\/file\/d\/([\w-]+)/)?.[1] || url.searchParams.get("id"));
-            if (link) return link;
+            id ||= url.pathname.match(/^\/file\/d\/([\w-]+)/)?.[1] || url.searchParams.get("id");
           }
           if (url.origin === "https://media.chicagoshining.com" && /\.(mp4|mov|webm|jpe?g|png|webp|avif|gif)$/i.test(url.pathname)) return url.href;
         } catch { /* Try the next finished asset. */ }
       }
-      return "";
+      return /^[\w-]{10,}$/.test(id || "") ? "https://drive.google.com/uc?export=view&id=" + id : "";
     }
 
-    async function downloadPipelineMedia(button, url, label) {
-      const original = button.textContent;
-      button.disabled = true;
-      button.textContent = "Downloading…";
-      try {
-        const response = await fetch(url, { credentials: "omit", redirect: "error" });
-        if (response.status !== 200 || !/^(video\/|image\/|application\/octet-stream)/i.test(response.headers.get("content-type") || "")) throw Error();
-        const file = await response.blob();
-        if (!file.size) throw Error();
-        const anchor = document.createElement("a");
-        anchor.href = URL.createObjectURL(file);
-        anchor.download = label + "." + new URL(url).pathname.split(".").pop();
-        document.body.append(anchor);
-        anchor.click();
-        anchor.remove();
-        setTimeout(() => URL.revokeObjectURL(anchor.href), 60000);
-      } catch {
-        const fallback = document.createElement("a");
-        fallback.href = url;
-        fallback.target = "_blank";
-        fallback.rel = "noopener noreferrer";
-        fallback.textContent = "Open finished file to save";
-        if ((button.dataset.file === url || button.parentElement?.parentElement?.querySelector("img")?.src === url) && !button.nextElementSibling?.matches("a[data-download-fallback]")) {
-          fallback.dataset.downloadFallback = "";
-          button.after(fallback);
-        }
-      } finally {
-        button.disabled = false;
-        button.textContent = original;
+    async function savePipelineMedia(url, label) {
+      const dialog = document.createElement("dialog");
+      dialog.className = "pipeline-photo-dialog";
+      const note = document.createElement("p");
+      note.setAttribute("role", "status");
+      note.textContent = "Preparing finished media…";
+      const share = document.createElement("button");
+      const close = document.createElement("button");
+      const link = document.createElement("a");
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Open finished file";
+      close.type = share.type = "button";
+      close.className = share.className = link.className = "secondary-button";
+      close.textContent = "Close";
+      share.textContent = "Share";
+      share.hidden = true;
+      const actions = document.createElement("div");
+      actions.className = "pipeline-photo-toolbar";
+      actions.append(share, link, close);
+      dialog.append(note, actions);
+      const controller = new AbortController();
+      close.onclick = () => dialog.close();
+      dialog.onclose = () => {
+        controller.abort();
+        share.onclick = null;
+        dialog.remove();
+      };
+      document.body.append(dialog);
+      dialog.showModal();
+      function manual() {
+        note.textContent = "Open the finished file, then use your device’s share or save menu. On iPhone, choose Save Video or Save Image if available.";
       }
+      if (!navigator.share || !navigator.canShare) return manual();
+      try {
+        const response = await fetch(url, { credentials: "omit", signal: controller.signal });
+        if (response.status !== 200) return manual();
+        const blob = await response.blob();
+        const extensions = {"video/mp4":"mp4","video/quicktime":"mov","video/webm":"webm","image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/avif":"avif","image/gif":"gif"};
+        const type = blob.type.split(";")[0].toLowerCase();
+        if (!dialog.open || !blob.size || !Object.hasOwn(extensions, type)) return manual();
+        const file = new File([blob], label + "." + extensions[type], { type });
+        const payload = { files: [file] };
+        if (!navigator.canShare(payload)) return manual();
+        const action = type.startsWith("video/") ? "Save Video" : "Save Image";
+        note.textContent = "Tap Share, then choose " + action + " to add this file to Photos.";
+        share.hidden = false;
+        // A fresh gesture is required after a slow media fetch on iOS.
+        share.onclick = async () => {
+          share.disabled = true;
+          try {
+            await navigator.share(payload);
+            if (dialog.open) dialog.close();
+          } catch (error) {
+            if (error.name !== "AbortError") manual();
+          } finally { share.disabled = false; }
+        };
+      } catch { if (dialog.open) manual(); }
     }
 
     const pipelineRow = (r, groupRecords, contentCell = "") => {
@@ -26210,9 +26237,7 @@ function timedScriptAssetLabel(asset, index) {
         ? `<button type="button" class="creative-button pipeline-photo-preview-button" data-pipeline-photo-preview="${escapeHtml(r.id)}" title="Review ordered photos in this exact output">View photos</button>`
         : "";
       const file = galleryPreviewButton ? "" : pipelineFinishedFile(r);
-      const download = !file ? "" : file.startsWith("https://drive.google.com/")
-        ? `<a class="creative-button pipeline-download" target="_blank" rel="noopener noreferrer" href="${escapeHtml(file)}">Download</a>`
-        : `<button type="button" class="creative-button pipeline-download" data-file="${escapeHtml(file)}" data-number="${escapeHtml(String(r.output_id || r.id))}">Download</button>`;
+      const download = !file ? "" : `<button type="button" class="creative-button pipeline-download" data-file="${escapeHtml(file)}" data-number="${escapeHtml(String(r.output_id || r.id))}">Save to Photos</button>`;
       const rowOpen = canOpen
         ? ` class="pipeline-open-row pipeline-compact-row" data-open-output-id="${escapeHtml(r.id)}" data-platform="${escapeHtml(platformSlug)}" tabindex="0"`
         : ` class="pipeline-compact-row" data-platform="${escapeHtml(platformSlug)}"`;
@@ -26351,7 +26376,7 @@ function timedScriptAssetLabel(asset, index) {
       });
       refreshPipelineScheduleSuggestions(source);
       target.querySelectorAll("button.pipeline-download").forEach(button => {
-        button.addEventListener("click", () => downloadPipelineMedia(button, button.dataset.file, "output-" + button.dataset.number));
+        button.addEventListener("click", () => savePipelineMedia(button.dataset.file, "output-" + button.dataset.number));
       });
       target.querySelectorAll("[data-pipeline-photo-preview]").forEach((button) => {
         button.addEventListener("click", (event) => {
@@ -26364,7 +26389,7 @@ function timedScriptAssetLabel(asset, index) {
           const revisionAtRequest = profileFeedbackRevision;
           void window.StudioPipelineGallery.open({
             recordId: id,
-            savePhoto: (button, slide) => downloadPipelineMedia(button, slide.image, "output-" + record.output_id + "-" + String(slide.order).padStart(2, "0")),
+            savePhoto: (button, slide) => savePipelineMedia(slide.image, "output-" + record.output_id + "-" + String(slide.order).padStart(2, "0")),
             label: `${record.platform} · ${record.output_title || record.content_title || "Photo package"} · #${record.output_id || ""}`,
             load: () => api(`/api/outputs/${encodeURIComponent(id)}/creative`, { timeoutMs: 25000, retries: 0 }),
             isCurrent: () => selectedProfileId === profileAtRequest && profileFeedbackRevision === revisionAtRequest,
