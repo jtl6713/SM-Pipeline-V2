@@ -23,9 +23,11 @@ export function agentAttentionCounts(index){
   return moved.length>0&&at-Math.max(...moved)>=PRODUCTION_IDLE_MS;
  }).length:null;
  return {past_due:count(index.homePastDueCount)?index.homePastDueCount:null,failed:size('attention.failed'),ideas,production,
-  // factory.stage.2 is "Repair / revision indicated"; .3 is "Blocked review package".
-  quality:size('factory.stage.2','factory.stage.3')};
+  // The same list the Factory page shows (quality-attention.mjs).
+  quality:Array.isArray(index.qualityAttention)?index.qualityAttention.length:null};
 }
+// Bump when a count changes meaning: older samples of it then read as missing.
+const QUALITY_RULE=2;
 const validCounts=c=>c&&AGENT_HOURLY_IDS.every(id=>c[id]===null||count(c[id]));
 const pick=c=>Object.fromEntries(AGENT_HOURLY_IDS.map(id=>[id,c[id]]));
 const keyFor=async profiles=>(await dashboardScope(profiles)).key+'/agent-hourly.json';
@@ -44,10 +46,11 @@ export async function recordAgentHourly(bucket,profiles,head){
  if(head.observedAt-hourEnd>=SAMPLE_WINDOW_MS)return {status:'outside_window'};
  const key=await keyFor(profiles),{entries,etag}=await load(bucket,key);
  if(entries.some(e=>e.hourEnd>=hourEnd))return {status:'already_recorded'};
- const next=[...entries,{hourEnd,observedAt:head.observedAt,counts:pick(head.agentAttention)}].slice(-KEEP_HOURS);
+ const next=[...entries,{hourEnd,observedAt:head.observedAt,qualityRule:QUALITY_RULE,counts:pick(head.agentAttention)}].slice(-KEEP_HOURS);
  const saved=await bucket.put(key,JSON.stringify({schema:1,entries:next}),{httpMetadata:{contentType:'application/json',cacheControl:'private, no-store'},onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}});
  return {status:saved?'recorded':'contended',hourEnd};
 }
+const shown=(entry,id)=>!entry||id==='quality'&&entry.qualityRule!==QUALITY_RULE?null:entry.counts[id];
 export async function readAgentHourly(bucket,profiles,now=Date.now()){
  const {entries}=await load(bucket,await keyFor(profiles));
  const current=entries.filter(e=>e.hourEnd<=now).sort((a,b)=>b.hourEnd-a.hourEnd)[0]??null;
@@ -55,5 +58,5 @@ export async function readAgentHourly(bucket,profiles,now=Date.now()){
  return {hourEnd:current?.hourEnd??null,observedAt:current?.observedAt??null,
   // The newest hour may take a few minutes to arrive after it closes.
   late:!current||now-current.hourEnd>=HOUR+SAMPLE_WINDOW_MS,
-  agents:AGENT_HOURLY_IDS.map(id=>({id,current:current?.counts[id]??null,previous:previous?.counts[id]??null}))};
+  agents:AGENT_HOURLY_IDS.map(id=>({id,current:shown(current,id),previous:shown(previous,id)}))};
 }

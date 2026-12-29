@@ -84,6 +84,8 @@ const server=createServer(async(req,res)=>{
     releaseStartReceipt=null;
     send(res,{ok:true});return;
   }
+  // Read-only list shared with the Home Quality Agent count (exact query only).
+  if(url.pathname==="/api/profiles/overview/v2"&&url.search==="?quality_attention=1"&&req.method==="GET"){send(res,{ok:true,observedAt:Date.now(),count:0,items:[]});return}
   if(url.pathname==="/api/factory/desk"&&req.method==="GET"){send(res,desk);return}
   if(url.pathname==="/api/factory/approval-batches"&&req.method==="GET"){
     const filter=url.searchParams.get("factory_profile");

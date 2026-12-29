@@ -41,7 +41,7 @@
     }
   });
 
-  const state = { sequence: 0, profile: "", lastRequest: 0, inFlight: false, failures: [], recovering: false, actionSummary: "", recovery: null, lastView: null, failureFilter: "action", failureShown: 8, overdueShown: 6 };
+  const state = { sequence: 0, profile: "", lastRequest: 0, inFlight: false, failures: [], recovering: false, actionSummary: "", recovery: null, lastView: null, failureFilter: "attention", failureShown: 8, overdueShown: 6 };
   const esc = (value) => String(value == null ? "" : value)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
@@ -153,6 +153,28 @@
     if (/cooldown|blocked|not_failed|rate.limit|safety/.test(recovery + " " + String(item.return_to_approved_blocked || ""))) return "blocked";
     return "review";
   }
+  // Same list Home counts for the Quality Agent card (?quality_attention=1).
+  // Error rows keep their full census diagnosis; package-only rows are added.
+  function attentionView(data, allFailures, scopedProfile, censusOk) {
+    const list = data?.quality_attention;
+    if (!censusOk || !Array.isArray(list?.items)) return null;
+    const census = new Map(allFailures.map(item => [item.record_id, item]));
+    const saved = list.items.filter(row => !scopedProfile || row.profileId === scopedProfile);
+    // An error fixed since the saved check has already left the live census.
+    const rows = saved.filter(row => row.package || census.has(row.id));
+    const names = new Map(allFailures.map(item => [item.profile_id, item.profile_name]));
+    for (const option of document.querySelectorAll?.("#factoryProfileFilter option") || []) if (option.value) names.set(option.value, option.textContent.trim());
+    return {
+      ids: new Set(rows.map(row => row.id)), count: rows.length, observedAt: list.observedAt,
+      extra: rows.filter(row => !census.has(row.id)).map(row => ({
+        record_id: row.id, output_id: row.number, profile_id: row.profileId,
+        profile_name: names.get(row.profileId), platform: row.platform, output_type: row.outputType,
+        output_status: row.status, error: row.package + (row.reason ? ": " + row.reason : "."),
+        action: "Open the output and repair or complete its review package.", recovery: "review_package",
+      })),
+    };
+  }
+  const isSkipped = (item) => /^(skipped|cancell?ed)$/i.test(String(item.output_status || "").trim());
   const priority = Object.freeze({ review: 0, recover: 1, verify: 2, blocked: 3 });
   function failureActionLabel(item) {
     const category = failureCategory(item);
@@ -179,20 +201,28 @@
     const failures = data.output_failures;
     const censusOk = failures?.status === "ok" && Array.isArray(failures.items);
     const allFailures = censusOk ? failures.items : [];
-    const visibleFailures = [...allFailures];
     const scopedProfile = data.scope === "profile" ? data.profile_id : null;
+    const attention = attentionView(data, allFailures, scopedProfile, censusOk);
+    const visibleFailures = [...allFailures, ...(attention?.extra || [])];
     const seen = new Set(visibleFailures.map(item => item.record_id));
     // Retain the original output cards while saving and after a fresh census
     // removes successfully recovered outputs. Dismiss is an explicit action.
     for (const item of state.recovery?.items || []) {
       if ((!scopedProfile || item.profile_id === scopedProfile) && !seen.has(item.record_id)) visibleFailures.push(item);
     }
+    const recoveringIds = new Set((state.recovery?.items || []).map(item => item.record_id));
+    // Without the shared list, fall back to every row that is not skipped.
+    const needsAttention = item => recoveringIds.has(item.record_id) ||
+      (attention ? attention.ids.has(item.record_id) : !isSkipped(item));
+    const attentionItems = visibleFailures.filter(needsAttention);
+    const skippedCount = visibleFailures.filter(isSkipped).length;
     const categories = { review: 0, recover: 0, verify: 0, blocked: 0 };
-    for (const item of visibleFailures) categories[failureCategory(item)]++;
+    for (const item of attentionItems) categories[failureCategory(item)]++;
     const filteredFailures = visibleFailures
       .filter(item => state.failureFilter === "all" ||
-        (state.failureFilter === "action" ? ["review", "recover", "verify"].includes(failureCategory(item)) :
-          failureCategory(item) === state.failureFilter))
+        (state.failureFilter === "skipped" ? isSkipped(item) :
+          needsAttention(item) && (state.failureFilter === "attention" ||
+            failureCategory(item) === state.failureFilter)))
       .sort((a,b) => (priority[failureCategory(a)] - priority[failureCategory(b)]) ||
         String(a.profile_name || "").localeCompare(String(b.profile_name || "")) ||
         Number(a.output_id || 0) - Number(b.output_id || 0));
@@ -213,7 +243,11 @@
       : '';
     const failureMarkup =
       verificationMarkup +
-      (censusOk
+      (attention
+        ? '<p class="factory-batch-quality-heading">Needs attention now' + (scopedProfile ? ' for this profile: ' : ' across all profiles: ') +
+          attention.count + '</p><p class="factory-quality-result">Active posts with an unresolved error, plus review packages that are blocked or need repair. Home shows this same count as of the last full hour. List saved ' +
+          esc(new Date(attention.observedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })) + '.</p>'
+        : censusOk
         ? '<p class="factory-batch-quality-heading">' + (scopedProfile ? 'Unresolved output failures for this profile: ' : 'Unresolved output failures across all profiles: ') +
           (Number(failures.count) || 0) + '</p>'
         : '<p class="factory-batch-quality-unavailable">Failed-output Quality Agent status unavailable. Unresolved output count is unknown; do not treat this as zero.</p>') +
@@ -222,11 +256,12 @@
         (state.recovering ? 'disabled aria-disabled="true"' : '') + '>Recover up to ' + Math.min(10, eligible.length) +
         ' eligible outputs</button><small>' + eligible.length + ' eligible across the census · batches limited to 10 · 48-hour Facebook cooldown, MAE rescheduling, no immediate posting</small></p>' : '') +
       (censusOk ? '<div class="factory-quality-filters" role="group" aria-label="Filter output failures">' +
-        [['action', 'Action needed (' + (categories.review + categories.recover + categories.verify) + ')'],
+        [['attention', 'Needs attention (' + attentionItems.length + ')'],
          ['review', 'Investigate (' + categories.review + ')'],
          ['recover', 'Recoverable (' + categories.recover + ')'],
          ['verify', 'Verify (' + categories.verify + ')'],
          ['blocked', 'Blocked (' + categories.blocked + ')'],
+         ['skipped', 'Skipped / cancelled (' + skippedCount + ')'],
          ['all', 'All (' + visibleFailures.length + ')']]
           .map(([value,label]) => '<button type="button" class="secondary-button" data-qa-filter="' + value +
              '" aria-pressed="' + (state.failureFilter === value) + '">' + esc(label) + '</button>').join('') +
@@ -367,9 +402,12 @@
     state.lastView = { profileId, data, error, global };
     if (data?.output_failures?.status === "ok") state.failures = data.output_failures.items || [];
     const metric = $("factoryBatchQualityMetric");
-    if (metric) metric.textContent = error || data?.quality_status !== "ok"
+    const shared = error ? null : attentionView(data, data?.output_failures?.items || [], data?.scope === "profile" ? data.profile_id : null, data?.output_failures?.status === "ok" && Array.isArray(data.output_failures.items));
+    if (metric) metric.title = shared ? "Needs attention now. ! means another check is incomplete; open the findings for details." : "";
+    const unverified = Boolean(error || data?.quality_status !== "ok"
       || data?.output_failures?.status !== "ok" || data?.approved_past_due?.status !== "ok"
-      || (global && data?.production_to_factory?.status !== "ok")
+      || (global && data?.production_to_factory?.status !== "ok"));
+    if (metric) metric.textContent = shared ? shared.count + (unverified ? " !" : "") : unverified
       ? "!" : String((data?.quality_signals?.length || 0) +
         (data?.output_failures?.count || 0) + (data?.approved_past_due?.count || 0)
         + (global ? (data?.production_to_factory?.incomplete_count || 0) : 0));
@@ -402,12 +440,13 @@
       if (global && profileId) query.set("factory_profile", profileId);
       query.set("quality_only", "1");
       if (freshCensus) query.set("fresh_output_failures", "1");
-      const response = await fetch("/api/factory/approval-batches?" + query, {
-        method: "GET", credentials: "same-origin", cache: "no-store",
-        headers: { Accept: "application/json" }
-      });
+      const read = { method: "GET", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } };
+      const shared = Promise.resolve().then(() => fetch("/api/profiles/overview/v2?quality_attention=1", read))
+        .then(r => r.ok ? r.json() : null).catch(() => null);
+      const response = await fetch("/api/factory/approval-batches?" + query, read);
       if (!response.ok) throw new Error("HTTP " + response.status);
       const data = await response.json();
+      data.quality_attention = await shared;
       if (sequence !== state.sequence || selectedProfile() !== profileId || isFactoryView() !== global) return;
       render(profileId, data);
       window.StudioDemandRefresh?.note(global ? "factoryQualityFreshness" : "operationsFactoryQualityFreshness", scopeKey, data.quality_status === "ok" ? "checked" : "unverified");
