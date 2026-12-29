@@ -88,7 +88,7 @@
     const next = button("Next →", () => move(1));
     const controls = element("div", "", "pipeline-photo-toolbar pipeline-photo-controls");
     controls.append(previous, count, next);
-    const save = button("Download photo", () => {
+    const save = button("Save to Photos", () => {
       const slide = inventory[position];
       if (savePhoto && slide && !slide.sourceOnly) void savePhoto(save, slide);
     });
