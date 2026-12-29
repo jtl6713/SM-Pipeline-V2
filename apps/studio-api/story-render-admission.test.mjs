@@ -23,7 +23,8 @@ test("non-Story routes retain their original R2/R3 admission and do not publish"
 test("production seed wires the tested status function and preserves a separate human review", () => {
   const source = readFileSync(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
   assert.match(source, /Render_Status: storySeedRenderStatus\(\{ nativeReady, outputType: effective\.output_type, remotionReady \}\)/);
-  assert.match(source, /Output_Status: nativeReady \? "Ready for Review" : "In Production"/);
+  // Review-ready only once the whole set is committed (#4874).
+  assert.match(source, /Output_Status: nativeReady && String\(f\(requestRecord,"Request_Status"\) \|\| ""\)\.trim\(\) !== "Submitted" \? "Ready for Review" : "In Production"/);
 });
 
 test("global R4 selector admits prepared Stories instead of filtering them out", () => {
