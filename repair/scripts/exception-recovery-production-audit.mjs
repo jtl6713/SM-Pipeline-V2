@@ -1,3 +1,4 @@
+import { FROZEN_OBSERVATION_MAX_ROWS } from "../../apps/studio-api/exception-observation-limits.mjs";
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import { compareIndependentQaCensus } from '../../apps/studio-api/exception-recovery-qa-parity.mjs';
@@ -83,7 +84,7 @@ try {
        return new Response('Invalid observation identity',{status:400});
      path+='&observation_id='+encodeURIComponent(observation);
      const partition=url.searchParams.get('partition_start');
-     if(partition===null||!/^[0-9]{1,5}$/.test(partition)||Number(partition)>=12000||Number(partition)%500!==0)
+     if(partition===null||!/^[0-9]{1,5}$/.test(partition)||Number(partition)>=${FROZEN_OBSERVATION_MAX_ROWS}||Number(partition)%500!==0)
        return new Response('Invalid partition start',{status:400});
      path+='&partition_start='+encodeURIComponent(partition);
    }
@@ -273,7 +274,7 @@ try {
  if(first.status!==200||first.body?.status!=='complete_partition')throw new Error('frozen_census_first_partition_http_'+first.status);
  const rowCount=first.body.observation_row_count;
  const observedAt=first.body.scan_completed_at;
- if(!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>12000||
+ if(!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>FROZEN_OBSERVATION_MAX_ROWS||
     Date.parse(observedAt)!==report.home_refresh.snapshot_at||
     first.body.observation_id!==observation_id)throw new Error('frozen_census_manifest_invalid');
  const options={observationId:observation_id,observedAt,rowCount};

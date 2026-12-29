@@ -1,3 +1,4 @@
+import { FROZEN_OBSERVATION_MAX_ROWS } from "./exception-observation-limits.mjs";
 import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import { readExactRowsReusingBags } from "./exact-row-bag-reuse-5098.mjs";
 import {recordSupabaseEgressSample,withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
@@ -5098,7 +5099,7 @@ export async function captureSupabaseExceptionObservation(env, id = crypto.rando
 export function validateExceptionObservation(receipt,id,now=Date.now()) {
   const observed=Date.parse(receipt?.observed_at),expires=Date.parse(receipt?.expires_at);
   if (receipt?.id!==id || !Number.isInteger(receipt.row_count) || receipt.row_count<1
-      || receipt.row_count>12000 || !Number.isFinite(observed) || observed>now+5000
+      || receipt.row_count>FROZEN_OBSERVATION_MAX_ROWS || !Number.isFinite(observed) || observed>now+5000
       || !Number.isFinite(expires) || expires<=now || expires-observed!==900000
       || !receipt.scope_counts || !Number.isInteger(receipt.scope_counts.failed) || !Number.isInteger(receipt.scope_counts.due)
       || receipt.scope_counts.failed<0 || receipt.scope_counts.due<0 || receipt.scope_counts.failed>receipt.row_count || receipt.scope_counts.due>receipt.row_count
@@ -5131,7 +5132,7 @@ export async function listSupabaseExceptionObservationPage(env,observation,{limi
   validateExceptionObservation(observation,observation.id);
   const size=Math.max(1,Math.min(250,Math.trunc(Number(limit)||100)));
   const start=Number(offset);
-  if (!Number.isInteger(start)||start<0||start>12000) throw new Error("Invalid observation page cursor");
+  if (!Number.isInteger(start)||start<0||start>FROZEN_OBSERVATION_MAX_ROWS) throw new Error("Invalid observation page cursor");
   const filters={all:"",home:"&home_open=eq.true",failed:"&qa_failed_candidate=eq.true",due:"&qa_due_candidate=eq.true"};
   if (!Object.hasOwn(filters,scope)) throw new Error("Invalid observation scope");
   if ((scope==="home" && !profileId) || (profileId!==null && (scope!=="home"||!/^rec[A-Za-z0-9]{14}$/.test(profileId))))
@@ -5163,7 +5164,7 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase output census is not configured");
   const capped = Math.max(1, Math.min(100, Number(limit) || 100));
   const start = Math.max(0, Number(offset) || 0);
-  if (start >= 12000) return { records: [], offset: null };
+  if (start >= 12000) throw new Error("Live output census exceeded bounded scan; complete frozen observation required");
   const formula = String(filterFormula || "");
   const pastDue = formula.includes("{Scheduled_Post_Date}");
   // QA Home failure has an EXACT, automatically-maintained Supabase
@@ -5218,7 +5219,7 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
   // shaped-row JS predicate as a cross-check on the indexed generated column.
   if (failure) records = records.filter((row) => supabaseOutputMatchesHomeFailure(row.fields));
   const next = start + capped;
-  return { records, offset: batch.length === capped && next < 12000 ? String(next) : null };
+  return { records, offset: batch.length === capped ? String(next) : null };
 }
 
 export async function mirrorQualityRecoveryEvent(env, record) {

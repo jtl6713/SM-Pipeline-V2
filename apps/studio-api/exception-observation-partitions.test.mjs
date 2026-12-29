@@ -1,3 +1,4 @@
+import { FROZEN_OBSERVATION_MAX_ROWS } from "./exception-observation-limits.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {FROZEN_CENSUS_PARTITION_ROWS as SIZE,FROZEN_CENSUS_CLASSIFICATION_VERSION as VERSION,FROZEN_OBSERVATION_SCHEMA_VERSION as SCHEMA,mergeFrozenCensusPartitions,buildFrozenCensusPartition,buildFrozenQaPartition,mergeFrozenQaPartitions} from "./exception-observation-partitions.mjs";
@@ -6,11 +7,11 @@ const id=n=>"rec"+String(n).padStart(14,"0");
 const profiles=Array.from({length:4},(_,i)=>id(9000+i));
 const counters=n=>({outputs:n,approved_past_due:0,approved_missing_date:0,failed:0,manual_action_required:0,held_deferred:0});
 const home_snapshot={complete:true,schemaVersion:6,generation:"fixture",at,observation_id:observationId,rows:profiles.map(id=>({id,...counters(0),exception_ids:{approved_past_due:[],approved_missing_date:[],failed:[]}}))};
-function part(start){
- const coverage=Array.from({length:Math.min(SIZE,rowCount-start)},(_,i)=>({ordinal:start+i+1,record_id:id(start+i+1),profile_id:profiles[(start+i)%4],updated_at:observedAt}));
+function part(start, count=rowCount){
+ const coverage=Array.from({length:Math.min(SIZE,count-start)},(_,i)=>({ordinal:start+i+1,record_id:id(start+i+1),profile_id:profiles[(start+i)%4],updated_at:observedAt}));
  const by_profile={};
  for(const row of coverage){by_profile[row.profile_id]??=counters(0);by_profile[row.profile_id].outputs++;}
- return {status:"complete_partition",observation_id:observationId,schema_version:SCHEMA,classification_version:VERSION,scan_completed_at:observedAt,partition_start:start,observation_row_count:rowCount,source:"supabase",read_only:true,coverage,source_row_count:coverage.length,retired_source_rows:[],retired_source_count:0,totals:counters(coverage.length),by_profile,by_platform:{YouTube:counters(coverage.length)},exception_items:[],exception_items_count:0,exception_items_truncated:false,overdue_provider_evidence_cases:[],overdue_provider_evidence_count:0,overdue_provider_evidence_cases_truncated:false,overdue_recovery_lanes:{},overdue_provider_evidence_lanes:{},unverified_remote_ids:0,home_snapshot};
+ return {status:"complete_partition",observation_id:observationId,schema_version:SCHEMA,classification_version:VERSION,scan_completed_at:observedAt,partition_start:start,observation_row_count:count,source:"supabase",read_only:true,coverage,source_row_count:coverage.length,retired_source_rows:[],retired_source_count:0,totals:counters(coverage.length),by_profile,by_platform:{YouTube:counters(coverage.length)},exception_items:[],exception_items_count:0,exception_items_truncated:false,overdue_provider_evidence_cases:[],overdue_provider_evidence_count:0,overdue_provider_evidence_cases_truncated:false,overdue_recovery_lanes:{},overdue_provider_evidence_lanes:{},unverified_remote_ids:0,home_snapshot};
 }
 const opts={observationId,observedAt,rowCount};
 test("complete disjoint frozen partitions prove four-profile coverage",()=>{
@@ -171,4 +172,17 @@ test("independent QA classification returns the exact overdue ID at the frozen t
  const pageOutputs=async opts=>fakePage(opts);
  const p=await buildFrozenQaPartition({observation,partitionStart:0,mapOutput:mapper,pageOutputs});
  assert.deepEqual(p.items,[{record_id:id(1),profile_id:profiles[0],output_id:null,platform:"YouTube",categories:["approved_past_due"],actions_enabled:false}]);
+});
+
+test("complete unique source coverage beyond former 12000 ceiling",()=>{
+ const count=13108;
+ const options={...opts,rowCount:count};
+ const parts=[];
+ for(let start=0;start<count;start+=SIZE)parts.push(part(start,count));
+ const c=mergeFrozenCensusPartitions(parts,options);
+ assert.equal(c.source_row_count,count);
+ assert.equal(c.coverage.at(-1).ordinal,count);
+ assert.equal(c.totals.outputs,count);
+ assert.throws(()=>mergeFrozenCensusPartitions(parts.slice(0,-1),options),/coverage incomplete/);
+ assert.throws(()=>mergeFrozenCensusPartitions(parts,{...options,rowCount:FROZEN_OBSERVATION_MAX_ROWS+1}),/invalid observation manifest/);
 });
