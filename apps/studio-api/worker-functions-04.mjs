@@ -1,3 +1,4 @@
+import { excludeVerifiedFactoryRetirements } from "./factory-terminal-retirement-exits.mjs";
 import { calendarStore, upcomingDates } from "./key-dates.mjs";
 import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn } from "./idea-production-handoff-sla.mjs";
 import { readyProductionCronJournal } from "./ready-production-cron-journal.mjs";
@@ -8038,16 +8039,19 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
     const visible = !observation && studioWriteSource(env)==="supabase" && studioSupabaseConfigured(env)
       ? await excludeVerifiedFactoryPublications(rows,env.STUDIO_MEDIA,Date.now())
       : {rows,rawCount:rows.length,verifiedOutputNumbers:[],status:"not_required"};
-    const items = visible.rows.map((record) => {
+    const retired = !observation && studioWriteSource(env)==="supabase" && studioSupabaseConfigured(env)
+      ? excludeVerifiedFactoryRetirements(visible.rows) : {rows:visible.rows,exits:[]};
+    const items = retired.rows.map((record) => {
       const item = describeFailedOutput(record);
       return { ...item, profile_name: profileNames.get(item.profile_id) || item.profile_id };
     });
     return {
       status: "ok", scanned_at: observation ? observation.observed_at : new Date().toISOString(),
       ...(observation?{observation_id:observation.id}:{}),
-      count: visible.rows.length, rows:visible.rows, items,
+      count: retired.rows.length, rows:retired.rows, items,
       raw_diagnostic_count:visible.rawCount,
       independently_verified_publication_exits:{status:visible.status,count:visible.verifiedOutputNumbers.length,output_numbers:visible.verifiedOutputNumbers},
+      verified_retirement_exits:{count:retired.exits.length,output_numbers:retired.exits.map(x=>x.number),dispositions:retired.exits},
       home_inventory_parity: homeInventoryParity,
       canonical_failed: { status: "ok", count: canonical.failed.length,
         items: canonical.failed.map((record) => {
@@ -15071,7 +15075,8 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
           scanned_at: snapshot.scanned_at, items: snapshot.items,
           ...(Number.isSafeInteger(snapshot.raw_diagnostic_count)&&snapshot.independently_verified_publication_exits
             ? {raw_diagnostic_count:snapshot.raw_diagnostic_count,
-                independently_verified_publication_exits:snapshot.independently_verified_publication_exits} : {}),
+                independently_verified_publication_exits:snapshot.independently_verified_publication_exits,
+                verified_retirement_exits:snapshot.verified_retirement_exits} : {}),
           verification_recovery: snapshot.verification_recovery };
         approvedPastDue = snapshot.approved_past_due;
         homeInventoryParity = snapshot.home_inventory_parity;

@@ -1,3 +1,4 @@
+import { FACTORY_TERMINAL_RETIREMENT, verifyFactoryTerminalRetirement } from "./factory-terminal-retirement-exits.mjs";
 import { FROZEN_OBSERVATION_MAX_ROWS } from "./exception-observation-limits.mjs";
 import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import { readExactRowsReusingBags } from "./exact-row-bag-reuse-5098.mjs";
@@ -5213,7 +5214,16 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
   // preflights stay on the full error_messages column.
   const rows = await supabaseRest(homePastDueCandidatesOnly ? withSupabaseEgressLane(env, "failed_quality_due") : env, path);
   const batch = Array.isArray(rows) ? rows : [];
-  let records = batch.filter((row) => row?.airtable_record_id).map(shapeDeskHealRecord);
+  let records = batch.filter((row) => row?.airtable_record_id).map(row => {
+    const shaped=shapeDeskHealRecord(row);
+    // Live failure census already has the canonical UUIDs, revision and receipt
+    // bag. Carry proof only on a symbol, never from user-visible compatibility fields.
+    if(failure){
+      const proof=verifyFactoryTerminalRetirement(row);
+      if(proof)Object.defineProperty(shaped,FACTORY_TERMINAL_RETIREMENT,{value:proof});
+    }
+    return shaped;
+  });
   // Translated / past-due paths already bound rows. Keep the independently
   // shaped-row JS predicate as a cross-check on the indexed generated column.
   if (failure) records = records.filter((row) => supabaseOutputMatchesHomeFailure(row.fields));
