@@ -87,3 +87,37 @@ test("preview rolls holidays forward and a leap-day event waits for the next lea
  const dates=upcomingDates([...defaultEvents(),leap],new Date("2026-12-28T15:00Z"));
  assert.deepEqual(dates,{christmas:"2027-12-25",thanksgiving:"2027-11-25",easter:"2027-03-28",leap:"2028-02-29"});
 });
+
+test("a 40-event calendar expands to 200 and rejects a 201st event before writing",async()=>{
+  const events=Array.from({length:201},(_,i)=>({
+    ...defaultEvents()[0],id:"event-"+i,name:"Festival "+i,rule:"once",date:"2026-12-25",
+    profile:i%2?profile.id:"*",brief:"a".repeat(400)
+  }));
+  let rows=[],writes=0;
+  const rest=async (path,opts)=>{
+    if(opts){
+      writes++;
+      const {payload,airtable_record_id}=opts.body;
+      if(rows.length)assert.ok(path.includes("KeyDatesRevision=eq."+JSON.parse(rows[0].value).revision));
+      rows=[{airtable_record_id:airtable_record_id||rows[0].airtable_record_id,
+        name:payload.Setting_Name,value:payload.Setting_Value}];
+    }
+    return rows;
+  };
+  const save=(n,revision)=>calendarStore(rest,org,{events:events.slice(0,n),revision,actor:"admin"});
+  const initial=await save(40,"");
+  const full=await save(200,initial.revision);
+  assert.deepEqual((await calendarStore(rest,org)).events,events.slice(0,200));
+  await assert.rejects(save(201,full.revision),/Save up to 200 key dates/);
+  assert.equal(writes,2);
+  assert.deepEqual(await calendarStore(rest,org),full);
+  assert.equal(Object.keys(upcomingDates(full.events,clock)).length,200);
+  let reads=0,prepared=0;
+  await runKeyDates({...ctx,calendar:full,rest:async path=>{
+    reads++;
+    assert.ok(path.match(/recKD\w{12}/g).length<=24);
+    return [];
+  },create:async()=>prepared++});
+  assert.equal(reads,1);
+  assert.equal(prepared,1);
+});
