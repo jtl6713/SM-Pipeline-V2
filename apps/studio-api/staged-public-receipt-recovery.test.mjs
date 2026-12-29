@@ -22,7 +22,7 @@ test("only verified exact existing public receipt creates canonical status patch
 test("provider GET failure never writes or retries within hour",async()=>{
  const {entry,source,receipt}=fixture();let gets=0,writes=0;const objects=new Map();
  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {ok:true};}};
- const deps={bucket,now:()=>now,rest:async(q,o)=>{if(o?.method==="PATCH")writes++;if(q.includes("publish_status=eq.Publishing"))return [];return [{airtable_record_id:id}];},read:async()=>entry,readSource:async()=>source,verifyRemote:async()=>{gets++;return {...receipt,verified_public:false};},lock:async(_,fn)=>fn()};
+ const deps={bucket,now:()=>now,rest:async(q,o)=>{if(o?.method==="PATCH")writes++;if(q.includes("publish_status=eq.Publishing")||q.includes("platform=eq.Facebook"))return [];return [{airtable_record_id:id}];},read:async()=>entry,readSource:async()=>source,verifyRemote:async()=>{gets++;return {...receipt,verified_public:false};},lock:async(_,fn)=>fn()};
  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"unverified_no_write");
  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"no_eligible_receipt");
  assert.equal(gets,1);assert.equal(writes,0);
@@ -31,7 +31,7 @@ test("provider GET failure never writes or retries within hour",async()=>{
 test("#3096 overdue exact saved receipts take precedence over already published metadata repair",async()=>{
  const {entry,source,receipt}=fixture(),oldId="rec12345678901236",objects=new Map(),queries=[],gets=[];
  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
- const deps={bucket,now:()=>now,rest:async(q,o)=>{assert.equal(o?.method,undefined);queries.push(q);if(q.includes("publish_status=eq.Publishing"))return [];return q.includes("output_status=eq.Approved%20for%20Publishing")?[{airtable_record_id:id}]:[{airtable_record_id:oldId}];},
+ const deps={bucket,now:()=>now,rest:async(q,o)=>{assert.equal(o?.method,undefined);queries.push(q);if(q.includes("publish_status=eq.Publishing")||q.includes("platform=eq.Facebook"))return [];return q.includes("output_status=eq.Approved%20for%20Publishing")?[{airtable_record_id:id}]:[{airtable_record_id:oldId}];},
  read:async k=>{if(k===id)return entry;return {...entry,row:{...entry.row,airtable_record_id:oldId}};},
  readSource:async k=>k===id?source:{...source,row:{...source.row,id:oldId}},
  verifyRemote:async row=>{gets.push(row.id);return {...receipt,verified_public:false};},lock:async(_,fn)=>fn()};
@@ -42,7 +42,7 @@ test("#3096 overdue exact saved receipts take precedence over already published 
 test("#3096 unavailable or oversized priority census fails closed before provider GET",async()=>{
  for(const bad of [null,Array.from({length:41},()=>({airtable_record_id:id}))]){
   let gets=0,calls=0;
-  await assert.rejects(runStagedPublicReceiptRecovery({bucket:{},now:()=>now,rest:async(q)=>{if(q.includes("publish_status=eq.Publishing"))return [];calls++;return bad;},read:async()=>null,readSource:async()=>null,verifyRemote:async()=>{gets++;},lock:async(_,fn)=>fn()}),/inventory_unavailable/);
+  await assert.rejects(runStagedPublicReceiptRecovery({bucket:{},now:()=>now,rest:async(q)=>{if(q.includes("publish_status=eq.Publishing")||q.includes("platform=eq.Facebook"))return [];calls++;return bad;},read:async()=>null,readSource:async()=>null,verifyRemote:async()=>{gets++;},lock:async(_,fn)=>fn()}),/inventory_unavailable/);
   assert.equal(gets,0);assert.equal(calls,1);
  }
 });
@@ -183,4 +183,47 @@ test("#3096 stalled Reel candidate requires exact account membership, never a ne
  }
  const conflict={...source,row:{...source.row,fields:{...source.row.fields,Platform_Post_ID:"999999999"}}};
  assert.equal(stagedReceiptSource(entry,conflict),conflict.row);
+});
+
+test("terminal failed finish with saved Published Reel reconciles exact account-owned evidence only",async()=>{
+ const x={...FBS4_SCOPE[0],n:12886,id:"rec12345678901238",item:"rec12345678901239",video:"3456789012345678"};
+ const {entry,source}=fbFixture(x),r=entry.row,b=r.error_messages;
+ const savedAt=new Date(Date.parse(x.slot)+59000).toISOString(),url="https://www.facebook.com/reel/"+x.video+"/";
+ Object.assign(r,{output_status:"Published",publish_status:"Failed",published_at:savedAt,platform_post_url:url,fb_publish_status:"Retry Pending"});
+ Object.assign(b,{FB_Slideshow_Status:"Retry Pending",Publish_Error_Stage:"FBS3_FINISH",Publish_Attempt_Count:0,Studio_Publish_Dispatch_Count:1});
+ Object.assign(source.row.fields,{Content_Item:[x.item],Output_ID:x.n,Review_Decision_At:x.approval,Scheduled_Post_Date:x.slot,
+  FB_Slideshow_Status:"Retry Pending",FB_Publish_Status:"Retry Pending",Publish_Error_Stage:"FBS3_FINISH",Review_Status:"Approved",
+  Output_Status:"Published",Publish_Status:"Failed",Published_At:savedAt,Platform_Post_URL:url,Publish_Attempt_Count:0,Studio_Publish_Dispatch_Count:1});
+ let reads=0;
+ const fetcher=async(url,opts)=>{
+  assert.equal(opts.method,"GET");reads++;
+  const path=new URL(url).pathname;
+  const data=path.endsWith("/video_reels")?{data:[{id:x.video}]}:path.endsWith("/"+x.video)?{
+    id:x.video,status:{video_status:"ready",publishing_phase:{status:"complete"}},permalink_url:"/reel/"+x.video+"/",created_time:x.slot}:{id:"123456789"};
+  return {ok:true,status:200,json:async()=>data};
+ };
+ const receipt=await verifyExactFbs4Receipt(source.row,{settings:{FACEBOOK_PAGE_ACCESS_TOKEN:"test"},expectedPageId:"123456789",fetcher,now:()=>fbNow});
+ assert.equal(reads,3);assert.equal(receipt.verified_public,true);
+ const p=exactFbs4Patch(entry,source,receipt,fbNow);
+ assert.equal(p.ok,true);assert.equal(p.body.published_at,savedAt);assert.equal(p.body.platform_post_url,url);
+ assert.equal(p.body.publish_status,"Published");assert.equal(p.body.fb_publish_status,"Published");
+ assert.equal(p.body.error_messages.Publish_Attempt_Count,0);assert.equal(p.body.error_messages.Studio_Publish_Dispatch_Count,1);
+ assert.equal(p.body.error_messages.SM_3159_Verified_Public_Receipt.provider_published_at,x.slot);
+ assert.equal(p.body.error_messages.SM_3159_Verified_Public_Receipt.provider_writes,0);
+ for(const k of ["review_status","do_not_publish","auto_publish_enabled","scheduled_post_date","studio_scheduled_at","publish_next_retry_at"])assert.equal(Object.hasOwn(p.body,k),false);
+ for(const v of [{do_not_publish:true},{publish_hold_reason:"owner hold"},{published_at:null},{platform_post_url:"https://www.facebook.com/reel/999999999/"},{publish_status:"Publishing"}]){
+   assert.equal(exactFbs4Patch({...entry,row:{...r,...v}},source,receipt,fbNow).ok,false);
+ }
+ for(const v of [{verified_public:false},{ownership_verified:false},{remote_id:"999999999"},{checked_at:new Date(fbNow-61000).toISOString()}])
+   assert.equal(exactFbs4Patch(entry,source,{...receipt,...v},fbNow).ok,false);
+ for(const v of [{Publish_Error_Stage:"FBS3_START"},{Platform_Post_ID:"999999999"},{Published_At:x.slot},{Studio_Publish_Dispatch_Count:2}])
+   assert.equal(exactFbs4Patch(entry,{...source,row:{...source.row,fields:{...source.row.fields,...v}}},receipt,fbNow).ok,false);
+ const objects=new Map(),queries=[];let writes=0,gets=0;
+ const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+ const deps={bucket,now:()=>fbNow,rest:async(q,o)=>{if(o?.method==="PATCH"){writes++;Object.assign(r,o.body);return [r];}
+  queries.push(q);return q.includes("output_status.eq.Published,publish_status.eq.Failed")?[{airtable_record_id:x.id}]:[];},
+  read:async()=>structuredClone(entry),readSource:async()=>source,verifyRemote:async()=>{gets++;return receipt;},lock:async(_,fn)=>fn()};
+ const result=await runStagedPublicReceiptRecovery(deps);
+ assert.equal(result.status,"verified_public_reconciled");assert.equal(writes,1);assert.equal(gets,1);
+ assert.equal(queries.length,2);assert.equal(r.published_at,savedAt);
 });
