@@ -262,3 +262,5 @@
 2026-12-29 CT — 0.10.1527-owner-cleared-4874: Repair three more galleries the owner cleared, and let him approve swapped photos in Factory (#4874).
 
 2026-12-29 CT — 0.10.1528-gallery-exact-read: Exact Platform Output reads include selected_assets so legacy owned gallery recovery packages stay pending through Factory review.
+
+2026-12-29 CT — 0.10.1529-key-date-interlane: Protected release of merged #5982 (11/11 hosted CI). Preserve exact-date Meta content after ordinary MAE and overflow are exhausted, retaining 90-minute same-lane and 60-minute cross-lane separation, date, blackout, lead, existing reservations and approval fences. No extra recurring read or renderer change. Verify deployed version and exact canonical approval receipts separately.
