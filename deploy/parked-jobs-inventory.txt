@@ -1,0 +1,1 @@
+2026-12-29: inventory only, fixed list mode on protected main. Read-only local SQLite; no request resume, provider writes, renderer restart or Supabase scan.
