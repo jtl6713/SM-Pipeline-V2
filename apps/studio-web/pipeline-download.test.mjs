@@ -9,8 +9,10 @@ test("Pipeline Photos actions use finished files only", () => {
   const resolve = scope.pipelineFinishedFile;
   const id = "1Wabw_9x7vEeJsiuIn0j9QTegKeggAf-4";
   const asset = "https://media.chicagoshining.com/publish/platform-output-11730/" + id + ".mp4";
-  assert.equal(resolve({final_file_url:"https://drive.google.com/file/d/"+id+"/view",publish_asset_url:asset}), asset);
-  assert.equal(resolve({final_file_id:id}), "https://drive.google.com/uc?export=view&id="+id);
+  const direct = "https://drive.google.com/uc?export=download&id="+id;
+  assert.equal(resolve({publish_asset_url:asset,output_url:"https://drive.google.com/open?id="+id}),direct);
+  assert.equal(resolve({final_file_url:"https://drive.google.com/file/d/"+id+"/view",publish_asset_url:asset}), direct);
+  assert.equal(resolve({final_file_id:id}), "https://drive.google.com/uc?export=download&id="+id);
   assert.equal(resolve({publish_asset_url:asset}),asset);
   assert.equal(resolve({studio_preview_url:asset,thumbnail_url:asset}),"");
   assert.equal(resolve({file_released:true,final_file_id:id}),"");
