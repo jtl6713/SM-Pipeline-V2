@@ -7985,7 +7985,9 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     Format: String(planItem.format || route.content_type || "").trim(),
     Platform_Output_Type: String(planItem.mapping_type || route.proven_mapping || effective.output_type || "").trim(),
     Aspect_Ratio: String(planItem.aspect_ratio || sourcePackage?.ratio || "").trim(),
-    Output_Status: nativeReady ? "Ready for Review" : "In Production",
+    // Like #4604: the database refuses a review-ready post until its whole set is
+    // committed. The producer moves native photo posts to review at the render step.
+    Output_Status: nativeReady && String(f(requestRecord,"Request_Status") || "").trim() !== "Submitted" ? "Ready for Review" : "In Production",
     // Stories with an authoritative, complete Remotion package must be visible to R4 immediately.
     // Otherwise the Story can remain indefinitely unqueued while its video siblings finish.
     // Keep non-Story outputs on their existing R2/R3 admission path.
