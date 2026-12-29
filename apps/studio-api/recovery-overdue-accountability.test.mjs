@@ -162,10 +162,29 @@ test('Factory cohort v2 adds only the newly verified Reel identity, preserves ol
  assert.ok(await bucket.put(OVERDUE_LEDGER_KEY,JSON.stringify(seeded),{onlyIf:{etagMatches:etag}}));
  const current=await readOverdueLedger(bucket,now);
  const result=await enrollFactoryReceiptCohort(bucket,current.ledger,current.etag,FACTORY_RECEIPT_COHORT,FACTORY_RECEIPT_COHORT_VERSION,now+1000);
- assert.equal(result.status,'enrolled');assert.equal(result.ledger.factoryReceiptCohortVersion,2);
+ assert.equal(result.status,'enrolled');assert.equal(result.ledger.factoryReceiptCohortVersion,1);assert.equal(result.ledger.factoryReceiptSupplementVersion,2);
  assert.equal(result.ledger.entries.length,35);assert.deepEqual(result.ledger.factoryReceiptCohortResolved,[resolved]);
  assert.equal(result.ledger.entries.some(e=>e.id===resolved.id),false);
  const newRow=result.ledger.entries.find(e=>e.id==='recAN0KGpQ5tABO7D');
- assert.equal(newRow.profileId,'recF7UAn0LkMZZrWZ');assert.equal(newRow.state,'verification_required');
- assert.equal((await enrollFactoryReceiptCohort(bucket,result.ledger,'bogus',FACTORY_RECEIPT_COHORT,1,now+2000)).status,'cohort_rejected');
+ assert.equal(newRow.profileId,'recF7UAn0LkMZZrWZ');assert.equal(newRow.state,'verification_required');assert.equal(newRow.source,'factory_publication_reconciliation_supplement');
+ assert.equal((await enrollFactoryReceiptCohort(bucket,result.ledger,'bogus',FACTORY_RECEIPT_COHORT,1,now+2000)).status,'already_enrolled');
+});
+
+test('supplement closure creates its own immutable receipt without modifying the v1 ledger contract',async()=>{
+ const objects=new Map();let seq=0;
+ const b={async get(key){const obj=objects.get(key);return obj?{etag:obj.etag,json:async()=>JSON.parse(obj.body)}:null;},
+  async put(key,body,{onlyIf}){const old=objects.get(key);if(onlyIf.etagMatches&&old?.etag!==onlyIf.etagMatches||onlyIf.etagDoesNotMatch==='*'&&old)return null;
+   const etag=String(++seq);objects.set(key,{etag,body});return {etag};}};
+ const init=await enrollFactoryReceiptCohort(b,null,null,FACTORY_RECEIPT_COHORT,2,now);
+ assert.equal(init.status,'enrolled');assert.equal(init.ledger.entries.length,36);
+ const entry=init.ledger.entries.find(e=>e.id==='recAN0KGpQ5tABO7D');
+ const proof={id:entry.id,profileId:entry.profileId,platform:'Facebook',remoteId:'12345678901234',kind:'facebook_reel',session:'12345678901234',
+  disposition:'published',publishedAt:now-1000,checkedAt:now+1000,evidence:'facebook_owned_page_exact_reel_complete',source:entry.source};
+ const result=await applyOverdueOutcomes(b,[{id:entry.id,resolution:proof}],now+1000);
+ assert.equal(result.status,'recorded');assert.equal(result.open,35);
+ const {ledger}=await readOverdueLedger(b,now+1000);
+ assert.equal(ledger.factoryReceiptCohortVersion,1);assert.equal(ledger.factoryReceiptCohortResolved,undefined);
+ assert.equal(ledger.factoryReceiptSupplementResolved.length,1);
+ assert.equal(ledger.factoryReceiptSupplementResolved[0].remoteId,proof.remoteId);
+ assert.ok(objects.has('studio/state/recovery-4874/overdue-resolutions-v1/'+entry.id+'/'+proof.checkedAt+'.json'));
 });
