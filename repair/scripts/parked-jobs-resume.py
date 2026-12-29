@@ -178,7 +178,7 @@ def preclaim_story_candidate(page, text, voice, model, start):
         return {**out, "preclaim_identity_verified": False}, None
     return {**out, "preclaim_identity_verified": True,
             "preclaim_provider_created_unix": take["date_unix"],
-            "preclaim_seconds_before_claim": round(start - take["date_unix"], 3)}, take
+            "preclaim_milliseconds_before_claim": round((start - take["date_unix"]) * 1000)}, take
 
 
 def preclaim_metadata_readback(session, head, text, voice, model, start):
@@ -306,8 +306,12 @@ def selftest():
     prior = {**search_take, "request_id": "request-001", "date_unix": 800}
     page = {"has_more": False, "history": [prior]}
     prior_audit, candidate = preclaim_story_candidate(page, "Hi.", "v", "m", 1000)
-    assert candidate == prior and prior_audit["preclaim_seconds_before_claim"] == 200
+    assert candidate == prior and prior_audit["preclaim_milliseconds_before_claim"] == 200000
     assert prior_audit["preclaim_is_claim_receipt"] is False
+    # The protected workflow only forwards flat, allowlisted JSON lines.
+    fractional, _ = preclaim_story_candidate(page, "Hi.", "v", "m", 1000.021)
+    assert fractional["preclaim_milliseconds_before_claim"] == 200021
+    assert re.fullmatch(r'PARKED_JOBS?(_DONE)?=\{[A-Za-z0-9_:", -]+\}', "PARKED_JOB=" + json.dumps(fractional, sort_keys=True))
     for invalid_page in ({"has_more": True, "history": [prior]},
                          {"has_more": False, "history": [prior, prior]},
                          {"has_more": False, "history": [{**prior, "date_unix": 950}]},
