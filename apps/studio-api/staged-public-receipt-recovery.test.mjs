@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stagedReceiptPatch,runStagedPublicReceiptRecovery,stagedReceiptSource } from "./staged-public-receipt-recovery.mjs";
+import { stagedReceiptPatch,runStagedPublicReceiptRecovery,stagedReceiptSource,terminalFbs4BodyCasRequest } from "./staged-public-receipt-recovery.mjs";
 import {verifyAuthenticatedInstagramReceipt} from "./exception-recovery-authenticated-receipt.mjs";
 import {homeApprovedCalendarCounts} from "./home-approved-calendar-counts.mjs";
 import {reconcileExceptionCensus} from "./exception-recovery-counts.mjs";
@@ -226,4 +226,34 @@ test("terminal failed finish with saved Published Reel reconciles exact account-
  const result=await runStagedPublicReceiptRecovery(deps);
  assert.equal(result.status,"verified_public_reconciled");assert.equal(writes,1);assert.equal(gets,1);
  assert.equal(queries.length,2);assert.equal(r.published_at,savedAt);
+});
+
+test("oversized terminal Reel bag uses exactly one body CAS, preserves all evidence and never replays",async()=>{
+ const x={...FBS4_SCOPE[0],n:12886,id:"rec12345678901238",item:"rec12345678901239",video:"3456789012345678"};
+ const {entry,source}=fbFixture(x),r=entry.row,b=r.error_messages;
+ const savedAt=new Date(Date.parse(x.slot)+59000).toISOString(),url="https://www.facebook.com/reel/"+x.video+"/";
+ for(const key of ["id","airtable_record_id","output_number","content_item_id","content_profile_id","content_item_airtable_id","platform","platform_output_type","output_status","publish_status","review_status","render_status","publish_method","auto_publish_enabled","publish_retry_eligible","do_not_publish","test_run_id","publish_hold_reason","publish_hold_set_at","publish_hold_released_at","fb_publish_status","scheduled_post_date","studio_scheduled_at","youtube_scheduled_publish_at","published_at","platform_post_url","publish_next_retry_at","updated_at","error_messages","platform_publish_response","asset_set_revision","final_file_url","publish_asset_url","studio_preview_url","platform_publish_response_text","publish_hold_source","publish_hold_release_actor"])if(!Object.hasOwn(r,key))r[key]=null;
+ Object.assign(r,{id:"41111111-1111-4111-8111-111111111111",content_item_id:"22222222-2222-4222-8222-222222222222",output_status:"Published",publish_status:"Failed",published_at:savedAt,platform_post_url:url,fb_publish_status:"Retry Pending",updated_at:savedAt});
+ Object.assign(b,{FB_Slideshow_Status:"Retry Pending",Publish_Error_Stage:"FBS3_FINISH",Publish_Attempt_Count:0,Studio_Publish_Dispatch_Count:1,large_history:"history ".repeat(4000)});
+ Object.assign(source.row.fields,{Content_Item:[x.item],Output_ID:x.n,Review_Decision_At:x.approval,Scheduled_Post_Date:x.slot,
+  FB_Slideshow_Status:"Retry Pending",FB_Publish_Status:"Retry Pending",Publish_Error_Stage:"FBS3_FINISH",Review_Status:"Approved",
+  Output_Status:"Published",Publish_Status:"Failed",Published_At:savedAt,Platform_Post_URL:url,Publish_Attempt_Count:0,Studio_Publish_Dispatch_Count:1});
+ const receipt={platform:"Facebook",profile_id:x.profile,remote_id:x.video,account_id:"123456789",permalink:url,published_at:x.slot,checked_at:new Date(fbNow).toISOString(),verified_public:true,verified_delivery:true,ownership_verified:true,evidence:"owned_page_exact_reel_complete_phase_provider_permalink_time"};
+ const patch=exactFbs4Patch(entry,source,receipt,fbNow);assert.ok(patch.ok);
+ const cas=terminalFbs4BodyCasRequest(r,patch);
+ assert.ok(cas);assert.deepEqual(cas.p_expected.error_messages,b);assert.equal(cas.p_receipt.provider_writes,0);
+ for(const invalid of [{platform:"Instagram"},{publish_status:"Publishing"},{error_messages:{...b,Publish_Error_Stage:"FBS3_START"}}])assert.equal(terminalFbs4BodyCasRequest({...r,...invalid},patch),null);
+ const incomplete={...r};delete incomplete.publish_hold_reason;assert.equal(terminalFbs4BodyCasRequest(incomplete,patch),null);
+ assert.equal(terminalFbs4BodyCasRequest({...r,error_messages:{...b,large_history:"x".repeat(270000)}},patch),null);
+ const objects=new Map();let gets=0,posts=0,patches=0;
+ const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+ const deps={bucket,now:()=>fbNow,rest:async(q,o)=>{
+  if(o?.method==="PATCH"){patches++;throw Error("unsafe selector");}
+  if(o?.method==="POST"){posts++;assert.equal(q,"rpc/studio_4874_fbs4_terminal_receipt_cas");assert.deepEqual(o.body,cas);Object.assign(r,patch.body);return [{id:r.id}];}
+  return q.includes("output_status.eq.Published,publish_status.eq.Failed")?[{airtable_record_id:x.id}]:[];
+ },read:async()=>structuredClone(entry),readSource:async()=>source,verifyRemote:async()=>{gets++;return receipt;},lock:async(_,fn)=>fn()};
+ const out=await runStagedPublicReceiptRecovery(deps);
+ assert.equal(out.status,"verified_public_reconciled");assert.equal(posts,1);assert.equal(patches,0);assert.equal(gets,1);
+ assert.equal(r.error_messages.large_history,b.large_history);assert.equal(r.published_at,savedAt);
+ await runStagedPublicReceiptRecovery(deps);assert.equal(posts,1);assert.equal(gets,1);
 });
