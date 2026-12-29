@@ -6,6 +6,10 @@ name: Parked production jobs
 # voiceovers says whether ElevenLabs already holds a Story's voiceover (read-only).
 # Neither approves, schedules or publishes anything.
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/parked-jobs-inventory.txt'
   workflow_dispatch:
     inputs:
       mode:
@@ -20,6 +24,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'deploy/parked-jobs-inventory.txt'
       - 'repair/scripts/parked-jobs-resume.py'
       - '.github/workflows/parked-jobs.yml'
 
@@ -50,7 +55,7 @@ jobs:
           PY
 
   run:
-    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -64,8 +69,8 @@ jobs:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
           OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
-          MODE: ${{ inputs.mode }}
-          REQUESTS: ${{ inputs.requests }}
+          MODE: ${{ github.event_name == 'push' && 'list' || inputs.mode }}
+          REQUESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.requests || '' }}
         run: |
           set -euo pipefail
           BASE=https://ops.chicagoshining.com
