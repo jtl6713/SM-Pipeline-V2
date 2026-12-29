@@ -222,12 +222,102 @@ def selftest():
     assert job_state({}) == "no_job"
     for step in STOPPED:
         assert job_state({**job, "step": step}) == "job_stopped"
+    # The one-shot scope never admits the second family or a changed job.
+    f=lambda r,k:r.get("fields",{}).get(k)
+    fs=lambda r,k:str(f(r,k) or "")
+    first=lambda a:a[0] if a else None
+    req={"id":RELEASE_REQUEST,"fields":{"Request_Status":"Promoted","Promoted_Content_Item":[RELEASE_PARENT]}}
+    job={"job_id":RELEASE_JOB,"step":"render"}
+    parent={"id":RELEASE_PARENT,"fields":{"Voiceover_URL":"owned"}}
+    done={"id":RELEASE_DONE,"fields":{"Render_Status":"Rendered","Output_Status":"Approved for Publishing","Final_File_URL":"present","Studio_Preview_URL":"present"}}
+    targets=[{"id":oid,"fields":{"Output_ID":pin[0],"Platform":pin[1],"Studio_Output_Type":pin[2],"Content_Item":[RELEASE_PARENT],"Do_Not_Publish":False,"Auto_Publish_Enabled":False,"Output_Status":"In Production","Render_Status":"Ready for Render","Timing_Status":"Ready"}} for oid,pin in RELEASE_TARGETS.items()]
+    assert release_candidate(req,job,parent,[done,*targets],f,fs,first)
+    assert not release_candidate(req,{**job,"job_id":"other"},parent,[done,*targets],f,fs,first)
+    assert not release_candidate(req,job,parent,[done,*targets,{"id":"unrelated"}],f,fs,first)
+    targets[0]["fields"]["Do_Not_Publish"]=True
+    assert not release_candidate(req,job,parent,[done,*targets],f,fs,first)
     print("PARKED_JOBS_FIXTURE=PASS")
 
 
+# The released four (#4874): this one-shot lane may resume only the audited
+# three-output family. The other family has an independently held sibling and
+# is read-only here. No replay of a completed/approved sibling is permitted.
+RELEASE_REQUEST = "recMuLCzC7xTarQIP"
+RELEASE_JOB = "spj-c12c3c336d7d"
+RELEASE_PARENT = "recD6fiv0HoAIvRHu"
+RELEASE_TARGETS = {"recpAouLyoF9QJmwD":("11812","TikTok","Video Draft"),
+                   "rec6yrvoATvw4vxyA":("11813","YouTube","Short")}
+RELEASE_DONE = "rec197jojFKXffAho"
+STORY_REQUEST = "recxBaMwedgNizkuJ"
+STORY_IDS = ("recd5JF2VttxqQqhn","recoCQazzkvwnDYOK")
+FINAL_STALE = "recb8pbWzuM6ZA3Zm"
+
+def release_candidate(request, job, parent, outputs, f, fs, first):
+    if (request.get("id")!=RELEASE_REQUEST or job.get("job_id")!=RELEASE_JOB
+            or job.get("step")!="render" or job.get("paused") or job.get("error")
+            or fs(request,"Request_Status")!="Promoted" or fs(request,"Test_Run_ID")
+            or parent.get("id")!=RELEASE_PARENT or not fs(parent,"Voiceover_URL")
+            or first(f(request,"Promoted_Content_Item"))!=RELEASE_PARENT):
+        return False
+    rows={r.get("id"):r for r in outputs}
+    if len(outputs)!=3 or set(rows)!=set(RELEASE_TARGETS)|{RELEASE_DONE}:return False
+    def done(r):
+        return (fs(r,"Render_Status")=="Rendered"
+            and fs(r,"Output_Status") in ("Ready for Review","Approved for Publishing","Published")
+            and fs(r,"Final_File_URL") and fs(r,"Studio_Preview_URL"))
+    if not done(rows[RELEASE_DONE]):return False
+    for oid,pin in RELEASE_TARGETS.items():
+        r=rows[oid]
+        if (tuple(fs(r,k) for k in ("Output_ID","Platform","Studio_Output_Type"))!=pin
+                or first(f(r,"Content_Item"))!=RELEASE_PARENT or f(r,"Do_Not_Publish") is not False
+                or f(r,"Studio_Render_Review_Hold_Active") is True
+                or any(fs(r,k) for k in ("Publish_Hold_Reason","Studio_Review_Hold_ID","Studio_Render_Review_Hold_ID","Test_Run_ID"))):
+            return False
+        if done(r):continue
+        if (fs(r,"Output_Status")!="In Production" or fs(r,"Render_Status") not in ("Ready for Render","Waiting in Render Queue")
+                or fs(r,"Timing_Status")!="Ready" or f(r,"Auto_Publish_Enabled") is not False
+                or any(fs(r,k) for k in ("Review_Status","Final_File_URL","Studio_Preview_URL","Published_At","Platform_Post_URL","Production_Approved_At"))):
+            return False
+    return not all(done(rows[oid]) for oid in RELEASE_TARGETS)
+
+def release_readback(client, say, queue):
+    from studio_produce.context import load_request, read_job
+    from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
+    from studio_produce.selected_photo_identity import verify_selected_photo_acceptance, verify_selected_photo_job, needs_selected_photo_acceptance
+    from studio_produce import parked_completed_recovery as completed
+    from render.concurrent_claim import claim_marker, producer_claim_route
+    from render.fields import field_str
+    import requests
+    h=requests.get("http://127.0.0.1:3333/health",timeout=10,allow_redirects=False)
+    h.raise_for_status()
+    say("PARKED_JOB", {"renderer_healthy": h.json().get("ok") is True})
+    for oid in (*RELEASE_TARGETS,*STORY_IDS):
+        try:
+            row=client.get_record(PLATFORM_OUTPUTS_TABLE,oid)
+            m=claim_marker(row) or {}
+            say("PARKED_JOB",{"output":oid,"render":field_str(row,"Render_Status"),
+                "timing":field_str(row,"Timing_Status"),"claim":str(m.get("state") or "none"),
+                "route":str(producer_claim_route(row) or "none"),
+                "attached":bool(field_str(row,"Remotion_Job_ID"))})
+        except Exception as exc:
+            say("PARKED_JOB",{"output":oid,"diagnostic":type(exc).__name__})
+    say("PARKED_JOB",{"request":STORY_REQUEST,"queue":queue(STORY_REQUEST),"result":"held_sibling_preserved"})
+    stage="load"
+    try:
+        req=load_request(client,FINAL_STALE);job=read_job(req)
+        stage="identity";verify_selected_photo_acceptance(req);verify_selected_photo_job(req,job)
+        stage="snapshot";snapshot=completed.snapshot(client,FINAL_STALE)
+        stage="proof";proof=completed.proof(snapshot,FINAL_STALE,job)
+        say("PARKED_JOB",{"request":FINAL_STALE,"queue":queue(FINAL_STALE),
+            "job":str(job.get("job_id")),"versioned":needs_selected_photo_acceptance(req),
+            "proof":len(proof or []),"stage":"proof_complete"})
+    except Exception as exc:
+        say("PARKED_JOB",{"request":FINAL_STALE,"stage":stage,"diagnostic":type(exc).__name__})
+
 def main(mode, raw=""):
-    need(mode in ("list", "resume", "explain", "queue", "voiceovers"), "scope")
-    ids = [] if mode in ("list", "queue") else request_ids(raw)
+    need(mode in ("list", "resume", "explain", "queue", "voiceovers", "released"), "scope")
+    need(mode != "released" or raw == "", "released_scope")
+    ids = [RELEASE_REQUEST] if mode == "released" else ([] if mode in ("list", "queue") else request_ids(raw))
     import requests
     from dotenv import load_dotenv
     need((RUNNER / ".env").is_file(), "runner_env_missing")
@@ -308,6 +398,8 @@ def main(mode, raw=""):
         for oid in ids:
             say("PARKED_JOB", explain(client, oid, RENDERER, res.json()))
         return say("PARKED_JOBS_DONE", {"mode": mode, "count": len(ids)})
+    if mode == "released":
+        release_readback(client, say, queue)
     with requests.Session() as session:
         session.trust_env = False
 
@@ -325,7 +417,18 @@ def main(mode, raw=""):
         resumed = 0
         for rid in ids:
             health()
-            job, state = job_state(read_job(load_request(client, rid)) or {}), queue(rid)
+            req=load_request(client,rid);saved=read_job(req) or {}
+            job, state = job_state(saved), queue(rid)
+            if mode == "released" and state in ("parked","not_in_queue") and job=="ready":
+                from studio_produce.context import load_parent,load_outputs,read_committed_fanout
+                from render.fields import field,field_str,first_linked_id
+                parent=load_parent(client,req) or {}
+                outputs=load_outputs(client,rid,parent) if parent else []
+                if (not release_candidate(req,saved,parent,outputs,field,field_str,first_linked_id)
+                        or not read_committed_fanout(client,req,parent,outputs)
+                        or read_job(load_request(client,rid))!=saved):
+                    say("PARKED_JOB",{"request":rid,"result":"exact_family_refused"})
+                    continue
             # A job at a working step that fell out of the queue has no owner
             # either; the Runner's endpoint admits it once (#4874).
             if state not in ("parked", "not_in_queue") or job != "ready":
