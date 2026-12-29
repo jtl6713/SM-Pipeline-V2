@@ -3,6 +3,7 @@ import {readOverdueLedger} from "./recovery-overdue-accountability.mjs";
 import {readHomeAgentActivity,attachHomeAgentActivity} from "./recovery-agent-activity-home.mjs";
 import {checkHomeVisibilityFence,readHomeVisibilityFence,homeVisibilityFenceEnabled,readExistingHomeVisibilityReceipt,readHomeProofProfiles} from './home-visibility-fence-5098.mjs';
 import {supabaseRest} from './supabase-pipeline-reads.mjs';
+import {readAgentHourly} from './home-agent-hourly.mjs';
 import {readDashboardMaeCapacity} from './home-dashboard-mae-capacity.mjs';
 import {readDashboardHead,dashboardCachedAggregate,dashboardCachedRecords,refreshDashboardCache,FRESH_MS} from './home-dashboard-cache.mjs';
 export async function resolveProtectedHomeProofProfiles(env,authorization,membershipAllowsBrand,mapProfile){
@@ -28,6 +29,14 @@ export async function dashboardV2Request(env,url,profiles,{readCapacity=readDash
   if(url.pathname!=='/api/profiles/overview/v2'||q.get('proof_only')!=='1'||[...q.keys()].length!==1)
    return reply({ok:false,error:'Invalid Home proof-only request'},400);
   return readExistingHomeVisibilityReceipt({profiles,readHead:t=>readDashboardHead(bucket,profiles,t),readFence,clock,freshMs:FRESH_MS,enabled:homeVisibilityFenceEnabled(env)});
+ }
+ // Home "Pipeline agents" panel: one small saved object, no refresh or scan.
+ if(q.has('agents_hourly')){
+  if(url.pathname!=='/api/profiles/overview/v2'||q.get('agents_hourly')!=='1'||[...q.keys()].length!==1)
+   return reply({ok:false,error:'Invalid agent summary request'},400);
+  if(!bucket?.get)return reply({ok:false,error:'Agent summary unavailable'},503);
+  try{return reply({ok:true,...await readAgentHourly(bucket,profiles,now)});}
+  catch{return reply({ok:false,error:'Agent summary unavailable'},503);}
  }
  const panelId=q.get('panel')||'';
  if(q.has('panel')&&(url.pathname!=='/api/profiles/overview/v2'||!panelIds.has(panelId)||[...q.keys()].some(k=>!['panel','profile','platform','type','mode','days'].includes(k))||q.getAll('panel').length!==1))return reply({ok:false,error:'Invalid section request'},400);

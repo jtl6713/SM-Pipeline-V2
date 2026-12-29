@@ -42,6 +42,7 @@ import {runPreDueWeedRepair,preDueWeedCommittedIds} from "./predue-weed.mjs";
 import {runPreDueStampHygiene,preDueHygieneCommittedIds} from "./predue-hygiene.mjs";
 import {runPreDueCrossingClassify} from "./predue-crossing-classify.mjs";
 import {recordPastDueZeroStreak} from "./past-due-zero-streak.mjs";
+import {recordAgentHourly} from "./home-agent-hourly.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
 import { handleQaAgentRoute } from "./qa-agent-auth.mjs";
@@ -1632,7 +1633,7 @@ export default {
           // Previous release: 0.10.1525-gallery-review-slides
           // Previous release: 0.10.1526-fbs4-terminal-receipt-4874
           // Previous release: 0.10.1527-owner-cleared-4874
-          version: "0.10.1530-factory-history-5983",
+          version: "0.10.1531-home-agent-hourly",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5075,6 +5076,8 @@ export default {
           outcome=warmOutcome(result);
           const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
           headObservedAt=Number.isFinite(head?.observedAt)?head.observedAt:null;
+          // Home agent panel: hour-end counts from this same snapshot. Display only.
+          await recordAgentHourly(env.STUDIO_MEDIA,profiles,head).catch(()=>console.warn("HOME_AGENT_HOURLY unavailable"));
           const health=await recordPastDueHealth(env.STUDIO_MEDIA,head,{
             alarm: async (event) => {
               console.error("HOME_PAST_DUE_ALARM_4038", JSON.stringify(event));
