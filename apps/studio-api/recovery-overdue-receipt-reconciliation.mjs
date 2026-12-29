@@ -117,7 +117,7 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
  try{
   const current=await readOverdueLedger(bucket,started);
   ledger=current.ledger;
-  if(factoryCohort&&live()&&ledger?.factoryReceiptCohortVersion!==factoryCohort.version){
+  if(factoryCohort&&live()&&(factoryCohort.version===2?ledger?.factoryReceiptSupplementVersion!==2:ledger?.factoryReceiptCohortVersion!==factoryCohort.version)){
    const result=await enrollFactoryReceiptCohort(bucket,ledger,current.etag,factoryCohort.rows,factoryCohort.version,started);
    enrollment=result.status;ledger=result.ledger;
   }
