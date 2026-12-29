@@ -41,6 +41,7 @@ test("missing manifest or reordered render list cannot pass the producer complet
   assert.equal(completedMetaGallery4522({...ready,Selected_Clip_Count:5}),false);
   assert.equal(completedMetaGallery4522({...ready,Selected_Assets_JSON:null}),false);
   assert.equal(legacyOwnedGalleryPendingReview4522({Platform:"Instagram",Studio_Output_Type:"Carousel",Platform_Output_Type:"Instagram Carousel",Selected_Assets_JSON:JSON.stringify({authority:"verified_owned_catalog_recovery_proposal"})}),true);
+  assert.equal(legacyOwnedGalleryPendingReview4522({Platform:"Instagram",Studio_Output_Type:"Carousel",Platform_Output_Type:"Instagram Carousel"}),false);
   assert.equal(legacyOwnedGalleryPendingReview4522(ready),false);
 });
 test("all Worker entry points use the producer boundary",()=>{

@@ -3415,6 +3415,7 @@ test("studioSideTableRead serves Output and Content GETs when the row exists", a
         output_status: "Ready for Review",
         do_not_publish: false,
         error_messages: {},
+        selected_assets: { authority: "verified_owned_catalog_recovery_proposal", selected_clips: [{ order: 1 }] },
         content_items: { airtable_record_id: "recContent0000001" },
         content_profiles: { airtable_record_id: "recProfile0000001" },
       }]), { status: 200, headers: { "content-type": "application/json" } });
@@ -3446,6 +3447,9 @@ test("studioSideTableRead serves Output and Content GETs when the row exists", a
     const miss = await studioSideTableRead(env, PLATFORM_OUTPUTS_TABLE_ID, "recMissing0000001");
     assert.equal(output.id, "recOutput00000001");
     assert.equal(output.fields.Platform, "TikTok");
+    const outputRead = calls.find((row) => row.href.includes("recOutput00000001"));
+    assert.match(outputRead.href, /selected_assets/);
+    assert.equal(JSON.parse(output.fields.Selected_Assets_JSON).authority, "verified_owned_catalog_recovery_proposal");
     assert.equal(content.id, "recContent0000001");
     assert.equal(content.fields.Content_Title, "Pier");
     assert.equal(miss, null);
