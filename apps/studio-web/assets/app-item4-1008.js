@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1240-direct-drive";
+  const BUILD_ID = "item4-0.6.1241-factory-history";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -32232,7 +32232,7 @@ function timedScriptAssetLabel(asset, index) {
       if (tab==="desk") void refreshOperationsQualityAgent({silent:false});
       return loadOperations();
     }
-    if (page === "factory") { window.StudioFactoryBatchQuality?.refresh?.(true); return window.StudioFactoryDesk?.load?.(true); }
+    if (page === "factory") { window.StudioFactoryDesk?.enter?.(); window.StudioFactoryBatchQuality?.refresh?.(true); return window.StudioFactoryDesk?.load?.(true); }
     if (page === "support") return;
   }
 
