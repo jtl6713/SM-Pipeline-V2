@@ -16,3 +16,12 @@ test("approved AI split screen keeps its master and other restrictions",()=>{
     {Raw_Source_Eligibility:"Ineligible"},{drive:null},{Potential_Match_Notes:"QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW"}])
     assert.ok(check(fields),JSON.stringify(fields));
 });
+
+test("accepted Studio AI preview survives Supabase projection",()=>{
+  const preview = {Capture_Source:null, Studio_Transfer_ID:"LIB-aipre221f0413429c4930ab626f30cd105411",
+    MIME_Type:"image/png", Exclusion_Reasons:["Assembled Edit"]};
+  assert.equal(check(preview),null);
+  assert.ok(check({...preview, Studio_Transfer_ID:"LIB-aipre-invalid"}));
+  assert.ok(check({...preview, Capture_Source:"Self Filmed"}));
+  assert.ok(check({...preview, Exclusion_Reasons:["Assembled Edit","Other"]}));
+});
