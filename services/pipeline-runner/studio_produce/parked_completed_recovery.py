@@ -12,7 +12,6 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
 
 RECEIPT = "completed_parked_4874"
 REQUEST = re.compile(r"rec[A-Za-z0-9]{14}")
@@ -159,6 +158,15 @@ def return_to_parked(g, rid, token):
             WHERE request_id=? AND state='running' AND token=? AND lease_until>?""",(rid,token,time.time()))
         db.commit()
 
+def complete_legacy_body_cas(rest,settings,fresh,job,next_job):
+    body={"p_request_id":fresh["id"],"p_expected_updated_at":fresh["updated_at"],
+          "p_expected_job":job,"p_next_job":next_job}
+    if len(json.dumps(body,separators=(",",":")).encode())>128*1024:
+        return False
+    rows=rest(settings,"rpc/studio_4874_complete_parked_job_cas","POST",body,prefer="return=representation")
+    return (isinstance(rows,list) and len(rows)==1 and rows[0].get("request_id")==fresh["id"]
+            and rows[0].get("receipt")==next_job[RECEIPT])
+
 def reconcile(client, rid, request=None, *, expected=None):
     from studio_produce import workload_governor as g, global_coordinator as gc
     from studio_produce.context import load_request, read_job, write_job
@@ -210,13 +218,10 @@ def reconcile(client, rid, request=None, *, expected=None):
                         # approval/selection receipt and previous job revision.
                         write_job(client,rid,next_job,expected_request=fresh_request)
                     else:
-                        # Legacy CAS is exact, not an unrestricted write_job.
-                        path = ("production_requests?id=eq."+fresh["id"]+"&request_status=eq.Promoted"
-                            +"&updated_at=eq."+quote(fresh["updated_at"],safe="")
-                            +"&production_job=eq."+quote(json.dumps(job,separators=(",",":")),safe="")
-                            +"&select=id,production_job")
-                        rows = _rest(client._settings,path,"PATCH",{"production_job":next_job},prefer="return=representation")
-                        if not isinstance(rows,list) or len(rows)!=1 or rows[0].get("production_job")!=next_job:
+                        # Keep exact full prior job and row revision in the
+                        # protected JSON body, never a potentially oversized
+                        # URL. The RPC is completion-only / service-role-only.
+                        if not complete_legacy_body_cas(_rest,client._settings,fresh,job,next_job):
                             return "canonical_write_unconfirmed"
                     # Exact proof after the checkpoint: no unrelated output writes.
                     after = snapshot(client,rid)
@@ -299,6 +304,19 @@ def selftest():
     return_to_parked(g,rid,token)
     assert db.execute("SELECT state,token,consecutive_yields FROM producer_jobs").fetchone()==("paused",None,8)
     db.close()
+    calls=[]
+    large={**j,"original":"x"*26000}
+    nxt={**done,"original":large["original"]}
+    def rpc(_settings,path,method,body,**kw):
+        calls.append((path,method,body,kw))
+        return [{"request_id":r["id"],"receipt":nxt[RECEIPT]}]
+    assert complete_legacy_body_cas(rpc,{},r,large,nxt)
+    assert len(calls)==1 and calls[0][0]=="rpc/studio_4874_complete_parked_job_cas"
+    assert calls[0][1]=="POST" and calls[0][2]["p_expected_job"]==large
+    assert not complete_legacy_body_cas(lambda *a,**kw:[],{},r,large,nxt)
+    assert not complete_legacy_body_cas(lambda *a,**kw:[{"request_id":r["id"],"receipt":{}}],{},r,large,nxt)
+    assert not complete_legacy_body_cas(rpc,{},r,{**large,"original":"x"*140000},nxt)
+    assert len(calls)==1
     print("PARKED_COMPLETION_FIXTURE=PASS")
 
 def main():
