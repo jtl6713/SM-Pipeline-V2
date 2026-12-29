@@ -1571,7 +1571,7 @@ def test_uncommitted_fanout_yields_before_stamp_or_render(monkeypatch):
     ctx = {"request": request, "parent": parent, "outputs": outputs}
     calls = []
     monkeypatch.setattr(steps, "requires_committed_fanout", lambda r: r is request)
-    def incomplete(client, r, p, o):
+    def incomplete(client, r, p, o, **_kw):
         calls.append((r, p, o))
         return False
     monkeypatch.setattr(steps, "read_committed_fanout", incomplete)
@@ -1589,9 +1589,9 @@ def test_committed_fanout_check_keeps_transport_failure_distinct(monkeypatch):
 
     ctx = {"request": {}, "parent": {}, "outputs": []}
     monkeypatch.setattr(steps, "requires_committed_fanout", lambda _: True)
-    monkeypatch.setattr(steps, "read_committed_fanout", lambda *args: True)
+    monkeypatch.setattr(steps, "read_committed_fanout", lambda *args, **_kw: True)
     steps._require_committed_destinations(object(), ctx)
-    def unavailable(*args):
+    def unavailable(*args, **_kw):
         raise TimeoutError("canonical read unavailable")
     monkeypatch.setattr(steps, "read_committed_fanout", unavailable)
     with pytest.raises(TimeoutError, match="canonical read unavailable"):

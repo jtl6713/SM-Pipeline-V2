@@ -1245,10 +1245,14 @@ def step_crops(client: AirtableClient, ctx: dict[str, Any]) -> str:
 
 def _require_committed_destinations(client: AirtableClient, ctx: dict[str, Any]) -> None:
     request = ctx["request"]
+    retired: set[str] = set()
     if requires_committed_fanout(request) and not read_committed_fanout(
-        client, request, ctx.get("parent"), ctx.get("outputs") or []
+        client, request, ctx.get("parent"), ctx.get("outputs") or [], retired=retired
     ):
         raise DurableFanoutWait("Waiting for complete committed platform destination handoff")
+    if retired:
+        # Finish only the posts that are still wanted; never touch retired ones.
+        ctx["outputs"] = [row for row in ctx["outputs"] if row.get("id") not in retired]
 
 
 def _ventanita_review_copy(client, ctx, targets):
