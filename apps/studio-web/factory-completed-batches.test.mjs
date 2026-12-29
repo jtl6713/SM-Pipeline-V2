@@ -250,3 +250,37 @@ test("Completed pagination is only visible when more than one page exists", () =
   render(state.batch);
   assert.equal(nodes.factoryBatchSavedRequests.hidden,true);
  });
+
+test("a returning operator sees failures without replaying completed successes", () => {
+  const {state,nodes,render} = viewHarness();
+  const clean = job("fg_clean","Yesterday");
+  const failure = {...job("fg_problem","Unresolved"), approved_count:23,failed_count:1,can_retry:true};
+  const snapshot = {view:"active",batches:[clean,failure]};
+  render(snapshot);
+  assert.doesNotMatch(nodes.factoryBatchRecentList.innerHTML,/fg_clean/);
+  assert.match(nodes.factoryBatchRecentList.innerHTML,/fg_problem/);
+  assert.equal(state.inspectedBatchKey,"fg_problem");
+  assert.equal(nodes.factoryBatchRetry.hidden,false);
+  assert.match(nodes.factoryBatchSummary.textContent,/23 approved .*1 failed/);
+  assert.equal(state.batch.batches.length,2);
+  render({view:"active",batches:[clean]});
+  assert.equal(nodes.factoryBatchOverallProgress.hidden,true);
+  assert.equal(nodes.factoryBatchDetails.hidden,true);
+  assert.equal(nodes.factoryBatchRetry.hidden,true);
+  state.completedOpen=true;
+  render({view:"completed",batches:[clean]});
+  assert.match(nodes.factoryBatchRecentList.innerHTML,/fg_clean/);
+});
+
+test("live completion is visible once and incomplete verification stays visible", () => {
+  const {nodes,render} = viewHarness();
+  const clean = job("fg_live","Live");
+  const show = row => render({view:"active",batches:[row]});
+  show({...clean,status:"running",pending_count:1,approved_count:23});
+  show(clean);
+  assert.match(nodes.factoryBatchRecentList.innerHTML,/fg_live/);
+  show(clean);
+  assert.doesNotMatch(nodes.factoryBatchRecentList.innerHTML,/fg_live/);
+  show({...clean,progress_verification:{status:"stale"}});
+  assert.match(nodes.factoryBatchRecentList.innerHTML,/fg_live/);
+});
