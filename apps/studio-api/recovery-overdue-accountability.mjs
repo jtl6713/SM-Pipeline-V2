@@ -333,7 +333,7 @@ export async function settleNativeStoryCapture(bucket,event,outcome,now=Date.now
     }
    }
    const next={...ledger,nativeStoryCaptures:queue.flatMap(e=>e.id!==event.id?[e]:nextEvent?[nextEvent]:[]),
-    nativeStoryCaptureLast:{id:event.id,profileId:event.profileId,remoteId:event.remoteId,session:event.session,status,checkedAt:now,reason:nextEvent?.reason??null}};
+    nativeStoryCaptureLast:{id:event.id,profileId:event.profileId,platform:event.platform,remoteId:event.remoteId,session:event.session,status,checkedAt:now,reason:nextEvent?.reason??null}};
    if(await write(bucket,next,etag))return {status,pending:next.nativeStoryCaptures.length};
   }
   return {status:'contended'};
