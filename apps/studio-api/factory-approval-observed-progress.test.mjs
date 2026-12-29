@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { factoryVerifiedApprovalIds, factoryReceiptOnlyCompletedGroup, factoryObservedApprovalProgress } from "./factory-approval-observed-progress.mjs";
+import { factoryVerifiedApprovalIds, factoryReceiptOnlyCompletedGroup, factoryObservedApprovalProgress, factoryProjectLaterApprovedFailures } from "./factory-approval-observed-progress.mjs";
 
 const profiles = ["recT2rbKX3MF7cVFU", "recpNlNn6U6eq0M9r", "recgtK8Z7eNADNtVy"];
 const requestId = "f704bdab-466c-41b5-994d-20d39d9a4f2c";
@@ -104,4 +104,45 @@ test("history uses a single lean original-request receipt read, never admission 
   const invalid = await factoryObservedApprovalProgress({}, { ...group, items: [...items, items[0]] }, async () => { queried = true; });
   assert.equal(invalid.reason, "invalid_batch_identity");
   assert.equal(queried, false);
+});
+
+test("later authenticated exact approval resolves only the failed item's displayed action, retains original receipt and attempt",async()=>{
+  const failed={...items[0],status:"failed",last_progress_at:"2026-11-22T02:50:00Z",error:"Caption incorrectly says Chicago"};
+  const g={...group,items:[failed],total:1,failed_count:1,approved_count:0,pending_count:0,skipped_count:0,can_retry:true,
+    children:[{profile_id:failed.profile_id,total:1,failed_count:1,approved_count:0,skipped_count:0}]};
+  const base=recordsFor().get(failed.id).row;
+  const scheduled="2027-01-26T19:00:00Z";
+  const row={...base,scheduled_post_date:scheduled,studio_scheduled_at:scheduled,do_not_publish:false,
+    approval_receipt:{...base.error_messages.SM_Factory_Supabase_Approval_Receipt,request_id:"factory-single-later",
+      approval_actor_record_id:"rec12345678901234",actor_provenance:"authenticated_factory_submission",scheduled:true,scheduled_for:scheduled}};
+  let queries=0;
+  const proof=await factoryObservedApprovalProgress({},g,async()=>{queries++;return [row]});
+  assert.equal(queries,1);
+  assert.deepEqual(proof.approved_item_ids,[]);
+  assert.equal(proof.later_approval_failures.length,1);
+  const view=factoryProjectLaterApprovedFailures(g,proof);
+  assert.equal(view.failed_count,0);
+  assert.equal(view.approved_count,0);
+  assert.equal(view.skipped_count,1);
+  assert.equal(view.can_retry,false);
+  assert.equal(view.children[0].failed_count,0);
+  assert.equal(view.items[0].status,"already_satisfied");
+  assert.equal(view.items[0].historical_failure.error,failed.error);
+  assert.match(view.items[0].error,/later authenticated approval/);
+  assert.equal(g.items[0].status,"failed");
+  assert.equal(g.failed_count,1);
+  for (const change of [
+    r=>r.approval_receipt.approved_at="2026-11-22T02:49:00Z",
+    r=>r.approval_receipt.actor_provenance="legacy",
+    r=>r.approval_receipt.output_record_id=items[1].id,
+    r=>r.approval_receipt.profile_record_id=profiles[1],
+    r=>r.review_status="Pending Review",
+    r=>r.studio_scheduled_at=null,
+    r=>r.do_not_publish=true,
+  ]) {
+    const wrong=structuredClone(row);change(wrong);
+    const p=await factoryObservedApprovalProgress({},g,async()=>[wrong]);
+    assert.equal(p.later_approval_failures.length,0);
+    assert.equal(factoryProjectLaterApprovedFailures(g,p).failed_count,1);
+  }
 });
