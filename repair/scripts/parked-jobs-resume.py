@@ -139,6 +139,24 @@ def history_summary(items, text, voice, model, start, end):
     return {"takes": len(same), "takes_in_attempt": sum(start - 60 <= int(x.get("date_unix") or 0) <= end + 300 for x in same)}
 
 
+def history_search_summary(items, text, voice, model, start, end):
+    """Report exact candidate identities separately from merely matching words."""
+    in_window = [x for x in items if x.get("text") == text
+                 and isinstance(x.get("date_unix"), (int, float))
+                 and start - 60 <= x["date_unix"] <= end + 300]
+    exact = [x for x in in_window if x.get("voice_id") == voice
+             and x.get("model_id") == model and x.get("source") == "TTS"]
+    ids = {x["history_item_id"] for x in exact
+           if isinstance(x.get("history_item_id"), str)
+           and re.fullmatch(r"[A-Za-z0-9_-]{8,128}", x["history_item_id"])}
+    return {"search_text_in_attempt": len(in_window),
+            "search_voice_in_attempt": sum(x.get("voice_id") == voice for x in in_window),
+            "search_model_in_attempt": sum(x.get("model_id") == model for x in in_window),
+            "search_source_in_attempt": sum(x.get("source") == "TTS" for x in in_window),
+            "search_exact_in_attempt": len(exact),
+            "search_unique_exact_ids": len(ids)}
+
+
 def voiceover(client, session, oid):
     """Look up the exact sentence of one Story. GET only."""
     from datetime import datetime
@@ -173,15 +191,21 @@ def voiceover(client, session, oid):
             need(res.status_code == 200, "history_http_" + str(res.status_code))
             page = res.json()
             items += page.get("history") or []
-            after = page.get("last_history_item_id")
-            if not page.get("has_more") or not after:
+            next_after = page.get("last_history_item_id")
+            if page.get("has_more") is False:
                 return items, True
+            if page.get("has_more") is not True or not next_after or next_after == after:
+                return items, False
+            after = next_after
         return items, False
 
     if claims:
         near, whole = pages(date_after_unix=int(start) - 60, date_before_unix=int(end) + 300)
         out.update(window_entries=len(near), window_complete=whole, **history_summary(near, text, voice, ELEVENLABS_MODEL_ID, start, end))
-    found, _ = pages(search=text, source="TTS")
+    found, search_complete = pages(search=text, source="TTS")
+    out["search_complete"] = search_complete
+    if claims:
+        out.update(history_search_summary(found, text, voice, ELEVENLABS_MODEL_ID, start, end))
     out["take_times"] = ",".join(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(x.get("date_unix") or 0)))
                                  for x in found if x.get("text") == text)[:90]
     item = str(((claims[0].get("provider_receipt") or {}) if claims else {}).get("history_item_id") or "")
@@ -198,6 +222,14 @@ def selftest():
     take = {"text": "Hi.", "voice_id": "v", "model_id": "m", "date_unix": 1000}
     assert history_summary([take, {**take, "date_unix": 5}, {**take, "text": "No."}], "Hi.", "v", "m", 990, 1010) == {"takes": 2, "takes_in_attempt": 1}
     assert history_summary([], "Hi.", "v", "m", 0, 0) == {"takes": 0, "takes_in_attempt": 0}
+    search_take = {**take, "source": "TTS", "history_item_id": "history-001"}
+    search = history_search_summary([search_take, search_take, {**search_take, "model_id": "other"},
+                                     {**search_take, "voice_id": "other"}, {**search_take, "source": "STS"},
+                                     {**search_take, "date_unix": 5}], "Hi.", "v", "m", 990, 1010)
+    assert search == {"search_text_in_attempt": 5, "search_voice_in_attempt": 4,
+                      "search_model_in_attempt": 4, "search_source_in_attempt": 4,
+                      "search_exact_in_attempt": 2, "search_unique_exact_ids": 1}
+    assert history_search_summary([], "Hi.", "v", "m", 0, 0)["search_unique_exact_ids"] == 0
     assert "production_job->>updated_at.gte.2026-12-27T12%3A00%3A00Z" in intake_filters("2026-12-27T12:00:00Z")["by_row_or_job"]
     assert canonical({"b": [1.0, 0.6, None, True], "a": "é"}) == '{"a":"é","b":[1,0.6,null,true]}'
     a, b = "recGiZIybgyaCvSSr", "recTaRHSeIrTf6VjA"
