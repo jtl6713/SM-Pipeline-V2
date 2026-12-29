@@ -119,52 +119,8 @@ begin
     case when p.output_status='Published' and p.publish_status='Published'
       and p.do_not_publish is false and p.home_failure_candidate is false
       and p.published_at is not null and nullif(btrim(p.platform_post_url),'') is not null
-      and cp.airtable_record_id ~ '^rec[A-Za-z0-9]{14}
-      then '{}'::jsonb else p.error_messages end as error_messages,
-    p.created_at,
-    p.updated_at) projection;
-  get diagnostics v_count = row_count;
-  if v_count < 1 or v_count > 20000 then raise exception 'exception_observation_incomplete_or_over_limit'; end if;
-  select jsonb_build_object(
-    'failed', count(*) filter(where qa_failed_candidate),
-    'due', count(*) filter(where qa_due_candidate),
-    'home', (select coalesce(jsonb_object_agg(profile_record_id,n),'{}'::jsonb)
-      from (select profile_record_id,count(*) n from public.studio_exception_observation_rows
-        where observation_id=p_id and home_open and profile_record_id is not null
-        group by profile_record_id) h)
-  ) into v_scopes from public.studio_exception_observation_rows where observation_id=p_id;
-  update public.studio_exception_observations set row_count=v_count,scope_counts=v_scopes where id=p_id;
-  return jsonb_build_object('id',p_id,'observed_at',v_clock,'expires_at',v_clock+interval '15 minutes','row_count',v_count,'scope_counts',v_scopes);
-end;
-$$;
-revoke all on function public.studio_capture_exception_observation(uuid) from public,anon,authenticated;
-grant execute on function public.studio_capture_exception_observation(uuid) to service_role;
-
-notify pgrst,'reload schema';
-
-      and ci.airtable_record_id ~ '^rec[A-Za-z0-9]{14}
-      then '{}'::jsonb else p.error_messages end as error_messages,
-    p.created_at,
-    p.updated_at) projection;
-  get diagnostics v_count = row_count;
-  if v_count < 1 or v_count > 20000 then raise exception 'exception_observation_incomplete_or_over_limit'; end if;
-  select jsonb_build_object(
-    'failed', count(*) filter(where qa_failed_candidate),
-    'due', count(*) filter(where qa_due_candidate),
-    'home', (select coalesce(jsonb_object_agg(profile_record_id,n),'{}'::jsonb)
-      from (select profile_record_id,count(*) n from public.studio_exception_observation_rows
-        where observation_id=p_id and home_open and profile_record_id is not null
-        group by profile_record_id) h)
-  ) into v_scopes from public.studio_exception_observation_rows where observation_id=p_id;
-  update public.studio_exception_observations set row_count=v_count,scope_counts=v_scopes where id=p_id;
-  return jsonb_build_object('id',p_id,'observed_at',v_clock,'expires_at',v_clock+interval '15 minutes','row_count',v_count,'scope_counts',v_scopes);
-end;
-$$;
-revoke all on function public.studio_capture_exception_observation(uuid) from public,anon,authenticated;
-grant execute on function public.studio_capture_exception_observation(uuid) to service_role;
-
-notify pgrst,'reload schema';
-
+      and cp.airtable_record_id ~ '^rec[A-Za-z0-9]{14}$'
+      and ci.airtable_record_id ~ '^rec[A-Za-z0-9]{14}$'
       then '{}'::jsonb else p.error_messages end as error_messages,
     p.created_at,
     p.updated_at) projection;
