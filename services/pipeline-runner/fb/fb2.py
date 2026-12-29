@@ -12,6 +12,7 @@ from fb.assets import (
     facebook_message,
     list_ready_photos,
     list_ready_slides,
+    LOCATION_ADVICE,
     manifest_location_mismatch,
     photo_ids,
     post_fingerprint,
@@ -82,7 +83,7 @@ def process_request(
     if reason:
         return {"processed": False, "reason": reason, **result}
     if manifest_location_mismatch(output):
-        return {"processed": False, "reason": "source_location_mismatch", **result}
+        result["advice"] = LOCATION_ADVICE
     if dry_run:
         return {"processed": False, "dry_run": True, **result}
 

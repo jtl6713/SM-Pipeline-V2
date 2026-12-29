@@ -74,15 +74,13 @@ def test_complete_matching_manifest_reconstructs_four_verified_linked_slides(mon
     assert all(row["fields"]["Shared_Asset_Approved"] is True for row in client.created)
 
 
-def test_runyon_images_are_not_linked_to_echo_park_post():
+def test_photos_of_another_place_are_still_linked(monkeypatch):
     client = Client()
-    called = []
+    monkeypatch.setattr(assets, "list_ready_slides", lambda *_a, **_kw: client.created)
     result = assets.recover_missing_photo_slides(
-        client, output(manifest("Runyon-Canyon-Park")), 4,
-        verify_url=lambda url: called.append(url) or True,
+        client, output(manifest("Runyon-Canyon-Park")), 4, verify_url=lambda _url: True,
     )
-    assert result == {"created": 0, "reason": "source_location_mismatch"}
-    assert not client.created and not called
+    assert result == {"created": 4, "reason": "recovered_verified_manifest"}
 
 
 def test_incomplete_or_inaccessible_manifest_never_marks_assets_ready():
@@ -144,7 +142,7 @@ def test_fb0_repairs_missing_multi_photo_mode(monkeypatch):
     assert any(x.get("FB_Resolved_Publish_Mode") == "Multi-Photo Collage" for x in client.updates)
 
 
-def test_foreign_location_manifest_guard_blocks_every_fb_stage(monkeypatch):
+def test_photos_of_another_place_are_advice_at_every_fb_stage(monkeypatch):
     from fb import fb1, fb2
 
     wrong = output(manifest("Runyon-Canyon-Park"))
@@ -152,26 +150,16 @@ def test_foreign_location_manifest_guard_blocks_every_fb_stage(monkeypatch):
     assert assets.manifest_location_mismatch(output()) is False
 
     for stage in (fb0, fb1, fb2):
-        client = Client()
-        client.output = wrong
-        monkeypatch.setattr(stage, "AirtableClient", lambda: client)
-        if stage is fb0:
-            monkeypatch.setattr(stage, "fb0_eligibility_reason", lambda _o: None)
-        elif stage is fb1:
-            monkeypatch.setattr(stage, "fb1_eligibility_reason", lambda _o, **_kw: None)
-        else:
-            monkeypatch.setattr(stage, "fb2_eligibility_reason", lambda _o, **_kw: None)
-        result = stage.process_request(output_record_id=OUTPUT_REC)
-        assert result["processed"] is False
-        assert result["reason"] == "source_location_mismatch"
-        if stage is fb0:
-            assert client.updates == [{
-                "Publish_Error_Stage": "source_location_mismatch",
-                "Publish_Error_Message": "source_location_mismatch",
-            }]
-            assert "Publish_Attempt_Count" not in client.updates[0]
-            assert "Publish_Locked_By" not in client.updates[0]
-        else:
+        for post, advice in ((wrong, assets.LOCATION_ADVICE), (output(), None)):
+            client = Client()
+            client.output = post
+            monkeypatch.setattr(stage, "AirtableClient", lambda: client)
+            name = stage.__name__.rsplit(".", 1)[-1] + "_eligibility_reason"
+            monkeypatch.setattr(stage, name, lambda _o, **_kw: None)
+            result = stage.process_request(output_record_id=OUTPUT_REC, dry_run=True)
+            # Reaching the dry-run answer means the stage went past the check.
+            assert result["dry_run"] is True and result.get("reason") is None
+            assert result.get("advice") == advice
             assert client.updates == []
 
 

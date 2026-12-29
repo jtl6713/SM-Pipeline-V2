@@ -8,7 +8,7 @@ from airtable.client import AirtableClient
 from airtable.constants import CAROUSEL_SLIDES_TABLE, PLATFORM_OUTPUTS_TABLE
 from asset.helpers import parse_int
 from carousel.timeutil import iso_utc, stamp_minutes
-from fb.assets import canonical_doubled_slide_repair, is_slideshow_route, list_ready_slides, package_revision, quoted_url_array, recover_approved_photo_count, recover_missing_photo_slides, manifest_location_mismatch, native_photo_preflight_reason
+from fb.assets import LOCATION_ADVICE, canonical_doubled_slide_repair, is_slideshow_route, list_ready_slides, package_revision, quoted_url_array, recover_approved_photo_count, recover_missing_photo_slides, manifest_location_mismatch, native_photo_preflight_reason
 from fb.common import append_note, preview, retry_at, unlock_fields, valid_record_id
 from fb.constants import (
     DEFAULT_IMAGE_STAGE_MAX_RETRIES,
@@ -62,21 +62,8 @@ def process_request(
     if reason:
         return {"processed": False, "reason": reason, **result}
     if manifest_location_mismatch(output):
-        # Fail closed before any attempt, lock, or provider call. Stamp the
-        # reason so the past-due arm can rebook. A silent skip leaves Home
-        # counting the overdue row (Facebook Photo Set 10459).
-        already = field_str(output, "Publish_Error_Message")
-        if already != "source_location_mismatch":
-            client.update_record(
-                PLATFORM_OUTPUTS_TABLE,
-                record_id,
-                {
-                    "Publish_Error_Stage": "source_location_mismatch",
-                    "Publish_Error_Message": "source_location_mismatch",
-                },
-                typecast=True,
-            )
-        return {"processed": False, "reason": "source_location_mismatch", **result}
+        # Owner, Dec 29 2026: photos of another place are advice, never a block.
+        result["advice"] = LOCATION_ADVICE
     if dry_run:
         return {"processed": False, "dry_run": True, **result}
 

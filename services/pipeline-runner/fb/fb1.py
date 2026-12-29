@@ -8,7 +8,7 @@ from airtable.client import AirtableClient
 from airtable.constants import CAROUSEL_SLIDES_TABLE, PLATFORM_OUTPUTS_TABLE
 from asset.helpers import parse_int
 from carousel.timeutil import iso_utc
-from fb.assets import list_ready_photos, list_ready_slides, manifest_location_mismatch, photo_ids, photo_needs_create
+from fb.assets import LOCATION_ADVICE, list_ready_photos, list_ready_slides, manifest_location_mismatch, photo_ids, photo_needs_create
 from fb.common import preview, response_json, retry_at, unlock_fields, valid_record_id
 from fb.constants import (
     DEFAULT_MAX_PHOTOS,
@@ -67,7 +67,7 @@ def process_request(
     if reason:
         return {"processed": False, "reason": reason, **result}
     if manifest_location_mismatch(output):
-        return {"processed": False, "reason": "source_location_mismatch", **result}
+        result["advice"] = LOCATION_ADVICE
     if dry_run:
         return {"processed": False, "dry_run": True, **result}
 
