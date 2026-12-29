@@ -536,6 +536,7 @@ def process_request(
             # Per-scene TTS + measured durations. One pass per scene, then the
             # file is saved before any later thumbnail or duration work.
             scene_normalization_payloads: list[dict[str, Any]] = []
+            balanced_scene_lufs: list[float] | None = None
 
             def _normalize_timed_scene(raw: bytes, scene_index: int, _text: str) -> bytes:
                 payload, leveled = normalize_voiceover(
@@ -546,11 +547,27 @@ def process_request(
                 scene_normalization_payloads.append(payload)
                 return leveled
 
+            def _balance_timed_scenes(parts: list[bytes]) -> list[bytes]:
+                nonlocal balanced_scene_lufs
+                levels = [float(payload["metrics"]["output_integrated_lufs"])
+                          for payload in scene_normalization_payloads]
+                if len(levels) != len(parts) or not all(math.isfinite(level) for level in levels):
+                    raise RuntimeError("Timed-script normalization metrics incomplete")
+                if max(levels) - min(levels) <= 6.0:
+                    return parts
+                # The ordinary normalizer may preserve an excessive scene-to-scene
+                # spread even after its per-scene pass. Correct already-generated
+                # clips only, independently remeasure them, and retain the QA gate.
+                from p2.scene_loudness_balance import balance_original_scenes
+                balanced, balanced_scene_lufs, _ = balance_original_scenes(parts)
+                return balanced
+
             raw_mp3, measured_timeline, segment_seconds = synthesize_timed_script_voiceover(
                 timeline,
                 voice_id=voice_id,
                 synthesize=synthesize_current,
                 normalize_segment=_normalize_timed_scene,
+                balance_segments=_balance_timed_scenes,
             )
             norm_payload, normalized_mp3 = normalize_voiceover(
                 raw_mp3,
@@ -602,6 +619,8 @@ def process_request(
                     scene_lufs.append(float(value))
                 except (TypeError, ValueError):
                     continue
+            if balanced_scene_lufs is not None:
+                scene_lufs = balanced_scene_lufs
             if len(scene_lufs) >= 2:
                 spread = max(scene_lufs) - min(scene_lufs)
                 if spread > 6.0:
