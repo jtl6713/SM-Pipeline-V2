@@ -84,6 +84,8 @@ export const PAST_DUE_CLEAR_PLAN = Object.freeze({
   recTlFWbfYVeSX94n: Object.freeze({ number: 5023, was: "2026-12-20T03:06:00.000Z", at: "2027-02-11T19:00:00.000Z", hold: UNVERIFIED, repost: true }),
   reckhfn0kQoE81MN5: Object.freeze({ number: 5030, was: "2026-12-20T13:35:00.000Z", at: "2027-02-09T19:00:00.000Z", hold: UNVERIFIED, repost: true }),
   rec0XSXyycf3aXEGc: Object.freeze({ number: 5036, was: "2026-12-21T13:35:00.000Z", at: "2027-02-10T19:00:00.000Z", hold: UNVERIFIED, repost: true }),
+  // Same decision, Dec 28 22:55 CT.
+  recsYpJIm13zGr5RD: Object.freeze({ number: 5199, was: "2026-12-29T04:25:00.000Z", at: "2027-01-04T21:00:00.000Z", hold: UNVERIFIED, repost: true }),
 });
 const enc = encodeURIComponent;
 const ms = (value) => Date.parse(String(value || ""));
