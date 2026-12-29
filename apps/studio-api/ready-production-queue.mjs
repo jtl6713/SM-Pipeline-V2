@@ -511,7 +511,28 @@ function validCapacityHint(hint) {
   return hint?.schema==="studio.ready-capacity-retry.1" &&
     capacityId(hint.idea_id) && capacityId(hint.profile_id) &&
     Number.isSafeInteger(hint.denied_at_ms) && hint.retry_at_ms===hint.denied_at_ms+90_000 &&
-    hint.expires_at_ms===hint.denied_at_ms+CAPACITY_RETRY_WINDOW_MS;
+    hint.expires_at_ms===hint.denied_at_ms+CAPACITY_RETRY_WINDOW_MS &&
+    (hint.refresh_from_denied_at_ms===undefined ||
+      (Number.isSafeInteger(hint.refresh_from_denied_at_ms) &&
+        hint.refresh_from_denied_at_ms<hint.denied_at_ms &&
+        hint.expires_at_ms<=hint.refresh_from_denied_at_ms+CAPACITY_RETRY_WINDOW_MS+CAPACITY_RETRY_COOLDOWN_MS));
+}
+const capacityHintCooldownUntil=hint=>(hint.refresh_from_denied_at_ms??hint.denied_at_ms)+
+    CAPACITY_RETRY_WINDOW_MS+CAPACITY_RETRY_COOLDOWN_MS;
+// A second real denial makes the previous exact generation unselectable.
+// Allow one successor within that profile's original cooldown, only for the
+// same unclaimed work and exactly one further admission denial. This is an
+// R2 discovery hint, not a new Runner reservation or an earlier retry.
+function capacityHintSuccessor(old,hint){
+  return old.refresh_from_denied_at_ms===undefined &&
+    hint.idea_id===old.idea_id && hint.profile_id===old.profile_id &&
+    hint.request_id===old.request_id && hint.selection_revision===old.selection_revision &&
+    hint.status===old.status && hint.stage===old.stage &&
+    hint.attempts===old.attempts &&
+    Number.isSafeInteger(old.consecutive_admission_deferrals) &&
+    hint.consecutive_admission_deferrals===old.consecutive_admission_deferrals+1 &&
+    hint.denied_at_ms>=old.retry_at_ms &&
+    hint.expires_at_ms<=capacityHintCooldownUntil(old);
 }
 function capacityHintEntries(value) {
   // The original singleton remains readable during rollout; keep the first
@@ -532,9 +553,16 @@ export async function recordReadyCapacityRetryHint(bucket, job, deniedMs) {
   for(let attempt=0;attempt<CAPACITY_RETRY_MAX_PROFILES;attempt++){
     const prior=await read(bucket,CAPACITY_RETRY_HINT_KEY);
     const entries=capacityHintEntries(prior?.value).filter(entry=>
-      deniedMs<entry.expires_at_ms+CAPACITY_RETRY_COOLDOWN_MS);
-    if(entries.some(entry=>entry.profile_id===job.profile_id)||entries.length>=CAPACITY_RETRY_MAX_PROFILES)return false;
-    entries.push(hint);
+      deniedMs<capacityHintCooldownUntil(entry));
+    const index=entries.findIndex(entry=>entry.profile_id===job.profile_id);
+    if(index>=0){
+      const old=entries[index];
+      if(!capacityHintSuccessor(old,hint))return false;
+      entries[index]={...hint,refresh_from_denied_at_ms:old.denied_at_ms};
+    }else{
+      if(entries.length>=CAPACITY_RETRY_MAX_PROFILES)return false;
+      entries.push(hint);
+    }
     entries.sort((a,b)=>a.retry_at_ms-b.retry_at_ms||a.idea_id.localeCompare(b.idea_id));
     const value={...entries[0],entries};
     if(prior?await putMatch(bucket,CAPACITY_RETRY_HINT_KEY,value,prior.etag):

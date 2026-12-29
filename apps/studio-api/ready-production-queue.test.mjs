@@ -1744,3 +1744,50 @@ test("#5787 exact aged monitor survives rotating page and stale generations reti
  const no=new FakeR2();assert.equal(await observeReadyAgedMonitor(no,[{...old,missing_output_routes:["missing"]}],nowMs),null);
  assert.equal(no.rows.size,0);
 });
+
+
+test("#5787 one successor global denial restores the exact same hint without extending the original cooldown",async()=>{
+ const b=new FakeR2(),now=100_000,ideaId="rec00000000000001",profileId="rec00000000000002";
+ const {job}=await readyProductionEnqueue(b,{ideaId,profileId});
+ const d1=await readyProductionRecordAdmissionDeferral(b,job,"global_capacity",now);
+ assert.equal(await recordReadyCapacityRetryHint(b,d1,now),true);
+ const secondAt=now+120_000;
+ const d2=await readyProductionRecordAdmissionDeferral(b,d1,"global_capacity",secondAt);
+ assert.equal(await readReadyCapacityRetryHint(b,[],secondAt),null);
+ assert.equal(await recordReadyCapacityRetryHint(b,d2,secondAt),true);
+ assert.equal(await readReadyCapacityRetryHint(b,[],secondAt+89_999),null);
+ assert.deepEqual(await readReadyCapacityRetryHint(b,[],secondAt+120_000),d2);
+ assert.equal(d2.attempts,d1.attempts);
+ assert.equal(d2.next_attempt_ms,secondAt+90_000);
+ const key="studio/state/ready-production/v1/capacity-retry-hint.json";
+ const entry=JSON.parse(b.rows.get(key).body).entries[0];
+ assert.equal(entry.refresh_from_denied_at_ms,now);
+ assert.equal(entry.expires_at_ms,secondAt+155_000);
+ const thirdAt=secondAt+120_000;
+ const d3=await readyProductionRecordAdmissionDeferral(b,d2,"global_capacity",thirdAt);
+ assert.equal(await recordReadyCapacityRetryHint(b,d3,thirdAt),false);
+ assert.equal(await readReadyCapacityRetryHint(b,[],thirdAt+120_000),null);
+ // The original per-profile cooldown boundary survives replacement.
+ const {job:other}=await readyProductionEnqueue(b,{ideaId:"rec00000000000003",profileId});
+ const cooldownEnd=now+155_000+600_000;
+ const dOther=await readyProductionRecordAdmissionDeferral(b,other,"global_capacity",cooldownEnd);
+ assert.equal(await recordReadyCapacityRetryHint(b,dOther,cooldownEnd),true);
+ assert.deepEqual(await readReadyCapacityRetryHint(b,[],cooldownEnd+90_000),dOther);
+});
+
+test("#5787 refreshed capacity hint refuses a changed revision/request or nonconsecutive generation",async()=>{
+ const b=new FakeR2(),now=100_000;
+ const {job}=await readyProductionEnqueue(b,{ideaId:"rec00000000000001",profileId:"rec00000000000002"});
+ const d1=await readyProductionRecordAdmissionDeferral(b,job,"global_capacity",now);
+ assert.equal(await recordReadyCapacityRetryHint(b,d1,now),true);
+ const t=now+120_000, d2=await readyProductionRecordAdmissionDeferral(b,d1,"global_capacity",t);
+ for(const altered of [
+  {...d2,production_request_id:"rec00000000000004"},
+  {...d2,selected_photo_revision:"changed"},
+  {...d2,attempts:1},
+  {...d2,consecutive_admission_deferrals:9},
+  {...d2,stage:"changed"},
+  {...d2,last_admission_denial:"worker_capacity"},
+ ]) assert.equal(await recordReadyCapacityRetryHint(b,altered,t),false);
+ assert.equal(await recordReadyCapacityRetryHint(b,d2,t),true);
+});
