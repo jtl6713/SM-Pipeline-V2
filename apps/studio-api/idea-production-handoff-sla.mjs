@@ -76,6 +76,22 @@ export function ideaHandoffClock(idea,request=null){
 }
 // Manifest equality is required for non-selected-VO arming before stamping a
 // Production entry. A new request may only bind the unbound native receipt.
+// Telemetry-only projection for hollow compatibility bags. The typed
+// reciprocal parent/fanout read supplies the profile, not a guessed Idea
+// value. Existing non-empty or malformed projections are never overwritten.
+export function projectHandoffRequestProfile(request,idea,contentId,committed){
+  const fields=request?.fields||{},owner=committed?.handoff_owner;
+  if(fields.Content_Profile!=null&&(!Array.isArray(fields.Content_Profile)||fields.Content_Profile.length!==0))return request;
+  const profile=sole(idea?.fields?.Content_Profile);
+  if(committed?.ok!==true||committed.exact_owner!==true||
+     !Number.isInteger(committed.enabled)||committed.enabled<1||committed.enabled!==committed.linked||committed.enabled!==committed.committed||
+     !rec.test(request?.id||"")||!rec.test(contentId||"")||!rec.test(idea?.id||"")||!rec.test(profile||"")||
+     fields.Test_Run_ID||idea?.fields?.Test_Run_ID||idea?.fields?.Studio_Hold_At||
+     sole(fields.Idea_Candidate)!==idea.id||owner?.idea_id!==idea.id||owner?.request_id!==request.id||
+     owner?.content_id!==contentId||owner?.profile_id!==profile)return request;
+  return {...request,fields:{...fields,Content_Profile:[profile]}};
+}
+
 export function genericHandoffRequestMatches(clock,request,manifestIds){
   return validHandoffClock(clock)&&ARM_ROUTES.has(clock.source)&&
     (!clock.request_id||clock.request_id===request?.id)&&rec.test(request?.id||"")&&
