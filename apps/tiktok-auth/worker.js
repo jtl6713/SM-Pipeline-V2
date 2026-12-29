@@ -221,7 +221,7 @@ export default {
         url.pathname === "/tiktok/draft/photo/init"
       ) {
         await requirePipelineSecret(request, env);
-        return initializePhotoDraft(request, env);
+        return await initializePhotoDraft(request, env);
       }
 
       if (
@@ -229,7 +229,7 @@ export default {
         url.pathname === "/tiktok/draft/video/init"
       ) {
         await requirePipelineSecret(request, env);
-        return initializeVideoDraft(request, env);
+        return await initializeVideoDraft(request, env);
       }
 
       if (
