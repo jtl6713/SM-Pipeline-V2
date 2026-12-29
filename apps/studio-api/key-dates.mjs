@@ -28,8 +28,9 @@ export function eventDate(event, year) {
   const n=h+l-7*Math.floor((a+11*h+22*l)/451)+114;
   return iso(year,Math.floor(n/31),n%31+1);
 }
+const MAX_KEY_DATES = 200;
 export function normalizeEvents(rows) {
-  check(Array.isArray(rows)&&rows.length<=40,"Save up to 40 key dates");
+  check(Array.isArray(rows)&&rows.length<=MAX_KEY_DATES,`Save up to ${MAX_KEY_DATES} key dates`);
   const seen=new Set(), labels=new Set();
   return rows.map(raw=>{
     const {id,rule,profile,lead,enabled,auto}=raw;
