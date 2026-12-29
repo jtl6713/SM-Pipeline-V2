@@ -72,10 +72,12 @@ def main():
         try:domains[name]=get("/r2/buckets/"+name+"/domains/custom").get("result",{}).get("domains")
         except ValueError:domains[name]=None
     owner=domain_owner(names,domains)
+    qa=[x for x in b.get("result",{}).get("resources",{}).get("bindings",[]) if x.get("name")=="QA_RENDER_PREVIEWS" and x.get("type")=="r2_bucket"]
+    qa_origin_verified=len(qa)==1 and bool(owner) and qa[0].get("bucket_name")==owner
     # Only the exact independently registered public origin may be examined.
     # Never scan unrelated buckets or treat an absent domain as a known source.
     results=[]
-    if owner:
+    if owner and os.environ.get("LEGACY_ORIGIN_BINDING_ONLY")!="1":
         for f in prior.PUBLIC:
             prefix="studio/previews/lettered/"+f["record"]+"/"
             try:results.append(prior.compare(f,get("/r2/buckets/"+owner+"/objects?"+urlencode({"prefix":prefix,"per_page":11}),32768)))
@@ -83,7 +85,7 @@ def main():
     if active()!=version:raise ValueError("active_version_changed")
     report={"observed_at":datetime.now(timezone.utc).isoformat(),"active_source_version":version,"bucket_count":len(names),
        "domain_inventory_complete":all(isinstance(v,list) for v in domains.values()),"public_origin_registered":bool(owner),
-       "public_origin_is_worker_binding":owner==bound if owner else None,"family_count":len(prior.PUBLIC),
+       "public_origin_is_worker_binding":owner==bound if owner else None,"public_origin_is_qa_preview_binding":qa_origin_verified,"binding_only":os.environ.get("LEGACY_ORIGIN_BINDING_ONLY")=="1","family_count":len(prior.PUBLIC),
        "families_all_match":sum(x["status"]=="all_match" for x in results),"matched_objects":sum(x.get("matched",0) for x in results),
        "metadata_calls":calls,"supabase_reads":0,"media_downloads":0,"writes":0,
        "results":[{"number":x["number"],"status":x["status"],"matched":x.get("matched",0)} for x in results]}
