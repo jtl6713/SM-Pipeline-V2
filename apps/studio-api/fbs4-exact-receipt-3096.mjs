@@ -26,10 +26,16 @@ function sourceCandidate(s){
   !Array.isArray(item)||item.length!==1||!rid(item[0])||!Number.isSafeInteger(n)||n<=0||
   !/^\d{6,35}$/.test(video)||val(s,"Platform_Post_ID")!==video||
   !Number.isFinite(ms(approval))||!Number.isFinite(ms(slot))||ms(approval)>ms(slot)||
-  val(s,"Platform")!=="Facebook"||val(s,"Platform_Output_Type")!=="Facebook Reel"||
-  val(s,"FB_Slideshow_Status")!=="Reel Processing"||val(s,"Review_Status")!=="Approved"||
-  val(s,"Output_Status")!=="Approved for Publishing"||val(s,"Publish_Status")!=="Publishing")return null;
- return {n,id:s.id,profile:profile[0],uuid:profiles[profile[0]],item:item[0],video,approval,slot};
+  val(s,"Platform")!=="Facebook"||val(s,"Platform_Output_Type")!=="Facebook Reel"||val(s,"Review_Status")!=="Approved")return null;
+ const inProgress=val(s,"FB_Slideshow_Status")==="Reel Processing"&&
+  val(s,"Output_Status")==="Approved for Publishing"&&val(s,"Publish_Status")==="Publishing";
+ // A late finish failure can race a genuine native Published stamp. It
+ // must never be sent again. Reconcile only this exact already-saved Reel.
+ const terminal=val(s,"FB_Slideshow_Status")==="Retry Pending"&&val(s,"FB_Publish_Status")==="Retry Pending"&&
+  val(s,"Output_Status")==="Published"&&val(s,"Publish_Status")==="Failed"&&val(s,"Publish_Error_Stage")==="FBS3_FINISH"&&
+  !!exactLink(val(s,"Platform_Post_URL"),video)&&Number.isFinite(ms(val(s,"Published_At")));
+ if(!inProgress&&!terminal)return null;
+ return {n,id:s.id,profile:profile[0],uuid:profiles[profile[0]],item:item[0],video,approval,slot,...(terminal?{terminal:true}:{} )};
 }
 
 const exactLink=(value,id)=>{
@@ -37,8 +43,33 @@ const exactLink=(value,id)=>{
  if(new RegExp("^/reel/"+id+"/?$").test(u.pathname))return u.href;
  return null;}catch{return null;}
 };
+// Narrow, status-only recovery for a Published row with a contradictory
+// failed finish status. Keep the original URL/time and require both reads,
+// exact original schedule and profile, and untouched approval/hold fences.
+function terminalFbs4Block(entry,source,x,now){
+ const r=entry?.row,s=source?.row,b=r?.error_messages;
+ if(!r||!s||!b||Array.isArray(b)||r.airtable_record_id!==x.id||s.id!==x.id||r.output_number!==x.n||
+  entry.profileId!==x.profile||source.profile_id!==x.profile||r.content_profile_id!==x.uuid||r.content_item_airtable_id!==x.item||
+  r.platform!=="Facebook"||r.platform_output_type!=="Facebook Reel"||r.output_status!=="Published"||
+  r.publish_status!=="Failed"||r.review_status!=="Approved"||r.render_status!=="Rendered"||r.publish_method!=="Automated"||
+  r.auto_publish_enabled!==true||r.publish_retry_eligible!==true||r.do_not_publish!==false||r.test_run_id||r.publish_hold_reason||
+  r.fb_publish_status!=="Retry Pending"||b.FB_Slideshow_Status!=="Retry Pending"||b.Publish_Error_Stage!=="FBS3_FINISH"||
+  b.FB_Slideshow_Meta_Video_ID!==x.video||b.Platform_Post_ID!==x.video||
+  !exactLink(r.platform_post_url,x.video)||r.platform_post_url!==val(s,"Platform_Post_URL")||
+  !sameTime(r.published_at,val(s,"Published_At"))||ms(r.published_at)>now||ms(r.published_at)<ms(x.slot)-24*3600000||
+  b.Review_Decision_At!==x.approval||!sameTime(r.scheduled_post_date,x.slot)||!sameTime(r.studio_scheduled_at,x.slot)||ms(x.slot)>=now||
+  (b.Platform_Media_ID&&b.Platform_Media_ID!==x.video)||present(b.Manual_Published_URL)||present(b.Manual_Fallback_Required)||
+  present(b.Publish_Locked_By)||present(b.Publish_Locked_At)||present(b.Publish_Started_At)||present(b.Studio_Render_Review_Hold_Active)||
+  b.SM_2618_Creative_QA_Hold?.publishing_permitted===false||present(b.Replace_Transaction_ID)||present(b.Replace_Fingerprint)||
+  !["0","1"].includes(String(b.Publish_Attempt_Count))||String(b.Studio_Publish_Dispatch_Count)!=="1"||
+  val(s,"Publish_Attempt_Count")!==String(b.Publish_Attempt_Count)||val(s,"Studio_Publish_Dispatch_Count")!=="1"||
+  (r.publish_next_retry_at&&(!Number.isFinite(ms(r.publish_next_retry_at))||ms(r.publish_next_retry_at)>now)))
+   return "fbs4_terminal_identity_or_state_changed";
+ return null;
+}
 export function fbs4ExactBlock(entry,source,now){
  const r=entry?.row,s=source?.row,b=r?.error_messages,x=sourceCandidate(s);
+ if(x?.terminal)return terminalFbs4Block(entry,source,x,now);
  if(!x||!b||!s||r.airtable_record_id!==x.id||s.id!==x.id||r.output_number!==x.n||entry.profileId!==x.profile||source.profile_id!==x.profile||s.fields?.Content_Profile?.[0]!==x.profile||
   r.content_profile_id!==x.uuid||r.content_item_airtable_id!==x.item||r.platform!=="Facebook"||r.platform_output_type!=="Facebook Reel"||
   val(s,"Platform")!=="Facebook"||val(s,"Platform_Output_Type")!=="Facebook Reel"||
@@ -115,9 +146,14 @@ export function exactFbs4Patch(entry,source,receipt,now){
    return deny("fbs4_verified_public_receipt_required");
  const evidence={version:"3096-fbs4-public-receipt-v1",record_id:x.id,profile_id:x.profile,platform:"Facebook",remote_id:x.video,account_id:receipt.account_id,
   verified_public:true,verified_delivery:true,ownership_verified:true,provider_published_at:receipt.published_at,provider_permalink:url,checked_at:receipt.checked_at,evidence:receipt.evidence,recorded_at:new Date(now).toISOString(),provider_writes:0};
- const bag={...r.error_messages,Published_At:receipt.published_at,Platform_Post_URL:url,Output_Status:"Published",Publish_Status:"Published",Publish_Retry_Eligible:false,
+ // For the race case preserve the actual existing canonical publication
+ // clock and permalink; Meta's created_time is separate provider evidence.
+ const publishedAt=x.terminal?r.published_at:receipt.published_at;
+ const platformUrl=x.terminal?r.platform_post_url:url;
+ if(x.terminal&&Math.abs(ms(publishedAt)-published)>24*3600000)return deny("fbs4_terminal_provider_time_conflict");
+ const bag={...r.error_messages,Published_At:publishedAt,Platform_Post_URL:platformUrl,Output_Status:"Published",Publish_Status:"Published",Publish_Retry_Eligible:false,
   FB_Publish_Status:"Published",FB_Slideshow_Status:"Published",Platform_Post_ID:x.video,SM_3159_Verified_Public_Receipt:evidence};
- return {ok:true,body:{output_status:"Published",publish_status:"Published",published_at:receipt.published_at,platform_post_url:url,publish_retry_eligible:false,fb_publish_status:"Published",updated_at:new Date(now).toISOString(),error_messages:bag}};
+ return {ok:true,body:{output_status:"Published",publish_status:"Published",published_at:publishedAt,platform_post_url:platformUrl,publish_retry_eligible:false,fb_publish_status:"Published",updated_at:new Date(now).toISOString(),error_messages:bag}};
 }
 
 export function isExactFbs4(row){return val(row,"Platform")==="Facebook"&&!!sourceCandidate(row);}
