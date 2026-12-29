@@ -9,6 +9,7 @@ import {
 } from "./carousel-ap1c-image-url-heal.mjs";
 import { deskHealOutputFilter } from "./supabase-pipeline-reads.mjs";
 import { AP1C_PUBLIC_HEAD_OBSERVATIONS,AP1C_PUBLIC_HEAD_PRIORITY } from "./carousel-ap1c-external-head-5787.mjs";
+import { LEGACY_ORIGIN_ROSTER, LEGACY_ORIGIN_PUBLIC_HEADS, legacyOriginPriorities, legacyOriginAdvance, legacyOriginSettlement, legacyOriginHead } from "./carousel-legacy-origin-4874.mjs";
 
 const sticky = {
   airtable_record_id: "recPqnG5yxu0TD3E4",
@@ -338,5 +339,88 @@ test("exact external bootstrap includes only fully measured packages; no fabrica
  for(const n of AP1C_PUBLIC_HEAD_PRIORITY){
   const rows=AP1C_PUBLIC_HEAD_OBSERVATIONS.filter(x=>x.number===n);
   assert.deepEqual(rows.map(x=>x.order),Array.from({length:rows.length},(_,i)=>i+1));
+ }
+});
+
+test("confirmed legacy origin priority is exact, one metadata followup maximum and preserves ordinary cursor",async()=>{
+ const numbers=Object.keys(LEGACY_ORIGIN_ROSTER).map(Number).sort((a,b)=>a-b);
+ assert.equal(numbers.length,20);
+ assert.equal(LEGACY_ORIGIN_PUBLIC_HEADS.length,90);
+ assert.equal(new Set(LEGACY_ORIGIN_PUBLIC_HEADS.map(x=>x.url)).size,90);
+ const n=numbers[0], id=LEGACY_ORIGIN_ROSTER[n], base={schema:1,last:99999};
+ assert.deepEqual(legacyOriginPriorities(base),numbers);
+ const advanced=legacyOriginAdvance(base,n);
+ const candidate={output_number:n,airtable_record_id:id};
+ const result={deferred:[{reason:"legacy_manifest_metadata_restored"}],provenanceRestored:4};
+ const pending=legacyOriginSettlement(advanced,candidate,result,false);
+ assert.equal(pending.last,99999);
+ assert.deepEqual(legacyOriginPriorities(pending),[n]);
+ const consumed=legacyOriginAdvance(pending,n);
+ assert.deepEqual(legacyOriginPriorities(legacyOriginSettlement(consumed,candidate,result,true)),numbers.slice(1));
+ assert.deepEqual(legacyOriginPriorities(legacyOriginAdvance(pending,null)),numbers.slice(1));
+ assert.deepEqual(legacyOriginPriorities(legacyOriginAdvance(base,null)),[]);
+ assert.equal(legacyOriginSettlement(advanced,{...candidate,airtable_record_id:"recAAAAAAAAAAAAAA"},result,false).legacy_origin_pending,undefined);
+ let calls=0;
+ const bucket={head:async key=>{calls++;return {key}}};
+ assert.equal(await legacyOriginHead(bucket,{airtable_record_id:id},"studio/previews/lettered/"+id+"/0.jpg")?.then(x=>x.key),"studio/previews/lettered/"+id+"/0.jpg");
+ for(const key of ["studio/state/private.json","studio/previews/lettered/recAAAAAAAAAAAAAA/0.jpg","studio/previews/lettered/"+id+"/00.jpg","studio/previews/lettered/"+id+"/../0.jpg"])
+  assert.equal(await legacyOriginHead(bucket,{airtable_record_id:id},key),null);
+ assert.equal(calls,1);
+});
+
+test("legacy origin must use preview bucket and separate guarded metadata and rearm turns",async()=>{
+ const number=9738,id=LEGACY_ORIGIN_ROSTER[number],proofs=LEGACY_ORIGIN_PUBLIC_HEADS.filter(p=>p.number===number);
+ const clock=Math.max(...proofs.map(p=>p.checkedAt))+1000,at=new Date(clock-60000).toISOString(),old="2026-11-01T00:00:00Z";
+ const uuid=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
+ const profile="recABCDEFGHIJKLMN";
+ for(const mode of ["success","missing_origin","explicit_http","byte_conflict","hold"]){
+  let row={...structuredClone(sticky),airtable_record_id:id,output_number:number,content_profile_id:uuid(9),updated_at:at,
+   selected_clip_count:proofs.length,selected_assets:null,render_clip_list:null,do_not_publish:mode==="hold",review_status:"Approved",output_status:"Approved for Publishing",
+   publish_status:"Ready to Schedule",publish_method:"Automated",auto_publish_enabled:true,scheduled_post_date:new Date(clock+86400000).toISOString(),
+   publish_retry_eligible:false,error_messages:{...sticky.error_messages,IG_Carousel_Retry_Count:1,IG_Carousel_Children_Ready_Count:0,
+    Publish_Locked_At:old,Publish_Started_At:old,Last_Publish_Attempt_At:old,Publish_Locked_By:null}};
+  let slides=[],assets=[],heads=[];
+  for(const p of proofs){const i=p.order,drive="sourceMediaFile"+String(i).repeat(5);
+   slides.push({id:uuid(i),current_order:i,updated_at:at,deleted_from_carousel:false,ig_child_container_id:null,fields:{
+    "Slide Number":i,"Platform Output":[id],PO_Output_ID:[number],Shared_Asset_Approved:true,"Review Status":"Final Approved",
+    "Final Image URL":p.url,"Current Image URL":p.url,"Watermarked Image URL":p.url,Asset_4x5_File_URL:"https://drive.google.com/file/d/"+drive+"/view",
+    Asset_4x5_Public_URL:p.url,Asset_4x5_Public_Status:"Ready",IG_Public_Asset_URL:p.url,IG_Public_Asset_Status:"Ready"}});
+   assets.push({airtable_record_id:"rec"+String(i).repeat(14),google_drive_file_id:drive,active:true,do_not_use:false,asset_status:"Available",rights:"Owned",profile});
+   heads.push({key:new URL(p.url).pathname.slice(1),etag:p.etag,size:p.size,httpMetadata:{contentType:"image/jpeg"}});
+  }
+  const key="studio/state/recovery-4874/ap1c-image-url-cursor-v2.json",state=new Map([[key,JSON.stringify({schema:1,last:9000})]]);
+  let originReads=0,reads=[],metadataWrites=[],rearms=[],phase=1;
+  const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://fixture.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"fixture",
+   STUDIO_MEDIA:{get:async k=>state.has(k)?{text:async()=>state.get(k)}:null,put:async(k,v)=>{state.set(k,v);return {etag:"stored"};},head:async()=>assert.fail("state bucket is not the origin")},
+   ...(mode==="missing_origin"?{}:{QA_RENDER_PREVIEWS:{head:async k=>{originReads++;const h=heads.find(x=>x.key===k);return phase===2&&mode==="byte_conflict"?{...h,etag:"0".repeat(32)}:h;}}})};
+  const opts={nowMs:clock,legacyOriginPriority:true,lock:async(_id,fn)=>fn(),read:async path=>{
+   reads.push(path);if(path.includes("&select=airtable_record_id,output_number&")){if(mode!=="missing_origin")assert.match(path,/airtable_record_id=in\.\(/);return [{airtable_record_id:id,output_number:number}];}
+   if(path.startsWith("carousel_slides?"))return slides;
+   if(path.startsWith("content_profiles?"))return [{airtable_record_id:profile}];
+   if(path.startsWith("media_assets?"))return assets;
+   return [row];
+  },patchSlides:async(path,args)=>{
+   metadataWrites.push(args.body);if(path.startsWith("carousel_slides?")){const slide=slides.find(s=>path.includes(s.id));slide.fields=args.body.fields;return [{id:slide.id}];}
+   row={...row,...args.body};return [{airtable_record_id:id,selected_assets:row.selected_assets,render_clip_list:row.render_clip_list}];
+  },verifyPublic:async()=>({ok:false,reason:mode==="explicit_http"?"public_source_head_http_404":"public_source_head_unverified"}),
+   write:async(_path,args)=>{rearms.push(args.body);return [{airtable_record_id:id}];}};
+  const first=await studioHealIgCarouselAp1cImageUrl(env,opts);
+  assert.equal(rearms.length,0,mode);
+  if(mode==="missing_origin"||mode==="hold"){assert.equal(metadataWrites.length,0,mode);assert.equal(originReads,0,mode);continue;}
+  assert.equal(first.deferred[0].reason,"legacy_manifest_metadata_restored",mode);
+  assert.equal(metadataWrites.length,proofs.length+1,mode);
+  assert.equal(JSON.parse(state.get(key)).legacy_origin_pending,number);
+  assert.equal(originReads,proofs.length);
+  assert.equal(row.review_status,"Approved");assert.equal(row.error_messages.IG_Carousel_Error_Message,sticky.error_messages.IG_Carousel_Error_Message);
+  phase=2;
+  const next=await studioHealIgCarouselAp1cImageUrl(env,opts);
+  assert.equal(JSON.parse(state.get(key)).legacy_origin_pending,undefined);
+  assert.equal(JSON.parse(state.get(key)).last,9000);
+  if(mode==="success"){
+   assert.equal(next.healed[0].externalHeadProofCount,proofs.length);
+   assert.equal(rearms.length,1);assert.equal(rearms[0].ig_carousel_status,"Ready for Asset Prep");
+   for(const f of ["review_status","publish_status","scheduled_post_date","do_not_publish","publish_retry_eligible"])assert.equal(Object.hasOwn(rearms[0],f),false);
+  }else{assert.equal(rearms.length,0,mode);assert.equal(next.deferred[0].reason,mode==="explicit_http"?"public_source_head_http_404":"public_source_head_unverified");}
+  assert.equal(originReads,mode==="explicit_http"?proofs.length:mode==="byte_conflict"?proofs.length+2:proofs.length*2,mode);
  }
 });
