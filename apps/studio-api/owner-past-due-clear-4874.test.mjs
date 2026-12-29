@@ -50,14 +50,14 @@ function harness(rows, { neighbour = false, race = false, reserved = false } = {
     read: async (id) => entry({ ...rows.find((r) => r.airtable_record_id === id) }) }) };
 }
 
-const THIRD = [5401, 10834, 10835, 10837, 11131, 11136, 11137, 11251, 11259, 11305, 11340, 11653, 11682, 11687, 13544, 13615, 13616, 13617];
+const THIRD = [5401, 10834, 10835, 10837, 11131, 11136, 11137, 11251, 11259, 11305, 11310, 11340, 11616, 11650, 11653, 11682, 11686, 11687, 11880, 13544, 13615, 13616, 13617];
 test("the exact owner lists, in daytime, each naming its own hold", () => {
   const all = Object.values(PAST_DUE_CLEAR_PLAN), number = (a, b) => a - b;
   assert.deepEqual(all.filter((p) => !p.hold).map((p) => p.number).sort(number), [11811, 11921, 12924, 13169, 13173, 13378]);
   assert.deepEqual(all.filter((p) => p.hold).map((p) => p.number).sort(number), THIRD);
   for (const { at } of all) {
-    const hour = new Date(at).getUTCHours() - 6;
-    assert.ok(hour >= 8 && hour <= 20 && Date.parse(at) < Date.parse("2027-02-01T00:00:00Z"));
+    const hour = (new Date(at).getUTCHours() + 18) % 24;
+    assert.ok(hour >= 8 && hour <= 20 && Date.parse(at) <= Date.parse("2027-02-01T00:00:00Z"));
   }
 });
 
@@ -81,6 +81,23 @@ test("an outright Facebook refusal may be sent again, any other error may not", 
   row.error_messages.Platform_Media_ID = "1"; assert.equal(pastDueClearBlock(row, NOW), "send_evidence");
   delete row.error_messages.Platform_Media_ID; row.error_messages.Publish_Error_Stage = "TIMEOUT";
   assert.equal(pastDueClearBlock(row, NOW), "send_evidence");
+});
+
+test("a prepared-only YouTube post and a refused Facebook upload may go, but only with that exact proof", () => {
+  const yt = ids.find((key) => PAST_DUE_CLEAR_PLAN[key].prepared), fb = ids.find((key) => PAST_DUE_CLEAR_PLAN[key].uploadRefused);
+  const a = post(yt); Object.assign(a.error_messages, { Publish_Attempt_Count: 1, YouTube_Upload_Status: "Ready" });
+  assert.equal(pastDueClearBlock(a, NOW), null);
+  assert.equal(pastDueClearPatch(entry(a), NOW).error_messages.Publish_Attempt_Count, 0);
+  assert.equal(pastDueClearBlock({ ...a, error_messages: { ...a.error_messages, YouTube_Upload_Status: "Uploading" } }, NOW), "send_evidence");
+  assert.equal(pastDueClearBlock({ ...a, error_messages: { ...a.error_messages, YouTube_Video_ID: "x" } }, NOW), "send_evidence");
+  const b = post(fb); Object.assign(b.error_messages, { FB_Slideshow_Meta_Video_ID: "3655",
+    FB_Slideshow_Error_Message: "FBS3 FBS3_UPLOAD failed. HTTP 400: Request processing failed" });
+  assert.equal(pastDueClearBlock(b, NOW), null);
+  const saved = pastDueClearPatch(entry(b), NOW).error_messages;
+  assert.equal(saved.FB_Slideshow_Meta_Video_ID, ""); assert.equal(saved.FB_Slideshow_Status, "Video Ready");
+  assert.equal(saved.Studio_Owner_Past_Due_Clear_20261227.refused_video_id, "3655");
+  assert.equal(pastDueClearBlock({ ...b, error_messages: { ...b.error_messages, FB_Slideshow_Error_Message: "timeout" } }, NOW), "send_evidence");
+  assert.equal(pastDueClearBlock({ ...b, error_messages: { ...b.error_messages, Platform_Post_ID: "1" } }, NOW), "send_evidence");
 });
 
 test("the publisher refuses each post today and accepts it at the new time", () => {
