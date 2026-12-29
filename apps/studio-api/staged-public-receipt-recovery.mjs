@@ -75,6 +75,25 @@ export function stagedReceiptPatch(entry,source,receipt,now){
     ...(r.platform==="Instagram"&&r.platform_output_type==="Instagram Carousel"?{ig_carousel_status:"Published"}:{}),
     error_messages:bag}};
 }
+// A full history bag can exceed the safe URL budget. Only this independently
+// proven terminal Reel has a narrowly scoped, body-CAS equivalent. Never
+// degrade to a timestamp-only selector or replay an uncertain write.
+const TERMINAL_BODY_KEYS=Object.freeze(["id","airtable_record_id","output_number","content_item_id","content_profile_id","content_item_airtable_id","platform","platform_output_type","output_status","publish_status","review_status","render_status","publish_method","auto_publish_enabled","publish_retry_eligible","do_not_publish","test_run_id","publish_hold_reason","publish_hold_set_at","publish_hold_released_at","fb_publish_status","scheduled_post_date","studio_scheduled_at","youtube_scheduled_publish_at","published_at","platform_post_url","publish_next_retry_at","updated_at","error_messages","platform_publish_response","asset_set_revision","final_file_url","publish_asset_url","studio_preview_url","platform_publish_response_text","publish_hold_source","publish_hold_release_actor"]);
+export function terminalFbs4BodyCasRequest(row,patch){
+  if(row?.platform!=="Facebook"||row.platform_output_type!=="Facebook Reel"||
+    row.output_status!=="Published"||row.publish_status!=="Failed"||
+    row.error_messages?.Publish_Error_Stage!=="FBS3_FINISH"||!patch?.ok||
+    patch.body?.published_at!==row.published_at||patch.body?.platform_post_url!==row.platform_post_url||
+    patch.body?.fb_publish_status!=="Published"||patch.body?.publish_status!=="Published"||
+    TERMINAL_BODY_KEYS.some(k=>!Object.hasOwn(row,k)))return null;
+  const receipt=patch.body.error_messages?.SM_3159_Verified_Public_Receipt;
+  if(receipt?.version!=="3096-fbs4-public-receipt-v1"||receipt.record_id!==row.airtable_record_id||
+    receipt.verified_public!==true||receipt.verified_delivery!==true||receipt.ownership_verified!==true||
+    receipt.provider_writes!==0)return null;
+  const body={p_expected:Object.fromEntries(TERMINAL_BODY_KEYS.map(k=>[k,row[k]??null])),p_receipt:receipt};
+  return new TextEncoder().encode(JSON.stringify(body)).length<=256*1024?body:null;
+}
+
 async function claim(bucket,key,data){
   const wrote=await bucket.put(key,JSON.stringify(data),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
   if(!wrote)return false;
@@ -176,8 +195,15 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
         }
         // Existing full-bag/updated_at CAS protects concurrent provider stamps.
         // No provider operation can occur after the canonical write.
-        const selector=overdueMaeExactSelector(latest.row);
-        const written=await rest(selector,{method:"PATCH",body:patch.body,headers:{Prefer:"return=representation"}});
+        let selector,bodyCas;
+        try{selector=overdueMaeExactSelector(latest.row);}
+        catch(error){
+          if(error?.message!=="overdue_mae_exact_selector_too_large")throw error;
+          bodyCas=terminalFbs4BodyCasRequest(latest.row,patch);
+          if(!bodyCas)return {status:"oversized_receipt_no_write"};
+        }
+        const written=selector?await rest(selector,{method:"PATCH",body:patch.body,headers:{Prefer:"return=representation"}})
+          :await rest("rpc/studio_4874_fbs4_terminal_receipt_cas",{method:"POST",body:bodyCas});
         if(!Array.isArray(written)||written.length!==1||written[0].id!==latest.row.id)
           return {status:"cas_unconfirmed_no_replay"};
         const verified=await read(id),v=verified?.row;
