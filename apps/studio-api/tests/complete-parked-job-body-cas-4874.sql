@@ -1,10 +1,10 @@
 \set ON_ERROR_STOP on
 begin;
-do $ begin
+do $$ begin
   if not exists(select 1 from pg_roles where rolname='anon') then create role anon; end if;
   if not exists(select 1 from pg_roles where rolname='authenticated') then create role authenticated; end if;
   if not exists(select 1 from pg_roles where rolname='service_role') then create role service_role; end if;
-end $;
+end $$;
 create table public.idea_candidates(id uuid primary key,payload jsonb);
 create table public.production_requests(id uuid primary key,airtable_record_id text,request_status text,updated_at timestamptz,
   production_job jsonb,production_notes text,idea_candidate_id uuid references public.idea_candidates,
