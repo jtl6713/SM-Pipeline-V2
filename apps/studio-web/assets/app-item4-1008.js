@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1239-save-photos";
+  const BUILD_ID = "item4-0.6.1240-direct-drive";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -26124,19 +26124,23 @@ function timedScriptAssetLabel(asset, index) {
 
     function pipelineFinishedFile(row) {
       if (row.file_released) return "";
-      let id = row.final_file_id;
+      const drive = id => /^[\w-]{10,}$/.test(id || "") ? "https://drive.google.com/uc?export=download&id=" + id : "";
+      const direct = drive(row.final_file_id);
+      if (direct) return direct;
+      let media = "";
       for (const value of [row.final_file_url, row.publish_asset_url, row.output_url]) {
         if (!value) continue;
         try {
           const url = new URL(value);
           if (url.username || url.password) continue;
           if (url.origin === "https://drive.google.com") {
-            id ||= url.pathname.match(/^\/file\/d\/([\w-]+)/)?.[1] || url.searchParams.get("id");
+            const link = drive(url.pathname.match(/^\/file\/d\/([\w-]+)/)?.[1] || url.searchParams.get("id"));
+            if (link) return link;
           }
-          if (url.origin === "https://media.chicagoshining.com" && /\.(mp4|mov|webm|jpe?g|png|webp|avif|gif)$/i.test(url.pathname)) return url.href;
+          if (url.origin === "https://media.chicagoshining.com" && /\.(mp4|mov|webm|jpe?g|png|webp|avif|gif)$/i.test(url.pathname)) media ||= url.href;
         } catch { /* Try the next finished asset. */ }
       }
-      return /^[\w-]{10,}$/.test(id || "") ? "https://drive.google.com/uc?export=view&id=" + id : "";
+      return media;
     }
 
     async function savePipelineMedia(url, label) {
@@ -26237,7 +26241,9 @@ function timedScriptAssetLabel(asset, index) {
         ? `<button type="button" class="creative-button pipeline-photo-preview-button" data-pipeline-photo-preview="${escapeHtml(r.id)}" title="Review ordered photos in this exact output">View photos</button>`
         : "";
       const file = galleryPreviewButton ? "" : pipelineFinishedFile(r);
-      const download = !file ? "" : `<button type="button" class="creative-button pipeline-download" data-file="${escapeHtml(file)}" data-number="${escapeHtml(String(r.output_id || r.id))}">Save to Photos</button>`;
+      const download = !file ? "" : file.startsWith("https://drive.google.com/")
+        ? `<a class="creative-button pipeline-download" target="_blank" rel="noopener noreferrer" href="${escapeHtml(file)}">Download from Google Drive</a>`
+        : `<button type="button" class="creative-button pipeline-download" data-file="${escapeHtml(file)}" data-number="${escapeHtml(String(r.output_id || r.id))}">Save to Photos</button>`;
       const rowOpen = canOpen
         ? ` class="pipeline-open-row pipeline-compact-row" data-open-output-id="${escapeHtml(r.id)}" data-platform="${escapeHtml(platformSlug)}" tabindex="0"`
         : ` class="pipeline-compact-row" data-platform="${escapeHtml(platformSlug)}"`;
