@@ -408,6 +408,9 @@ def _named_place(value: str) -> str:
     return " ".join(match.group(1).split()) if match else ""
 
 
+LOCATION_ADVICE = "photo_location_differs_from_title"
+
+
 def _manifest_location_mismatch(output: dict[str, Any], clips: list[dict[str, Any]]) -> bool:
     title_place = _named_place(field_str(output, "Output_Title"))
     if not title_place:
@@ -427,10 +430,10 @@ def _manifest_location_mismatch(output: dict[str, Any], clips: list[dict[str, An
 
 
 def manifest_location_mismatch(output: dict[str, Any]) -> bool:
-    """Reject visibly foreign named source locations at every Facebook stage.
+    """Notice source photos named after a different place than the title.
 
-    This checks original source filenames rather than the overlaid image title:
-    an Echo Park label applied to Runyon Canyon does not make its media valid.
+    Advice only (owner, Dec 29 2026): each Facebook stage reports it and goes on.
+    It reads original source filenames, not the title printed on the image.
     """
     raw = field(output, "Render_Clip_List_JSON")
     try:
@@ -513,9 +516,6 @@ def recover_missing_photo_slides(
         clips = None
     if not isinstance(clips, list) or len(clips) != expected:
         return {"created": 0, "reason": "approved_manifest_missing_or_incomplete"}
-    if _manifest_location_mismatch(output, clips):
-        return {"created": 0, "reason": "source_location_mismatch"}
-
     urls: set[str] = set()
     drive_ids: set[str] = set()
     rows: list[dict[str, Any]] = []
