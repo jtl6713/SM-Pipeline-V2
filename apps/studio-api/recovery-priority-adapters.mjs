@@ -125,6 +125,11 @@ export async function runRecoveryPriorityProduction(env,ctx,scheduledAt,{actor='
    if(!await verifyAgentAuthorization())return {status:'scope_or_health_unverified'};
    const evaluated=await studioHealPromotedMissingFanout(env,{limit:4,ctx,guardedSelectedPhotoOnly:true,
     postIncidentOnly:scope?.postIncidentOnly===true,agentRecoveryProfiles:PRODUCTION_AGENT_PROFILE_IDS,agentRecoveryHealthy:healthy});
+   // Hand-approved sets whose posts were only partly created have no origin
+   // tag, so guarded discovery never returns them. Same gate, only when this
+   // turn did nothing else, and still at most one verified set.
+   if(evaluated?.status==='adapter_evaluated'&&!evaluated.attempted&&healthy())
+    await studioHealPromotedMissingFanout(env,{limit:4,ctx,manualSubmittedOnly:true});
    if(!scope?.postIncidentOnly||!env.PIPELINE_RUNNER_SHARED_SECRET||!env.PIPELINE_RUNNER_URL)return evaluated;
    return resumeRepairedStamp(evaluated,{
     bucket:env.STUDIO_MEDIA,healthy,
