@@ -258,3 +258,5 @@
 2026-12-29 CT — 0.10.1525-gallery-review-slides: Keep pending native gallery slides unapproved through Factory review. Legacy owned recovery packages are no longer rewritten to Final Approved by lettered-slide refresh, and carousel write-through keeps gallery proof and source identity fields.
 
 2026-12-29 CT — 0.10.1526-fbs4-terminal-receipt-4874: Protected release of merged #5978 (8/8 workflows; 5,292/5,292 API regressions). The existing fenced staged receipt lane checks exact terminal Facebook Reel finish contradictions from owned provider GET evidence only. Preserve existing publication and schedule clocks, approval/holds, dispatch counters, and existing cron/egress budget. No provider write, repost, renderer/Runner restart, or extra database cadence. Require production activation and independent canonical and Factory readback before counting an exit.
+
+2026-12-29 CT — 0.10.1527-owner-cleared-4874: Repair three more galleries the owner cleared, and let him approve swapped photos in Factory (#4874).

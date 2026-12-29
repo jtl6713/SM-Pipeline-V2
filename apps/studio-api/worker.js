@@ -1629,7 +1629,7 @@ export default {
           // Previous release: 0.10.1396-six-video-defaults-4874
           // Previous release: 0.10.1399-landmark-match-4874
           // Previous release: 0.10.1524-gallery-repair-4874
-          version: "0.10.1526-fbs4-terminal-receipt-4874",
+          version: "0.10.1527-owner-cleared-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5424,7 +5424,7 @@ export default {
           if (collectorMinute % 5 === 0) ctx.waitUntil(applyOwnerTikTokRetry(env)
             .then((results) => results.length && console.info("4874 owner TikTok retry", JSON.stringify(results)))
             .catch((error) => console.warn("4874 owner TikTok retry failed", String(error?.message || error))));
-          // One-time owner repair of 24 upcoming galleries; remove when complete.
+          // One-time owner repair of 27 upcoming galleries; remove when complete.
           ctx.waitUntil(applyOwnerGalleryRepair(env)
             .then((results) => results.length && console.info("4874 owner gallery repair", JSON.stringify(results)))
             .catch((error) => console.warn("4874 owner gallery repair failed", String(error?.message || error))));

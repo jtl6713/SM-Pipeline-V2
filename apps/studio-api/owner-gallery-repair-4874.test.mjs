@@ -34,7 +34,7 @@ function harness(row, slides, { image = jpeg, status = 200 } = {}) {
     if (path.startsWith("platform_outputs")) {
       if (options) {
         assert.equal(options.method, "PATCH"); assert.match(path, /updated_at=eq\..*published_at=is\.null.*do_not_publish=eq\.false/);
-        for (const key of ["scheduled_post_date", "output_caption", "publish_status", "publish_hold_reason", "selected_assets"]) assert.ok(!(key in options.body));
+        for (const key of ["scheduled_post_date", "output_caption", "publish_status", "publish_hold_reason", ...(row.selected_assets ? ["selected_assets"] : [])]) assert.ok(!(key in options.body));
         Object.assign(row, options.body); return [{ airtable_record_id: ID }];
       }
       return path.includes("=in.(") ? (row.error_messages.Studio_Owner_Gallery_Repair_20261229 ? [] : [{ airtable_record_id: ID }]) : [structuredClone(row)];
@@ -47,11 +47,12 @@ function harness(row, slides, { image = jpeg, status = 200 } = {}) {
 }
 const live = (slides) => slides.filter((s) => !s.deleted_from_carousel);
 
-test("the list is the 24 repairable galleries; the unclear ones are left out", () => {
+test("the list is the 27 repairable galleries; only the owner's three are cleared", () => {
   const numbers = Object.values(GALLERY_REPAIRS).map((p) => p.number);
-  assert.equal(numbers.length, 24); assert.equal(new Set(numbers).size, 24);
+  assert.equal(numbers.length, 27); assert.equal(new Set(numbers).size, 27);
   for (const { mark } of Object.values(GALLERY_REPAIRS)) assert.match(mark, /^[a-f0-9]{24}$/);
-  for (const n of [7997, 7999, 8803, 9859, 9954, 10096, 13306, 13307]) assert.ok(!numbers.includes(n));
+  assert.deepEqual(Object.values(GALLERY_REPAIRS).filter((p) => p.cleared).map((p) => p.number).sort(), [8803, 9859, 9954]);
+  for (const n of [7997, 7999, 10096, 13306, 13307]) assert.ok(!numbers.includes(n));
 });
 
 test("slides get their source ids and the approval; date, caption and photos stay", async () => {
@@ -100,6 +101,23 @@ test("an expired Instagram draft is cleared and kept as history; the list expire
   assert.deepEqual(await h.run(m, GALLERY_REPAIR_EXPIRES), []); assert.equal((await h.run(m))[0].outcome, "repaired");
   assert.equal(row.error_messages.IG_Carousel_Parent_Container_ID, ""); assert.equal(row.error_messages.Studio_Owner_Gallery_Repair_20261229.prior_parent, "179");
   assert.deepEqual(slides.map((s) => s.fields.IG_Child_Container_ID), ["", ""]);
+});
+
+test("a post the owner cleared gets its photo list back, his decision, and fresh Facebook uploads", async () => {
+  const lost = { platform: "Facebook", platform_output_type: "Facebook Photo Set", ig_carousel_status: null, fb_publish_status: "Creating Photo Media",
+    selected_assets: null, render_clip_list: null };
+  const bag = { Review_Decision_At: null, FB_Photo_IDs_JSON: "[\"1\",\"2\"]", Publish_Locked_By: "FB1" };
+  const uploads = () => [slide(0, 1, { FB_Photo_ID: "1", FB_Photo_Status: "Ready" }), slide(1, 2, { FB_Photo_ID: "2", FB_Photo_Status: "Ready" })];
+  const extra = `, cleared: true, sources: [["${family(0)}", "${drive(0)}", "A-1"], ["${family(1)}", "${drive(1)}", "A-2"]]`;
+  const row = output(lost, bag), slides = uploads(), m = await load(row, slides, extra);
+  assert.deepEqual(await harness(row, slides).run(m), [{ number: NUMBER, outcome: "repaired" }]);
+  assert.deepEqual(row.render_clip_list.map((c) => [c.order, c.url, c.assetName, c.mediaAssetRecordId]), [[1, url(0), "A-1", family(0)], [2, url(1), "A-2", family(1)]]);
+  assert.equal(row.error_messages.FB_Photo_IDs_JSON, ""); assert.equal(row.error_messages.Publish_Locked_By, "");
+  assert.equal(row.error_messages.Review_Decision_At, "2026-12-29T16:21:00Z"); assert.equal(row.error_messages.Studio_Owner_Gallery_Repair_20261229.prior_photo_ids, bag.FB_Photo_IDs_JSON);
+  for (const s of slides) { assert.equal(s.fields["Approved For Final"], true); assert.ok(!Object.keys(s.fields).some((k) => k.startsWith("FB_Photo_"))); }
+  // A real post id still stops it.
+  const posted = output(lost, { ...bag, Platform_Post_ID: "9" }), kept = uploads();
+  assert.equal((await harness(posted, kept).run(m))[0].outcome, "send_evidence"); assert.equal(kept[0].fields.FB_Photo_ID, "1");
 });
 
 test("the worker runs it once a minute and the finished slide approval is gone", () => {

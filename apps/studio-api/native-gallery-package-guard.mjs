@@ -193,9 +193,11 @@ const STUDIO_GALLERY = "SM_Studio_Native_Gallery_2873";
 const STUDIO_APPROVAL = "SM_Factory_Studio_Gallery_Approval_2873";
 const LEGACY_OWNED = "SM_4630_Legacy_Owned_Replacement_v1";
 const LEGACY_FERRY = "SM_4630_Ferry_Distinct_Owned_Replacement_v1";
+/** Photos the owner asked to have replaced after he had approved the post; only his new Approve click makes them final. */
+export const OWNER_SWAP = "Studio_Owner_Photo_Swap_v1";
 const LEGACY_APPROVAL = "SM_Factory_Legacy_Owned_Gallery_Approval_v1";
 const legacyMarkerKey = bag => bag?.[LEGACY_OWNED] ? LEGACY_OWNED : bag?.[LEGACY_FERRY] ? LEGACY_FERRY : null;
-const slideSha = slide => slide.fields?.[STUDIO_GALLERY]?.sha256 || slide.fields?.[legacyMarkerKey(slide.fields)]?.sha256 || sourceQa(slide.fields)?.verified_branded_sha256 ||
+const slideSha = slide => slide.fields?.[STUDIO_GALLERY]?.sha256 || slide.fields?.[OWNER_SWAP]?.sha256 || slide.fields?.[legacyMarkerKey(slide.fields)]?.sha256 || sourceQa(slide.fields)?.verified_branded_sha256 ||
   siblingMarker(slide.fields)?.prior_verified_media_evidence?.verified_branded_sha256;
 
 export function siblingGalleryReviewEligible(output) {
@@ -507,7 +509,18 @@ export async function preflightLegacyOwnedGallery(env, output) {
   return {slides,pending:slides.filter(s=>s.fields["Approved For Final"]!==true).length,legacyOwned:true,legacyKey:key};
 }
 
+async function preflightOwnerPhotoSwap(env, output) {
+  const slides = await readNycOwnerGallerySlides(env, output), sources = output.error_messages[OWNER_SWAP].slides;
+  const checked = inspectNativeGalleryPublicationPackage(output, slides.map(s => ({ ...s, fields: { ...s.fields, Shared_Asset_Approved: true, "Approved For Final": true } })));
+  if (!checked.eligible || output.output_status !== "Ready for Review" || output.review_status !== "Review Sent" || output.published_at
+      || !Array.isArray(sources) || slides.some((s, i) => !SHA256.test(String(sources[i] || "")) || s.fields[OWNER_SWAP]?.sha256 !== sources[i])) {
+    throw Error("Native gallery publication blocked: swapped photos changed (output #" + output.output_number + ")");
+  }
+  return { slides, pending: slides.filter(s => s.fields["Approved For Final"] !== true).length, ownerSwap: true };
+}
+
 export async function preflightNycOwnerGalleryApproval(env, output) {
+  if (output?.error_messages?.[OWNER_SWAP]) return preflightOwnerPhotoSwap(env, output);
   if (legacyMarkerKey(output?.error_messages)) return preflightLegacyOwnedGallery(env,output);
   if (output?.error_messages?.[STUDIO_GALLERY]) return preflightStudioOwnerGallery(env, output);
   if (siblingGalleryReviewEligible(output)) return preflightSiblingGallery(env,output);
@@ -557,7 +570,7 @@ export async function finalizeNycOwnerGalleryOnFactoryClick(env, output, {
     throw Error("Original Factory intent recovery: gallery revision changed; fresh review required");
   }
   if (!proof || !proof.pending) return proof;
-  if (proof.legacyOwned && originalIntentRecovery) throw Error("Legacy owned replacement requires a new authenticated approval, not historical intent replay");
+  if ((proof.legacyOwned || proof.ownerSwap) && originalIntentRecovery) throw Error("Legacy owned replacement requires a new authenticated approval, not historical intent replay");
   // A historic Failed/accepted batch must never silently consent to NEW
   // corrected slides. Require the Factory request itself to postdate the
   // explicit owner hold release recorded on the canonical output.
@@ -566,6 +579,8 @@ export async function finalizeNycOwnerGalleryOnFactoryClick(env, output, {
       || !Number.isFinite(Date.parse(String(submittedAt || "")))
       || (proof.legacyOwned
         ? Date.parse(submittedAt) < Math.max(Date.parse(output.error_messages[proof.legacyKey].at),Date.parse(output.updated_at))
+        : proof.ownerSwap
+        ? !(Date.parse(submittedAt) >= Date.parse(output.error_messages[OWNER_SWAP].prepared_at))
         : proof.studioOwned
         ? Date.parse(submittedAt) < Date.parse(output.error_messages[STUDIO_GALLERY].prepared_at)
         : (!Number.isFinite(Date.parse(String(output.publish_hold_released_at || "")))
@@ -573,7 +588,7 @@ export async function finalizeNycOwnerGalleryOnFactoryClick(env, output, {
       || (proof.siblingRepair && Date.parse(submittedAt)<Date.parse(siblingMarker(output.error_messages).at))) {
     throw Error("Native gallery final approval requires a new authenticated Factory submitter and request AFTER the owner hold release");
   }
-  if (proof.siblingRepair || proof.studioOwned || proof.legacyOwned) {
+  if (proof.siblingRepair || proof.studioOwned || proof.legacyOwned || proof.ownerSwap) {
     // Fresh public bytes, bounded to one image at a time; no provider calls.
     for(const slide of proof.slides) await verifySiblingGalleryBytes(slide);
   }
