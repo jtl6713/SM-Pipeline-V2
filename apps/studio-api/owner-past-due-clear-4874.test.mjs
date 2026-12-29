@@ -50,8 +50,8 @@ function harness(rows, { neighbour = false, race = false, reserved = false } = {
     read: async (id) => entry({ ...rows.find((r) => r.airtable_record_id === id) }) }) };
 }
 
-const REPOST = [4999, 5023, 5030, 5036];
-const THIRD = [4999, 5023, 5030, 5036, 5401, 10834, 10835, 10837, 11131, 11136, 11137, 11251, 11259, 11305, 11310, 11340, 11616, 11650, 11653, 11682, 11686, 11687, 11880, 13544, 13615, 13616, 13617];
+const REPOST = [4999, 5023, 5030, 5036, 5199];
+const THIRD = [4999, 5023, 5030, 5036, 5199, 5401, 10834, 10835, 10837, 11131, 11136, 11137, 11251, 11259, 11305, 11310, 11340, 11616, 11650, 11653, 11682, 11686, 11687, 11880, 13544, 13615, 13616, 13617];
 test("the exact owner lists, in daytime, each naming its own hold", () => {
   const all = Object.values(PAST_DUE_CLEAR_PLAN), number = (a, b) => a - b;
   assert.deepEqual(all.filter((p) => !p.hold).map((p) => p.number).sort(number), [11811, 11921, 12924, 13169, 13173, 13378]);

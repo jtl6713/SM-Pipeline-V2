@@ -242,3 +242,5 @@
 2026-12-28 CT — 0.10.1517-bounded-capacity-retry-5787: Allow one exact, successor global-capacity deferral hint inside the original per-profile cooldown. A genuine repeated denial invalidates the old generation; reobserve only identical unclaimed idea/request/revision/stage with contiguous denial count and no changed claim attempts. Preserve ordinary retry time, existing governor limits, R2 scan bounds and original cooldown; no database reads or renderer/Runner changes.
 
 2026-12-28 CT — 0.10.1518-narrow-frozen-identity-sort-5787: Reduce the frozen observation's wide sort to an identity-only ordinal CTE, then attach the unchanged payloads within the same MVCC INSERT. The live planner estimated 2,060-byte sort rows for 1516 and 38 for the candidate (not runtime proof). Preserve exact 20,000-row cap, scopes, receipt selection, and source revisions; require new isolated PostgreSQL coverage and successful migration before Worker activation. No business row writes, timeout increase, renderer/Runner actions, or new regular database scans.
+
+2026-12-28 CT — 0.10.1519-repost-5199-4874: Repost Chicago Facebook Reel #5199 with a new date, as the owner asked (#4874).
