@@ -200,6 +200,13 @@ def reconcile_idle_parked_family(request_id: str) -> str:
         return "canonical_authority_unavailable"
     request = load_request(client, request_id)
     job = read_job(request)
+    # Completed approved families must not repeat narration, rendering or publication.
+    # Use the existing idle governor lane and exact saved-plan proof only.
+    from studio_produce import parked_completed_recovery as completed
+    if completed.allowed_job(job):
+        settlement = completed.reconcile(client, request_id, request)
+        if settlement != "not_completed":
+            return settlement
     from studio_produce import prepared_parked_recovery as prepared
     versioned=needs_selected_photo_acceptance(request)
     if (request.get("id") != request_id

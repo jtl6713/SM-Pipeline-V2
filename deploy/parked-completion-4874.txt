@@ -1,0 +1,1 @@
+2026-12-29: verified exact 22 parked requests, 117 already approved outputs; completion only, no media/provider/publish actions.
