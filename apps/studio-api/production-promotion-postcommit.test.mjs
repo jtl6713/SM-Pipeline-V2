@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import {selectedVoHandoffClock,ideaHandoffClock,genericHandoffRequestMatches,buildHandoffEntry} from "./idea-production-handoff-sla.mjs";
+import {selectedVoHandoffClock,ideaHandoffClock,genericHandoffRequestMatches,buildHandoffEntry,projectHandoffRequestProfile} from "./idea-production-handoff-sla.mjs";
 import {selectedVoDeliveryRequestMatches} from "./selected-voiceover-intake.mjs";
 
 const moduleSource = readFileSync(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
@@ -12,7 +12,7 @@ const end = moduleSource.indexOf("/*__STUDIO_WORKER_END:finalizeProductionReques
 assert.ok(start >= 0 && end > start, "production promotion finalizer should be extracted");
 const finalizeSource = moduleSource.slice(start, end).replace(/^export /, "");
 
-function harness({ writeFails = false, cleanupFails = false, selectedFixture=false, exactOwner=true, alreadyPromoted=false } = {}) {
+function harness({ writeFails = false, cleanupFails = false, selectedFixture=false, exactOwner=true, alreadyPromoted=false, missingProfile=false, wrongProfile=false } = {}) {
   const requestId = selectedFixture?"rec00000000000003":"recREQUEST00000001";
   const contentId = selectedFixture?"rec00000000000007":"recCONTENT00000001";
   const profileId="rec00000000000002",ideaId="rec00000000000001",ids=["rec00000000000005","rec00000000000006"];
@@ -34,7 +34,7 @@ function harness({ writeFails = false, cleanupFails = false, selectedFixture=fal
   const result = { enabled_output_count: 6, routed_count: 6, blocked_count: 0, remaining: 0 };
   const context = {
     Date, Number, Boolean,
-    selectedVoHandoffClock,ideaHandoffClock,genericHandoffRequestMatches,buildHandoffEntry,selectedVoDeliveryRequestMatches,
+    selectedVoHandoffClock,ideaHandoffClock,genericHandoffRequestMatches,buildHandoffEntry,selectedVoDeliveryRequestMatches,projectHandoffRequestProfile,isDirectHandoffSource:()=>false,
     console: {
       info: (...args) => events.push(args),
       warn: (...args) => warnings.push(args),
@@ -46,7 +46,7 @@ function harness({ writeFails = false, cleanupFails = false, selectedFixture=fal
       id,
       fields: table === "content_table"
         ? { Production_Request: [requestId] }
-        : selectedFixture ? {Request_Status:alreadyPromoted?"Promoted":"Submitted",Idea_Candidate:[ideaId],Content_Profile:[profileId],
+        : selectedFixture ? {Request_Status:alreadyPromoted?"Promoted":"Submitted",Idea_Candidate:[ideaId],Content_Profile:missingProfile?[]:[profileId],
             Production_Notes:"[selected-vo-intake.1] "+ids.join(",")+"\n[selected-vo-revision.1] "+revision}
           : { Request_Status: "Submitted", Production_Notes: "" },
     }),
@@ -69,7 +69,7 @@ function harness({ writeFails = false, cleanupFails = false, selectedFixture=fal
       assert.equal(id, requestId);
       assert.equal(parent, contentId);
       assert.equal(expected, 6);
-      return { ok: true, enabled: 6, committed: 6, linked: 6, exact_owner:exactOwner };
+      return { ok: true, enabled: 6, committed: 6, linked: 6, exact_owner:exactOwner, handoff_owner:{request_id:requestId,idea_id:ideaId,profile_id:wrongProfile?"rec00000000000009":profileId,content_id:contentId} };
     },
     productionRequestRevisionOpen: () => false,
     updateProductionRequestPromotionState: async (_env, id, fields) => {
@@ -173,7 +173,7 @@ test("selected soundtrack is checked before the first irreversible promotion wri
 });
 
 test("#5787 only exact first committed promotion stamps entry in the same authoritative write",async()=>{
-  for(const [opts,expected] of [[{selectedFixture:true},true],[{selectedFixture:true,exactOwner:false},false],[{selectedFixture:true,alreadyPromoted:true},false]]){
+  for(const [opts,expected] of [[{selectedFixture:true},true],[{selectedFixture:true,exactOwner:false},false],[{selectedFixture:true,alreadyPromoted:true},false],[{selectedFixture:true,missingProfile:true},true],[{selectedFixture:true,missingProfile:true,wrongProfile:true},false]]){
     const h=harness(opts);
     const output=await h.finalize(h.env,h.requestId,h.idea,h.ctx);
     const write=h.events.find(args=>args[0]==="airtable_write");
@@ -187,5 +187,29 @@ test("#5787 only exact first committed promotion stamps entry in the same author
       assert.equal(output.requestRecord.fields.Studio_Production_Handoff_Receipt,receipt);
     }
     h.release();await Promise.all(h.waiters);
+  }
+});
+
+test("SLA owner scope is derived from the four committed typed reads, not compatibility bags",async()=>{
+  const source=readFileSync(new URL("./production-promotion-readback.mjs",import.meta.url),"utf8");
+  const start=source.indexOf("export async function readCommittedPromotionFanout(");
+  assert.ok(start>=0);
+  const request="rec00000000000003",content="rec00000000000007",idea="rec00000000000001",profile="rec00000000000002";
+  for(const mismatch of [false,true]){
+    const paths=[];
+    const r={id:"r",airtable_record_id:request,promoted_content_item_id:"p",idea_candidate_id:"i",idea_candidates:{id:"i",airtable_record_id:idea,content_profile_id:mismatch?"wrong":"profile"},publish_status:{}};
+    const c={id:"p",airtable_record_id:content,production_request_id:"r",content_profile_id:"profile",content_profiles:{airtable_record_id:profile}};
+    const scope=vm.runInNewContext(source.slice(start).replace(/^export /,"")+"\nreadCommittedPromotionFanout",{
+      validRecord:id=>/^rec[A-Za-z0-9]{14}$/.test(id),studioSupabaseConfigured:()=>true,studioPhase6WriteSource:()=>"supabase",
+      supabaseRest:async(_env,path)=>{paths.push(path);return path.startsWith("production_requests?")?[r]:path.startsWith("content_items?")?[c]:[];},
+      verifyPromotionReadback:()=>({ok:true,enabled:1,linked:1,committed:1})
+    });
+    const result=await scope({},request,content,1);
+    assert.equal(paths.length,4);
+    assert.match(paths[0],/idea_candidates\(id,airtable_record_id,content_profile_id\)/);
+    assert.match(paths[1],/content_profiles\(airtable_record_id\)/);
+    assert.equal(result.exact_owner,true);
+    assert.equal(result.handoff_owner?.profile_id,mismatch?undefined:profile);
+    assert.equal(result.handoff_owner?.request_id,mismatch?undefined:request);
   }
 });

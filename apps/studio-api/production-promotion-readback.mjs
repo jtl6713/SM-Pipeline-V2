@@ -87,8 +87,8 @@ export async function readCommittedPromotionFanout(env, requestRecordId, content
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase")
     return { ok: false, reason: "canonical_source_unavailable" };
   const [requests, contents] = await Promise.all([
-    supabaseRest(env, `production_requests?airtable_record_id=eq.${encodeURIComponent(requestRecordId)}&select=id,airtable_record_id,promoted_content_item_id,publish_status&limit=2`),
-    supabaseRest(env, `content_items?airtable_record_id=eq.${encodeURIComponent(contentRecordId)}&select=id,airtable_record_id,production_request_id,content_profile_id&limit=2`),
+    supabaseRest(env, `production_requests?airtable_record_id=eq.${encodeURIComponent(requestRecordId)}&select=id,airtable_record_id,promoted_content_item_id,publish_status,idea_candidate_id,idea_candidates(id,airtable_record_id,content_profile_id)&limit=2`),
+    supabaseRest(env, `content_items?airtable_record_id=eq.${encodeURIComponent(contentRecordId)}&select=id,airtable_record_id,production_request_id,content_profile_id,content_profiles(airtable_record_id)&limit=2`),
   ]);
   if (!Array.isArray(requests) || requests.length !== 1 ||
       !Array.isArray(contents) || contents.length !== 1)
@@ -103,5 +103,14 @@ export async function readCommittedPromotionFanout(env, requestRecordId, content
     supabaseRest(env, `platform_outputs?content_item_id=eq.${encodeURIComponent(content.id)}&select=id,airtable_record_id,output_number,content_item_id,content_profile_id,platform,studio_output_type,output_status,do_not_publish,publish_status,review_status,auto_publish_enabled,publish_retry_eligible,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,platform_publish_response,remotion_job_id,render_status,final_file_url,publish_asset_url,error_messages&limit=${retiredCap}`),
   ]);
   const verified = verifyPromotionReadback({ request, content, plans, outputs, expected });
-  return verified.ok ? {...verified, exact_owner:content.production_request_id===request.id} : verified;
+  if(!verified.ok)return verified;
+  const exactOwner=content.production_request_id===request.id;
+  const idea=request.idea_candidates, profile=content.content_profiles;
+  // Only the typed request -> Idea -> profile and reciprocal parent may
+  // supply missing compatibility projection to SLA telemetry. No new read.
+  const handoffOwner=exactOwner&&request.airtable_record_id===requestRecordId&&content.airtable_record_id===contentRecordId&&
+    request.idea_candidate_id&&idea?.id===request.idea_candidate_id&&content.content_profile_id&&
+    idea.content_profile_id===content.content_profile_id&&validRecord(idea.airtable_record_id)&&validRecord(profile?.airtable_record_id)
+    ? {request_id:requestRecordId,idea_id:idea.airtable_record_id,profile_id:profile.airtable_record_id,content_id:contentRecordId}:null;
+  return {...verified,exact_owner:exactOwner,...(handoffOwner?{handoff_owner:handoffOwner}:{})};
 }

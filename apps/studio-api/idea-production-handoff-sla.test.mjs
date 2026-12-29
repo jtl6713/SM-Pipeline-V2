@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn,recordCommittedHandoffObservation} from "./idea-production-handoff-sla.mjs";
+import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn,recordCommittedHandoffObservation,projectHandoffRequestProfile} from "./idea-production-handoff-sla.mjs";
 
 const id=n=>"rec"+String(n).padStart(14,"0");
 const rev="12345678-1234-4234-8234-123456789abc";
@@ -187,4 +187,25 @@ test("historical missing request profile seals only exact Idea, queue owner and 
     assert.equal(buildFactoryBoundaryReceipt(r,c,[rows[0],{...rows[1],fields:{...rows[1].fields,...patch}}],undefined,scope),null);
   r.fields.Content_Profile=[id(9)];
   assert.equal(buildFactoryBoundaryReceipt(r,c,rows,undefined,scope),null);
+});
+
+test("typed reciprocal owner supplies only missing SLA profile; conflicts remain unmeasurable",()=>{
+  const i=idea(),r=request(),content=id(7),clock=ideaHandoffClock(i);
+  const missing={...r,fields:{...r.fields,Content_Profile:[]}};
+  const proof={...fanout,handoff_owner:{request_id:r.id,idea_id:i.id,profile_id:id(2),content_id:content}};
+  const projected=projectHandoffRequestProfile(missing,i,content,proof);
+  assert.deepEqual(projected.fields.Content_Profile,[id(2)]);
+  assert.deepEqual(missing.fields.Content_Profile,[]);
+  assert.ok(buildHandoffEntry(clock,projected,content,proof,new Date(at(10)).toISOString()));
+  for(const wrong of [{...proof,exact_owner:false},{...proof,linked:5},{...proof,handoff_owner:{...proof.handoff_owner,profile_id:id(9)}},
+    {...proof,handoff_owner:{...proof.handoff_owner,idea_id:id(9)}},{...proof,handoff_owner:{...proof.handoff_owner,content_id:id(9)}},
+    {...proof,handoff_owner:{...proof.handoff_owner,request_id:id(9)}},{...proof,handoff_owner:null}]){
+      assert.equal(projectHandoffRequestProfile(missing,i,content,wrong),missing);
+      assert.equal(buildHandoffEntry(clock,missing,content,wrong,new Date(at(10)).toISOString()),null);
+  }
+  for(const profile of [[id(9)],[id(2),id(9)],"invalid"]){
+    const conflict={...r,fields:{...r.fields,Content_Profile:profile}};
+    assert.equal(projectHandoffRequestProfile(conflict,i,content,proof),conflict);
+    assert.equal(buildHandoffEntry(clock,conflict,content,proof,new Date(at(10)).toISOString()),null);
+  }
 });
