@@ -8458,6 +8458,10 @@ export function ideaLibraryRejectReason(record, { allowVideo = false, allowLowQu
     // approved each scene may keep Low Quality, Wrong Subject, or first-party
     // Watermarked/Branded masters. Hard exclusion reasons still fail closed.
     const softStoryboardExclusions = new Set(["low quality", "wrong subject", "watermarked/branded"]);
+    // Intentional composites are valid as approved AI stills, never as raw footage.
+    if (!isVideo && ["image", "graphic"].includes(mediaClass)
+        && String(f(record, "Capture_Source") || "").trim().toLowerCase() === "ai generated")
+      softStoryboardExclusions.add("assembled edit");
     const hardExclusions = reasons.filter(reason => !softStoryboardExclusions.has(reason));
     const review = String(f(record, "Potential_Match_Notes") || "");
     if (Boolean(f(record, "Do_Not_Use")) || f(record, "Active") === false)
