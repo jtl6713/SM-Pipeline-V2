@@ -21,3 +21,5 @@
 2026-12-28 CT — UI 0.6.1236-factory-skip-notice: Expire confirmed Factory skip notices after 30 seconds. Preserve pending errors and repair counts.
 
 2026-12-28 CT — 0.6.1237-key-dates: Operations Key Dates calendar and per-event publication controls.
+
+2026-12-29 CT — 0.6.1238-pipeline-download: Download finished Pipeline files and individual final photos.
