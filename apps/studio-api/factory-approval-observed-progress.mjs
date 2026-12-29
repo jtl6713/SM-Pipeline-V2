@@ -41,6 +41,71 @@ export function factoryVerifiedApprovalIds(group, records) {
   return ids;
 }
 
+
+// A new authenticated approval can resolve an earlier failed attempt. Do NOT
+// count it as an approval by the earlier request or rewrite any R2 history.
+export function factoryLaterApprovalFailures(group, records) {
+  const results = [];
+  for (const item of group.items || []) {
+    if (item.status !== "failed") continue;
+    const entry = records.get(item.id), row = entry?.row;
+    const receipt = row?.error_messages?.SM_Factory_Supabase_Approval_Receipt;
+    const failureAt = Date.parse(String(item.last_progress_at || ""));
+    const approvedAt = Date.parse(String(receipt?.approved_at || ""));
+    const scheduledAt = Date.parse(String(receipt?.scheduled_for || ""));
+    if (!Number.isFinite(failureAt) || !Number.isFinite(approvedAt) || approvedAt <= failureAt ||
+        !Number.isFinite(scheduledAt) || receipt?.scheduled !== true ||
+        !receipt?.request_id || receipt.request_id === group.request_id ||
+        receipt.authority !== "supabase" ||
+        receipt.actor_provenance !== "authenticated_factory_submission" ||
+        !OUTPUT_ID.test(String(receipt.approval_actor_record_id || "")) ||
+        entry?.profileId !== item.profile_id || receipt.profile_record_id !== item.profile_id ||
+        row?.airtable_record_id !== item.id || receipt.output_record_id !== item.id ||
+        Number(row.output_number) !== Number(item.output_id) ||
+        Number(receipt.output_number) !== Number(item.output_id) ||
+        row.review_status !== "Approved" || !APPROVED_STATUS.has(row.output_status) ||
+        row.do_not_publish !== false ||
+        Date.parse(row.scheduled_post_date || "") !== scheduledAt ||
+        Date.parse(row.studio_scheduled_at || "") !== scheduledAt) continue;
+    results.push({id:item.id, output_id:item.output_id, profile_id:item.profile_id,
+      approved_at:receipt.approved_at, scheduled_for:receipt.scheduled_for,
+      request_id:receipt.request_id});
+  }
+  return results;
+}
+
+// GET-only view. Original failure remains in historical_failure; this output
+// is already satisfied by a separate request and is never counted twice.
+export function factoryProjectLaterApprovedFailures(group, proof) {
+  if (!group || proof?.status !== "verified") return group ? {...group,progress_verification:proof} : group;
+  const later = new Map((proof.later_approval_failures || []).map(r=>[r.id,r]));
+  const resolved = new Set();
+  const items = (group.items || []).map(item=>{
+    const r=later.get(item.id);
+    if (item.status !== "failed" || !r || item.profile_id !== r.profile_id ||
+        Number(item.output_id) !== Number(r.output_id) ||
+        !(Date.parse(r.approved_at)>Date.parse(item.last_progress_at || ""))) return item;
+    resolved.add(item.id);
+    return {...item,status:"already_satisfied",phase:"completed",canonical_confirmed:true,
+      historical_failure:{error:item.error,failed_at:item.last_progress_at,original_request_id:group.request_id},
+      previous_failure_error:item.error,
+      error:"Earlier attempt failed; a later authenticated approval and schedule are verified. Scheduled for "+r.scheduled_for+". Earlier failure: "+(item.error || "Not recorded."),
+      later_approval_receipt:r};
+  });
+  if (!resolved.size) return {...group,progress_verification:proof};
+  const count=(row,subset)=> {
+    const n=subset.filter(i=>resolved.has(i.id)).length;
+    if (!n) return row;
+    const failed=Math.max(0,Number(row.failed_count||0)-n);
+    return {...row,historical_failed_count:Number(row.failed_count||0),
+      failed_count:failed,skipped_count:Number(row.skipped_count||0)+n,
+      ...(failed===0?{can_retry:false}:{})};
+  };
+  return {...count(group,items),items,children:(group.children||[]).map(child=>
+    count(child,items.filter(i=>i.profile_id===child.profile_id))),
+    progress_verification:proof};
+}
+
 // History checks the receipt for the original request, not current production
 // readiness. This projection is read-only and cannot authorize a new approval.
 export async function factoryObservedApprovalProgress(env, group, read = supabaseRest) {
@@ -52,7 +117,7 @@ export async function factoryObservedApprovalProgress(env, group, read = supabas
       throw Error("Invalid Factory group progress identities");
     const rows = await read(env,
       "platform_outputs?airtable_record_id=in.(" + ids.join(",") + ")" +
-      "&select=airtable_record_id,output_number,output_status,review_status,approval_receipt:error_messages->SM_Factory_Supabase_Approval_Receipt&limit=21");
+      "&select=airtable_record_id,output_number,output_status,review_status,scheduled_post_date,studio_scheduled_at,do_not_publish,approval_receipt:error_messages->SM_Factory_Supabase_Approval_Receipt&limit=21");
     if (!Array.isArray(rows) || rows.length !== ids.length ||
         new Set(rows.map(row => row.airtable_record_id)).size !== ids.length ||
         rows.some(row => !ids.includes(row.airtable_record_id)))
@@ -68,6 +133,7 @@ export async function factoryObservedApprovalProgress(env, group, read = supabas
       source: "exact_original_request_supabase_receipts",
       verified_at: new Date().toISOString(),
       approved_item_ids: factoryVerifiedApprovalIds(group, records),
+      later_approval_failures: factoryLaterApprovalFailures(group, records),
     };
   } catch (error) {
     const message = String(error?.message || error);
