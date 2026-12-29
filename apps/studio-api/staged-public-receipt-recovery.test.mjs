@@ -189,7 +189,7 @@ test("terminal failed finish with saved Published Reel reconciles exact account-
  const x={...FBS4_SCOPE[0],n:12886,id:"rec12345678901238",item:"rec12345678901239",video:"3456789012345678"};
  const {entry,source}=fbFixture(x),r=entry.row,b=r.error_messages;
  const savedAt=new Date(Date.parse(x.slot)+59000).toISOString(),url="https://www.facebook.com/reel/"+x.video+"/";
- Object.assign(r,{output_status:"Published",publish_status:"Failed",published_at:savedAt,platform_post_url:url,fb_publish_status:"Retry Pending"});
+ Object.assign(r,{output_status:"Published",publish_status:"Failed",published_at:savedAt,platform_post_url:url,fb_publish_status:"Retry Pending",updated_at:savedAt});
  Object.assign(b,{FB_Slideshow_Status:"Retry Pending",Publish_Error_Stage:"FBS3_FINISH",Publish_Attempt_Count:0,Studio_Publish_Dispatch_Count:1});
  Object.assign(source.row.fields,{Content_Item:[x.item],Output_ID:x.n,Review_Decision_At:x.approval,Scheduled_Post_Date:x.slot,
   FB_Slideshow_Status:"Retry Pending",FB_Publish_Status:"Retry Pending",Publish_Error_Stage:"FBS3_FINISH",Review_Status:"Approved",
