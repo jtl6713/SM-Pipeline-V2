@@ -8459,8 +8459,12 @@ export function ideaLibraryRejectReason(record, { allowVideo = false, allowLowQu
     // Watermarked/Branded masters. Hard exclusion reasons still fail closed.
     const softStoryboardExclusions = new Set(["low quality", "wrong subject", "watermarked/branded"]);
     // Intentional composites are valid as approved AI stills, never as raw footage.
+    // Supabase retains the accepted preview transfer ID even without Capture_Source.
+    const capture = String(f(record, "Capture_Source") || "").trim().toLowerCase();
+    const acceptedPreview = !capture && rights === "owned"
+      && /^LIB-aipre[a-f0-9]{32}$/.test(String(f(record, "Studio_Transfer_ID") || ""));
     if (!isVideo && ["image", "graphic"].includes(mediaClass)
-        && String(f(record, "Capture_Source") || "").trim().toLowerCase() === "ai generated")
+        && (capture === "ai generated" || acceptedPreview))
       softStoryboardExclusions.add("assembled edit");
     const hardExclusions = reasons.filter(reason => !softStoryboardExclusions.has(reason));
     const review = String(f(record, "Potential_Match_Notes") || "");
