@@ -2100,7 +2100,7 @@ def main():
                         key="studio/state/recovery-4874/native-story-receipts-v1/"+last["id"]+"/"+last["session"]+"/"+last["remoteId"]+".json"
                         try:
                             receipt=get(prefix+quote(key,safe=""),8192)
-                            capture["independentReceiptVerified"]=isinstance(receipt,dict) and receipt.get("schema")==1 and receipt.get("source")=="native_story_capture" and receipt.get("disposition")=="published" and receipt.get("evidence") in ("instagram_owned_story_edge_exact_id","instagram_owned_story_exact_id_owner") and all(receipt.get(k)==last.get(k) for k in ("id","profileId","remoteId","session")) and integer(receipt.get("publishedAt")) and integer(receipt.get("checkedAt")) and 0<receipt["publishedAt"]<=receipt["checkedAt"]<=last["checkedAt"]
+                            capture["independentReceiptVerified"]=isinstance(receipt,dict) and receipt.get("schema")==1 and receipt.get("source")=="native_story_capture" and receipt.get("disposition")=="published" and receipt.get("platform")==last.get("platform","Instagram") and receipt.get("evidence") in (("facebook_owned_story_edge_exact_media_id",) if last.get("platform")=="Facebook" else ("instagram_owned_story_edge_exact_id","instagram_owned_story_exact_id_owner")) and all(receipt.get(k)==last.get(k) for k in ("id","profileId","remoteId","session")) and integer(receipt.get("publishedAt")) and integer(receipt.get("checkedAt")) and 0<receipt["publishedAt"]<=receipt["checkedAt"]<=last["checkedAt"]
                         except (ValueError,KeyError,TypeError):pass
         report["nativeStoryCapture"]=capture
 
