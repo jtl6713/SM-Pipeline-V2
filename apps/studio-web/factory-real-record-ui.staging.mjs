@@ -79,6 +79,8 @@ const srv=createServer(async(req,res)=>{
    try{const content=readFileSync(fname);res.writeHead(200,{"content-type":fname.endsWith(".css")?"text/css":"text/javascript"});res.end(content)}
    catch{res.writeHead(404);res.end()}return;
  }
+ // Read-only list shared with the Home Quality Agent count (exact query only).
+ if(url.pathname==="/api/profiles/overview/v2"&&url.search==="?quality_attention=1"&&req.method==="GET"){send(res,{ok:true,observedAt:Date.now(),count:0,items:[]});return}
  if(url.pathname==="/api/factory/desk"&&req.method==="GET"){send(res,desk);return}
  if(url.pathname==="/api/factory/approval-batches"&&req.method==="GET"){
    const isGlobal=url.searchParams.get("scope")==="all";
