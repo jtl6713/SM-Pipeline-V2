@@ -10356,7 +10356,12 @@ export async function readProfileSummaryDirtyBatch(env, kind, ids) {
 async function readOutputRow(env, id) {
   const rows = await supabaseRest(
     env,
-    `platform_outputs?airtable_record_id=eq.${encodeURIComponent(id)}&select=${OUTPUT_SELECT}&limit=1`,
+    // Exact GET is the record lettered-slide refresh and gallery ownership
+    // checks read. OUTPUT_SELECT omits selected_assets, and the compatibility
+    // bag does not carry Selected_Assets_JSON, so the authority never reaches
+    // legacyOwnedGalleryPendingReview4522. One extra projected column on this
+    // single-row read; list scans stay on their lean selects.
+    `platform_outputs?airtable_record_id=eq.${encodeURIComponent(id)}&select=${OUTPUT_SELECT},selected_assets&limit=1`,
   );
   const row = Array.isArray(rows) ? rows[0] : null;
   if (!row?.airtable_record_id) return null;
