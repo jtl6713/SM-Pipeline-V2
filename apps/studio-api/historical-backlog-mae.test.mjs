@@ -3,7 +3,7 @@ import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-v
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalSame,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation,historicalCompanionFloor,historicalCompanionMainId,historicalCompanionPlanHorizon,exactReviewedFutureMiami} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalSame,historicalEvidence,historicalRecordEvidence,historicalFieldValue,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation,historicalCompanionFloor,historicalCompanionMainId,historicalCompanionPlanHorizon,exactReviewedFutureMiami} from "./historical-backlog-mae.mjs";
 import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeBodyCasRequest,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives,shouldDrainExpiredProofs} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
@@ -764,4 +764,28 @@ test("exact reviewed Miami future qualification admits only the accepted revisio
  assert.equal(plan.ok,true,plan.reason);assert.equal(Date.parse(plan.scheduled_for),Date.parse(row.scheduled_post_date));
  for(const mutate of [p=>p.output_record_id="recAAAAAAAAAAAAAA",p=>p.original_scheduled_at="2027-01-08T10:30:00Z",p=>p.original_history.Studio_Publish_Dispatch_Count=2,p=>p.original_history.Studio_Publish_Dispatch_Note="webhook=ok",p=>p.technical.sha256=["a".repeat(64)],p=>p.original_history.Studio_3096_Owner_Reviewed_Media_v1.approval_comment="wrong",p=>p.media.publish_asset_url="https://media.chicagoshining.com/alternative.mp4"]){const wrong=structuredClone(p);mutate(wrong);assert.equal(exactReviewedFutureMiami(wrong),false);}
  const wrong=structuredClone(e);wrong.row.error_messages.Platform_Post_ID="positive-remote-id";assert.equal(historicalEvidence(wrong,now).ok,false);
+});
+
+test("#4874 projection and schedule differences are not provider activity",()=>{
+ const now=Date.parse("2027-02-01T12:00:00Z"),same=(k,a,b)=>assert.deepEqual(historicalFieldValue(k,a,b,now),a,k);
+ same("_runner_record_projection","v1",undefined);
+ same("_airtable_links",{Content_Item:"recabcdefghijklmn"},undefined);
+ same("Scheduled_Post_Date","2026-11-26T16:40:00Z","2027-01-30 16:30:00+00");
+ same("Publish_Retry_Eligible",false,true);
+ same("Publish_Status","Ready to Schedule","Ready to Publish");
+ same("IG_Carousel_Next_Retry_At","2026-11-25T21:45:00+00:00","2026-11-25 21:45:00+00");
+ same("IG_Carousel_Next_Retry_At",null,"2026-11-19 00:33:13+00");
+ same("IG_Carousel_Status","Assets Ready","Ready for Asset Prep");
+});
+test("#4874 real changes to the saved history still count",()=>{
+ const now=Date.parse("2027-02-01T12:00:00Z"),live=(k,a,b)=>assert.deepEqual(historicalFieldValue(k,a,b,now),b,k);
+ live("Publish_Attempt_Count",2,3);
+ live("Last_Publish_Attempt_At","2026-11-18T10:30:52Z","2027-01-18T10:30:52Z");
+ live("Last_Publish_Attempt_At",null,"2026-11-19 00:33:13+00");
+ live("IG_Carousel_Parent_Container_ID","","18117294050139610");
+ live("Platform_Post_ID",null,"123");
+ live("IG_Carousel_Next_Retry_At",null,"2027-03-01 00:00:00+00");
+ live("IG_Carousel_Status","Assets Ready","Children Processing");
+ live("IG_Carousel_Status","Published","Ready for Asset Prep");
+ live("_airtable_links",{Content_Item:"a"},{Content_Item:"b"});
 });
