@@ -1,0 +1,20 @@
+name: Parked completion body CAS SQL contract
+on:
+  pull_request:
+    paths: ['apps/studio-api/migrations/20261229_complete_parked_job_body_cas_4874.sql','apps/studio-api/tests/complete-parked-job-body-cas-4874.sql','.github/workflows/parked-completion-body-cas-4874.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Start isolated runner PostgreSQL
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql
+          sudo -u postgres pg_isready
+          sudo -u postgres createdb parked_cas_fixture
+      - run: sudo -u postgres psql -d parked_cas_fixture -v ON_ERROR_STOP=1 -f apps/studio-api/tests/complete-parked-job-body-cas-4874.sql
