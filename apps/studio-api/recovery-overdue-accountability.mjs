@@ -47,10 +47,11 @@ const diagnosticStates=new Set(['story_registered','hold_authentication_unknown'
 const validDiagnostic=(r,now)=>Number.isSafeInteger(r?.number)&&r.number>0&&diagnosticStates.has(r.status)&&['story','hold'].includes(r.kind)&&
  time(r.checkedAt)&&r.checkedAt<=now&&(r.id===undefined||RECORD.test(r.id))&&
  (r.nextCheckAt===undefined||time(r.nextCheckAt))&&
- (r.receipt===undefined||(r.kind==='story'&&r.status==='story_registered'&&time(r.receipt.publishedAt)&&time(r.receipt.checkedAt)&&time(r.receipt.resolvedAt)&&
+ (r.verificationRegistered===undefined||(r.kind==='hold'&&r.status==='hold_authentication_unknown'&&r.verificationRegistered===true&&RECORD.test(r.id)))&&
+ (r.receipt===undefined||(((r.kind==='story'&&r.status==='story_registered')||(r.kind==='hold'&&r.verificationRegistered===true))&&time(r.receipt.publishedAt)&&time(r.receipt.checkedAt)&&time(r.receipt.resolvedAt)&&
   r.receipt.publishedAt<=r.receipt.checkedAt&&r.receipt.checkedAt<=r.receipt.resolvedAt&&r.receipt.resolvedAt<=now&&
   typeof r.receipt.remoteId==='string'&&r.receipt.remoteId.length>0&&r.receipt.remoteId.length<=200&&REASON.test(r.receipt.evidence)));
-const validDiagnostics=(rows,now)=>Array.isArray(rows)&&rows.length<=103&&rows.every(r=>validDiagnostic(r,now))&&
+const validDiagnostics=(rows,now)=>Array.isArray(rows)&&rows.length<=107&&rows.every(r=>validDiagnostic(r,now))&&
  new Set(rows.map(r=>r.number)).size===rows.length;
 const validCaptureQueue=(a,now)=>Array.isArray(a)&&a.length<=NATIVE_STORY_CAPTURE_LIMIT&&a.every(e=>validNativeStoryEvent(e,now))&&new Set(a.map(e=>e.id)).size===a.length;
 const validLedger=(s,now)=>s?.schema===1&&(s.nativeStoryCaptures===undefined||validCaptureQueue(s.nativeStoryCaptures,now))&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||s.factoryReceiptCohortVersion===1)&&(s.factoryDiagnosticObservations===undefined||validDiagnostics(s.factoryDiagnosticObservations,now))&&(s.factoryReceiptCohortResolved===undefined||(Array.isArray(s.factoryReceiptCohortResolved)&&s.factoryReceiptCohortResolved.length<=35&&s.factoryReceiptCohortResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))&&new Set(s.factoryReceiptCohortResolved.map(r=>r.id)).size===s.factoryReceiptCohortResolved.length))&&Array.isArray(s.entries)&&
@@ -123,7 +124,7 @@ export async function enrollFactoryReceiptCohort(bucket,ledger,etag,cohort,versi
  * canonical row budget. A checked but unmapped candidate rotates behind
  * others and is never mistaken for a resolved case. */
 export function dueFactoryDiagnostics(ledger,roster,now,limit=2){
- if(!Array.isArray(roster)||roster.length>103||new Set(roster.map(r=>r.number)).size!==roster.length)return [];
+ if(!Array.isArray(roster)||roster.length>107||new Set(roster.map(r=>r.number)).size!==roster.length)return [];
  const prior=new Map((ledger?.factoryDiagnosticObservations??[]).map(r=>[r.number,r]));
  const eligible=roster.filter(r=>Number.isSafeInteger(r.number)&&r.number>0&&RECORD.test(r.profileId)&&PLATFORMS.includes(r.platform)&&
   ['story','hold'].includes(r.kind)&&prior.get(r.number)?.status!=='story_registered'&&!(prior.get(r.number)?.nextCheckAt>now))
@@ -135,8 +136,9 @@ export function dueFactoryDiagnostics(ledger,roster,now,limit=2){
 }
 
 /** Canonical output-number identity is resolved only from the shared exact
- * verification read. Story ownership is verification-only; hold status is
- * observation-only because a disabled flag does not prove user authority.
+ * verification read. Story ownership and four explicitly identified ambiguity
+ * fences are verification-only; ordinary holds remain observation-only.
+ * A disabled flag does not prove user authority.
  * Reserve 32 ledger slots for normal Home membership even if this cohort
  * cannot yet be verified. */
 export async function registerFactoryDiagnostics(bucket,candidates,rows,profileUuids,observedAt,now){
@@ -156,15 +158,40 @@ export async function registerFactoryDiagnostics(bucket,candidates,rows,profileU
    if(!row||!RECORD.test(row.airtable_record_id)||row.test_run_id||row.platform!==candidate.platform||
       !profileUuids[candidate.profileId]||row.content_profile_id!==profileUuids[candidate.profileId]||
       (candidate.kind==='story'&&(row.platform!=='Facebook'||row.platform_output_type!=='Facebook Story'))){
-    observations.set(candidate.number,{...note,status:'canonical_identity_unverified'});continue;
+    observations.set(candidate.number,{...note,...(prior?.id?{id:prior.id}:{}),status:'canonical_identity_unverified'});continue;
    }
    const id=row.airtable_record_id;
    if(candidate.kind==='hold'){
     const setAt=Date.parse(row.publish_hold_set_at),releasedAt=Date.parse(row.publish_hold_released_at);
-    observations.set(candidate.number,{...note,id,status:'hold_authentication_unknown',
+    const hold={...note,id,status:'hold_authentication_unknown',
       disabled:typeof row.do_not_publish==='boolean'?row.do_not_publish:null,
       holdReasonPresent:typeof row.publish_hold_reason==='string'&&row.publish_hold_reason.trim().length>0,
-      holdSetAt:Number.isFinite(setAt)?setAt:null,holdReleasedAt:Number.isFinite(releasedAt)?releasedAt:null});
+      holdSetAt:Number.isFinite(setAt)?setAt:null,holdReleasedAt:Number.isFinite(releasedAt)?releasedAt:null};
+    if(candidate.verifyReceipt!==true){observations.set(candidate.number,hold);continue;}
+    // Independently observed ambiguity belongs to the read-only receipt
+    // verifier, not a publisher. It cannot authorize a hold or a replay.
+    if(!time(candidate.observedAt)||candidate.observedAt<observedAt||candidate.observedAt>now||
+       !['Instagram','Facebook'].includes(candidate.platform)||(prior?.id&&prior.id!==id)){
+     observations.set(candidate.number,{...note,...(prior?.id?{id:prior.id}:{}),status:'canonical_identity_unverified'});continue;
+    }
+    const old=entries.get(id),exit=verified.get(id);
+    if([old,exit].some(e=>e&&(e.platform!==candidate.platform||e.profileId!==candidate.profileId))){
+     observations.set(candidate.number,{...note,status:'canonical_identity_unverified'});continue;
+    }
+    const proof=exit?.disposition==='published'?exit:prior?.verificationRegistered===true&&prior.id===id?prior.receipt:null;
+    const currentVerified=proof?.resolvedAt>=candidate.observedAt&&row.output_status==='Published'&&row.publish_status==='Published'&&
+     Number.isFinite(Date.parse(row.published_at))&&String(row.error_messages?.Platform_Post_ID??'')===proof.remoteId;
+    if(!old&&!currentVerified&&entries.size>=MAX_ENTRIES-32){
+     observations.set(candidate.number,{...note,id,status:'capacity_deferred',nextCheckAt:now+5*MINUTE});continue;
+    }
+    if(!old&&!currentVerified){
+     const schedule=Date.parse(row.scheduled_post_date);
+     entries.set(id,{id,profileId:candidate.profileId,platform:candidate.platform,dueAt:Number.isFinite(schedule)&&schedule>0?schedule:null,
+      firstSeen:now,lastSeen:now,nextCheckAt:now,state:'verification_required',source:'factory_diagnostic_hold_verification'});
+     verified.delete(id);
+    }
+    observations.set(candidate.number,{...hold,verificationRegistered:true,
+      ...(currentVerified?{receipt:{remoteId:proof.remoteId,evidence:proof.evidence,publishedAt:proof.publishedAt,checkedAt:proof.checkedAt,resolvedAt:proof.resolvedAt}}:{})});
     continue;
    }
    const old=entries.get(id),exit=verified.get(id);
@@ -249,9 +276,9 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
    // The exact 35-record roster must remain independently auditable even
    // after the shared 32-entry recent-exit ring rotates.
    for(const r of [...ledger.resolved,...closed])if(r.source==='factory_publication_reconciliation')exactCohortExits.set(r.id,r);
-   const storyExits=new Map(closed.filter(r=>r.platform==='Facebook'&&r.disposition==='published').map(r=>[r.id,r]));
+   const publishedExits=new Map(closed.filter(r=>['Facebook','Instagram'].includes(r.platform)&&r.disposition==='published').map(r=>[r.id,r]));
    const diagnosticObservations=ledger.factoryDiagnosticObservations?.map(o=>{
-    const r=o.kind==='story'&&o.status==='story_registered'?storyExits.get(o.id):null;
+    const r=(o.kind==='story'&&o.status==='story_registered'||o.kind==='hold'&&o.verificationRegistered===true)?publishedExits.get(o.id):null;
     return r?{...o,receipt:{remoteId:r.remoteId,evidence:r.evidence,publishedAt:r.publishedAt,checkedAt:r.checkedAt,resolvedAt:r.resolvedAt}}:o;
    });
    const next={...ledger,entries,resolved:[...closed,...ledger.resolved.filter(r=>!gone.has(r.id))].slice(0,MAX_RESOLVED),

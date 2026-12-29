@@ -235,6 +235,8 @@ class Tests(unittest.TestCase):
         self.assertNotIn(a,json.dumps(result));self.assertNotIn("remote",json.dumps(result))
         ledger["entries"][0].update({"reason":"published_media_not_within_bounded_account_window","checks":3,"nextCheckAt":now+1000})
         self.assertEqual(cohort_publication_snapshot(ledger,cohort,now)["openReasons"][0]["reason"],"published_media_not_within_bounded_account_window")
+        ledger["entries"][0]["reason"]="no_exact_match_not_proof_of_absence"
+        self.assertEqual(cohort_publication_snapshot(ledger,cohort,now)["openReasons"][0]["reason"],"no_exact_match_not_proof_of_absence")
         ledger["entries"][0]["reason"]="private_secret_value"
         self.assertNotIn("private_secret_value",json.dumps(cohort_publication_snapshot(ledger,cohort,now)))
         self.assertEqual(cohort_publication_snapshot(None,cohort,now)["status"],"not_observed")
@@ -1302,7 +1304,7 @@ def cohort_publication_snapshot(ledger, cohort, now):
         return {"status":"unverified","tracked":len(cohort)}
     result={"status":"durable_ledger_membership","tracked":len(cohort),"verifiedPublic":[],"verifiedInbox":[],"open":[],"notRetained":[],"conflict":[]}
 
-    allowed_open_reasons = ["account_media_pagination_invalid","account_scoped_graph_media_membership_exact_id_permalink_timestamp","ambiguous_account_media_membership","ambiguous_profile","authenticated_account_media_invalid","authenticated_account_media_read_rejected","authenticated_account_media_unavailable","authenticated_channel_mismatch","canonical_changed_during_verification","canonical_identity_mismatch","canonical_row_missing","canonical_schedule_unknown","conflicting_saved_permalink","conflicting_saved_remote_ids","delivered_handoff_not_finalized","exact_published_media_id_required","expected_profile_channel_not_configured","facebook_owned_page_exact_post_published","facebook_owned_page_exact_reel_complete","facebook_owned_story_edge_exact_media_id","facebook_page_settings_missing","facebook_post_identity_or_settings_missing","facebook_post_not_published","facebook_post_owner_unverified","facebook_post_page_mismatch","facebook_post_provider_unavailable","facebook_post_publication_fields_unverified","facebook_story_post_id_conflict","facebook_story_publication_time_unverified","fbs4_ambiguous_page_membership","fbs4_authenticated_provider_unavailable","fbs4_exact_identity_or_state_changed","fbs4_exact_profile_or_settings_unverified","fbs4_exact_video_not_in_owned_page_edge","fbs4_exact_video_processing","fbs4_page_identity_mismatch","fbs4_page_reels_unverified","fbs4_profile_page_setting_conflict","fbs4_profile_settings_unavailable","fbs4_publication_phase_permalink_or_time_unverified","fbs4_verified_public_receipt_required","instagram_owned_media_edge_exact_id","instagram_story_edge_invalid","instagram_story_identity_or_settings_missing","instagram_story_membership_adapter_not_enabled","instagram_story_membership_ambiguous","instagram_story_owner_unverified","instagram_story_provider_unavailable","instagram_story_publication_fields_unverified","interrupted_create_outcome_unknown","meta_graph_unavailable","no_saved_provider_identity","owned_page_exact_reel_complete_phase_provider_permalink_time","owner_or_safety_hold","owning_profile_unverified","profile_account_setting_conflict","profile_instagram_account_not_configured","profile_instagram_token_not_configured","profile_service_auth_missing","profile_service_unavailable","profile_settings_unavailable","provider_disposition_unsupported","provider_kind_not_supported","provider_not_enabled","provider_not_supported","provider_public_permalink_invalid","provider_publication_time_invalid","provider_publication_timestamp_invalid","provider_remote_id_mismatch","provider_scheduled_release_overdue","provider_unverified","provider_verifier_timeout","provider_verifier_unavailable","publication_predates_schedule","publication_timestamp_unverified","published_canonical_not_finalized","published_media_not_in_account","published_media_not_within_bounded_account_window","published_without_provider_identity","receipt_not_durable","rescheduled_without_publication","saved_remote_id_invalid","saved_remote_id_required","scheduled_handoff_mismatch","stale_or_mismatched_receipt","story_upload_session_missing","tiktok_exact_publish_id_inbox_delivery","tiktok_exact_publish_id_public_post","tiktok_not_delivered","tiktok_provider_unavailable","tiktok_publish_id_invalid","tiktok_publish_id_mismatch","tiktok_status_read_rejected","tiktok_worker_auth_missing","tiktok_worker_url_unverified","trusted_profile_service_required","unverified","upload_not_processed","video_channel_mismatch","video_missing_deleted_or_inaccessible","youtube_owned_channel_exact_public_video","youtube_uploaded_not_public"]
+    allowed_open_reasons = ["missing_exact_media_id","missing_meta_page_configuration","repeated_meta_page_cursor","meta_read_unavailable","meta_read_rejected_or_invalid","ambiguous_remote_story","remote_story_not_confirmed_published","no_exact_match_not_proof_of_absence","invalid_meta_cursor","incomplete_meta_pagination","account_media_pagination_invalid","account_scoped_graph_media_membership_exact_id_permalink_timestamp","ambiguous_account_media_membership","ambiguous_profile","authenticated_account_media_invalid","authenticated_account_media_read_rejected","authenticated_account_media_unavailable","authenticated_channel_mismatch","canonical_changed_during_verification","canonical_identity_mismatch","canonical_row_missing","canonical_schedule_unknown","conflicting_saved_permalink","conflicting_saved_remote_ids","delivered_handoff_not_finalized","exact_published_media_id_required","expected_profile_channel_not_configured","facebook_owned_page_exact_post_published","facebook_owned_page_exact_reel_complete","facebook_owned_story_edge_exact_media_id","facebook_page_settings_missing","facebook_post_identity_or_settings_missing","facebook_post_not_published","facebook_post_owner_unverified","facebook_post_page_mismatch","facebook_post_provider_unavailable","facebook_post_publication_fields_unverified","facebook_story_post_id_conflict","facebook_story_publication_time_unverified","fbs4_ambiguous_page_membership","fbs4_authenticated_provider_unavailable","fbs4_exact_identity_or_state_changed","fbs4_exact_profile_or_settings_unverified","fbs4_exact_video_not_in_owned_page_edge","fbs4_exact_video_processing","fbs4_page_identity_mismatch","fbs4_page_reels_unverified","fbs4_profile_page_setting_conflict","fbs4_profile_settings_unavailable","fbs4_publication_phase_permalink_or_time_unverified","fbs4_verified_public_receipt_required","instagram_owned_media_edge_exact_id","instagram_story_edge_invalid","instagram_story_identity_or_settings_missing","instagram_story_membership_adapter_not_enabled","instagram_story_membership_ambiguous","instagram_story_owner_unverified","instagram_story_provider_unavailable","instagram_story_publication_fields_unverified","interrupted_create_outcome_unknown","meta_graph_unavailable","no_saved_provider_identity","owned_page_exact_reel_complete_phase_provider_permalink_time","owner_or_safety_hold","owning_profile_unverified","profile_account_setting_conflict","profile_instagram_account_not_configured","profile_instagram_token_not_configured","profile_service_auth_missing","profile_service_unavailable","profile_settings_unavailable","provider_disposition_unsupported","provider_kind_not_supported","provider_not_enabled","provider_not_supported","provider_public_permalink_invalid","provider_publication_time_invalid","provider_publication_timestamp_invalid","provider_remote_id_mismatch","provider_scheduled_release_overdue","provider_unverified","provider_verifier_timeout","provider_verifier_unavailable","publication_predates_schedule","publication_timestamp_unverified","published_canonical_not_finalized","published_media_not_in_account","published_media_not_within_bounded_account_window","published_without_provider_identity","receipt_not_durable","rescheduled_without_publication","saved_remote_id_invalid","saved_remote_id_required","scheduled_handoff_mismatch","stale_or_mismatched_receipt","story_upload_session_missing","tiktok_exact_publish_id_inbox_delivery","tiktok_exact_publish_id_public_post","tiktok_not_delivered","tiktok_provider_unavailable","tiktok_publish_id_invalid","tiktok_publish_id_mismatch","tiktok_status_read_rejected","tiktok_worker_auth_missing","tiktok_worker_url_unverified","trusted_profile_service_required","unverified","upload_not_processed","video_channel_mismatch","video_missing_deleted_or_inaccessible","youtube_owned_channel_exact_public_video","youtube_uploaded_not_public"]
     result["openReasons"]=[]
     for item in cohort:
         ident=item["id"]; platform=item["platform"]; number=item["number"]
@@ -1333,11 +1335,11 @@ def factory_diagnostic_snapshot(ledger,now):
     # Reuse the already-read private ledger; never query the DB or infer
     # owner authorization from a disabled flag, reason or timestamp.
     rows=ledger.get("factoryDiagnosticObservations") if isinstance(ledger,dict) else None
-    if rows is None:return {"status":"not_observed","storyRoster":84,"holdRoster":19}
-    if not isinstance(rows,list) or len(rows)>103 or any(not isinstance(r,dict) or not integer(r.get("number")) or r["number"]<=0 or r.get("kind") not in ("story","hold") or not integer(r.get("checkedAt")) or not 0<r["checkedAt"]<=now for r in rows) or len({r["number"] for r in rows})!=len(rows):
-        return {"status":"unverified","storyRoster":84,"holdRoster":19}
+    if rows is None:return {"status":"not_observed","storyRoster":84,"holdRoster":23}
+    if not isinstance(rows,list) or len(rows)>107 or any(not isinstance(r,dict) or not integer(r.get("number")) or r["number"]<=0 or r.get("kind") not in ("story","hold") or not integer(r.get("checkedAt")) or not 0<r["checkedAt"]<=now for r in rows) or len({r["number"] for r in rows})!=len(rows):
+        return {"status":"unverified","storyRoster":84,"holdRoster":23}
     stories=[r for r in rows if r["kind"]=="story"]; holds=[r for r in rows if r["kind"]=="hold"]
-    if len(stories)>84 or len(holds)>19:return {"status":"unverified","storyRoster":84,"holdRoster":19}
+    if len(stories)>84 or len(holds)>23:return {"status":"unverified","storyRoster":84,"holdRoster":23}
     registered=[r for r in stories if r.get("status")=="story_registered" and isinstance(r.get("id"),str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",r["id"])]
     held_checked=[r for r in holds if r.get("status")=="hold_authentication_unknown" and isinstance(r.get("id"),str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",r["id"])]
     entries=ledger.get("entries",[]); exits=ledger.get("resolved",[])
@@ -1346,11 +1348,19 @@ def factory_diagnostic_snapshot(ledger,now):
         p=r.get("receipt")
         return isinstance(p,dict) and all(integer(p.get(k)) for k in ("publishedAt","checkedAt","resolvedAt")) and 0<p["publishedAt"]<=p["checkedAt"]<=p["resolvedAt"]<=now and isinstance(p.get("remoteId"),str) and 0<len(p["remoteId"])<=200 and isinstance(p.get("evidence"),str) and re.fullmatch(r"[a-z0-9_]{1,80}",p["evidence"])
     verified_public=sum(r["id"] not in owned and bool(published_proof(r)) for r in registered)
+    fence_numbers=(2886,11012,13122,13265)
+    fence_registered=[r for r in held_checked if r["number"] in fence_numbers and r.get("verificationRegistered") is True]
+    fence_open=sum(r["id"] in owned for r in fence_registered)
+    fence_verified=sum(r["id"] not in owned and bool(published_proof(r)) for r in fence_registered)
     return {"status":"bounded_diagnostic_observation","storyRoster":84,"storyObserved":len(stories),"storyRegistered":len(registered),
             "storyStillOwned":sum(r["id"] in owned for r in registered),"storyVerifiedPublic":verified_public,"storyRemainingUnregistered":84-len(registered),
-            "holdRoster":19,"holdObserved":len(holds),"holdIdentityVerified":len(held_checked),
+            "holdRoster":23,"holdObserved":len(holds),"holdIdentityVerified":len(held_checked),
             "holdCurrentlyDisabled":sum(r.get("disabled") is True or r.get("holdReasonPresent") is True for r in held_checked),
-            "holdUserAuthorizationVerified":0,"holdAuthorizationUnknown":len(held_checked),"providerPublicationProof":verified_public>0}
+            "holdUserAuthorizationVerified":0,"holdAuthorizationUnknown":len(held_checked),
+            "holdVerificationRoster":len(fence_numbers),"holdVerificationRegistered":len(fence_registered),
+            "holdVerificationStillOwned":fence_open,"holdVerificationVerifiedPublic":fence_verified,
+            "holdVerificationMissingOwnerOrProof":len(fence_numbers)-fence_open-fence_verified,
+            "providerPublicationProof":verified_public+fence_verified>0}
 
 def ap1c_cursor_snapshot(cursor,now):
     if not isinstance(cursor,dict) or cursor.get("schema")!=1 or not integer(cursor.get("last")):
@@ -2566,6 +2576,17 @@ class FactoryDiagnosticReadbackTests(unittest.TestCase):
         self.assertFalse(d["providerPublicationProof"])
         ledger["factoryDiagnosticObservations"].append(ledger["factoryDiagnosticObservations"][0])
         self.assertEqual(factory_diagnostic_snapshot(ledger,now)["status"],"unverified")
+
+    def test_exact_fence_ownership_is_separate_from_authorization_and_provider_proof(self):
+        now=1798512000000
+        a="recAAAAAAAAAAAAAA"; b="recBBBBBBBBBBBBBB"
+        def hold(n,ident):
+            return {"number":n,"kind":"hold","id":ident,"status":"hold_authentication_unknown","checkedAt":now-1,"disabled":True,"verificationRegistered":True}
+        ledger={"factoryDiagnosticObservations":[hold(2886,a),{**hold(11012,b),"receipt":{"remoteId":"123456789","publishedAt":now-100,"checkedAt":now-10,"resolvedAt":now-1,"evidence":"instagram_owned_media_edge_exact_id"}}],"entries":[{"id":a}],"resolved":[]}
+        d=factory_diagnostic_snapshot(ledger,now)
+        self.assertEqual((d["holdRoster"],d["holdVerificationRoster"],d["holdVerificationRegistered"],d["holdVerificationStillOwned"],d["holdVerificationVerifiedPublic"],d["holdVerificationMissingOwnerOrProof"]),(23,4,2,1,1,2))
+        self.assertEqual(d["holdUserAuthorizationVerified"],0)
+        self.assertTrue(d["providerPublicationProof"])
 
     def test_exact_cohort_exit_survives_recent_ring_rotation(self):
         now=1798478800000
