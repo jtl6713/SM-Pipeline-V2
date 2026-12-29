@@ -593,15 +593,6 @@ def process_request(
             from studio_produce.timed_script import apply_measured_durations
 
             measured_timeline = apply_measured_durations(measured_timeline or timeline, scaled) or measured_timeline
-            assert_current_voice_claim()
-            _persist_measured_timed_script(
-                client,
-                item=item,
-                request=request,
-                timeline=measured_timeline,
-                measured_seconds=measured_seconds,
-            )
-            expected_timeline_hash = timeline_hash(measured_timeline)
             scene_detail = ",".join(f"{seconds:.2f}" for seconds in scaled)
             scene_lufs = []
             for payload in scene_normalization_payloads:
@@ -650,7 +641,22 @@ def process_request(
         # failure must not leave Voiceover_URL blank, or the next pass buys
         # the same sentence again.
         voice_link = voice_file.get("webContentLink") or drive_voiceover_url(voice_file, voice_file.get("id") or "")
+        if not voice_file.get("id") or not voice_link:
+            raise RuntimeError("Narration Drive upload did not return a durable file identity")
         assert_current_voice_claim()
+        # An audio-quality refusal or a failed upload must not publish provisional
+        # measured scene windows to the canonical request or its destinations.
+        # The original lease remains the duplicate-paid-generation fence.
+        if measured_timeline and segment_seconds:
+            _persist_measured_timed_script(
+                client,
+                item=item,
+                request=request,
+                timeline=measured_timeline,
+                measured_seconds=measured_seconds,
+            )
+            expected_timeline_hash = timeline_hash(measured_timeline)
+            assert_current_voice_claim()
         final_timeline = measured_timeline or timeline
         norm_details = encode_receipt(norm_details,
             narration_identity(item["id"], profile_id, voice_id, spoken_script, final_timeline),
