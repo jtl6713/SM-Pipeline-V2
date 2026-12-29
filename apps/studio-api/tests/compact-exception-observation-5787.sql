@@ -64,6 +64,7 @@ create table public.platform_outputs(
 );
 \ir ../migrations/20261129_exception_observation_boundary_3096.sql
 \ir ../migrations/20261229_compact_exception_observation_5787.sql
+\ir ../migrations/20261229_narrow_exception_observation_identity_sort_5787.sql
 insert into public.content_profiles values('10000000-0000-0000-0000-000000000001','rec00000000009001');
 insert into public.content_items values('20000000-0000-0000-0000-000000000001','rec00000000009002',9002,'fixture');
 -- Exact original real-world scale, no production content. Every record retains
@@ -111,6 +112,32 @@ begin
     or not has_function_privilege('service_role','public.studio_capture_exception_observation(uuid)','EXECUTE')
     then raise exception 'RPC grants weakened'; end if;
 end $$;
+-- Confirm the narrow ordinal join covers the exact authoritative physical rows,
+-- including null output numbers with stable secondary identity sorting. One
+-- observation remains immutable while the source changes; compare the second.
+update public.platform_outputs set output_number=null
+where airtable_record_id in ('rec00000000000008','rec00000000000009');
+do $$
+declare obs uuid:='30000000-0000-0000-0000-000000000003'; receipt jsonb;
+begin
+  receipt:=public.studio_capture_exception_observation(obs);
+  if (receipt->>'row_count')::int<>13108 then raise exception 'narrow ordinal capture incomplete'; end if;
+  if exists(
+    select 1 from
+      (select airtable_record_id,row_number() over(order by output_number asc nulls last,airtable_record_id asc)::int as ordinal
+       from public.platform_outputs where test_run_id is null) a
+    full join
+      (select output_record_id,ordinal from public.studio_exception_observation_rows where observation_id=obs) b
+    using(ordinal)
+    where a.airtable_record_id is distinct from b.output_record_id
+  ) then raise exception 'narrow identity ordered coverage differs'; end if;
+  if (select payload->>'output_number' from public.studio_exception_observation_rows
+      where observation_id='30000000-0000-0000-0000-000000000001' and output_record_id='rec00000000000008') is distinct from '8'
+      then raise exception 'existing observation changed after source change'; end if;
+  delete from public.studio_exception_observations where id=obs;
+end $$;
+update public.platform_outputs set output_number=case airtable_record_id when 'rec00000000000008' then 8 else 9 end
+where airtable_record_id in ('rec00000000000008','rec00000000000009');
 -- Deliberate overflow: before attempting a second materialization the count-only
 -- guard must reject and leave no observation, despite plenty of source rows.
 insert into public.platform_outputs(id,airtable_record_id,output_number)
