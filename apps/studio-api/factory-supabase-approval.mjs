@@ -28,6 +28,7 @@ import { factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
   maeZonedDateTimeParts, maeZonedWallToUtcMs,
   maeScheduleNextSlot, maeNormalizeTimeZone, maeTimeZoneFromTheme, MAE_SUGGEST_HORIZON_DAYS,
+  MAE_SCHEDULE_GAP_MS, MAE_SUGGEST_LEAD_MS, MAE_SCHEDULE_OPEN_START_MINUTES, MAE_SCHEDULE_OPEN_END_MINUTES,
 } from "./mae-schedule.mjs";
 import { factoryBatchRolloutAcceptsOutput } from "./factory-batch-rollout.mjs";
 
@@ -508,6 +509,34 @@ export async function factorySupabaseGroupPreflight(env, ids, policy, { approved
  * The Factory batch drain's per-profile R2 claim serializes Factory siblings.
  * All occupancy is read from Supabase; failed/incomplete reads block approval.
  */
+// Key Dates must land on their actual civil date. After ordinary MAE and
+// overflow are exhausted, allow an inter-lane gap on Meta only. Keep the
+// full 90-minute separation within each lane, a 60-minute platform minimum,
+// the overnight blackout, lead time and all existing approval fences.
+// Unknown output types conservatively count as the target lane.
+export function keyDateMetaInterlaneSlot({zone, now, row, reservations}) {
+  if (!["Instagram", "Facebook"].includes(row.platform)) return "";
+  const type = String(row.studio_output_type || "").trim().toLowerCase();
+  if (!["reel", "story"].includes(type)) return "";
+  const local = maeZonedDateTimeParts(now, zone);
+  let best = null;
+  for (let minute = MAE_SCHEDULE_OPEN_START_MINUTES; minute <= MAE_SCHEDULE_OPEN_END_MINUTES; minute++) {
+    const ms = maeZonedWallToUtcMs(local.year, local.month, local.day,
+      Math.floor(minute / 60), minute % 60, zone);
+    if (ms <= now.getTime() + MAE_SUGGEST_LEAD_MS) continue;
+    let clearance = Infinity, safe = true;
+    for (const other of reservations) {
+      const gap = Math.abs(other.at - ms);
+      const otherType = String(other.type || "").trim().toLowerCase();
+      const crossLane = ["reel", "story"].includes(otherType) && otherType !== type;
+      if (gap < (crossLane ? 60 * 60000 : MAE_SCHEDULE_GAP_MS)) { safe = false; break; }
+      clearance = Math.min(clearance, gap);
+    }
+    if (safe && (!best || clearance > best.clearance)) best = {ms, clearance};
+  }
+  return best ? new Date(best.ms).toISOString() : "";
+}
+
 async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () => {}) {
   const row = entry.row;
   if (!entry.profileUuid || !UUID.test(entry.profileUuid)) {
@@ -526,6 +555,9 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
   const now = window.now || clock;
   const days = window.horizonDays ?? MAE_SUGGEST_HORIZON_DAYS;
   const occupancy = [];
+  const reservations = [];
+  const eventMeta = Boolean(entry.keyDate) && ["Instagram", "Facebook"].includes(row.platform)
+    && ["reel", "story"].includes(String(row.studio_output_type || "").trim().toLowerCase());
   async function readRange(from, until) {
     await onTiming("mae_occupancy_started");
     const pageSize = 500;
@@ -535,14 +567,17 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
         + "&platform=eq." + encodeURIComponent(row.platform)
         + (from === now ? "&scheduled_post_date=gt." : "&scheduled_post_date=gte.") + encodeURIComponent(from.toISOString())
         + "&scheduled_post_date=lt." + encodeURIComponent(until.toISOString())
-        + "&select=airtable_record_id,scheduled_post_date"
+        + "&select=airtable_record_id,scheduled_post_date" + (eventMeta ? ",studio_output_type" : "")
         + "&order=scheduled_post_date.asc,id.asc&limit=" + pageSize + "&offset=" + offset;
       const existing = await supabaseRest(env, query);
       if (!Array.isArray(existing)) throw Error("Cannot approve: Supabase schedule occupancy unavailable");
       for (const other of existing) {
         if (other.airtable_record_id === row.airtable_record_id) continue;
         const at = Date.parse(String(other.scheduled_post_date || ""));
-        if (Number.isFinite(at)) occupancy.push(at);
+        if (Number.isFinite(at)) {
+          occupancy.push(at);
+          if (eventMeta) reservations.push({at, type:other.studio_output_type});
+        }
       }
       if (existing.length < pageSize) { complete = true; break; }
     }
@@ -577,10 +612,14 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
       });
     }
   }
+  if (slot.capacity && eventMeta) {
+    const iso = keyDateMetaInterlaneSlot({zone, now, row, reservations});
+    if (iso) slot = {ok:true, iso, capacity:false};
+  }
   await onTiming("mae_slot_calculation_finished");
   const at = Date.parse(String(slot.iso || ""));
   if (!slot.ok || !Number.isFinite(at) || at <= now.getTime()) {
-    throw Error("Cannot approve: no verified future MAE publishing slot is available");
+    throw Error(entry.keyDate ? "Cannot approve: Key Date has no verified same-day publishing capacity; prioritize the event by rescheduling a non-event reservation." : "Cannot approve: no verified future MAE publishing slot is available");
   }
   return { iso: new Date(at).toISOString(), timeZone: zone };
 }
