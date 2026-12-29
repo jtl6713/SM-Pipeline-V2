@@ -1,7 +1,8 @@
 // Home "Pipeline agents" panel. Reads one small saved hourly summary; it never
-// starts a dashboard refresh or a database scan.
+// starts a dashboard refresh or a database scan. Demand-refresh contract #5098:
+// load once with the page, then only when the owner presses Refresh.
 const URL_PATH='/api/profiles/overview/v2?agents_hourly=1';
-const HOUR=3600_000,SETTLE_MS=9*60_000,REUSE_MS=5*60_000;
+const HOUR=3600_000;
 const valid=v=>Number.isSafeInteger(v)&&v>=0;
 export const countText=v=>valid(v)?v.toLocaleString('en-US'):'–';
 export const hourText=at=>new Date(at).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
@@ -10,13 +11,10 @@ export function timeText(data){
  const missing=!data.agents.some(a=>valid(a.previous));
  return 'As of '+hourText(data.hourEnd)+(missing?' · No count for '+hourText(data.hourEnd-HOUR):' · In parentheses: '+hourText(data.hourEnd-HOUR))+(data.late?' · Update is late':'');
 }
-export function nextCheckDelay(now){
- const next=Math.floor(now/HOUR)*HOUR+SETTLE_MS;
- return (next>now?next:next+HOUR)-now;
-}
-export function mountAgentPanel(root,{fetcher=fetch,now=Date.now,doc=document}={}){
+export function mountAgentPanel(root,{fetcher=fetch,doc=document}={}){
  const time=root.querySelector('[data-agent-time]');
- let loadedAt=0,busy=false,timer=null,shown=false;
+ const button=root.querySelector('[data-agent-refresh]');
+ let busy=false,shown=false;
  function show(data){
   const byId=new Map(data.agents.map(a=>[a.id,a]));
   for(const card of root.querySelectorAll('[data-agent]')){
@@ -28,19 +26,17 @@ export function mountAgentPanel(root,{fetcher=fetch,now=Date.now,doc=document}={
   time.textContent=timeText(data);shown=true;
  }
  async function load(){
-  if(busy)return;busy=true;
+  if(busy)return;busy=true;button.disabled=true;
   try{
    const r=await fetcher(URL_PATH,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
    const data=r.ok?await r.json():null;
    if(!data?.ok||!Array.isArray(data.agents))throw Error('unavailable');
-   show(data);loadedAt=now();
+   show(data);
   }catch{time.textContent=shown?time.textContent.replace(/ · Could not update$/,'')+' · Could not update':'Counts are unavailable right now';}
-  finally{busy=false;}
+  finally{busy=false;button.disabled=false;}
  }
- const visible=()=>doc.visibilityState!=='hidden'&&root.closest('.page')?.classList.contains('active');
- const refresh=()=>{if(visible()&&now()-loadedAt>=REUSE_MS)return load();};
- const schedule=()=>{timer=setTimeout(()=>{refresh();schedule();},nextCheckDelay(now()));timer?.unref?.();};
  const go=page=>doc.querySelector('.nav-item[data-page="'+page+'"]')?.click();
+ button.addEventListener('click',load);
  root.addEventListener('click',event=>{
   const id=event.target.closest?.('[data-agent]')?.dataset.agent;
   if(id==='past_due')(doc.querySelector('#homeDashboardV2 [data-panel="attention"]')||doc.getElementById('homeDashboardV2'))?.scrollIntoView({behavior:'smooth',block:'start'});
@@ -49,9 +45,6 @@ export function mountAgentPanel(root,{fetcher=fetch,now=Date.now,doc=document}={
   if(id==='production')go('content');
   if(id==='quality')go('factory');
  });
- doc.addEventListener('visibilitychange',refresh);
- doc.querySelector('.nav-item[data-page="home"]')?.addEventListener('click',()=>setTimeout(refresh,0));
- schedule();
- return {ready:load(),stop:()=>clearTimeout(timer)};
+ return {ready:load()};
 }
 if(typeof document!=='undefined'){const root=document.getElementById('homeAgentPanel');if(root)mountAgentPanel(root);}

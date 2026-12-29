@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {countText,timeText,nextCheckDelay} from './assets/home-agent-panel.mjs';
+import {countText,timeText} from './assets/home-agent-panel.mjs';
 import {AGENT_HOURLY_IDS} from '../studio-api/home-agent-hourly.mjs';
 const html=readFileSync(new URL('./index.html',import.meta.url),'utf8'),H=3600_000,T=500_000*H;
 test('panel sits under the upload panel with one card per agent',()=>{
@@ -18,6 +18,8 @@ test('time line names both hours, a missing hour and a late update',()=>{
  assert.match(at(2),/^As of .+ · In parentheses: /);assert.match(at(null),/No count for /);assert.match(at(2,true),/late$/);
  assert.equal(timeText({hourEnd:null,agents:[]}),'First hourly count is on its way');
 });
-test('checks once an hour, after the hourly count has settled',()=>{
- assert.equal(nextCheckDelay(T),9*60_000);assert.equal(nextCheckDelay(T+9*60_000),H);
+test('loads with the page and on Refresh only, never by itself',()=>{
+ const source=readFileSync(new URL('./assets/home-agent-panel.mjs',import.meta.url),'utf8');
+ assert.doesNotMatch(source,/setInterval|setTimeout|visibilitychange|'focus'/);
+ assert.match(html,/data-agent-refresh/);
 });
