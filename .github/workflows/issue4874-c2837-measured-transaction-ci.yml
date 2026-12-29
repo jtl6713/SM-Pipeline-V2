@@ -1,0 +1,47 @@
+name: Issue 4874 C2837 atomic narration transaction CI
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue4874-c2837-measured-transaction-test.py','repair/sql/issue4874-c2837-measured-narration-commit.sql','.github/workflows/issue4874-c2837-measured-transaction-ci.yml']
+permissions:
+  contents: read
+jobs:
+  transaction_test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: narration_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d narration_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Atomic exact source, output and destination transaction contract
+        env:
+          PGPASSWORD: synthetic-ci-only
+        run: |
+          set -euo pipefail
+          python repair/scripts/issue4874-c2837-measured-transaction-test.py . /tmp/c2837-fixture
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2837-fixture/fixture.sql
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -c "update platform_outputs set production_approved_at=now() where output_number=14891"
+          if psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2837-fixture/commit.sql; then echo 'Unsafe approved output commit'; exit 1; fi
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2837-fixture/assert_unchanged.sql
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -c "update platform_outputs set production_approved_at=null where output_number=14891; insert into studio_render_claims_4403 values ('76a7a303-1a54-435d-963e-53636041de9b','claimed')"
+          if psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2837-fixture/commit.sql; then echo 'Unsafe active claim commit'; exit 1; fi
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2837-fixture/assert_unchanged.sql
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -c "delete from studio_render_claims_4403"
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2837-fixture/commit.sql
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2837-fixture/assert_committed.sql
+          if psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2837-fixture/commit.sql; then echo 'Unsafe second commit'; exit 1; fi
+          psql -h 127.0.0.1 -U postgres -d narration_ci -v ON_ERROR_STOP=1 -f /tmp/c2837-fixture/assert_committed.sql
