@@ -19,6 +19,9 @@
  * Fourth list, same owner decision: five more posts. YouTube only prepared
  * #11616 (no upload began), and Facebook refused the upload of #11880 with HTTP
  * 400, so its unused video id is dropped and the post starts fresh.
+ * Fifth list, owner decision Dec 28 20:02 CT: repost four New York Facebook Reels
+ * (`repost`). An earlier dispatch has no proof either way and no saved post or
+ * video id; the owner accepts a possible duplicate.
  * Temporary: remove this file and its worker.js call once complete.
  */
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
@@ -41,6 +44,7 @@ const PICTURES = "Issue #2618 media QA: Grand Central Whispering Gallery outputs
 const RATE_LIMIT = "FACEBOOK_STORY_RATE_LIMIT_368";
 const VOICE = "Voiceover URL missing; repair before rendering.";
 const UPLOAD_REFUSED = "FBS3 FBS3_UPLOAD failed. HTTP 400: Request processing failed";
+const UNVERIFIED = "Prior provider dispatch is unverified; automatic retry is not authorized.";
 const RELEASERS = ["quality-agent-3094", "pipeline-native-gallery-4522", "owner-authorized-recovery-3094"];
 const COLLISION_MS = 5 * 60 * 1000;
 export const PAST_DUE_CLEAR_BLOCKED = "Studio_Owner_Past_Due_Clear_Blocked_20261227";
@@ -76,6 +80,10 @@ export const PAST_DUE_CLEAR_PLAN = Object.freeze({
   recWdRfYY7sszqTb5: Object.freeze({ number: 11686, was: "2026-12-28T04:25:00.000Z", at: "2027-01-13T20:00:00.000Z", hold: SOURCE }),
   recVHjb2CZWwvhaDD: Object.freeze({ number: 11616, was: "2026-12-15T09:31:00.000Z", at: "2026-12-30T16:00:00.000Z", hold: MUSIC, prepared: true }),
   recMOhu5hzfwlsEpa: Object.freeze({ number: 11880, was: "2026-12-13T19:05:00.000Z", at: "2027-01-29T19:00:00.000Z", hold: VOICE, uploadRefused: true }),
+  recE0wX8L8QIzLoxJ: Object.freeze({ number: 4999, was: "2026-12-19T03:25:00.000Z", at: "2027-02-08T19:00:00.000Z", hold: UNVERIFIED, repost: true }),
+  recTlFWbfYVeSX94n: Object.freeze({ number: 5023, was: "2026-12-20T03:06:00.000Z", at: "2027-02-11T19:00:00.000Z", hold: UNVERIFIED, repost: true }),
+  reckhfn0kQoE81MN5: Object.freeze({ number: 5030, was: "2026-12-20T13:35:00.000Z", at: "2027-02-09T19:00:00.000Z", hold: UNVERIFIED, repost: true }),
+  rec0XSXyycf3aXEGc: Object.freeze({ number: 5036, was: "2026-12-21T13:35:00.000Z", at: "2027-02-10T19:00:00.000Z", hold: UNVERIFIED, repost: true }),
 });
 const enc = encodeURIComponent;
 const ms = (value) => Date.parse(String(value || ""));
@@ -96,7 +104,9 @@ export const wordingFor = (id) => PAST_DUE_CLEAR_PLAN[id]?.hold || RELEASED_WORD
 const REFUSAL_FIELDS = ["Publish_Error_Stage", "Publish_Error_Message", "Studio_Publish_Dispatch_Count", "Studio_Publish_Dispatch_At"];
 
 /** Local leftovers that prove nothing was accepted, for the two posts named above only. */
+const DISPATCH = ["Publish_Attempt_Count", "Studio_Publish_Dispatch_Count", "Studio_Publish_Dispatch_At"];
 const provenUnsent = (plan, bag) => {
+  if (plan.repost) return DISPATCH;
   if (plan.prepared && bag.YouTube_Upload_Status === "Ready" && empty(bag.YouTube_Video_ID) && empty(bag.YouTube_Upload_Job_ID)) return ["Publish_Attempt_Count"];
   if (plan.uploadRefused && bag.FB_Slideshow_Error_Message === UPLOAD_REFUSED && empty(bag.Platform_Post_ID)) return ["FB_Slideshow_Meta_Video_ID"];
   return [];
@@ -121,7 +131,7 @@ export function pastDueClearBlock(row, nowMs = Date.now()) {
   const refused = Boolean(plan.refused) && bag.Publish_Error_Stage === plan.refused;
   if (!empty(row.platform_publish_response)
     || SEND.some((name) => !empty(bag[name]) && !unsent.includes(name) && !(refused && REFUSAL_FIELDS.includes(name)))) return "send_evidence";
-  if (!refused && !empty(bag.Studio_Publish_Dispatch_Note) && !IDLE_NOTES.includes(bag.Studio_Publish_Dispatch_Note)) return "send_evidence";
+  if (!refused && !plan.repost && !empty(bag.Studio_Publish_Dispatch_Note) && !IDLE_NOTES.includes(bag.Studio_Publish_Dispatch_Note)) return "send_evidence";
   if (!(ms(plan.at) > nowMs + 60 * 60 * 1000)) return "new_time_passed";
   return null;
 }
@@ -136,16 +146,20 @@ export function pastDueClearPatch({ row, profileId, profileTimeZone }, nowMs = D
     ...(row.platform === "YouTube" ? { youtube_scheduled_publish_at: plan.at } : {}),
     publish_status: "Ready to Schedule", publish_hold_reason: null, auto_publish_enabled: true,
     ...(plan.uploadRefused ? { fb_publish_status: null } : {}),
+    // An old fence parked these with a retry date in 2099.
+    ...(plan.repost ? { publish_next_retry_at: null, publish_retry_eligible: true } : {}),
     updated_at: new Date(nowMs).toISOString(),
     error_messages: {
       ...bag, Auto_Publish_Enabled: true, Studio_Publish_Dispatch_Note: "",
       ...(plan.refused ? { Publish_Error_Stage: "", Publish_Error_Message: "", Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: "" } : {}),
       ...(plan.prepared ? { Publish_Attempt_Count: 0 } : {}),
+      ...(plan.repost ? { Publish_Attempt_Count: 0, Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: "", Publish_Retry_Eligible: true } : {}),
       ...(plan.uploadRefused ? { FB_Slideshow_Status: "Video Ready", FB_Slideshow_Error_Message: "", FB_Slideshow_Meta_Video_ID: "",
         FB_Slideshow_Meta_Upload_URL: "", FB_Slideshow_Response_JSON: "", FB_Slideshow_Attempt_Count: 0 } : {}),
       [PAST_DUE_CLEAR_RECEIPT]: { version: "v1", output_number: plan.number, profile_record_id: profileId, original_scheduled_at: plan.was,
         scheduled_for: plan.at, cleared_wording: row.publish_hold_reason, released_by: row.publish_hold_release_actor,
         released_at: row.publish_hold_released_at,
+        ...(plan.repost ? { owner_accepts_possible_duplicate: true, prior_dispatches: bag.Studio_Publish_Dispatch_Count, prior_dispatch_at: bag.Studio_Publish_Dispatch_At } : {}),
         ...(plan.uploadRefused ? { refused_video_id: bag.FB_Slideshow_Meta_Video_ID } : {}), planned_at: new Date(nowMs).toISOString() },
       ...(factory && typeof factory === "object"
         ? { SM_Factory_Supabase_Approval_Receipt: { ...factory, scheduled_for: plan.at, scheduled_timezone: profileTimeZone } } : {}),

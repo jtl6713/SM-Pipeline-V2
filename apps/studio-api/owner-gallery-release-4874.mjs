@@ -17,6 +17,12 @@
  * order, are listed here because the older posts never stored the source ids.
  * #10054 has two slides per photo, so the second of each pair is retired.
  *
+ * Ten more (`nov`) were given do-not-publish on Nov 21 only because their slide
+ * records were missing. The slides were rebuilt on Nov 22 and nobody lifted it.
+ * #10631 (`refused`): Instagram answered HTTP 401 for the first photo, so nothing
+ * was created. #10767 (`parentFailed`): Instagram failed while making the carousel
+ * container, which comes before the separate publish call, so it never posted.
+ *
  * A post with any other hold, a changed date or caption, or any provider id is
  * left exactly as it is. No provider call, new hold, limit or standing rule.
  * Temporary: remove this file and its worker.js call once complete.
@@ -27,7 +33,7 @@ import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
 import { studioSupabaseConfigured, studioWriteSource, supabaseRest } from "./supabase-pipeline-reads.mjs";
 
-export const GALLERY_RELEASE_EXPIRES = Date.parse("2027-01-02T12:00:00Z");
+export const GALLERY_RELEASE_EXPIRES = Date.parse("2027-01-04T12:00:00Z");
 export const GALLERY_RELEASE_RECEIPT = "Studio_Owner_Gallery_Release_20261228";
 export const GALLERY_RELEASE_BLOCKED = "Studio_Owner_Gallery_Release_Blocked_20261228";
 const INCOMPLETE = "native_ig_gallery_manifest_incomplete — inspect exact slide identities before rearm";
@@ -42,6 +48,8 @@ const BRYANT = Object.freeze([
   ["recZWln4l6Kzj7hcc", "1OYnwaEMUyFW8w7Y1atSkK8fOKRUfunHn"], ["recRGRZWbQYyDXFpF", "1t2fH9b1WdhUC45Noz_W9vSkp_VeYCdig"],
   ["recSa7zR1oSmcHNWI", "1jyBWWHA0vUJzZ_qfsFvXbUOUO88LOcAc"], ["receRoI0GidpFEp4P", "18E8SBlGM4Kch2OIRN695lhUR4p_5kijZ"],
   ["recm0Jq4y9KYeeflV", "1MSD8GoreQs9nPGfR3N_gfpKoZPXgsYi2"], ["recyRBNhfGV4nj12w", "1WhMzG1nBwEWxvUIzIMgGvilqAwTfi8lY"]]);
+const PARENT = "QA-IG-AP3C-AMBIGUOUS-PARENT: Meta HTTP 500 on parent create; reconcile provider before any re-create";
+const NOV_HOLD = "Studio_Overdue_UnsafeGallery_Hold_20261121";
 /** `photos` is the approved count, `drop` the declined positions, `caption` [was, now]. */
 export const GALLERY_RELEASE_PLAN = Object.freeze({
   recyJeY3p1mvzwAkc: { number: 10908, photos: 8, hold: INCOMPLETE, was: "2026-12-18T14:16:52.863Z", at: "2027-02-01T19:00:00.000Z" },
@@ -64,6 +72,18 @@ export const GALLERY_RELEASE_PLAN = Object.freeze({
   rectj0ibQWFZZ5p8n: { number: 10052, photos: 8, existing: true, sources: BRYANT, hold: INCOMPLETE, was: "2026-12-18T14:07:52.502Z", at: "2027-02-02T00:00:00.000Z" },
   rec0BRnWwfgt4bHhM: { number: 10054, photos: 8, pairs: true, sources: BRYANT, hold: MISCOUNT, was: "2026-12-18T12:25:52.387Z", at: "2027-02-01T19:00:00.000Z" },
   recxk9RUc2AusHTSz: { number: 10928, photos: 8, hold: NO_SLIDES, was: "2026-12-18T03:29:52.537Z", at: "2027-02-05T19:00:00.000Z" },
+  recgS5wXiWnlhgVm0: { number: 10546, photos: 8, existing: true, nov: true, hold: null, was: "2026-11-26T17:30:00+00:00", at: "2027-02-06T19:00:00.000Z" },
+  rec37Q0BeKga1ydGC: { number: 10564, photos: 8, existing: true, nov: true, hold: null, was: "2026-11-28T16:30:00+00:00", at: "2027-02-07T19:00:00.000Z" },
+  rec1fQzlWCRm53MQ4: { number: 10598, photos: 4, existing: true, nov: true, hold: null, was: "2026-11-28T16:30:00+00:00", at: "2027-02-06T19:00:00.000Z" },
+  recfCbk0l9nAJglhc: { number: 10631, photos: 4, existing: true, refused: true, hold: null, was: "2026-11-19T17:24:34.95946+00:00", at: "2027-02-07T19:00:00.000Z" },
+  reczJBifoU2F95yEM: { number: 10759, photos: 8, existing: true, nov: true, hold: null, was: "2026-11-22T00:30:00+00:00", at: "2027-02-06T21:00:00.000Z" },
+  recNu1iOFpzuzIHEu: { number: 10766, photos: 4, existing: true, nov: true, hold: null, was: "2026-11-23T19:30:00+00:00", at: "2027-02-07T21:00:00.000Z" },
+  recbqPtRfK3EZagWm: { number: 10792, photos: 4, existing: true, nov: true, hold: null, was: "2026-11-22T19:30:00+00:00", at: "2027-02-08T21:00:00.000Z" },
+  recYnHtxkSljy762z: { number: 10793, photos: 4, existing: true, nov: true, hold: null, was: "2026-11-21T19:30:00+00:00", at: "2027-02-08T21:00:00.000Z" },
+  recEbgk1H0rNqEr8h: { number: 10800, photos: 8, existing: true, nov: true, hold: null, was: "2026-11-22T13:30:00+00:00", at: "2027-02-09T21:00:00.000Z" },
+  recr4kD97CT3X2JLX: { number: 10802, photos: 4, existing: true, nov: true, hold: null, was: "2026-11-21T19:30:00+00:00", at: "2027-02-10T21:00:00.000Z" },
+  recWgwW0HYmgq4EZG: { number: 10818, photos: 8, existing: true, nov: true, hold: null, was: "2026-11-22T00:30:00+00:00", at: "2027-02-09T21:00:00.000Z" },
+  rec85DydkVD94FCfm: { number: 10767, photos: 4, existing: true, parentFailed: true, hold: PARENT, was: "2026-12-17T11:31:00+00:00", at: "2027-02-07T21:00:00.000Z" },
 });
 
 const enc = encodeURIComponent;
@@ -77,6 +97,21 @@ const COLLISION_MS = 5 * 60 * 1000, MAX_BYTES = 8 * 1024 * 1024;
 const PROVIDER = ["Platform_Post_ID", "Platform_Media_ID", "IG_Carousel_Parent_Container_ID", "IG_Carousel_Published_Media_ID",
   "IG_Carousel_Parent_Response_JSON", "IG_Carousel_Publish_Response_JSON", "FB_Photo_IDs_JSON", "FB_Slideshow_Meta_Video_ID",
   "Studio_Publish_Dispatch_Count", "Studio_Publish_Dispatch_At"];
+/** A slide with no Instagram container yet, so the ordinary step makes a new one. */
+const FRESH_CHILD = Object.freeze({ IG_Child_Container_ID: "", IG_Child_Container_Status: "Not Created", IG_Child_Container_Error: "",
+  IG_Child_Container_Response_JSON: "", IG_Child_Container_Attempt_Count: 0, IG_Child_Container_Created_At: null,
+  IG_Child_Container_Last_Checked_At: null, IG_Carousel_Item_Ready: false, IG_Carousel_Item_Revision: "" });
+const heldInNovember = (plan) => Boolean(plan.nov || plan.refused);
+/** Saved proof that the earlier attempt stopped before Instagram or Facebook could post. */
+function provenUnsent(plan, bag) {
+  if (plan.nov) return bag[NOV_HOLD]?.provider_calls_performed === 0 || !empty(bag[NOV_HOLD]?.reason);
+  if (plan.refused) return /child creation failed for slide 1\. HTTP 401/.test(text(bag.IG_Carousel_Error_Message));
+  if (plan.parentFailed) return bag.IG_Carousel_Parent_Status === "Not Created" && /"code":2\b/.test(text(bag.IG_Carousel_Parent_Response_JSON));
+  return true;
+}
+const allowed = (plan) => [...(heldInNovember(plan) || plan.parentFailed ? ["Studio_Publish_Dispatch_Count", "Studio_Publish_Dispatch_At"] : []),
+  ...(plan.parentFailed ? ["IG_Carousel_Parent_Response_JSON"] : [])];
+const holdFilter = (hold) => (hold === null ? "is.null" : `eq.${enc(hold)}`);
 const urlOf = (clip) => text(clip?.url || clip?.src);
 const familyOf = (clip) => text(clip?.mediaAssetRecordId || clip?.media_asset_record_id);
 const driveOf = (clip) => text(clip?.googleDriveFileId || clip?.google_drive_file_id);
@@ -120,10 +155,10 @@ export function galleryReleaseBlock(row, nowMs) {
   if (ms(row.scheduled_post_date) !== ms(plan.was)) return "date_changed";
   if (!["Instagram Carousel", "Facebook Photo Set"].includes(row.platform_output_type)) return "type";
   if (row.output_status !== "Approved for Publishing" || row.review_status !== "Approved"
-    || row.publish_method !== "Automated" || row.publish_status !== "Ready to Publish") return "not_approved";
-  if (row.do_not_publish !== false || row.publish_hold_reason !== plan.hold || !empty(bag.Publish_Hold_Reason)) return "different_hold";
+    || row.publish_method !== "Automated" || !["Ready to Publish", ...(plan.nov ? ["Ready to Schedule"] : [])].includes(row.publish_status)) return "not_approved";
+  if (row.do_not_publish !== heldInNovember(plan) || (row.publish_hold_reason ?? null) !== plan.hold || !empty(bag.Publish_Hold_Reason)) return "different_hold";
   if (row.published_at || row.platform_post_url || !empty(row.platform_publish_response)
-    || PROVIDER.some((key) => !empty(bag[key]))) return "send_evidence";
+    || PROVIDER.some((key) => !empty(bag[key]) && !allowed(plan).includes(key)) || !provenUnsent(plan, bag)) return "send_evidence";
   if (plan.caption && row.output_caption !== plan.caption[0]) return "caption_changed";
   if (!galleryPhotos(row)) return "photos_changed";
   return ms(plan.at) > nowMs + 3600000 ? null : "new_time_passed";
@@ -178,6 +213,8 @@ export function galleryReleasePatch({ row, profileId, profileTimeZone }, photos,
   const at = new Date(nowMs).toISOString();
   return {
     scheduled_post_date: plan.at, studio_scheduled_at: plan.at, publish_status: "Ready to Schedule", publish_hold_reason: null,
+    ...(heldInNovember(plan) ? { do_not_publish: false, publish_hold_release_note: "Owner: remove the system hold and give a new date (Dec 27 and 28, 2026)",
+      publish_hold_release_actor: "owner" } : {}),
     auto_publish_enabled: true, publish_retry_eligible: true, updated_at: at,
     selected_assets: { ...row.selected_assets, selected_clips: photos.map((p) => ({ ...p.selected, ...ids(p) })) },
     render_clip_list: photos.map((p) => ({ ...p.render, ...ids(p) })), selected_clip_count: photos.length,
@@ -186,11 +223,14 @@ export function galleryReleasePatch({ row, profileId, profileTimeZone }, photos,
     error_messages: {
       ...bag, Auto_Publish_Enabled: true, Studio_Publish_Dispatch_Note: "", Publish_Error_Stage: "", Publish_Error_Message: "",
       Publish_Locked_At: "", Publish_Locked_By: "", Publish_Attempt_Count: 0,
+      ...(allowed(plan).length ? { Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: null, Publish_Started_At: null,
+        FB_Slideshow_Status: "", FB_Slideshow_Error_Message: "", IG_Carousel_Parent_Response_JSON: "" } : {}),
       ...(instagram ? { IG_Carousel_Status: "Ready for Asset Prep", IG_Carousel_Error_Stage: "", IG_Carousel_Error_Message: "",
         IG_Carousel_Retry_Count: 0, IG_Carousel_Children_JSON: "", IG_Carousel_Package_Revision: "" } : { FB_Publish_Status: "Ready for Assets" }),
       [GALLERY_RELEASE_RECEIPT]: { version: "v1", output_number: plan.number, profile_record_id: profileId, planned_at: at,
         original_scheduled_at: plan.was, scheduled_for: plan.at, cleared_wording: plan.hold,
-        prior_attempts: Number(bag.Publish_Attempt_Count || 0), dropped: plan.drop || [], prior_caption: plan.caption?.[0] ?? null,
+        prior_attempts: Number(bag.Publish_Attempt_Count || 0), prior_dispatches: Number(bag.Studio_Publish_Dispatch_Count || 0),
+        prior_do_not_publish: row.do_not_publish, prior_parent_response: plan.parentFailed ? text(bag.IG_Carousel_Parent_Response_JSON).slice(0, 400) : null, dropped: plan.drop || [], prior_caption: plan.caption?.[0] ?? null,
         slides: photos.map((p, i) => ({ order: p.order, url: p.url, sha256: hashes[i] })) },
       ...(factory && typeof factory === "object"
         ? { SM_Factory_Supabase_Approval_Receipt: { ...factory, scheduled_for: plan.at, scheduled_timezone: profileTimeZone } } : {}),
@@ -202,10 +242,11 @@ const slidesPath = (number) => "carousel_slides?deleted_from_carousel=eq.false&f
   + "&select=id,airtable_record_id,current_order,deleted_from_carousel,fields,updated_at&order=current_order.asc,airtable_record_id.asc&limit=24";
 
 async function saveSlides(env, row, photos, hashes, at, rest) {
-  const { number, existing, pairs } = GALLERY_RELEASE_PLAN[row.airtable_record_id];
+  const { number, existing, pairs, parentFailed, refused } = GALLERY_RELEASE_PLAN[row.airtable_record_id];
   const found = await rest(env, slidesPath(number));
   if (!Array.isArray(found)) throw new Error("gallery_slides_unavailable");
-  if (found.some(({ fields: f = {} }) => text(f.IG_Child_Container_ID) || text(f.FB_Photo_ID))) return "provider_child_exists";
+  // Unpublished child containers expire after a day; #10767's are from Nov 20.
+  if (found.some(({ fields: f = {} }) => (!parentFailed && text(f.IG_Child_Container_ID)) || text(f.FB_Photo_ID))) return "provider_child_exists";
   const fields = photos.map((photo, i) => slideFields(row, photo, hashes[i], at));
   const change = async (slide, body) => {
     const saved = await rest(env, `carousel_slides?id=eq.${enc(slide.id)}&updated_at=eq.${enc(slide.updated_at)}&deleted_from_carousel=eq.false&select=id`,
@@ -225,7 +266,7 @@ async function saveSlides(env, row, photos, hashes, at, rest) {
       || slide.fields?.["Final Image URL"] !== photos[i].url)) return "slides_changed";
     for (const [i, slide] of found.entries()) {
       if (slide.fields[GALLERY_RELEASE_RECEIPT]) continue;
-      if (!await change(slide, { fields: { ...slide.fields, ...fields[i] } })) return "slides_changed";
+      if (!await change(slide, { fields: { ...slide.fields, ...fields[i], ...(parentFailed || refused ? { ...FRESH_CHILD, [`${GALLERY_RELEASE_RECEIPT}_Prior_Child`]: text(slide.fields.IG_Child_Container_ID) } : {}) } })) return "slides_changed";
     }
   } else if (!found.length) {
     // One request, so a partial set is never stored.
@@ -265,8 +306,8 @@ async function releaseOne(env, id, { nowMs, rest, read, atomic, fetcher }) {
       },
       async write(_plan, { signal } = {}) {
         const saved = await rest(env, `platform_outputs?airtable_record_id=eq.${id}&updated_at=eq.${enc(row.updated_at)}`
-          + `&scheduled_post_date=eq.${enc(row.scheduled_post_date)}&published_at=is.null&platform_post_url=is.null&do_not_publish=eq.false`
-          + `&publish_hold_reason=eq.${enc(hold)}&output_status=eq.Approved%20for%20Publishing&select=airtable_record_id`, {
+          + `&scheduled_post_date=eq.${enc(row.scheduled_post_date)}&published_at=is.null&platform_post_url=is.null&do_not_publish=eq.${row.do_not_publish}`
+          + `&publish_hold_reason=${holdFilter(hold)}&output_status=eq.Approved%20for%20Publishing&select=airtable_record_id`, {
           method: "PATCH", signal, headers: { Prefer: "return=representation" }, body: patch,
         });
         if (!Array.isArray(saved) || saved.length !== 1) throw new Error("gallery_changed_during_write");
@@ -274,8 +315,8 @@ async function releaseOne(env, id, { nowMs, rest, read, atomic, fetcher }) {
       },
       async verify() {
         const [saved] = await rest(env, `platform_outputs?airtable_record_id=eq.${id}`
-          + "&select=scheduled_post_date,studio_scheduled_at,published_at,publish_hold_reason,auto_publish_enabled&limit=1") || [];
-        if (!saved || saved.published_at || saved.publish_hold_reason || saved.auto_publish_enabled !== true
+          + "&select=scheduled_post_date,studio_scheduled_at,published_at,publish_hold_reason,do_not_publish,auto_publish_enabled&limit=1") || [];
+        if (!saved || saved.do_not_publish !== false || saved.published_at || saved.publish_hold_reason || saved.auto_publish_enabled !== true
           || ms(saved.scheduled_post_date) !== ms(at) || ms(saved.studio_scheduled_at) !== ms(at)) throw new Error("gallery_readback");
         return at;
       },
@@ -289,7 +330,7 @@ async function saveRefusal(id, reason, { env, rest, read }) {
   const row = (await read(id))?.row;
   if (!row || bagOf(row)[GALLERY_RELEASE_BLOCKED] === reason) return;
   await rest(env, `platform_outputs?airtable_record_id=eq.${id}&updated_at=eq.${enc(row.updated_at)}`
-    + `&publish_hold_reason=eq.${enc(GALLERY_RELEASE_PLAN[id].hold)}&published_at=is.null`, {
+    + `&publish_hold_reason=${holdFilter(GALLERY_RELEASE_PLAN[id].hold)}&published_at=is.null`, {
     method: "PATCH", headers: { Prefer: "return=minimal" }, body: { error_messages: { ...bagOf(row), [GALLERY_RELEASE_BLOCKED]: reason } } });
 }
 
@@ -301,9 +342,9 @@ export async function applyOwnerGalleryRelease(env, {
   if (nowMs >= GALLERY_RELEASE_EXPIRES || !env?.STUDIO_MEDIA || studioWriteSource(env) !== "supabase"
     || !studioSupabaseConfigured(env)) return [];
   const waiting = await rest(env, `platform_outputs?airtable_record_id=in.(${Object.keys(GALLERY_RELEASE_PLAN).join(",")})`
-    + "&publish_hold_reason=not.is.null&published_at=is.null&select=airtable_record_id,publish_hold_reason&order=output_number.asc&limit=20");
+    + `&error_messages->${GALLERY_RELEASE_RECEIPT}=is.null&published_at=is.null&select=airtable_record_id,publish_hold_reason&order=output_number.asc&limit=30`);
   if (!Array.isArray(waiting)) throw new Error("gallery_release_read_unavailable");
-  const ids = waiting.filter((row) => GALLERY_RELEASE_PLAN[row.airtable_record_id]?.hold === row.publish_hold_reason)
+  const ids = waiting.filter((row) => GALLERY_RELEASE_PLAN[row.airtable_record_id]?.hold === (row.publish_hold_reason ?? null))
     .map((row) => row.airtable_record_id);
   if (!ids.length) return [];
   const id = ids[Math.floor(nowMs / 60000) % ids.length], { number } = GALLERY_RELEASE_PLAN[id];

@@ -50,14 +50,15 @@ function harness(rows, { neighbour = false, race = false, reserved = false } = {
     read: async (id) => entry({ ...rows.find((r) => r.airtable_record_id === id) }) }) };
 }
 
-const THIRD = [5401, 10834, 10835, 10837, 11131, 11136, 11137, 11251, 11259, 11305, 11310, 11340, 11616, 11650, 11653, 11682, 11686, 11687, 11880, 13544, 13615, 13616, 13617];
+const REPOST = [4999, 5023, 5030, 5036];
+const THIRD = [4999, 5023, 5030, 5036, 5401, 10834, 10835, 10837, 11131, 11136, 11137, 11251, 11259, 11305, 11310, 11340, 11616, 11650, 11653, 11682, 11686, 11687, 11880, 13544, 13615, 13616, 13617];
 test("the exact owner lists, in daytime, each naming its own hold", () => {
   const all = Object.values(PAST_DUE_CLEAR_PLAN), number = (a, b) => a - b;
   assert.deepEqual(all.filter((p) => !p.hold).map((p) => p.number).sort(number), [11811, 11921, 12924, 13169, 13173, 13378]);
   assert.deepEqual(all.filter((p) => p.hold).map((p) => p.number).sort(number), THIRD);
   for (const { at } of all) {
     const hour = (new Date(at).getUTCHours() + 18) % 24;
-    assert.ok(hour >= 8 && hour <= 20 && Date.parse(at) <= Date.parse("2027-02-01T00:00:00Z"));
+    assert.ok(hour >= 8 && hour <= 20 && Date.parse(at) <= Date.parse("2027-02-12T00:00:00Z"));
   }
 });
 
@@ -65,7 +66,7 @@ test("the third list clears only its own hold and never a possible send", () => 
   for (const id of ids.filter((key) => PAST_DUE_CLEAR_PLAN[key].hold)) {
     assert.equal(pastDueClearBlock(post(id, { publish_hold_released_at: null }), NOW), null);
     assert.equal(pastDueClearBlock(post(id, { publish_hold_reason: RELEASED_WORDING }), NOW), "different_hold");
-    for (const name of ["Platform_Post_ID", "YouTube_Video_ID", "FB_Slideshow_Meta_Video_ID", "Publish_Attempt_Count"]) {
+    for (const name of ["Platform_Post_ID", "YouTube_Video_ID", "FB_Slideshow_Meta_Video_ID", ...(PAST_DUE_CLEAR_PLAN[id].repost ? [] : ["Publish_Attempt_Count"])]) {
       const row = post(id); row.error_messages[name] = "1";
       assert.equal(pastDueClearBlock(row, NOW), "send_evidence");
     }
@@ -175,4 +176,17 @@ test("Ready to Publish is accepted, Failed is not", () => {
 test("connected once to the scheduled worker", () => {
   const worker = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   assert.equal(worker.split("applyOwnerPastDueClear(env)").length, 2);
+});
+
+test("the four Reels the owner asked to repost start clean, but never over a saved Facebook id", () => {
+  assert.deepEqual(ids.filter((id) => PAST_DUE_CLEAR_PLAN[id].repost).map((id) => PAST_DUE_CLEAR_PLAN[id].number).sort((a, b) => a - b), REPOST);
+  const row = post(ids.find((id) => PAST_DUE_CLEAR_PLAN[id].repost), { publish_next_retry_at: "2099-01-01T00:00:00Z" });
+  Object.assign(row.error_messages, { Publish_Attempt_Count: 1, Studio_Publish_Dispatch_Count: 2, Studio_Publish_Dispatch_At: "2026-11-14T00:49:38Z",
+    Studio_Publish_Dispatch_Note: "past-due-arm: unverified prior dispatch stays fenced" });
+  assert.equal(pastDueClearBlock(row, NOW), null);
+  const patch = pastDueClearPatch(entry(row), NOW);
+  assert.equal(patch.publish_next_retry_at, null); assert.equal(patch.publish_retry_eligible, true);
+  assert.equal(patch.error_messages.Studio_Publish_Dispatch_Count, 0);
+  assert.equal(patch.error_messages[PAST_DUE_CLEAR_RECEIPT].prior_dispatches, 2);
+  row.error_messages.Platform_Post_ID = "1"; assert.equal(pastDueClearBlock(row, NOW), "send_evidence");
 });

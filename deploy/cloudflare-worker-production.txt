@@ -225,3 +225,6 @@
 
 
 2026-12-28 CT — 0.10.1510-stalled-handoff-4874: Finish hand-approved sets whose posts were only partly created: inside the existing gated production turn, one bounded read, then the ordinary missing-only promotion under the existing ownership proof (#4874).
+
+
+2026-12-28 CT — 0.10.1511-overdue-galleries-4874: Release 12 more approved, never-sent overdue galleries: 10 given do-not-publish on Nov 21 only for missing slide records, #10631 and #10767, with new daytime slots; repost four New York Facebook Reels as the owner asked (#4874).
