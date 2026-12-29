@@ -63,7 +63,7 @@
     node.addEventListener("click", action);
     return node;
   }
-  async function open({ recordId, label, load, isCurrent = () => true, requireCompleteTikTok = false }) {
+  async function open({ recordId, label, load, savePhoto, isCurrent = () => true, requireCompleteTikTok = false }) {
     if (!recordPattern.test(recordId) || typeof load !== "function") return;
     if (activeDialog) activeDialog.close();
     const dialog = element("dialog", "", "pipeline-photo-dialog");
@@ -88,9 +88,14 @@
     const next = button("Next →", () => move(1));
     const controls = element("div", "", "pipeline-photo-toolbar pipeline-photo-controls");
     controls.append(previous, count, next);
+    const save = button("Download photo", () => {
+      const slide = inventory[position];
+      if (savePhoto && slide && !slide.sourceOnly) void savePhoto(save, slide);
+    });
+    if (savePhoto) controls.append(save);
     const name = element("p", "", "pipeline-photo-name");
     const retry = button("Retry loading photos", () => void reload());
-    const note = element("p", "Preview only. No approval, scheduling or publishing changes are made here.", "pipeline-photo-note");
+    const note = element("p", "No approval, scheduling or publishing changes are made here.", "pipeline-photo-note");
     dialog.append(header, status, frame, controls, name, retry, note);
     let inventory = [];
     let position = 0;
@@ -101,6 +106,8 @@
     }
     function paint() {
       const slide = inventory[position];
+      save.hidden = !slide || slide.sourceOnly;
+      save.nextElementSibling?.remove();
       image.removeAttribute("src");
       image.hidden = true;
       missing.hidden = true;

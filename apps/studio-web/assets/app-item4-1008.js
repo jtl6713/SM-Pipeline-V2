@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1237-key-dates";
+  const BUILD_ID = "item4-0.6.1238-pipeline-download";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -26122,6 +26122,57 @@ function timedScriptAssetLabel(asset, index) {
       return;
     }
 
+    function pipelineFinishedFile(row) {
+      if (row.file_released) return "";
+      const drive = id => /^[\w-]{10,}$/.test(id || "") ? "https://drive.google.com/uc?export=download&id=" + id : "";
+      if (drive(row.final_file_id)) return drive(row.final_file_id);
+      for (const value of [row.final_file_url, row.publish_asset_url, row.output_url]) {
+        if (!value) continue;
+        try {
+          const url = new URL(value);
+          if (url.username || url.password) continue;
+          if (url.origin === "https://drive.google.com") {
+            const link = drive(url.pathname.match(/^\/file\/d\/([\w-]+)/)?.[1] || url.searchParams.get("id"));
+            if (link) return link;
+          }
+          if (url.origin === "https://media.chicagoshining.com" && /\.(mp4|mov|webm|jpe?g|png|webp|avif|gif)$/i.test(url.pathname)) return url.href;
+        } catch { /* Try the next finished asset. */ }
+      }
+      return "";
+    }
+
+    async function downloadPipelineMedia(button, url, label) {
+      const original = button.textContent;
+      button.disabled = true;
+      button.textContent = "Downloading…";
+      try {
+        const response = await fetch(url, { credentials: "omit", redirect: "error" });
+        if (response.status !== 200 || !/^(video\/|image\/|application\/octet-stream)/i.test(response.headers.get("content-type") || "")) throw Error();
+        const file = await response.blob();
+        if (!file.size) throw Error();
+        const anchor = document.createElement("a");
+        anchor.href = URL.createObjectURL(file);
+        anchor.download = label + "." + new URL(url).pathname.split(".").pop();
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(anchor.href), 60000);
+      } catch {
+        const fallback = document.createElement("a");
+        fallback.href = url;
+        fallback.target = "_blank";
+        fallback.rel = "noopener noreferrer";
+        fallback.textContent = "Open finished file to save";
+        if ((button.dataset.file === url || button.parentElement?.parentElement?.querySelector("img")?.src === url) && !button.nextElementSibling?.matches("a[data-download-fallback]")) {
+          fallback.dataset.downloadFallback = "";
+          button.after(fallback);
+        }
+      } finally {
+        button.disabled = false;
+        button.textContent = original;
+      }
+    }
+
     const pipelineRow = (r, groupRecords, contentCell = "") => {
       const canOpen = Boolean(r.id); // Always allow output inspection, including pending renders.
       const blocked = ["blocked", "escalated"].includes(String(r.studio_production_job?.step || "")) || Boolean(r.studio_job_error);
@@ -26158,10 +26209,14 @@ function timedScriptAssetLabel(asset, index) {
       const galleryPreviewButton = canOpen && window.StudioPipelineGallery?.isGallery(r)
         ? `<button type="button" class="creative-button pipeline-photo-preview-button" data-pipeline-photo-preview="${escapeHtml(r.id)}" title="Review ordered photos in this exact output">View photos</button>`
         : "";
+      const file = galleryPreviewButton ? "" : pipelineFinishedFile(r);
+      const download = !file ? "" : file.startsWith("https://drive.google.com/")
+        ? `<a class="creative-button pipeline-download" target="_blank" rel="noopener noreferrer" href="${escapeHtml(file)}">Download</a>`
+        : `<button type="button" class="creative-button pipeline-download" data-file="${escapeHtml(file)}" data-number="${escapeHtml(String(r.output_id || r.id))}">Download</button>`;
       const rowOpen = canOpen
         ? ` class="pipeline-open-row pipeline-compact-row" data-open-output-id="${escapeHtml(r.id)}" data-platform="${escapeHtml(platformSlug)}" tabindex="0"`
         : ` class="pipeline-compact-row" data-platform="${escapeHtml(platformSlug)}"`;
-      return `<tr${rowOpen}>${contentCell}<td class="pipeline-output-platform-cell"><div class="pipeline-platform-line"><span class="pipeline-platform-pill" data-platform="${escapeHtml(platformSlug)}"><b>${escapeHtml(pipelinePlatformCode(platform))}</b><span>${escapeHtml(platform)}${outputTypeLabel && outputTypeLabel !== "—" ? ` · ${escapeHtml(outputTypeLabel)}` : ""}</span></span><strong>${escapeHtml(String(r.output_id || ""))}</strong></div></td><td class="pipeline-status-cell">${pipelineCompactStatusMarkup(r)}${r.home_parked_reason ? `<div class="subtle pipeline-parked-reason">${escapeHtml(r.home_parked_reason)}</div>` : ""}</td><td class="pipeline-progress-cell">${pipelineProgressCell(r, groupRecords)}</td><td class="pipeline-schedule-column">${scheduleCell}</td><td class="pipeline-actions-cell">${publishNowButton}<button type="button" class="creative-button pipeline-open-review" data-creative-output-id="${escapeHtml(r.id)}" ${canOpen ? "" : "disabled"} title="${canOpen ? "Open output details" : notReadyTitle}">${canOpen ? "Open" : escapeHtml(notReadyLabel)}</button>${galleryPreviewButton}${moreMenu}</td></tr>`;
+      return `<tr${rowOpen}>${contentCell}<td class="pipeline-output-platform-cell"><div class="pipeline-platform-line"><span class="pipeline-platform-pill" data-platform="${escapeHtml(platformSlug)}"><b>${escapeHtml(pipelinePlatformCode(platform))}</b><span>${escapeHtml(platform)}${outputTypeLabel && outputTypeLabel !== "—" ? ` · ${escapeHtml(outputTypeLabel)}` : ""}</span></span><strong>${escapeHtml(String(r.output_id || ""))}</strong></div></td><td class="pipeline-status-cell">${pipelineCompactStatusMarkup(r)}${r.home_parked_reason ? `<div class="subtle pipeline-parked-reason">${escapeHtml(r.home_parked_reason)}</div>` : ""}</td><td class="pipeline-progress-cell">${pipelineProgressCell(r, groupRecords)}</td><td class="pipeline-schedule-column">${scheduleCell}</td><td class="pipeline-actions-cell">${publishNowButton}<button type="button" class="creative-button pipeline-open-review" data-creative-output-id="${escapeHtml(r.id)}" ${canOpen ? "" : "disabled"} title="${canOpen ? "Open output details" : notReadyTitle}">${canOpen ? "Open" : escapeHtml(notReadyLabel)}</button>${galleryPreviewButton}${download}${moreMenu}</td></tr>`;
     };
 
     const body = (() => {
@@ -26295,6 +26350,9 @@ function timedScriptAssetLabel(asset, index) {
         });
       });
       refreshPipelineScheduleSuggestions(source);
+      target.querySelectorAll("button.pipeline-download").forEach(button => {
+        button.addEventListener("click", () => downloadPipelineMedia(button, button.dataset.file, "output-" + button.dataset.number));
+      });
       target.querySelectorAll("[data-pipeline-photo-preview]").forEach((button) => {
         button.addEventListener("click", (event) => {
           event.preventDefault();
@@ -26306,6 +26364,7 @@ function timedScriptAssetLabel(asset, index) {
           const revisionAtRequest = profileFeedbackRevision;
           void window.StudioPipelineGallery.open({
             recordId: id,
+            savePhoto: (button, slide) => downloadPipelineMedia(button, slide.image, "output-" + record.output_id + "-" + String(slide.order).padStart(2, "0")),
             label: `${record.platform} · ${record.output_title || record.content_title || "Photo package"} · #${record.output_id || ""}`,
             load: () => api(`/api/outputs/${encodeURIComponent(id)}/creative`, { timeoutMs: 25000, retries: 0 }),
             isCurrent: () => selectedProfileId === profileAtRequest && profileFeedbackRevision === revisionAtRequest,
@@ -26339,7 +26398,7 @@ function timedScriptAssetLabel(asset, index) {
           openCreativeEditor(row.dataset.openOutputId);
         });
         row.addEventListener("keydown", (event) => {
-          if (event.target.closest("input, select, textarea, details, summary, .pipeline-content-thumb-button, [data-pipeline-photo-preview]")) return;
+          if (event.target.closest("input, select, textarea, details, summary, .pipeline-content-thumb-button, .pipeline-download, [data-pipeline-photo-preview]")) return;
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
           openCreativeEditor(row.dataset.openOutputId);
