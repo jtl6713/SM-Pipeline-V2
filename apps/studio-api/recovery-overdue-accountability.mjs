@@ -54,7 +54,7 @@ const validDiagnostic=(r,now)=>Number.isSafeInteger(r?.number)&&r.number>0&&diag
 const validDiagnostics=(rows,now)=>Array.isArray(rows)&&rows.length<=107&&rows.every(r=>validDiagnostic(r,now))&&
  new Set(rows.map(r=>r.number)).size===rows.length;
 const validCaptureQueue=(a,now)=>Array.isArray(a)&&a.length<=NATIVE_STORY_CAPTURE_LIMIT&&a.every(e=>validNativeStoryEvent(e,now))&&new Set(a.map(e=>e.id)).size===a.length;
-const validLedger=(s,now)=>s?.schema===1&&(s.nativeStoryCaptures===undefined||validCaptureQueue(s.nativeStoryCaptures,now))&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||s.factoryReceiptCohortVersion===1)&&(s.factoryDiagnosticObservations===undefined||validDiagnostics(s.factoryDiagnosticObservations,now))&&(s.factoryReceiptCohortResolved===undefined||(Array.isArray(s.factoryReceiptCohortResolved)&&s.factoryReceiptCohortResolved.length<=35&&s.factoryReceiptCohortResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))&&new Set(s.factoryReceiptCohortResolved.map(r=>r.id)).size===s.factoryReceiptCohortResolved.length))&&Array.isArray(s.entries)&&
+const validLedger=(s,now)=>s?.schema===1&&(s.nativeStoryCaptures===undefined||validCaptureQueue(s.nativeStoryCaptures,now))&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||[1,2].includes(s.factoryReceiptCohortVersion))&&(s.factoryDiagnosticObservations===undefined||validDiagnostics(s.factoryDiagnosticObservations,now))&&(s.factoryReceiptCohortResolved===undefined||(Array.isArray(s.factoryReceiptCohortResolved)&&s.factoryReceiptCohortResolved.length<=(s.factoryReceiptCohortVersion===2?36:35)&&s.factoryReceiptCohortResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))&&new Set(s.factoryReceiptCohortResolved.map(r=>r.id)).size===s.factoryReceiptCohortResolved.length))&&Array.isArray(s.entries)&&
  s.entries.length<=MAX_ENTRIES&&s.entries.every(e=>validEntry(e,now)&&PLATFORMS.includes(e.platform)&&RECORD.test(e.profileId||''))&&
  new Set(s.entries.map(e=>e.id)).size===s.entries.length&&
  Array.isArray(s.resolved)&&s.resolved.length<=MAX_RESOLVED&&s.resolved.every(r=>RECORD.test(r?.id||'')&&time(r.resolvedAt));
@@ -98,11 +98,11 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
  */
 export async function enrollFactoryReceiptCohort(bucket,ledger,etag,cohort,version,now){
  if(ledger?.factoryReceiptCohortVersion===version)return {status:'already_enrolled',ledger};
- if(ledger?.factoryReceiptCohortVersion!==undefined||!Number.isSafeInteger(version)||version<1||
+ if(![1,2].includes(version)||(ledger?.factoryReceiptCohortVersion!==undefined&&!(ledger.factoryReceiptCohortVersion===1&&version===2))||
     !Array.isArray(cohort)||!cohort.length||cohort.length>MAX_ENTRIES||
     new Set(cohort.map(r=>r.id)).size!==cohort.length)return {status:'cohort_rejected',ledger};
  const entries=new Map((ledger?.entries??[]).map(e=>[e.id,e]));
- const resolved=new Map((ledger?.resolved??[]).map(e=>[e.id,e]));
+ const resolved=new Map([...(ledger?.resolved??[]),...(ledger?.factoryReceiptCohortResolved??[])].map(e=>[e.id,e]));
  for(const row of cohort){
   if(!RECORD.test(row?.id||'')||!RECORD.test(row?.profileId||'')||!PLATFORMS.includes(row.platform))
    return {status:'cohort_rejected',ledger};
