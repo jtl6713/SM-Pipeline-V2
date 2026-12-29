@@ -29,3 +29,5 @@
 2026-12-29 CT — 0.6.1240-direct-drive: Prefer the confirmed direct Google Drive download link for finished Pipeline files.
 
 2026-12-29 CT — 0.6.1241-factory-history: Keep prior successful approvals in Completed Batches and surface active work and failures.
+
+2026-12-29 CT — 0.6.1242-key-dates-tab: Open Key Dates beside Scheduling Calendar in Pipeline on desktop and mobile.

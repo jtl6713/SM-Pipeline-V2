@@ -14,7 +14,7 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
     const browser = await engine.launch({ headless: true });
     try {
       for (const width of [375, 390, 430, 768, 1280]) {
-        const page = await browser.newPage({ viewport: { width, height: 844 } });
+        const page = await browser.newPage({ hasTouch: width <= 768, viewport: { width, height: 844 } });
         await page.route('**/*', route => route.abort());
         await page.setContent(html);
         const profile = page.locator('#studioProfileSelect');
@@ -75,7 +75,35 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
         assert.ok(!(await page.locator('#pipelineScheduleOverview').isVisible()), 'calendar hidden on list');
         console.log(`PASS ${name} ${width}px: title, headings, column alignment, workspace views`);
         const views = page.locator('[data-pipeline-workspace-view]');
-        assert.equal(await views.count(), 2);
+        const appSource=fs.readFileSync(path.join(root,'assets','app-item4-1008.js'),'utf8');
+        const extract=(a,b)=>{const x=appSource.indexOf(a),y=appSource.indexOf(b,x);assert.ok(x>=0&&y>x);return appSource.slice(x,y);};
+        assert.equal(await views.count(), 3);
+        assert.equal(await views.nth(2).textContent(), 'Key Dates');
+        assert.equal(await views.nth(2).isVisible(), false);
+        await page.addScriptTag({content: `(() => {
+          const $ = id => document.getElementById(id);
+          const studioProfiles = [{id:'chi',city_label:'Chicago'}], selectedProfileId='chi';
+          const crypto = {randomUUID:()=> 'local-test-event'};
+          let pipelineOwnerActionRequestGeneration=0, pipelineListUnverified=false, pipelineScheduleGridOpen=false;
+          function resetPipelineCalendarWorkspace(){}
+          function updatePipelineApproveAllButton(){}
+          function loadPage(){}
+          window.reads=0;
+          async function api(url, options){
+            if(url!=='/api/operations/schedule-settings?key_dates=1'||options.method) throw Error('Unexpected request');
+            window.reads++;
+            return {revision:'1',events:[{id:'christmas',name:'Christmas',rule:'christmas',profile:'*',lead:14,enabled:true,auto:false,brief:'Holiday greetings'}]};
+          }
+          ${extract('  function sessionCanOpenOperations(', '\n  }')}
+          }
+          ${extract('  function applyOperationsNavVisibility(', '  async function refreshOperationsNavFromSession(')}
+          ${extract('  let keyDateRevision=', '  async function loadOperationsScheduleSettings(')}
+          ${extract('  function setPipelineWorkspace(', '  $("pipelineContentPrev")')}
+          window.asAdmin = tenant_admin => applyOperationsNavVisibility({authorized:true,permissions:{tenant_admin}});
+          window.asAdmin(false);
+        })();`});
+        assert.equal(await views.nth(2).isVisible(), false);
+        await page.evaluate(() => window.asAdmin(true));
         assert.equal(await views.nth(0).getAttribute('aria-pressed'), 'true');
         assert.equal(await views.nth(1).getAttribute('aria-pressed'), 'false');
         for (const control of await views.all()) {
@@ -83,8 +111,30 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
           assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= width + 1,
             name + ' ' + width + ': workspace control fits viewport');
         }
-        // This fixture intentionally removes app scripts; exercise the real CSS
-        // state contract separately from the JavaScript wiring unit regression.
+        const press = control => width <= 768 ? control.tap({timeout:5000}) : control.click({timeout:5000});
+        await press(views.nth(2));
+        assert.equal(await views.nth(2).getAttribute('aria-pressed'), 'true');
+        assert.ok(await page.locator('#pipelineKeyDates #kdEditor').isVisible());
+        for (const id of ['pipelineContentListPanel','pipelineScheduleOverview','pipelineApproveAll']) {
+          assert.equal(await page.locator('#'+id).isVisible(),false);
+        }
+        await press(page.locator('#kdAdd'));
+        const draft=page.locator('#kdList input[name=name]').last();
+        await draft.fill('Chicago River Dyeing');
+        for (const field of await page.locator('#kdEditor :is(input,select,textarea,button)').all()) {
+          const box=await field.boundingBox();
+          assert.ok(box && box.x>=-1 && box.x+box.width<=width+1, name+' '+width+' Key Dates field fits');
+        }
+        await press(views.nth(1));
+        assert.ok(await page.locator('#pipelineScheduleOverview').isVisible());
+        assert.equal(await page.locator('#keyDatesAdminHost #keyDatesPanel').count(),1);
+        await press(views.nth(2));
+        assert.equal(await draft.inputValue(),'Chicago River Dyeing');
+        assert.equal(await page.evaluate(()=>window.reads),1);
+        await press(views.nth(0));
+        assert.ok(await page.locator('#pipelineContentListPanel').isVisible());
+        console.log('PASS '+name+' '+width+'px Key Dates permissions, navigation, draft retention and layout');
+        // Exercise the CSS state contract independently as well.
         await page.locator('#page-outputs').evaluate(el => { el.dataset.pipelineWorkspace = 'calendar'; });
         assert.ok(await page.locator('#pipelineScheduleOverview').isVisible(), 'calendar visible in calendar view');
         assert.ok(!(await page.locator('#pipelineContentControls').isVisible()), 'pagination hidden in calendar view');
@@ -147,8 +197,6 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
         console.log('PASS ' + name + ' ' + width +
           'px: Ideas quantity, quality, and Generate button grouped and responsive');
         // Render the actual Ideas row. The fixture is read-only; native disclosure is real.
-        const appSource=fs.readFileSync(path.join(root,'assets','app-item4-1008.js'),'utf8');
-        const extract=(a,b)=>{const x=appSource.indexOf(a),y=appSource.indexOf(b,x);assert.ok(x>=0&&y>x);return appSource.slice(x,y);};
         const escapeHtml=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
         const ctx=require('node:vm').createContext({escapeHtml,value:escapeHtml,dateValue:String,badge:s=>'<span class="badge">'+escapeHtml(s)+'</span>',ordinaryEditorGuardActive:true,ideaIsPromoted:()=>false,ideaHasProductionRequest:()=>false,ideaCanModify:()=>true,ideaCanPromote:()=>true,ideaShowPromoteAction:()=>false,ideaDraftNeedsTimeline:()=>false,ideaTimelineRowButtonLabel:()=>'Create VO timeline',ideaInlineDeleteAllowed:()=>true,ideaInlineModeAllowed:()=>false,ideaInlineModeHtml:()=>'',ideaRowDeletesInFlight:new Set(),candidateMediaUiAllowed:i=>i?.candidate_media_editable===true,ideaRowWatchInFlight:new Set(),ideaInlineWatchAllowed:i=>i?.candidate_photo_watch_eligible===true});
         require('node:vm').runInContext(extract('  function ideaPhotoRequirement(', '  async function toggleIdeaWatchFromRow(')+extract('  function automaticSelectedVoCandidate(', '  // The API maps this field')+extract('  function ideaStatusLabel(', '  function ideaIsPromoted(')+extract('  function ideaAutomaticProgressText(', '  function updateIdeaDrawer(')+extract('  const expandedIdeaDetails = new Set();','  function upsertIdeaInCache('),ctx);

@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1241-factory-history";
+  const BUILD_ID = "item4-0.6.1242-key-dates-tab";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -1054,6 +1054,9 @@
     ensureGlobalStudioWatermark();
     const next = String(page || "home");
     const previous = studioPage;
+    if (previous === "outputs" && next !== "outputs" && $("page-outputs")?.dataset.pipelineWorkspace === "key-dates") {
+      setPipelineWorkspace("list");
+    }
     studioPage = next;
     document.querySelectorAll(".nav-item").forEach((button) => {
       button.classList.toggle("active", isHubPage(next) ? button.dataset.page === "home" : button.dataset.page === next);
@@ -1138,7 +1141,8 @@
   function setPipelineWorkspace(view = "list") {
     const page = $("page-outputs");
     if (!page) return;
-    const next = view === "calendar" ? "calendar" : "list";
+    const dates = view === "key-dates" && $("pipelineKeyDatesTab")?.hidden === false;
+    const next = dates ? "key-dates" : view === "calendar" ? "calendar" : "list";
     if (page.dataset.pipelineWorkspace !== next) {
       resetPipelineCalendarWorkspace();
       pipelineOwnerActionRequestGeneration += 1;
@@ -1146,6 +1150,12 @@
       updatePipelineApproveAllButton();
     }
     page.dataset.pipelineWorkspace = next;
+    // Keep one editor so switching workspaces preserves unsaved events and the revision.
+    const host = $(dates ? "pipelineKeyDates" : "keyDatesAdminHost");
+    const panel = $("keyDatesPanel");
+    if (panel && host && panel.parentElement !== host) host.append(panel);
+    if ($("pipelineKeyDates")) $("pipelineKeyDates").hidden = !dates;
+    if (dates && $("kdEditor").hidden && !$("kdLoad").disabled) void keyDateEditor(false);
     pipelineScheduleGridOpen = next === "calendar";
     $("pipelineScheduleOverview")?.classList.toggle("pipeline-schedule-collapsed", !pipelineScheduleGridOpen);
     page.querySelectorAll("[data-pipeline-workspace-view]").forEach((button) => {
@@ -1158,7 +1168,7 @@
       const next = button.dataset.pipelineWorkspaceView;
       if ($("page-outputs")?.dataset.pipelineWorkspace === next) return;
       setPipelineWorkspace(next);
-      loadPage("outputs");
+      if (next !== "key-dates") loadPage("outputs");
     });
   });
 
@@ -2331,6 +2341,11 @@
   }
 
   function applyOperationsNavVisibility(session, { failOpen = false } = {}) {
+    const datesTab = $("pipelineKeyDatesTab");
+    if (datesTab) {
+      datesTab.hidden = session?.authorized !== true || session?.permissions?.tenant_admin !== true;
+      if (datesTab.hidden && $("page-outputs")?.dataset.pipelineWorkspace === "key-dates") setPipelineWorkspace("list");
+    }
     document.querySelectorAll("[data-work-activity]").forEach(panel => {
       panel.hidden = session?.authorized !== true || session?.permissions?.tenant_admin !== true;
     });
@@ -27479,6 +27494,7 @@ function timedScriptAssetLabel(asset, index) {
     return flight.promise;
   }
   async function refreshPipelineOutputsOnce({ silent = false, force = false } = {}) {
+    if ($("page-outputs")?.dataset.pipelineWorkspace === "key-dates") return;
     if (pipelineWorkspaceIsCalendar()) {
       if (silent && !force && (pipelineScheduleDragOutputId || pipelineScheduleMovePending.size)) return;
       await loadPipelineScheduleGridWindow(silent ? "" : "Loading scheduling calendar…", { fresh: true });
