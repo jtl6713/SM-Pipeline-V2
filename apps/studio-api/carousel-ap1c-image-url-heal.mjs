@@ -11,6 +11,7 @@
  */
 import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 import { proposeCarouselProvenanceRepair, repairCarouselSlideProvenance } from "./carousel-provenance-repair.mjs";
+import { restoreLegacyCarouselManifest } from "./carousel-legacy-manifest-repair.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { AP1C_PUBLIC_HEAD_OBSERVATIONS, AP1C_PUBLIC_HEAD_PRIORITY } from "./carousel-ap1c-external-head-5787.mjs";
@@ -320,9 +321,20 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       const approvalReason=carouselAp1cApprovalReason(row,nowMs);
       if(approvalReason)return deferred(approvalReason);
       const readSlides=()=>read("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."
-        +encodeURIComponent(JSON.stringify([row.output_number]))+"&select=id,airtable_record_id,current_order,deleted_from_carousel,fields,updated_at&order=current_order.asc,airtable_record_id.asc&limit=12");
+        +encodeURIComponent(JSON.stringify([row.output_number]))+"&select=id,airtable_record_id,current_order,deleted_from_carousel,ig_child_container_id,fields,updated_at&order=current_order.asc,airtable_record_id.asc&limit=12");
       let slides=await readSlides();
       let decision=carouselAp1cMediaDecision(row,slides,nowMs);
+      if(!decision.ok&&decision.reason==="native_gallery_selected_render_manifest_missing_or_inconsistent"&&
+          row.selected_assets===null&&row.render_clip_list===null&&bucket.head){
+        const restored=await restoreLegacyCarouselManifest({row,slides,read,readSlides,patch:patchSlides,
+          head:key=>bucket.head(key),verifyDecision:(target,linked)=>carouselAp1cMediaDecision(target,linked,nowMs),
+          at:new Date(nowMs).toISOString()});
+        if(!restored.ok)return deferred(restored.reason);
+        provenanceRepaired=restored.restored;
+        // No retry clearance on this metadata-only pass. The original next
+        // sweep must independently verify the new package and public CDN.
+        return deferred("legacy_manifest_metadata_restored");
+      }
       if(!decision.ok&&decision.reason==="native_gallery_source_provenance_unverified"){
         const plan=proposeCarouselProvenanceRepair(row,slides);
         if(!plan.ok)return deferred(plan.reason);
@@ -360,4 +372,5 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
     return result;
   });}catch(error){return {healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified"};}
 }
+
 
