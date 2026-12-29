@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {nativeStoryEvent,storyReceiptKey} from './native-story-receipt-capture.mjs';
+import {nativeStoryEvent,nativeFacebookStoryEvent,storyReceiptKey} from './native-story-receipt-capture.mjs';
 import {OVERDUE_LEDGER_KEY,recordOverdueObservation,readOverdueLedger,applyOverdueOutcomes,overdueRetryDelay,enrollFactoryReceiptCohort,recordNativeStoryCapture} from './recovery-overdue-accountability.mjs';
 import {reconcileOverdueReceipts,overdueProviderIdentity,OVERDUE_RECEIPT_KEYS,overdueReceiptQuery} from './recovery-overdue-receipt-reconciliation.mjs';
 import {makeOverdueProviderVerifier} from './recovery-overdue-provider-receipts.mjs';
@@ -383,4 +383,37 @@ test('native candidate never closes on accepted response alone or a mismatched p
  assert.ok(!bucket.objects.has(storyReceiptKey(m.id,remote,session)));
  const idle=await reconcileOverdueReceipts({bucket,now:()=>NOW+2000,readRows:()=>assert.fail('not due'),verify:()=>assert.fail('not due')});
  assert.equal(idle.status,'idle');
+});
+
+test('Facebook staged exact page proof survives expiration without another provider read',async()=>{
+ const n=79,m=member(n,'Facebook'),remote='6660003',session='6660002',page='100200300';
+ const input={id:m.id,fields:{Content_Profile:[PROFILE],Platform:'Facebook',Platform_Output_Type:'Facebook Story'}};
+ const proof={verdict:'verified_published',evidence:{source:'meta_page_stories_exact_media_id',media_id:session,post_id:remote,
+  url:null,published_at:new Date(NOW-2000).toISOString(),remote_status:'PUBLISHED'}};
+ const args={postId:remote,mediaId:session,pageId:page,providerResult:proof,ownerVerified:true};
+ for(const patch of [{postId:session},{pageId:'unknown'}])assert.equal(nativeFacebookStoryEvent(input,{...args,...patch},NOW),null);
+ for(const fields of [{Test_Run_ID:'test'},{Platform_Media_ID:session}])assert.equal(nativeFacebookStoryEvent({...input,fields:{...input.fields,...fields}},args,NOW),null);
+ const row=canonical(n,'Facebook','Facebook Story',{Platform_Media_ID:session,Platform_Post_ID:remote},{published_at:new Date(NOW-1000).toISOString(),do_not_publish:true});
+ for(const mode of ['staged','ordinary','wrong_owner','wrong_post','conflicting_url']){
+  const bucket=r2(),event=nativeFacebookStoryEvent(input,{...args,ownerVerified:mode!=='ordinary'&&mode!=='wrong_owner'},NOW);
+  assert.equal((await recordNativeStoryCapture(bucket,event,NOW)).status,'queued');
+  const changed={...row,...(mode==='wrong_post'?{Platform_Post_ID:'6660004'}:{}),...(mode==='conflicting_url'?{platform_post_url:'https://www.facebook.com/wrong'}:{})};
+  let calls=0,reads=0;
+  const res=await reconcileOverdueReceipts({bucket,now:()=>NOW+1000,readRows:async()=>{reads++;return [changed];},verify:async()=>{
+   calls++;return {verified:true,disposition:'published',remoteId:remote,accountId:mode==='wrong_owner'?'100200301':page,permalink:null,publishedAt:NOW-2000,evidence:'facebook_owned_story_edge_exact_media_id'};
+  }});
+  const ok=mode==='staged'||mode==='ordinary';
+  assert.equal(res.nativeStoryCapture.status,ok?'verified':'pending',mode+JSON.stringify(res));
+  assert.equal(calls,mode==='ordinary'||mode==='wrong_owner'?1:0);
+  assert.equal(bucket.objects.has(storyReceiptKey(m.id,remote,session)),ok);
+  if(ok){
+   assert.equal(reads,2);
+   const receipt=JSON.parse(bucket.objects.get(storyReceiptKey(m.id,remote,session)).body);
+   assert.equal(receipt.accountId,page);assert.equal(receipt.permalink,null);
+   const later=NOW+2*86400000;
+   await recordOverdueObservation(bucket,handoff([m],later-1000),later-1000);
+   const replay=await reconcileOverdueReceipts({bucket,now:()=>later,verify:()=>assert.fail('proof already durable'),readRows:async()=>[row]});
+   assert.deepEqual(replay.resolved,[m.id]);assert.equal(replay.providers,0);
+  }
+ }
 });
