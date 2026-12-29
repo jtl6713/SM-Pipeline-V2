@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'apps/studio-api/migrations/20261229_compact_exception_observation_5787.sql'
+      - 'apps/studio-api/migrations/20261229_narrow_exception_observation_identity_sort_5787.sql'
       - 'apps/studio-api/tests/compact-exception-observation-5787.sql'
       - 'apps/studio-api/exception-observation-limits.mjs'
       - 'apps/studio-api/exception-observation-partitions*.mjs'
