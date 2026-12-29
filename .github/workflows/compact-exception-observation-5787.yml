@@ -6,33 +6,25 @@ on:
       - 'apps/studio-api/tests/compact-exception-observation-5787.sql'
       - 'apps/studio-api/exception-observation-limits.mjs'
       - 'apps/studio-api/exception-observation-partitions*.mjs'
+      - 'apps/studio-api/quality-agent-census-projection.test.mjs'
       - '.github/workflows/compact-exception-observation-5787.yml'
 permissions:
   contents: read
 jobs:
   contract:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:17.6
-        env:
-          POSTGRES_PASSWORD: fixture-only
-          POSTGRES_DB: observation_fixture
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres -d observation_fixture"
-          --health-interval 5s --health-timeout 5s --health-retries 10
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test apps/studio-api/exception-observation-partitions.test.mjs
+      - run: node --test apps/studio-api/exception-observation-partitions.test.mjs apps/studio-api/quality-agent-census-projection.test.mjs
+      - name: Start runner-local PostgreSQL (no container registry)
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql
+          sudo -u postgres pg_isready
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -Atc 'show server_version'
+          sudo -u postgres createdb observation_fixture
       - name: Exact 13108-row coverage, compaction, overflow and role grants
-        env:
-          PGHOST: 127.0.0.1
-          PGPORT: 5432
-          PGUSER: postgres
-          PGPASSWORD: fixture-only
-          PGDATABASE: observation_fixture
-        run: psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/compact-exception-observation-5787.sql
+        run: sudo -u postgres psql -d observation_fixture -v ON_ERROR_STOP=1 -f apps/studio-api/tests/compact-exception-observation-5787.sql
