@@ -2,7 +2,7 @@
  * Verified identity roster from protected readback #5870. This is a one-time
  * enrollment, never a provider dispatch list. No queries are added.
  */
-export const FACTORY_RECEIPT_COHORT_VERSION=1;
+export const FACTORY_RECEIPT_COHORT_VERSION=2;
 export const FACTORY_RECEIPT_COHORT=Object.freeze([
  {
   "id": "recJHkc7ASQQk0PW7",
@@ -214,4 +214,6 @@ export const FACTORY_RECEIPT_COHORT=Object.freeze([
   "platform": "Instagram",
   "profileId": "recF7UAn0LkMZZrWZ"
  }
+,
+ {id:"recAN0KGpQ5tABO7D",number:12886,platform:"Facebook",profileId:"recF7UAn0LkMZZrWZ"}
 ].map(Object.freeze));

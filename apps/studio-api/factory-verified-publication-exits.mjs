@@ -8,7 +8,7 @@ import { savedPublicReceiptMatchesProvider } from './exception-recovery-actions.
 import { historicalStoryReceipt } from './recovery-historical-story-proof-5787.mjs';
 const REC=/^rec[A-Za-z0-9]{14}$/;
 const REASON=/^[a-z0-9_]{1,80}$/;
-const MAX_RECEIPTS=67, MAX_CACHE=128, MAX_RECEIPT_BYTES=8192;
+const MAX_RECEIPTS=68, MAX_CACHE=128, MAX_RECEIPT_BYTES=8192;
 const PREFIX='studio/state/recovery-4874/overdue-resolutions-v1/';
 const clean=v=>typeof v==='string'?v.trim():'';
 const time=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now;
@@ -120,7 +120,7 @@ export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.no
  try{
   const {ledger}=await readOverdueLedger(bucket,now);if(!ledger)return {...unchanged,status:'unavailable'};
   const open=new Set(ledger.entries.map(e=>e.id)),summaries=new Map(),conflicts=new Set();
-  for(const r of [...ledger.resolved,...(ledger.factoryReceiptCohortResolved||[])]){
+  for(const r of [...ledger.resolved,...(ledger.factoryReceiptCohortResolved||[]),...(ledger.factoryReceiptSupplementResolved||[])]){
    const p=summaries.get(r.id);
    if(p&&p.checkedAt===r.checkedAt&&['profileId','platform','remoteId','disposition','evidence','publishedAt','resolvedAt','source'].some(k=>p[k]!==r[k]))conflicts.add(r.id);
    if(!p||r.checkedAt>p.checkedAt)summaries.set(r.id,r);
