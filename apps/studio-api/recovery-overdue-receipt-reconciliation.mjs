@@ -2,12 +2,13 @@
 // Reads the canonical row, asks the provider, and writes only the private
 // ledger. It never edits an output, retries a provider operation, moves a
 // schedule or releases a hold; unfinished outputs stay with their native owner.
+import {matchesStoryEvent,readCapturedStoryReceipt,nativeStoryProviderTimeMatches,capturedReceiptMatches} from './native-story-receipt-capture.mjs';
 import {newHistoricalStoryProof,hasHistoricalStoryProof,historicalStoryReceipt} from './recovery-historical-story-proof-5787.mjs';
 import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
 import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
 import {savedPublicReceiptMatchesProvider} from './exception-recovery-actions.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
-import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue,enrollFactoryReceiptCohort,dueFactoryDiagnostics,registerFactoryDiagnostics} from './recovery-overdue-accountability.mjs';
+import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue,enrollFactoryReceiptCohort,dueFactoryDiagnostics,registerFactoryDiagnostics,nextNativeStoryCapture,settleNativeStoryCapture} from './recovery-overdue-accountability.mjs';
 // Budget per five-minute tick: zero database reads when nothing is due, else one
 // projected primary-key read of at most 8 rows plus one per verified output.
 export const OVERDUE_RECEIPT_ROWS=8,OVERDUE_RECEIPT_PROVIDERS=3,OVERDUE_RECEIPT_BUDGET_MS=12000,OVERDUE_VERIFY_TIMEOUT_MS=10000;
@@ -123,11 +124,14 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
  }catch{return {status:'unavailable'};}
  const diagnosticDue=factoryDiagnostics?dueFactoryDiagnostics(ledger,factoryDiagnostics.rows,started,2):[];
  const rowBudget=OVERDUE_RECEIPT_ROWS-diagnosticDue.length;
+ const capture=nextNativeStoryCapture(ledger,started);
+ const normalBudget=rowBudget-(capture?1:0);
  // Newly reviewed exact proof gets up to two existing slots even during
  // expired-provider backoff; all other cases retain the normal rotation.
- const historicalDue=(ledger?.entries??[]).filter(newHistoricalStoryProof).slice(0,Math.min(2,rowBudget));
+ const historicalDue=(ledger?.entries??[]).filter(e=>e.id!==capture?.id&&newHistoricalStoryProof(e)).slice(0,Math.min(2,normalBudget));
  const historicalIds=new Set(historicalDue.map(e=>e.id));
- const due=[...historicalDue,...overdueEntriesDue(ledger,started,rowBudget).filter(e=>!historicalIds.has(e.id))].slice(0,rowBudget);
+ const regular=[...historicalDue,...overdueEntriesDue(ledger,started,rowBudget).filter(e=>e.id!==capture?.id&&!historicalIds.has(e.id))].slice(0,normalBudget);
+ const due=capture?[capture,...regular]:regular;
  if(!due.length&&!diagnosticDue.length)return {status:'idle',open:ledger?.entries.length??0,...(enrollment?{enrollment}:{})};
  if(!live()||!ledger)return {status:'deferred',open:ledger?.entries.length??0};
  const read=async (ids,diagnostics=[])=>{
@@ -138,39 +142,55 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
   return new Map(rows.map(r=>[r.airtable_record_id,r]));
  };
  const outcomes=[];
- let providers=0,verifications=0,diagnosticRegistration=null;
+ let providers=0,verifications=0,diagnosticRegistration=null,captureOutcome=null;
+ const add=(entry,outcome)=>{if(entry===capture)captureOutcome=outcome;else outcomes.push(outcome);};
  try{
   const rows=await read(due.map(e=>e.id),diagnosticDue);
   if(diagnosticDue.length&&live())diagnosticRegistration=await registerFactoryDiagnostics(bucket,diagnosticDue,[...rows.values()],PRODUCTION_PROFILE_UUIDS,factoryDiagnostics.observedAt,now());
   for(const entry of due){
    const row=rows.get(entry.id),reason=overdueOpenReason(entry,row,now(),held);
-   if(reason){outcomes.push({id:entry.id,reason});continue;}
+   if(reason){add(entry,{id:entry.id,reason});continue;}
    // Out of budget: leave the entry untouched so it is first next tick.
    if(verifications>=OVERDUE_RECEIPT_PROVIDERS||!live())continue;
    verifications++;
    const identity=overdueProviderIdentity(row);
+   const capturing=entry===capture;
    const historical=hasHistoricalStoryProof(entry);
+   if(capturing&&!matchesStoryEvent(entry,row,identity)){add(entry,{id:entry.id,reason:'native_story_canonical_mismatch'});continue;}
    let receipt;
    if(historical)receipt=historicalStoryReceipt(entry,row,identity,now())??{verified:false,evidence:'historical_story_receipt_mismatch'};
    else{
-    providers++;
-    try{receipt=await within(verify(entry,row,identity),verifyTimeoutMs);}catch{receipt={verified:false,evidence:'provider_verifier_unavailable'};}
+    receipt=await readCapturedStoryReceipt(bucket,entry,row,identity,now());
+    if(!receipt){
+     providers++;
+     try{receipt=await within(verify(entry,row,identity),verifyTimeoutMs);}catch{receipt={verified:false,evidence:'provider_verifier_unavailable'};}
+    }
    }
+   if(capturing&&receipt?.verified===true&&!nativeStoryProviderTimeMatches(entry,receipt))
+    receipt={verified:false,evidence:'native_story_publication_time_mismatch'};
    let outcome=decideOverdueReceipt(entry,row,identity,receipt,now());
    if(outcome.resolution){
     const latest=(await read([entry.id])).get(entry.id);
-    outcome=overdueOpenReason(entry,latest,now(),held)||JSON.stringify(overdueProviderIdentity(latest))!==JSON.stringify(identity)
-     ?{id:entry.id,reason:'canonical_changed_during_verification'}:decideOverdueReceipt(entry,latest,identity,historical?(historicalStoryReceipt(entry,latest,identity,now())??{verified:false,evidence:'historical_story_receipt_mismatch'}):receipt,now());
+    const changed=overdueOpenReason(entry,latest,now(),held)||JSON.stringify(overdueProviderIdentity(latest))!==JSON.stringify(identity)||
+     ((capturing||receipt?.capturedProofAt)&&(Date.parse(latest.published_at)!==Date.parse(row.published_at)||Date.parse(latest.scheduled_post_date)!==Date.parse(row.scheduled_post_date)||
+       latest.platform_post_url!==row.platform_post_url||latest.error_messages?.Manual_Published_URL!==row.error_messages?.Manual_Published_URL||
+       (capturing&&!matchesStoryEvent(entry,latest,identity))));
+    outcome=changed?{id:entry.id,reason:'canonical_changed_during_verification'}:
+     decideOverdueReceipt(entry,latest,identity,historical?(historicalStoryReceipt(entry,latest,identity,now())??{verified:false,evidence:'historical_story_receipt_mismatch'}):receipt,now());
     if(historical&&outcome.resolution)outcome.resolution.historicalProof=receipt.historicalProof;
+    if(capturing&&outcome.resolution&&!capturedReceiptMatches({schema:1,...outcome.resolution},entry,latest,identity,now()))
+     outcome={id:entry.id,reason:'native_story_receipt_contract_mismatch'};
+    if(receipt?.capturedProofAt&&outcome.resolution)outcome.resolution.capturedProofAt=receipt.capturedProofAt;
    }
-   outcomes.push(outcome);
+   add(entry,outcome);
   }
  }catch{
   // Database trouble: keep what is already proven, change nothing else.
-  if(!outcomes.length)return {status:'unavailable',open:ledger.entries.length};
+  if(!outcomes.length&&!captureOutcome)return {status:'unavailable',open:ledger.entries.length};
  }
  const applied=await applyOverdueOutcomes(bucket,outcomes,now());
- return {status:applied.status,...(enrollment?{enrollment}:{}),...(diagnosticRegistration?{diagnosticRegistration}:{}),checked:outcomes.length,providers,open:applied.open??diagnosticRegistration?.open??ledger.entries.length,
+ const captureResult=captureOutcome?await settleNativeStoryCapture(bucket,capture,captureOutcome,now()):null;
+ return {status:applied.status,...(captureResult?{nativeStoryCapture:captureResult}:{}),...(enrollment?{enrollment}:{}),...(diagnosticRegistration?{diagnosticRegistration}:{}),checked:outcomes.length,providers,open:applied.open??diagnosticRegistration?.open??ledger.entries.length,
   resolved:applied.resolved.map(r=>r.id),
   reasons:outcomes.filter(o=>o.reason).reduce((n,o)=>({...n,[o.reason]:(n[o.reason]??0)+1}),{})};
 }

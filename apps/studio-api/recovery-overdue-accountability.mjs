@@ -4,6 +4,7 @@
 // The ledger is its own compare-and-set object. It deliberately does not live in
 // past_due.json: that ownership record is reread every minute, is size-capped by
 // the protected readback, and must never lose a settlement race to a receipt.
+import {NATIVE_STORY_CAPTURE_LIMIT,validNativeStoryEvent,sameStoryEvent,storyReceiptKey} from './native-story-receipt-capture.mjs';
 import {sanitizeHistoricalPastDueHandoff} from './recovery-past-due-handoff.mjs';
 export const OVERDUE_LEDGER_KEY='studio/state/recovery-4874/overdue-accountability-v1.json';
 const RECEIPT_PREFIX='studio/state/recovery-4874/overdue-resolutions-v1/';
@@ -51,7 +52,8 @@ const validDiagnostic=(r,now)=>Number.isSafeInteger(r?.number)&&r.number>0&&diag
   typeof r.receipt.remoteId==='string'&&r.receipt.remoteId.length>0&&r.receipt.remoteId.length<=200&&REASON.test(r.receipt.evidence)));
 const validDiagnostics=(rows,now)=>Array.isArray(rows)&&rows.length<=103&&rows.every(r=>validDiagnostic(r,now))&&
  new Set(rows.map(r=>r.number)).size===rows.length;
-const validLedger=(s,now)=>s?.schema===1&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||s.factoryReceiptCohortVersion===1)&&(s.factoryDiagnosticObservations===undefined||validDiagnostics(s.factoryDiagnosticObservations,now))&&(s.factoryReceiptCohortResolved===undefined||(Array.isArray(s.factoryReceiptCohortResolved)&&s.factoryReceiptCohortResolved.length<=35&&s.factoryReceiptCohortResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))&&new Set(s.factoryReceiptCohortResolved.map(r=>r.id)).size===s.factoryReceiptCohortResolved.length))&&Array.isArray(s.entries)&&
+const validCaptureQueue=(a,now)=>Array.isArray(a)&&a.length<=NATIVE_STORY_CAPTURE_LIMIT&&a.every(e=>validNativeStoryEvent(e,now))&&new Set(a.map(e=>e.id)).size===a.length;
+const validLedger=(s,now)=>s?.schema===1&&(s.nativeStoryCaptures===undefined||validCaptureQueue(s.nativeStoryCaptures,now))&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||s.factoryReceiptCohortVersion===1)&&(s.factoryDiagnosticObservations===undefined||validDiagnostics(s.factoryDiagnosticObservations,now))&&(s.factoryReceiptCohortResolved===undefined||(Array.isArray(s.factoryReceiptCohortResolved)&&s.factoryReceiptCohortResolved.length<=35&&s.factoryReceiptCohortResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))&&new Set(s.factoryReceiptCohortResolved.map(r=>r.id)).size===s.factoryReceiptCohortResolved.length))&&Array.isArray(s.entries)&&
  s.entries.length<=MAX_ENTRIES&&s.entries.every(e=>validEntry(e,now)&&PLATFORMS.includes(e.platform)&&RECORD.test(e.profileId||''))&&
  new Set(s.entries.map(e=>e.id)).size===s.entries.length&&
  Array.isArray(s.resolved)&&s.resolved.length<=MAX_RESOLVED&&s.resolved.every(r=>RECORD.test(r?.id||'')&&time(r.resolvedAt));
@@ -112,7 +114,7 @@ export async function enrollFactoryReceiptCohort(bucket,ledger,etag,cohort,versi
    firstSeen:now,lastSeen:now,nextCheckAt:now,state:'verification_required',source:'factory_publication_reconciliation'});
  }
  if(entries.size>MAX_ENTRIES)return {status:'cohort_capacity_deferred',ledger};
- const next={schema:1,observedAt:ledger?.observedAt??now,entries:[...entries.values()],
+ const next={...ledger,schema:1,observedAt:ledger?.observedAt??now,entries:[...entries.values()],
   resolved:ledger?.resolved??[],factoryReceiptCohortVersion:version};
  return await write(bucket,next,etag)?{status:'enrolled',ledger:next}:{status:'contended',ledger};
 }
@@ -262,3 +264,78 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
  }catch{return {status:'unavailable',resolved:[]};}
 }
 
+
+// A native success event does not become an overdue incident. Store it
+// separately in the same CAS object so the existing verifier can prioritize
+// ephemeral evidence, without extra database reads or any publisher action.
+export async function recordNativeStoryCapture(bucket,event,now=Date.now()){
+ if(!validNativeStoryEvent(event,now))return {status:'not_eligible'};
+ try{
+  for(let i=0;i<2;i++){
+   const {ledger,etag}=await readOverdueLedger(bucket,now);
+   const queue=ledger?.nativeStoryCaptures??[];
+   const old=queue.find(e=>e.id===event.id);
+   if(old&&sameStoryEvent(old,event))return {status:'already_queued'};
+   const key=storyReceiptKey(event.id,event.remoteId,event.session);
+   if(old||queue.length>=NATIVE_STORY_CAPTURE_LIMIT){
+    const reason=old?'identity_conflict':'capacity_deferred';
+    const deferredKey=key.replace('/native-story-receipts-v1/','/native-story-unverified-v1/');
+    const body=JSON.stringify({schema:1,...event,verified:false,reason});
+    await bucket.put(deferredKey,body,{onlyIf:{etagDoesNotMatch:'*'},...meta});
+    const saved=await bucket.get(deferredKey);
+    return {status:saved?'event_retained_'+reason:'unavailable'};
+   }
+   if(await bucket.get(key))return {status:'receipt_exists'};
+   const next={...ledger,schema:1,observedAt:ledger?.observedAt??now,entries:ledger?.entries??[],resolved:ledger?.resolved??[],
+    nativeStoryCaptures:[...queue,event]};
+   if(await write(bucket,next,etag))return {status:'queued'};
+  }
+  return {status:'contended'};
+ }catch{return {status:'unavailable'};}
+}
+export function nextNativeStoryCapture(ledger,now){
+ return (ledger?.nativeStoryCaptures??[]).filter(e=>e.nextCheckAt<=now)
+  .sort((a,b)=>a.eventAt-b.eventAt||a.id.localeCompare(b.id))[0]??null;
+}
+// Only a fully verified receipt, stored immutably and read back, removes a
+// successful event. Expired unverified events are archived as failures, not
+// publication receipts, and are never used for accountability closure.
+export async function settleNativeStoryCapture(bucket,event,outcome,now=Date.now()){
+ try{
+  for(let i=0;i<2;i++){
+   const {ledger,etag}=await readOverdueLedger(bucket,now);
+   const queue=ledger?.nativeStoryCaptures??[],current=queue.find(e=>e.id===event.id);
+   if(!current||!sameStoryEvent(current,event)||current.checks!==event.checks)return {status:'changed'};
+   let status='pending',nextEvent={...current,checks:Math.min(current.checks+1,1000),
+    nextCheckAt:now+Math.min(overdueRetryDelay(current.checks+1),60*MINUTE),
+    reason:REASON.test(outcome?.reason||'')?outcome.reason:'unverified'};
+   const r=outcome?.resolution;
+   if(r&&validResolution(r,{...current,lastSeen:current.eventAt},now)&&sameStoryEvent(r,current)&&r.source==='native_story_capture'){
+    const key=storyReceiptKey(current.id,current.remoteId,current.session);
+    const body=JSON.stringify({schema:1,...r});
+    await bucket.put(key,body,{onlyIf:{etagDoesNotMatch:'*'},...meta});
+    const saved=await bucket.get(key);
+    const actual=saved?await saved.json():null;
+    // An identical immutable proof is idempotent across CAS contention.
+    if(actual&&(JSON.stringify(actual)===body||
+      (r.capturedProofAt===actual.checkedAt&&sameStoryEvent(r,actual)&&r.canonicalPublishedAt===actual.canonicalPublishedAt&&
+       r.observedScheduleAt===actual.observedScheduleAt&&r.evidence===actual.evidence&&r.publishedAt===actual.publishedAt&&
+       r.permalink===actual.permalink&&r.accountId===actual.accountId))){status='verified';nextEvent=null;}
+    else nextEvent.reason='receipt_not_durable';
+   }else if(now-current.eventAt>=24*60*MINUTE){
+    const key=storyReceiptKey(current.id,current.remoteId,current.session).replace('/native-story-receipts-v1/','/native-story-unverified-v1/');
+    const body=JSON.stringify({schema:1,...current,reason:nextEvent.reason,checkedAt:now,verified:false});
+    await bucket.put(key,body,{onlyIf:{etagDoesNotMatch:'*'},...meta});
+    const saved=await bucket.get(key);
+    const actual=saved?await saved.json():null;
+    if(actual?.schema===1&&actual.verified===false&&sameStoryEvent(actual,current)&&actual.eventAt===current.eventAt){
+     status='expired_unverified';nextEvent=null;
+    }
+   }
+   const next={...ledger,nativeStoryCaptures:queue.flatMap(e=>e.id!==event.id?[e]:nextEvent?[nextEvent]:[]),
+    nativeStoryCaptureLast:{id:event.id,profileId:event.profileId,remoteId:event.remoteId,session:event.session,status,checkedAt:now,reason:nextEvent?.reason??null}};
+   if(await write(bucket,next,etag))return {status,pending:next.nativeStoryCaptures.length};
+  }
+  return {status:'contended'};
+ }catch{return {status:'unavailable'};}
+}

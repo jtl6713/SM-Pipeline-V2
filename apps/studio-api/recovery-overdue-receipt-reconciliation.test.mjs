@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {OVERDUE_LEDGER_KEY,recordOverdueObservation,readOverdueLedger,applyOverdueOutcomes,overdueRetryDelay,enrollFactoryReceiptCohort} from './recovery-overdue-accountability.mjs';
+import {nativeStoryEvent,storyReceiptKey} from './native-story-receipt-capture.mjs';
+import {OVERDUE_LEDGER_KEY,recordOverdueObservation,readOverdueLedger,applyOverdueOutcomes,overdueRetryDelay,enrollFactoryReceiptCohort,recordNativeStoryCapture} from './recovery-overdue-accountability.mjs';
 import {reconcileOverdueReceipts,overdueProviderIdentity,OVERDUE_RECEIPT_KEYS,overdueReceiptQuery} from './recovery-overdue-receipt-reconciliation.mjs';
 import {makeOverdueProviderVerifier} from './recovery-overdue-provider-receipts.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
@@ -337,4 +338,49 @@ test('exact historical expired Story proof settles via durable receipt without p
    assert.equal(receipt.historicalProof.publicationTimeSource,'provider_timestamp');
   }
  }
+});
+
+test('native publication event captures independent proof in the shared budget and future overdue recovery reuses it',async()=>{
+ const bucket=r2(),n=77,m=member(n,'Instagram'),remote='5550002',session='44444444';
+ const input={id:m.id,fields:{Content_Profile:[PROFILE],Platform:'Instagram',Platform_Output_Type:'Instagram Story',IG_Story_Container_ID:session}};
+ const native={processed:true,first_class_finalized:true,output_record_id:m.id,post_id:remote,container_id:session};
+ for(const patch of [{processed:false},{first_class_finalized:false},{output_record_id:id(9)},{container_id:'12345678'}])
+  assert.equal(nativeStoryEvent(input,{...native,...patch},NOW),null);
+ assert.equal(nativeStoryEvent({...input,fields:{...input.fields,Test_Run_ID:'test'}},native,NOW),null);
+ const event=nativeStoryEvent(input,native,NOW);
+ assert.ok(event);
+ assert.equal((await recordNativeStoryCapture(bucket,event,NOW)).status,'queued');
+ assert.equal((await recordNativeStoryCapture(bucket,event,NOW)).status,'already_queued');
+ const row=canonical(n,'Instagram','Instagram Story',{IG_Story_Container_ID:session,IG_Story_Post_ID:remote,Platform_Post_ID:remote},{
+  published_at:new Date(NOW-1000).toISOString(),do_not_publish:true,
+ });
+ let calls=0,reads=0;
+ const providerReceipt={verified:true,disposition:'published',remoteId:remote,accountId:'17840000001',
+  permalink:'https://www.instagram.com/stories/x/5550002',publishedAt:NOW-2000,evidence:'instagram_owned_story_edge_exact_id'};
+ const capture=await reconcileOverdueReceipts({bucket,now:()=>NOW+1000,
+  verify:async()=>{calls++;return providerReceipt;},readRows:async()=>{reads++;return [row];}});
+ assert.equal(capture.nativeStoryCapture?.status,'verified',JSON.stringify(capture));assert.equal(capture.open,0);
+ assert.equal(calls,1);assert.equal(reads,2);assert.equal(row.do_not_publish,true);
+ const stored=JSON.parse(bucket.objects.get(storyReceiptKey(m.id,remote,session)).body);
+ assert.equal(stored.publishedAt,providerReceipt.publishedAt);assert.equal(stored.source,'native_story_capture');
+ // Later Home membership needs identical current canonical receipt; expired
+ // provider is not queried because the original independent proof survives.
+ const later=NOW+2*86400000;
+ await recordOverdueObservation(bucket,handoff([m],later-1000),later-1000);
+ const replay=await reconcileOverdueReceipts({bucket,now:()=>later,verify:()=>assert.fail('no provider request for immutable receipt'),readRows:async()=>[row]});
+ assert.deepEqual(replay.resolved,[m.id]);assert.equal(replay.providers,0);
+});
+test('native candidate never closes on accepted response alone or a mismatched provider identity',async()=>{
+ const bucket=r2(),m=member(78,'Instagram'),remote='5550002',session='44444444';
+ const e=nativeStoryEvent({id:m.id,fields:{Content_Profile:[PROFILE],Platform:'Instagram',Platform_Output_Type:'Instagram Story',IG_Story_Container_ID:session}},
+  {processed:true,first_class_finalized:true,output_record_id:m.id,post_id:remote,container_id:session},NOW);
+ assert.equal((await recordNativeStoryCapture(bucket,e,NOW)).status,'queued');
+ const row=canonical(78,'Instagram','Instagram Story',{IG_Story_Container_ID:session,IG_Story_Post_ID:remote,Platform_Post_ID:remote});
+ let reads=0;
+ const result=await reconcileOverdueReceipts({bucket,now:()=>NOW+1000,readRows:async()=>{reads++;return [row];},
+  verify:async()=>({verified:true,disposition:'published',remoteId:'99999999',publishedAt:NOW,evidence:'instagram_owned_story_edge_exact_id'})});
+ assert.equal(result.nativeStoryCapture.status,'pending');assert.equal(reads,1);assert.equal(result.open,0);
+ assert.ok(!bucket.objects.has(storyReceiptKey(m.id,remote,session)));
+ const idle=await reconcileOverdueReceipts({bucket,now:()=>NOW+2000,readRows:()=>assert.fail('not due'),verify:()=>assert.fail('not due')});
+ assert.equal(idle.status,'idle');
 });

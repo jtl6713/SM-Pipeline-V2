@@ -2085,6 +2085,25 @@ def main():
         if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
         if cohort:report["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
         report["factoryDiagnosticCohort"]=factory_diagnostic_snapshot(records.get("overdue"),observed)
+        # The native capture queue is not overdue membership. Read only the
+        # one immutable receipt pointed to by the latest settled event.
+        ledger=records.get("overdue")
+        capture={"status":"not_observed","independentReceiptVerified":False}
+        if isinstance(ledger,dict):
+            pending=ledger.get("nativeStoryCaptures",[])
+            last=ledger.get("nativeStoryCaptureLast")
+            if isinstance(pending,list) and len(pending)<=64:
+                capture={"status":"observed","pending":len(pending),"independentReceiptVerified":False}
+                if isinstance(last,dict) and last.get("status") in ("pending","verified","expired_unverified") and integer(last.get("checkedAt")) and 0<last["checkedAt"]<=observed:
+                    capture.update(lastStatus=last["status"],checkedAt=last["checkedAt"],afterRelease=last["checkedAt"]>=min_at)
+                    if last["status"]=="verified" and all(IDEA_ID.fullmatch(str(last.get(k,""))) for k in ("id","profileId")) and all(re.fullmatch(r"[0-9]{6,35}",str(last.get(k,""))) for k in ("remoteId","session")):
+                        key="studio/state/recovery-4874/native-story-receipts-v1/"+last["id"]+"/"+last["session"]+"/"+last["remoteId"]+".json"
+                        try:
+                            receipt=get(prefix+quote(key,safe=""),8192)
+                            capture["independentReceiptVerified"]=isinstance(receipt,dict) and receipt.get("schema")==1 and receipt.get("source")=="native_story_capture" and receipt.get("disposition")=="published" and receipt.get("evidence") in ("instagram_owned_story_edge_exact_id","instagram_owned_story_exact_id_owner") and all(receipt.get(k)==last.get(k) for k in ("id","profileId","remoteId","session")) and integer(receipt.get("publishedAt")) and integer(receipt.get("checkedAt")) and 0<receipt["publishedAt"]<=receipt["checkedAt"]<=last["checkedAt"]
+                        except (ValueError,KeyError,TypeError):pass
+        report["nativeStoryCapture"]=capture
+
         from pathlib import Path
         source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
         frozen=(source_dir/"fb-story-owner-resend-cohort.mjs").read_text(encoding="utf-8")
