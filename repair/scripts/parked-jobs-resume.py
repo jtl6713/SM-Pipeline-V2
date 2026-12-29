@@ -157,6 +157,76 @@ def history_search_summary(items, text, voice, model, start, end):
             "search_unique_exact_ids": len(ids)}
 
 
+def preclaim_story_candidate(page, text, voice, model, start):
+    """A separately auditable prior take, never the receipt for a later claim."""
+    if not isinstance(page, dict) or page.get("has_more") is not False:
+        return {"preclaim_complete": False, "preclaim_exact_candidates": 0}, None
+    history = page.get("history")
+    if not isinstance(history, list) or len(history) > 20:
+        return {"preclaim_complete": False, "preclaim_exact_candidates": 0}, None
+    matches = [x for x in history if isinstance(x, dict) and x.get("text") == text
+               and x.get("voice_id") == voice and x.get("model_id") == model
+               and x.get("source") == "TTS" and type(x.get("date_unix")) is int
+               and start - 600 <= x["date_unix"] < start - 60]
+    out = {"preclaim_complete": True, "preclaim_exact_candidates": len(matches),
+           "preclaim_is_claim_receipt": False}
+    if len(matches) != 1:
+        return out, None
+    take = matches[0]
+    if not all(isinstance(take.get(k), str) and re.fullmatch(r"[A-Za-z0-9_-]{8,128}", take[k])
+               for k in ("history_item_id", "request_id")):
+        return {**out, "preclaim_identity_verified": False}, None
+    return {**out, "preclaim_identity_verified": True,
+            "preclaim_provider_created_unix": take["date_unix"],
+            "preclaim_seconds_before_claim": round(start - take["date_unix"], 3)}, take
+
+
+def preclaim_metadata_readback(session, head, text, voice, model, start):
+    """One exact ten-minute GET, plus bounded GET of the unique prior original.
+    No claim settlement and no audio generation or storage writes.
+    """
+    base = "https://api.elevenlabs.io/v1/history"
+    response = session.get(base, headers=head, timeout=(5, 20), allow_redirects=False,
+                           params={"page_size": 20, "voice_id": voice, "model_id": model,
+                                   "source": "TTS", "search": text,
+                                   "date_after_unix": int(start) - 600,
+                                   "date_before_unix": int(start) - 60})
+    if response.status_code != 200:
+        return {"preclaim_history_http": response.status_code, "preclaim_complete": False}
+    out, take = preclaim_story_candidate(response.json(), text, voice, model, start)
+    if take is None:
+        return out
+    item = take["history_item_id"]
+    exact = session.get(base + "/" + item, headers=head, timeout=(5, 20), allow_redirects=False)
+    if exact.status_code != 200:
+        return {**out, "preclaim_exact_http": exact.status_code}
+    current = exact.json()
+    keys = ("history_item_id", "request_id", "text", "voice_id", "model_id", "source", "date_unix")
+    if not isinstance(current, dict) or any(current.get(k) != take.get(k) for k in keys):
+        return {**out, "preclaim_exact_metadata_match": False}
+    # Only a bounded stream from the exact existing provider history item.
+    # Hash for later independent reuse review; never expose the actual audio or provider ID.
+    digest, size, first = hashlib.sha256(), 0, b""
+    with session.get(base + "/" + item + "/audio", headers={**head, "Accept": "audio/mpeg"},
+                     timeout=(5, 30), allow_redirects=False, stream=True) as audio:
+        if audio.status_code != 200:
+            return {**out, "preclaim_exact_metadata_match": True, "preclaim_audio_http": audio.status_code}
+        for chunk in audio.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+            size += len(chunk)
+            if size > 2 * 1024 * 1024:
+                return {**out, "preclaim_exact_metadata_match": True, "preclaim_audio_bounded": False}
+            if len(first) < 3:
+                first = (first + chunk)[:3]
+            digest.update(chunk)
+    mpeg = len(first) >= 3 and (first == b"ID3" or (first[0] == 255 and first[1] & 224 == 224))
+    if not mpeg or size < 1024:
+        return {**out, "preclaim_exact_metadata_match": True, "preclaim_audio_mpeg": False}
+    return {**out, "preclaim_exact_metadata_match": True, "preclaim_audio_mpeg": True,
+            "preclaim_audio_bytes": size, "preclaim_audio_sha256": digest.hexdigest()}
+
+
 def voiceover(client, session, oid):
     """Look up the exact sentence of one Story. GET only."""
     from datetime import datetime
@@ -208,6 +278,9 @@ def voiceover(client, session, oid):
         out.update(history_search_summary(found, text, voice, ELEVENLABS_MODEL_ID, start, end))
     out["take_times"] = ",".join(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(x.get("date_unix") or 0)))
                                  for x in found if x.get("text") == text)[:90]
+    if (len(claims) == 1 and claims[0].get("state") == "claimed"
+            and not claims[0].get("provider_receipt") and start > 0 and end >= start):
+        out.update(preclaim_metadata_readback(session, head, text, voice, ELEVENLABS_MODEL_ID, start))
     item = str(((claims[0].get("provider_receipt") or {}) if claims else {}).get("history_item_id") or "")
     if re.fullmatch(r"[A-Za-z0-9_-]{8,128}", item):
         res = session.get("https://api.elevenlabs.io/v1/history/" + item, headers=head, timeout=30, allow_redirects=False)
@@ -230,6 +303,55 @@ def selftest():
                       "search_model_in_attempt": 4, "search_source_in_attempt": 4,
                       "search_exact_in_attempt": 2, "search_unique_exact_ids": 1}
     assert history_search_summary([], "Hi.", "v", "m", 0, 0)["search_unique_exact_ids"] == 0
+    prior = {**search_take, "request_id": "request-001", "date_unix": 800}
+    page = {"has_more": False, "history": [prior]}
+    prior_audit, candidate = preclaim_story_candidate(page, "Hi.", "v", "m", 1000)
+    assert candidate == prior and prior_audit["preclaim_seconds_before_claim"] == 200
+    assert prior_audit["preclaim_is_claim_receipt"] is False
+    for invalid_page in ({"has_more": True, "history": [prior]},
+                         {"has_more": False, "history": [prior, prior]},
+                         {"has_more": False, "history": [{**prior, "date_unix": 950}]},
+                         {"has_more": False, "history": [{**prior, "voice_id": "other"}]},
+                         {"has_more": False, "history": [{**prior, "model_id": "other"}]},
+                         {"has_more": False, "history": [{**prior, "source": "STS"}]},
+                         {"has_more": False, "history": [{**prior, "request_id": ""}]}):
+        assert preclaim_story_candidate(invalid_page, "Hi.", "v", "m", 1000)[1] is None
+
+    class FakeHistoryResponse:
+        status_code = 200
+        def __init__(self, payload=None, raw=b""):
+            self.payload, self.raw = payload, raw
+        def json(self):
+            return self.payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def iter_content(self, chunk_size):
+            for i in range(0, len(self.raw), chunk_size):
+                yield self.raw[i:i+chunk_size]
+    class FakeHistorySession:
+        def __init__(self, responses):
+            self.responses, self.urls = list(responses), []
+        def get(self, url, **kwargs):
+            assert kwargs["allow_redirects"] is False
+            self.urls.append(url)
+            return self.responses.pop(0)
+    raw = b"ID3" + b"x" * 2000
+    session = FakeHistorySession([FakeHistoryResponse(page), FakeHistoryResponse(prior), FakeHistoryResponse(raw=raw)])
+    audit = preclaim_metadata_readback(session, {}, "Hi.", "v", "m", 1000)
+    assert audit["preclaim_audio_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert audit["preclaim_audio_bytes"] == len(raw) and not audit["preclaim_is_claim_receipt"]
+    assert len(session.urls) == 3 and session.urls[-1].endswith("/audio")
+    session = FakeHistorySession([FakeHistoryResponse(page), FakeHistoryResponse({**prior, "request_id": "request-002"})])
+    assert not preclaim_metadata_readback(session, {}, "Hi.", "v", "m", 1000)["preclaim_exact_metadata_match"]
+    assert len(session.urls) == 2
+    session = FakeHistorySession([FakeHistoryResponse({"has_more": True, "history": [prior]})])
+    assert not preclaim_metadata_readback(session, {}, "Hi.", "v", "m", 1000)["preclaim_complete"]
+    assert len(session.urls) == 1
+    session = FakeHistorySession([FakeHistoryResponse(page), FakeHistoryResponse(prior),
+                                  FakeHistoryResponse(raw=b"ID3" + b"x" * (2 * 1024 * 1024))])
+    assert not preclaim_metadata_readback(session, {}, "Hi.", "v", "m", 1000)["preclaim_audio_bounded"]
     assert "production_job->>updated_at.gte.2026-12-27T12%3A00%3A00Z" in intake_filters("2026-12-27T12:00:00Z")["by_row_or_job"]
     assert canonical({"b": [1.0, 0.6, None, True], "a": "é"}) == '{"a":"é","b":[1,0.6,null,true]}'
     a, b = "recGiZIybgyaCvSSr", "recTaRHSeIrTf6VjA"
