@@ -7,9 +7,14 @@ import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package
 
 const NOW = Date.parse("2026-12-28T14:00:00Z"), ids = Object.keys(GALLERY_RELEASE_PLAN);
 const byNumber = (n) => ids.find((id) => GALLERY_RELEASE_PLAN[id].number === n);
-const FACEBOOK = [10927, 10933, 10054];
+const FACEBOOK = [10927, 10933, 10054, 10546, 10598, 10759, 10766, 10792, 10800, 10802];
+const NOVEMBER = [10546, 10564, 10598, 10631, 10759, 10766, 10792, 10793, 10800, 10802, 10818];
 const clip = (id, i, extra) => ({ order: i + 1, url: `https://media.chicagoshining.com/studio/previews/lettered/${id}/${i}.jpg`,
   aspect_ratio: "4:5", ...extra });
+const proof = (plan) => ({
+  ...(plan.nov ? { Studio_Overdue_UnsafeGallery_Hold_20261121: { reason: "missing slides", provider_calls_performed: 0 }, Studio_Publish_Dispatch_Count: 1 } : {}),
+  ...(plan.refused ? { IG_Carousel_Error_Message: "AP1C child creation failed for slide 1. HTTP 401: Error validating access token", Studio_Publish_Dispatch_Count: 4 } : {}),
+  ...(plan.parentFailed ? { IG_Carousel_Parent_Status: "Not Created", IG_Carousel_Parent_Response_JSON: "{\"error\":{\"code\":2}}", Studio_Publish_Dispatch_Count: 189 } : {}) });
 const gallery = (id, over = {}) => {
   const plan = GALLERY_RELEASE_PLAN[id], fb = FACEBOOK.includes(plan.number), n = [...Array(plan.photos).keys()];
   const source = (i) => ({ mediaAssetRecordId: `recFAMILY0000000${i}`.slice(0, 17), googleDriveFileId: `drive-file-number-${plan.number}-${i}` });
@@ -23,7 +28,8 @@ const gallery = (id, over = {}) => {
     selected_assets: { selected_clips: n.map((i) => clip(id, i, [10914, 11044].includes(plan.number) ? {} : source(i))) },
     render_clip_list: n.map((i) => clip(id, i, source(i))), selected_clip_count: plan.photos,
     error_messages: { Publish_Attempt_Count: 209, IG_Carousel_Retry_Count: 359, IG_Carousel_Error_Message: "AP0C found no C9 final slides for this output.",
-      SM_Factory_Supabase_Approval_Receipt: { request_id: "keep", scheduled_for: plan.was } },
+      SM_Factory_Supabase_Approval_Receipt: { request_id: "keep", scheduled_for: plan.was }, ...proof(plan) },
+    ...(NOVEMBER.includes(plan.number) ? { do_not_publish: true, publish_status: plan.nov ? "Ready to Schedule" : "Ready to Publish" } : {}),
     ...(older ? { selected_assets: { selected_clips: older }, render_clip_list: plan.existing ? { clips: older } : [...older].reverse() } : {}), ...over };
 };
 const jpeg = (width = 1080, height = 1350) => (url) => new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, height >> 8, height & 255,
@@ -48,11 +54,11 @@ function harness(rows, { slides = [], near = false, reserved = false, image = jp
     }
     const id = /airtable_record_id=eq\.(\w+)/.exec(query)?.[1], row = rows.find((r) => r.airtable_record_id === id);
     if (options?.method === "PATCH") {
-      assert.match(query, /updated_at=eq\..*publish_hold_reason=eq\./); Object.assign(row, options.body); return [{ airtable_record_id: id }];
+      assert.match(query, /updated_at=eq\..*publish_hold_reason=(eq\.|is\.null)/); Object.assign(row, options.body); return [{ airtable_record_id: id }];
     }
     if (id) return [{ ...row }];
     if (query.includes("=neq.")) return near ? [{}] : [];
-    return rows.filter((r) => r.publish_hold_reason && !r.published_at)
+    return rows.filter((r) => !r.error_messages[GALLERY_RELEASE_RECEIPT] && !r.published_at)
       .map((r) => ({ airtable_record_id: r.airtable_record_id, publish_hold_reason: r.publish_hold_reason }));
   };
   const atomic = async (_env, args, steps) => {
@@ -70,14 +76,14 @@ const oldSlides = (id) => { const row = gallery(id), { number } = GALLERY_RELEAS
     current_order: i + 1, deleted_from_carousel: false, updated_at: "old", fields: { PO_Output_ID: [number], "Final Image URL": c.url, keep: 1 } })); };
 const pairedSlides = (id) => [...Array(16).keys()].map((i) => ({ id: `pair${i}`, airtable_record_id: `pair${i}`, current_order: (i >> 1) + 1,
   deleted_from_carousel: false, updated_at: "old", fields: { PO_Output_ID: [GALLERY_RELEASE_PLAN[id].number], "Final Image URL": "old", keep: 1 } }));
-const allOld = () => [...oldSlides(byNumber(11047)), ...older10052(), ...pairedSlides(byNumber(10054))];
+const allOld = () => [...[11047, 10767, ...NOVEMBER].flatMap((n) => oldSlides(byNumber(n))), ...older10052(), ...pairedSlides(byNumber(10054))];
 const older10052 = () => [...Array(8).keys()].map((i) => ({ id: `b${i}`, airtable_record_id: `b${i}`, current_order: i + 1, deleted_from_carousel: false,
   updated_at: "old", fields: { PO_Output_ID: [10052], keep: 1, "Final Image URL": `https://media.chicagoshining.com/studio/previews/lettered/${byNumber(10052)}/${i}.jpg` } }));
 
-test("exactly the 14 galleries, in daytime, at least 90 minutes apart on one account", () => {
+test("exactly the 26 galleries, in daytime, at least 90 minutes apart on one account", () => {
   assert.deepEqual(Object.values(GALLERY_RELEASE_PLAN).map((p) => p.number).sort((a, b) => a - b),
-    [10052, 10054, 10908, 10914, 10923, 10927, 10928, 10930, 10933, 11039, 11042, 11044, 11047, 11099]);
-  for (const { at } of Object.values(GALLERY_RELEASE_PLAN)) assert.ok([13, 18].includes((new Date(at).getUTCHours() + 18) % 24));
+    [10052, 10054, 10546, 10564, 10598, 10631, 10759, 10766, 10767, 10792, 10793, 10800, 10802, 10818, 10908, 10914, 10923, 10927, 10928, 10930, 10933, 11039, 11042, 11044, 11047, 11099]);
+  for (const { at } of Object.values(GALLERY_RELEASE_PLAN)) assert.ok([13, 15, 18].includes((new Date(at).getUTCHours() + 18) % 24));
   for (const { caption } of Object.values(GALLERY_RELEASE_PLAN)) if (caption) { assert.match(caption[0], /Chicago/); assert.doesNotMatch(caption[1], /Chicago/); assert.match(caption[1], /Miami/); }
 });
 
@@ -155,4 +161,24 @@ test("the worker runs it once a minute and the expired slide fixer is gone", () 
 test("a larger exact 4:5 photo is accepted", async () => {
   const [result] = await harness([gallery(byNumber(11042))], { image: jpeg(2160, 2700) }).run();
   assert.equal(result.outcome, "moved");
+});
+
+test("the November galleries are released only with their exact saved proof", () => {
+  const block = (n, bag, over = {}) => galleryReleaseBlock(gallery(byNumber(n), { error_messages: { ...gallery(byNumber(n)).error_messages, ...bag }, ...over }), NOW);
+  for (const n of [...NOVEMBER, 10767]) assert.equal(block(n, {}), null);
+  assert.equal(block(10546, { Studio_Overdue_UnsafeGallery_Hold_20261121: null }), "send_evidence");
+  assert.equal(block(10546, { FB_Photo_IDs_JSON: "[\"1\"]" }), "send_evidence");
+  assert.equal(block(10546, {}, { publish_hold_reason: "Owner hold: wrong photos" }), "different_hold");
+  assert.equal(block(10546, {}, { do_not_publish: false }), "different_hold");
+  assert.equal(block(10631, { IG_Carousel_Error_Message: "timeout" }), "send_evidence");
+  assert.equal(block(10767, { IG_Carousel_Parent_Status: "Created" }), "send_evidence");
+  assert.equal(block(10767, { IG_Carousel_Parent_Container_ID: "17" }), "send_evidence");
+  assert.equal(block(11042, { Studio_Publish_Dispatch_Count: 1 }), "send_evidence");
+});
+
+test("an expired Instagram container is dropped and kept only as history", async () => {
+  const id = byNumber(10767), slides = oldSlides(id).map((s) => ({ ...s, fields: { ...s.fields, IG_Child_Container_ID: "181" } }));
+  const row = gallery(id); assert.equal((await harness([row], { slides }).run())[0].outcome, "moved");
+  assert.ok(slides.every((s) => s.fields.IG_Child_Container_ID === "" && s.fields[`${GALLERY_RELEASE_RECEIPT}_Prior_Child`] === "181"));
+  assert.equal(row.error_messages.IG_Carousel_Parent_Response_JSON, ""); assert.equal(row.error_messages[GALLERY_RELEASE_RECEIPT].prior_dispatches, 189);
 });
