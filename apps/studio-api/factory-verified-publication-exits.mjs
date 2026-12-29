@@ -120,7 +120,7 @@ export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.no
  try{
   const {ledger}=await readOverdueLedger(bucket,now);if(!ledger)return {...unchanged,status:'unavailable'};
   const open=new Set(ledger.entries.map(e=>e.id)),summaries=new Map(),conflicts=new Set();
-  for(const r of [...ledger.resolved,...(ledger.factoryReceiptCohortResolved||[])]){
+  for(const r of [...ledger.resolved,...(ledger.factoryReceiptCohortResolved||[]),...(ledger.factoryReceiptSupplementResolved||[])]){
    const p=summaries.get(r.id);
    if(p&&p.checkedAt===r.checkedAt&&['profileId','platform','remoteId','disposition','evidence','publishedAt','resolvedAt','source'].some(k=>p[k]!==r[k]))conflicts.add(r.id);
    if(!p||r.checkedAt>p.checkedAt)summaries.set(r.id,r);
