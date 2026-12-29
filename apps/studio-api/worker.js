@@ -155,7 +155,7 @@ import { applyOwnerCarouselApprovals } from "./owner-carousel-approval-4874.mjs"
 import { applyOwnerLongStoryHolds } from "./owner-long-story-hold-4874.mjs";
 import { applyOwnerTikTokRetry } from "./owner-tiktok-retry-4874.mjs";
 import { applyOwnerPastDueClear } from "./owner-past-due-clear-4874.mjs";
-import { applyOwnerSlideApprovals } from "./owner-slide-approval-4874.mjs";
+import { applyOwnerGalleryRepair } from "./owner-gallery-repair-4874.mjs";
 import { applyOwnerGalleryRelease } from "./owner-gallery-release-4874.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
@@ -1628,7 +1628,7 @@ export default {
           // Previous release: 0.10.1395-stamped-photo-finalization-4874
           // Previous release: 0.10.1396-six-video-defaults-4874
           // Previous release: 0.10.1399-landmark-match-4874
-          version: "0.10.1523-carousel-public-origin-4874",
+          version: "0.10.1524-gallery-repair-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5423,10 +5423,10 @@ export default {
           if (collectorMinute % 5 === 0) ctx.waitUntil(applyOwnerTikTokRetry(env)
             .then((results) => results.length && console.info("4874 owner TikTok retry", JSON.stringify(results)))
             .catch((error) => console.warn("4874 owner TikTok retry failed", String(error?.message || error))));
-          // One-time: the owner's Dec 29 approval on the slides of 64 galleries; remove when complete.
-          ctx.waitUntil(applyOwnerSlideApprovals(env)
-            .then((results) => results.length && console.info("4874 owner slide approval", JSON.stringify(results)))
-            .catch((error) => console.warn("4874 owner slide approval failed", String(error?.message || error))));
+          // One-time owner repair of 24 upcoming galleries; remove when complete.
+          ctx.waitUntil(applyOwnerGalleryRepair(env)
+            .then((results) => results.length && console.info("4874 owner gallery repair", JSON.stringify(results)))
+            .catch((error) => console.warn("4874 owner gallery repair failed", String(error?.message || error))));
           // One-time owner release of 12 repaired past-due galleries; remove when complete.
           ctx.waitUntil(applyOwnerGalleryRelease(env)
             .then(async (results) => {

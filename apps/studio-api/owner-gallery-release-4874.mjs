@@ -181,7 +181,7 @@ export function jpegSize(bytes) {
   }
   return null;
 }
-async function imageHash(url, fetcher) {
+export async function imageHash(url, fetcher) {
   const response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(12000) });
   if (response.status !== 200 || Number(response.headers.get("Content-Length") || 0) > MAX_BYTES) {
     await response.body?.cancel?.();
