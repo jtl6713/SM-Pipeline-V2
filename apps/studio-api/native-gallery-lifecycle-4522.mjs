@@ -28,6 +28,11 @@ export function producerOwnsMetaGallery4522(fields) {
   return isMetaGallery4522(fields?.Platform,fields?.Studio_Output_Type,fields?.Platform_Output_Type)
     && (s?.authority==="studio_owner_uploaded_exact_source" || (!s?.authority && Array.isArray(fields?.Production_Request_Output) && fields.Production_Request_Output.length===1));
 }
+export function legacyOwnedGalleryPendingReview4522(fields) {
+  const s=gallerySelection4522(fields?.Selected_Assets_JSON);
+  return isMetaGallery4522(fields?.Platform,fields?.Studio_Output_Type,fields?.Platform_Output_Type)
+    && s?.authority==="verified_owned_catalog_recovery_proposal";
+}
 export function completedMetaGallery4522(fields) {
   const s=gallerySelection4522(fields?.Selected_Assets_JSON);
   const marker=s?.SM_Studio_Native_Gallery_2873;

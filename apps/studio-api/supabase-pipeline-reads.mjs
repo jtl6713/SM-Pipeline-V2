@@ -3062,10 +3062,9 @@ export function mapAirtableCarouselSlideToSupabase(record) {
   if (!record?.id) return null;
   const fields = record.fields || {};
   const order = Number(fields["Current Order"]);
-  const copied = {};
-  for (const key of CAROUSEL_SLIDE_COPY_FIELDS) {
-    if (fields[key] !== undefined) copied[key] = fields[key];
-  }
+  // Supabase is the slide authority. A write-through must keep gallery proof,
+  // source identity, and review fields that the old Airtable copy list omitted.
+  const copied = { ...fields };
   return {
     airtable_record_id: record.id,
     current_order: Number.isFinite(order) ? order : null,

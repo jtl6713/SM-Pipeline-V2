@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {isMetaGallery4522,stagedMetaGallery4522,metaGalleryStageFields4522,producerOwnsMetaGallery4522,completedMetaGallery4522} from "./native-gallery-lifecycle-4522.mjs";
+import {isMetaGallery4522,stagedMetaGallery4522,metaGalleryStageFields4522,producerOwnsMetaGallery4522,completedMetaGallery4522,legacyOwnedGalleryPendingReview4522} from "./native-gallery-lifecycle-4522.mjs";
 
 function pkg(count=4){
   const clips=Array.from({length:count},(_,i)=>({order:i+1,
@@ -40,12 +40,14 @@ test("missing manifest or reordered render list cannot pass the producer complet
   assert.equal(completedMetaGallery4522({...ready,Render_Clip_List_JSON:JSON.stringify(p.clips.slice().reverse())}),false);
   assert.equal(completedMetaGallery4522({...ready,Selected_Clip_Count:5}),false);
   assert.equal(completedMetaGallery4522({...ready,Selected_Assets_JSON:null}),false);
+  assert.equal(legacyOwnedGalleryPendingReview4522({Platform:"Instagram",Studio_Output_Type:"Carousel",Platform_Output_Type:"Instagram Carousel",Selected_Assets_JSON:JSON.stringify({authority:"verified_owned_catalog_recovery_proposal"})}),true);
+  assert.equal(legacyOwnedGalleryPendingReview4522(ready),false);
 });
 test("all Worker entry points use the producer boundary",()=>{
  const one=readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
  const two=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
  const three=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
- assert.match(one,/if \(producerOwnsMetaGallery4522\(record\?\.fields\)\) return record/);
+ assert.match(one,/if \(producerOwnsMetaGallery4522\(record\?\.fields\) \|\| legacyOwnedGalleryPendingReview4522\(record\?\.fields\)\) return record/);
  assert.match(one,/if \(completedMetaGallery4522\(po\?\.fields\)\) return false/);
  assert.match(two,/stagedMetaGallery \? metaGalleryStageFields4522\(sourcePackage\)/);
  assert.match(two,/if\(preserveGallery\)\{po=current;atomicSeedHasScheduleMutation=false;\}/);
