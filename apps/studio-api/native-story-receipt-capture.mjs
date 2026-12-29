@@ -42,7 +42,7 @@ export function nativeFacebookStoryEvent(record,{postId,mediaId,pageId,providerR
  }
  return event;
 }
-const validFacebookProof=e=>e.providerProof===undefined||(e.platform==='Facebook'&&
+const validFacebookProof=e=>e.providerProof===undefined||(e.providerProof&&e.platform==='Facebook'&&
  e.providerProof.remoteId===e.remoteId&&e.providerProof.accountId===e.accountId&&
  validStoryUrl('Facebook',e.providerProof.permalink)&&e.providerProof.evidence===FB_EVIDENCE&&
  stamp(e.providerProof.publishedAt)&&e.providerProof.publishedAt<=e.eventAt&&e.providerProof.publishedAt>=e.eventAt-15*60000);
