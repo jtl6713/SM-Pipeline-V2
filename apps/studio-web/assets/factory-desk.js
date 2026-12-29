@@ -1870,6 +1870,7 @@
     const finishing = new Set(previousRows.filter(factoryBatchActiveRow).map(row => row.job_id).filter(Boolean));
     const batches = [...serverRows, ...(preview ? [preview] : [])].map(factoryBatchDisplayRow)
       .filter(row => state.completedOpen || row.preview_only || factoryBatchActiveRow(row)
+        || (state.retryBatchNotice && state.retryBatchNotice.job_id === row.job_id)
         || finishing.has(row.job_id) || row.status !== "completed"
         || Number(row.failed_count || 0) > 0 || Number(row.progress_lag || 0) > 0
         || ["unavailable", "stale"].includes(row.progress_verification?.status)
@@ -5737,6 +5738,7 @@
   window.StudioFactoryDesk = {
     load: loadFactoryDesk,
     enter() {
+      state.retryBatchNotice = null;
       state.completedOpen = false;
       state.batchDetailsOpen = false;
       state.inspectedBatchKey = "";
