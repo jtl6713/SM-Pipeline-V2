@@ -278,7 +278,16 @@ def requires_committed_fanout(request: dict[str, Any]) -> bool:
     )
 
 
-def committed_fanout_ready(row: dict, parent_id: str, output_ids: list[str]) -> bool:
+def _retired_ids(outputs: list, plans: list) -> set[str]:
+    """Skipped posts whose plan row is no longer enabled: the owner retired them."""
+    planned = {p.get("platform_output_id") for p in plans if isinstance(p, dict)}
+    return {o.get("airtable_record_id") for o in outputs if isinstance(o, dict)
+            and o.get("output_status") == "Skipped" and o.get("id") not in planned
+            and o.get("airtable_record_id")}
+
+
+def committed_fanout_ready(row: dict, parent_id: str, output_ids: list[str],
+                           retired: set[str] | None = None) -> bool:
     """Check one native snapshot, not compatibility counters or a job's success flag."""
     if not isinstance(row, dict) or row.get("request_status") != "Promoted":
         return False
@@ -295,6 +304,12 @@ def committed_fanout_ready(row: dict, parent_id: str, output_ids: list[str]) -> 
     if not isinstance(outputs, list):
         return False
     outputs = [o for o in outputs if not isinstance(o, dict) or not _city_retired_native(o, row, parent)]
+    # City Island keeps its own exact retirement proof above.
+    gone = set() if row["id"] == _CITY_REQUEST else _retired_ids(outputs, plans)
+    outputs = [o for o in outputs if not isinstance(o, dict) or o.get("airtable_record_id") not in gone]
+    output_ids = [i for i in output_ids if i not in gone]
+    if retired is not None:
+        retired.update(gone)
     if len(outputs) != len(plans):
         return False
     by_id = {o.get("id"): o for o in outputs if isinstance(o, dict)}
@@ -321,7 +336,7 @@ def committed_fanout_ready(row: dict, parent_id: str, output_ids: list[str]) -> 
 
 
 def read_committed_fanout(client: AirtableClient, request: dict, parent: dict | None,
-                          outputs: list[dict], *, rest=None) -> bool:
+                          outputs: list[dict], *, rest=None, retired: set[str] | None = None) -> bool:
     """Bounded single PostgREST statement; no render/publish or ownership writes."""
     import re
     request_id = str(request.get("id") or "")
@@ -349,5 +364,5 @@ def read_committed_fanout(client: AirtableClient, request: dict, parent: dict | 
     )
     rows = rest(path)
     return isinstance(rows, list) and len(rows) == 1 and committed_fanout_ready(
-        rows[0], parent_id, [str(o.get("id") or "") for o in outputs]
+        rows[0], parent_id, [str(o.get("id") or "") for o in outputs], retired
     )

@@ -122,3 +122,41 @@ def test_city_island_only_verified_retired_video_does_not_block_native_destinati
         invalid["parent"]["outputs"][-1].update(change)
         assert not committed_fanout_ready(invalid, PARENT, ids)
     assert not committed_fanout_ready(row, PARENT, ids + ["recuY71cqPtUJKH4W"])
+
+
+def retired_family():
+    """Little Tokyo Afternoon: four posts retired, two Stories still wanted."""
+    row = snapshot()
+    for output in row["parent"]["outputs"][:4]:
+        output["output_status"] = "Skipped"
+    row["plans"] = row["plans"][4:]
+    return row
+
+
+def test_retired_posts_do_not_block_the_rest_of_the_set():
+    row, gone = retired_family(), set()
+    ids = output_ids(row)
+    assert committed_fanout_ready(row, PARENT, ids, gone)
+    assert gone == set(ids[:4])
+    # A post that is missing its plan but was not retired still blocks.
+    row["parent"]["outputs"][0]["output_status"] = "In Production"
+    assert not committed_fanout_ready(row, PARENT, ids)
+    # A retired post that is still planned is not dropped.
+    row = snapshot()
+    row["parent"]["outputs"][0]["output_status"] = "Skipped"
+    gone = set()
+    assert committed_fanout_ready(row, PARENT, output_ids(row), gone) and not gone
+
+
+def test_later_steps_only_see_wanted_posts(monkeypatch):
+    from studio_produce import steps
+    ids = output_ids(snapshot())
+    monkeypatch.setattr(steps, "requires_committed_fanout", lambda _: True)
+
+    def ready(*_args, retired=None):
+        retired.update(ids[:4])
+        return True
+    monkeypatch.setattr(steps, "read_committed_fanout", ready)
+    ctx = {"request": {}, "parent": {}, "outputs": [{"id": i} for i in ids]}
+    steps._require_committed_destinations(object(), ctx)
+    assert [row["id"] for row in ctx["outputs"]] == ids[4:]
