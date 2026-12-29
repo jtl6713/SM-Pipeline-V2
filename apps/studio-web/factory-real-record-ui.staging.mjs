@@ -92,7 +92,7 @@ const srv=createServer(async(req,res)=>{
    // The shipping client now requires the read-only R2 bounded cursor
    // contract. Keep the fake server's fully-scanned single-page fixture truthful.
    send(res,{...current,scope:isGlobal?"all":undefined,
-     view:bounded?"active":undefined,
+     view:bounded?"active":url.searchParams.get("view") || undefined,
      filter_profile_id:bounded?(queryProfile||null):undefined,
      discovery:bounded?{mode:"bounded-r2-cursor",complete:true,
        child_cursor:null,group_cursor:null,child_scanned:scopedBatch?1:0,group_scanned:0}:undefined,
@@ -294,6 +294,9 @@ try {
  await tablet.waitForFunction(()=>window.StudioFactoryDesk?.load);
  await tablet.evaluate(()=>document.querySelector("#page-factory").classList.add("active"));
  await tablet.evaluate(()=>window.StudioFactoryDesk.load());
+  await tablet.waitForFunction(()=>document.getElementById("factoryBatchSummary").textContent.includes("0 active · 0 approved"),null,{timeout:10000});
+  assert.equal(await tablet.locator(".factory-batch-activity-choice").count(),0,"Past successes stay out of the active list");
+  await tablet.locator("#factoryBatchCompletedToggle").click();
  await tablet.waitForFunction(()=>document.getElementById("factoryBatchSummary").textContent.includes("20 approved"));
  assert.equal(starts,1,"Tablet status inspection never resubmits");
  const tabletPanel=await tablet.locator("#factoryBatchQuality").boundingBox();
