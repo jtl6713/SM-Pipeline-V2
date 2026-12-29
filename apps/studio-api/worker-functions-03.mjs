@@ -1,4 +1,4 @@
-import {nativeStoryEvent} from "./native-story-receipt-capture.mjs";
+import {nativeStoryEvent,nativeFacebookStoryEvent} from "./native-story-receipt-capture.mjs";
 import {recordNativeStoryCapture} from "./recovery-overdue-accountability.mjs";
 import { canonicalArmingReceipt, ideaHandoffClock } from "./idea-production-handoff-sla.mjs";
 import {postIncidentProductionRequest} from './recovery-priority-admission.mjs';
@@ -14002,6 +14002,14 @@ export async function studioPublishFacebookPageStory(env, record, {requireVerifi
       },
     }),
   });
+  const event = nativeFacebookStoryEvent(record, {
+    postId, mediaId: String(start.video_id), pageId: String(pageId),
+    providerResult: remote, ownerVerified: requireVerifiedOwner === true,
+  }, Date.now());
+  if (event) {
+    const capture = await recordNativeStoryCapture(env.STUDIO_MEDIA, event);
+    console.info("native Story verification handoff", JSON.stringify({ status: capture.status }));
+  }
   return { ok: true, post_id: postId, location: location || null };
 }
 /*__STUDIO_WORKER_END:studioPublishFacebookPageStory__*/

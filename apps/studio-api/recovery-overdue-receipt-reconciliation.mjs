@@ -2,7 +2,7 @@
 // Reads the canonical row, asks the provider, and writes only the private
 // ledger. It never edits an output, retries a provider operation, moves a
 // schedule or releases a hold; unfinished outputs stay with their native owner.
-import {matchesStoryEvent,readCapturedStoryReceipt,nativeStoryProviderTimeMatches,capturedReceiptMatches} from './native-story-receipt-capture.mjs';
+import {matchesStoryEvent,readCapturedStoryReceipt,nativeStoryProviderTimeMatches,capturedReceiptMatches,nativeStoryImmediateReceipt} from './native-story-receipt-capture.mjs';
 import {newHistoricalStoryProof,hasHistoricalStoryProof,historicalStoryReceipt} from './recovery-historical-story-proof-5787.mjs';
 import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
 import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
@@ -161,6 +161,7 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
    if(historical)receipt=historicalStoryReceipt(entry,row,identity,now())??{verified:false,evidence:'historical_story_receipt_mismatch'};
    else{
     receipt=await readCapturedStoryReceipt(bucket,entry,row,identity,now());
+    if(!receipt&&capturing)receipt=nativeStoryImmediateReceipt(entry,now());
     if(!receipt){
      providers++;
      try{receipt=await within(verify(entry,row,identity),verifyTimeoutMs);}catch{receipt={verified:false,evidence:'provider_verifier_unavailable'};}
