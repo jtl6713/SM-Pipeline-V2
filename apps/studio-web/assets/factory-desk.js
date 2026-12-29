@@ -1838,6 +1838,7 @@
   }
 
   function renderFactoryBatchActivity(batch) {
+    const previousRows = state.batch?.batches || [];
     const snapshot = factoryBatchActivityEnvelope(batch);
     if (snapshot?.view === "completed") state.completedBatch = snapshot;
     else state.batch = snapshot || null;
@@ -1864,7 +1865,16 @@
     const serverRows = Array.isArray(viewed?.batches) ? viewed.batches :
       (viewed?.job_id ? [viewed] : []);
     const preview = !state.completedOpen ? factoryReconcileSubmissionPreview(serverRows) : null;
-    const batches = [...serverRows, ...(preview ? [preview] : [])].map(factoryBatchDisplayRow);
+    // Keep the polling snapshot intact. Show a just-finished live batch once,
+    // but never replay clean receipts discovered on a later visit.
+    const finishing = new Set(previousRows.filter(factoryBatchActiveRow).map(row => row.job_id).filter(Boolean));
+    const batches = [...serverRows, ...(preview ? [preview] : [])].map(factoryBatchDisplayRow)
+      .filter(row => state.completedOpen || row.preview_only || factoryBatchActiveRow(row)
+        || finishing.has(row.job_id) || row.status !== "completed"
+        || Number(row.failed_count || 0) > 0 || Number(row.progress_lag || 0) > 0
+        || ["unavailable", "stale"].includes(row.progress_verification?.status)
+        || row.items?.some(item => item.status === "failed")
+        || row.children?.some(child => Number(child.failed_count || 0) > 0));
     // A saved, unconfirmed request must not increase the server-active metric.
     // Show original IDs independently from both accepted and provisional rows.
     const savedRequests = factorySavedRequestDiagnostics(serverRows, {history: state.completedOpen});
@@ -1923,7 +1933,7 @@
     if (count) count.textContent = activityUnknown ? "—" : String(state.completedOpen
       ? ((state.batch?.batches || []).map(factoryBatchDisplayRow).filter(factoryBatchActiveRow).length)
       : totals.active);
-    if (listHeading) listHeading.textContent = state.completedOpen ? "Completed approvals" : "Active approvals & recent results";
+    if (listHeading) listHeading.textContent = state.completedOpen ? "Completed approvals" : "Active approvals and failures";
     if (toggle) {
       toggle.hidden = state.completedOpen;
       toggle.textContent = "Completed Batches";
@@ -1991,7 +2001,7 @@
       state.completedLoading ? "Loading completed batches…" : "Loaded only on request";
     else updateFactoryBatchFreshness();
     const latest = batches.find(row => row.job_id === state.inspectedBatchKey) || batches[0] || null;
-    if (state.inspectedBatchKey && !batches.some(row => row.job_id === state.inspectedBatchKey)) {
+    if ((state.inspectedBatchKey || latest?.job_id !== serverRows[0]?.job_id) && !batches.some(row => row.job_id === state.inspectedBatchKey)) {
       state.inspectedBatchKey = latest?.job_id || "";
     }
     if (recent) recent.hidden = listCollapsed;
@@ -5726,5 +5736,11 @@
 
   window.StudioFactoryDesk = {
     load: loadFactoryDesk,
+    enter() {
+      state.completedOpen = false;
+      state.batchDetailsOpen = false;
+      state.inspectedBatchKey = "";
+      renderFactoryBatchActivity(state.batch);
+    },
   };
 })();
