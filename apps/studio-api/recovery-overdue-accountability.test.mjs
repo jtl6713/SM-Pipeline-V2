@@ -61,13 +61,14 @@ test('cohort identity conflicts, duplicate IDs and lost CAS never rewrite the ex
  assert.deepEqual((await readOverdueLedger(bucket,now)).ledger,r.ledger);
 });
 
-import {dueFactoryDiagnostics,registerFactoryDiagnostics} from './recovery-overdue-accountability.mjs';
+import {dueFactoryDiagnostics,registerFactoryDiagnostics,applyOverdueOutcomes} from './recovery-overdue-accountability.mjs';
 import {FACTORY_DIAGNOSTIC_COHORT,FACTORY_DIAGNOSTIC_OBSERVED_AT} from './recovery-factory-diagnostic-cohort.mjs';
-test('exact diagnostic census separates 84 Stories and 19 disabled outputs; no fake record identities',()=>{
+test('exact diagnostic census separates 84 Stories and 23 disabled outputs; no fake record identities',()=>{
  assert.equal(FACTORY_DIAGNOSTIC_COHORT.filter(r=>r.kind==='story').length,84);
- assert.equal(FACTORY_DIAGNOSTIC_COHORT.filter(r=>r.kind==='hold').length,19);
- assert.equal(new Set(FACTORY_DIAGNOSTIC_COHORT.map(r=>r.number)).size,103);
+ assert.equal(FACTORY_DIAGNOSTIC_COHORT.filter(r=>r.kind==='hold').length,23);
+ assert.equal(new Set(FACTORY_DIAGNOSTIC_COHORT.map(r=>r.number)).size,107);
  assert.ok(FACTORY_DIAGNOSTIC_OBSERVED_AT>0);
+ assert.deepEqual(FACTORY_DIAGNOSTIC_COHORT.filter(r=>r.verifyReceipt).map(r=>r.number),[2886,11012,13122,13265]);
 });
 test('mapping uses exact canonical number/profile/platform and never releases a hold or treats it as owner authorization',async()=>{
  const b=bucketFixture(),profile=profiles[0],uuid='fixture-profile-uuid';
@@ -100,4 +101,52 @@ test('an older long Story cohort cannot starve hold provenance observation withi
   {number:2,profileId:profiles[0],platform:'Facebook',kind:'story'},
   {number:99,profileId:profiles[0],platform:'Instagram',kind:'hold'}];
  assert.deepEqual(dueFactoryDiagnostics(null,roster,now).map(r=>r.number),[1,99]);
+});
+
+test('exact ambiguity fences acquire durable verification ownership, never release or replay, and close only on matching proof',async()=>{
+ const objects=new Map();let seq=0;
+ const b={async get(key){const obj=objects.get(key);return obj?{etag:obj.etag,json:async()=>JSON.parse(obj.body)}:null;},
+  async put(key,body,{onlyIf}){const old=objects.get(key);if(onlyIf.etagMatches&&old?.etag!==onlyIf.etagMatches||onlyIf.etagDoesNotMatch==='*'&&old)return null;
+   const etag=String(++seq);objects.set(key,{etag,body});return {etag};}};
+ const profile=profiles[0],uuid='fixture-uuid',observedAt=now-1000;
+ const candidate={number:1,profileId:profile,platform:'Instagram',kind:'hold',verifyReceipt:true,observedAt};
+ const other={number:2,profileId:profile,platform:'Facebook',kind:'hold',verifyReceipt:true,observedAt};
+ const row={output_number:1,airtable_record_id:id(1),content_profile_id:uuid,platform:'Instagram',do_not_publish:true,publish_hold_reason:'ambiguous provider outcome',scheduled_post_date:new Date(now-60000).toISOString()};
+ const before=structuredClone(row);
+ await recordOverdueObservation(b,handoff([]),now);
+ const reg=await registerFactoryDiagnostics(b,[candidate,other],[row,{...row,output_number:2,airtable_record_id:id(2),platform:'Facebook',content_profile_id:'mismatch'}],{[profile]:uuid},observedAt,now+1);
+ assert.equal(reg.status,'recorded');assert.equal(reg.open,1);assert.deepEqual(row,before);
+ let actual=(await readOverdueLedger(b,now+1)).ledger;
+ assert.equal(actual.entries[0].source,'factory_diagnostic_hold_verification');
+ assert.equal(actual.entries[0].state,'verification_required');
+ assert.equal(actual.factoryDiagnosticObservations[0].verificationRegistered,true);
+ assert.equal(actual.factoryDiagnosticObservations[0].disabled,true);
+ assert.equal(actual.factoryDiagnosticObservations[1].status,'canonical_identity_unverified');
+ const proof={id:id(1),profileId:profile,platform:'Instagram',disposition:'published',remoteId:'123456789',publishedAt:now-100,checkedAt:now+2,evidence:'instagram_owned_media_edge_exact_id'};
+ const wrong=await applyOverdueOutcomes(b,[{id:id(1),resolution:{...proof,profileId:profiles[1]}}],now+2);
+ assert.equal(wrong.open,1);assert.equal(wrong.resolved.length,0);
+ const resolved=await applyOverdueOutcomes(b,[{id:id(1),resolution:proof}],now+3);
+ assert.equal(resolved.open,0);assert.equal(resolved.resolved.length,1);assert.deepEqual(row,before);
+ actual=(await readOverdueLedger(b,now+3)).ledger;
+ assert.equal(actual.factoryDiagnosticObservations[0].receipt.remoteId,proof.remoteId);
+ assert.equal(actual.factoryDiagnosticObservations[0].disabled,true);
+ const published={...row,output_status:'Published',publish_status:'Published',published_at:new Date(now-100).toISOString(),error_messages:{Platform_Post_ID:proof.remoteId}};
+ const recheck=await registerFactoryDiagnostics(b,[candidate],[published],{[profile]:uuid},observedAt,now+4);
+ assert.equal(recheck.open,0);
+ assert.equal((await readOverdueLedger(b,now+4)).ledger.factoryDiagnosticObservations[0].receipt.remoteId,proof.remoteId);
+});
+test('exact fence enrollment preserves the 32 ordinary Home slots and rejects future census evidence',async()=>{
+ const b=bucketFixture(),profile=profiles[0],uuid='fixture-uuid';
+ await recordOverdueObservation(b,handoff([]),now);
+ const original=await readOverdueLedger(b,now);
+ const filled={...original.ledger,entries:Array.from({length:224},(_,i)=>({...row(100+i),firstSeen:now,lastSeen:now,state:'verification_required'}))};
+ await b.put(OVERDUE_LEDGER_KEY,JSON.stringify(filled),{onlyIf:{etagMatches:original.etag}});
+ const candidate={number:1,profileId:profile,platform:'Instagram',kind:'hold',verifyReceipt:true,observedAt:now};
+ const exact={output_number:1,airtable_record_id:id(1),content_profile_id:uuid,platform:'Instagram',do_not_publish:true};
+ assert.equal((await registerFactoryDiagnostics(b,[candidate],[exact],{[profile]:uuid},now,now+1)).open,224);
+ let ledger=(await readOverdueLedger(b,now+1)).ledger;
+ assert.equal(ledger.factoryDiagnosticObservations[0].status,'capacity_deferred');
+ assert.equal((await registerFactoryDiagnostics(b,[{...candidate,observedAt:now+10000}],[exact],{[profile]:uuid},now,now+2)).open,224);
+ ledger=(await readOverdueLedger(b,now+2)).ledger;
+ assert.equal(ledger.factoryDiagnosticObservations[0].status,'canonical_identity_unverified');
 });

@@ -621,5 +621,12 @@ export const FACTORY_DIAGNOSTIC_COHORT=Object.freeze([
   "platform": "Instagram",
   "kind": "hold"
  }
+,
+ // Four newly observed ambiguity fences: protected census 52432428593.
+ // Verification ownership only, not authorization to release or replay.
+ {number:2886,profileId:"recpNlNn6U6eq0M9r",platform:"Instagram",kind:"hold",verifyReceipt:true,observedAt:1798510966181},
+ {number:11012,profileId:"recgtK8Z7eNADNtVy",platform:"Instagram",kind:"hold",verifyReceipt:true,observedAt:1798510966181},
+ {number:13122,profileId:"recF7UAn0LkMZZrWZ",platform:"Instagram",kind:"hold",verifyReceipt:true,observedAt:1798510966181},
+ {number:13265,profileId:"recgtK8Z7eNADNtVy",platform:"Facebook",kind:"hold",verifyReceipt:true,observedAt:1798510966181}
 ].map(Object.freeze));
 export const FACTORY_DIAGNOSTIC_OBSERVED_AT=1798478619482;
