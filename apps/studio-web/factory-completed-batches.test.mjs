@@ -284,3 +284,14 @@ test("live completion is visible once and incomplete verification stays visible"
   show({...clean,progress_verification:{status:"stale"}});
   assert.match(nodes.factoryBatchRecentList.innerHTML,/fg_live/);
 });
+
+test("a completed retry remains readable until returning to Factory", () => {
+  const {state,nodes,render} = viewHarness();
+  const batch = job("fg_retry","Retried");
+  state.retryBatchNotice = {job_id:batch.job_id,message:"Retry accepted"};
+  render({view:"active",batches:[batch]});
+  assert.match(nodes.factoryBatchSummary.textContent,/24 approved/);
+  state.retryBatchNotice = null;
+  render({view:"active",batches:[batch]});
+  assert.equal(nodes.factoryBatchOverallProgress.hidden,true);
+});
