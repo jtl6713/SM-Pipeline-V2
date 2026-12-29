@@ -31,3 +31,5 @@
 2026-12-29 CT — 0.6.1241-factory-history: Keep prior successful approvals in Completed Batches and surface active work and failures.
 
 2026-12-29 CT — 0.6.1242-key-dates-tab: Open Key Dates beside Scheduling Calendar in Pipeline on desktop and mobile.
+
+2026-12-29 CT — 0.6.1243-home-agents: Add a Pipeline agents panel under Start publishing on Home, showing each agent's bad-condition total at the end of the last hour and the hour before in parentheses.
