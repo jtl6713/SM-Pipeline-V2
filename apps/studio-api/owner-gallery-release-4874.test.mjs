@@ -7,7 +7,7 @@ import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package
 
 const NOW = Date.parse("2026-12-28T14:00:00Z"), ids = Object.keys(GALLERY_RELEASE_PLAN);
 const byNumber = (n) => ids.find((id) => GALLERY_RELEASE_PLAN[id].number === n);
-const FACEBOOK = [10927, 10933, 10054, 10546, 10598, 10759, 10766, 10792, 10800, 10802];
+const FACEBOOK = [10014, 10927, 10933, 10054, 10546, 10598, 10759, 10766, 10792, 10800, 10802];
 const NOVEMBER = [10546, 10564, 10598, 10631, 10759, 10766, 10792, 10793, 10800, 10802, 10818];
 const clip = (id, i, extra) => ({ order: i + 1, url: `https://media.chicagoshining.com/studio/previews/lettered/${id}/${i}.jpg`,
   aspect_ratio: "4:5", ...extra });
@@ -76,13 +76,13 @@ const oldSlides = (id) => { const row = gallery(id), { number } = GALLERY_RELEAS
     current_order: i + 1, deleted_from_carousel: false, updated_at: "old", fields: { PO_Output_ID: [number], "Final Image URL": c.url, keep: 1 } })); };
 const pairedSlides = (id) => [...Array(16).keys()].map((i) => ({ id: `pair${i}`, airtable_record_id: `pair${i}`, current_order: (i >> 1) + 1,
   deleted_from_carousel: false, updated_at: "old", fields: { PO_Output_ID: [GALLERY_RELEASE_PLAN[id].number], "Final Image URL": "old", keep: 1 } }));
-const allOld = () => [...[11047, 10767, ...NOVEMBER].flatMap((n) => oldSlides(byNumber(n))), ...older10052(), ...pairedSlides(byNumber(10054))];
+const allOld = () => [...[10014, 11047, 10767, ...NOVEMBER].flatMap((n) => oldSlides(byNumber(n))), ...older10052(), ...pairedSlides(byNumber(10054))];
 const older10052 = () => [...Array(8).keys()].map((i) => ({ id: `b${i}`, airtable_record_id: `b${i}`, current_order: i + 1, deleted_from_carousel: false,
   updated_at: "old", fields: { PO_Output_ID: [10052], keep: 1, "Final Image URL": `https://media.chicagoshining.com/studio/previews/lettered/${byNumber(10052)}/${i}.jpg` } }));
 
-test("exactly the 26 galleries, in daytime, at least 90 minutes apart on one account", () => {
+test("exactly the 28 galleries, in daytime, at least 90 minutes apart on one account", () => {
   assert.deepEqual(Object.values(GALLERY_RELEASE_PLAN).map((p) => p.number).sort((a, b) => a - b),
-    [10052, 10054, 10546, 10564, 10598, 10631, 10759, 10766, 10767, 10792, 10793, 10800, 10802, 10818, 10908, 10914, 10923, 10927, 10928, 10930, 10933, 11039, 11042, 11044, 11047, 11099]);
+    [10014, 10052, 10054, 10546, 10564, 10598, 10631, 10759, 10766, 10767, 10792, 10793, 10800, 10802, 10818, 10908, 10910, 10914, 10923, 10927, 10928, 10930, 10933, 11039, 11042, 11044, 11047, 11099]);
   for (const { at } of Object.values(GALLERY_RELEASE_PLAN)) assert.ok([13, 15, 18].includes((new Date(at).getUTCHours() + 18) % 24));
   for (const { caption } of Object.values(GALLERY_RELEASE_PLAN)) if (caption) { assert.match(caption[0], /Chicago/); assert.doesNotMatch(caption[1], /Chicago/); assert.match(caption[1], /Miami/); }
 });
