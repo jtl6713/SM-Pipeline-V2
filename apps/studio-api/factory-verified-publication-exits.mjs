@@ -5,6 +5,7 @@
 import { readOverdueLedger } from './recovery-overdue-accountability.mjs';
 import { overdueProviderIdentity } from './recovery-overdue-receipt-reconciliation.mjs';
 import { savedPublicReceiptMatchesProvider } from './exception-recovery-actions.mjs';
+import { historicalStoryReceipt } from './recovery-historical-story-proof-5787.mjs';
 const REC=/^rec[A-Za-z0-9]{14}$/;
 const REASON=/^[a-z0-9_]{1,80}$/;
 const MAX_RECEIPTS=67, MAX_CACHE=128, MAX_RECEIPT_BYTES=8192;
@@ -14,19 +15,61 @@ const time=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now;
 const timestamp=v=>typeof v==='string'?Date.parse(v):NaN;
 const one=a=>Array.isArray(a)&&a.length===1?a[0]:null;
 const receiptCache=new WeakMap();
-function canonicalCandidate(record){
+const DAY=86400000;
+function publicUrl(value,hosts){
+ try{
+  const u=new URL(value);
+  return u.protocol==='https:'&&hosts.includes(u.hostname.toLowerCase())&&!u.username&&!u.password&&!u.port&&!u.hash?u:null;
+ }catch{return null;}
+}
+function storyPath(value){
+ const u=publicUrl(value,['instagram.com','www.instagram.com']);
+ if(!u||u.search)return null;
+ const path=u.pathname.replace(/\/$/,'');
+ return /^\/stories\/[A-Za-z0-9._]+\/\d{6,35}$/.test(path)?path:null;
+}
+function exactFacebookVideoLink(value){
+ const u=publicUrl(value,['facebook.com','www.facebook.com']);
+ if(!u)return null;
+ const path=u.pathname.replace(/\/$/,'');
+ if(['fbid','story_fbid','id'].some(k=>u.searchParams.has(k)))return null;
+ if(path==='/watch'){
+  const ids=u.searchParams.getAll('v');
+  return ids.length===1&&/^\d{6,35}$/.test(ids[0])?ids[0]:null;
+ }
+ if(u.searchParams.has('v'))return null;
+ return /^\/(?:reels?|videos)\/(\d{6,35})$/.exec(path)?.[1]??
+  /^\/[A-Za-z0-9._-]+\/(?:posts|videos|reels?)\/(\d{6,35})$/.exec(path)?.[1]??null;
+}
+function canonicalCandidate(record,now){
  const f=record?.fields||{};
  if(!REC.test(record?.id||'')||!REC.test(one(f.Content_Profile)||'')||
     !Number.isSafeInteger(Number(f.Output_ID))||Number(f.Output_ID)<1||
     f.Output_Status!=='Published'||f.Publish_Status!=='Published'||
-    f.Do_Not_Publish!==false||f.Test_Run_ID||!Object.hasOwn(f,'Publish_Hold_Reason')||f.Publish_Hold_Reason||
-    f.Publish_Locked_At||f.Publish_Locked_By||f.Studio_Render_Review_Hold_Active===true||
+    ![true,false].includes(f.Do_Not_Publish)||f.Test_Run_ID||!Object.hasOwn(f,'Publish_Hold_Reason')||f.Publish_Hold_Reason||
+    f.Publish_Locked_By||f.Studio_Render_Review_Hold_Active===true||
     f.Manual_Fallback_Required===true||f.SM_Creative_QA_Hold||f.SM_Creative_QA_Hold_2593||
     f.Render_Status==='Failed'||!Number.isFinite(timestamp(f.Published_At))||!Number.isFinite(timestamp(f.Scheduled_Post_Date)))return null;
  const identity=overdueProviderIdentity({platform:f.Platform,platform_output_type:f.Platform_Output_Type,error_messages:f});
  // An unmatched Story/session or TikTok inbox delivery is not public proof.
  if(!identity?.kind||!identity.remoteId||identity.kind==='tiktok_draft')return null;
- return {f,identity,profile:one(f.Content_Profile),number:Number(f.Output_ID)};
+ // No active owner or recent/invalid lock may disappear. An old ownerless
+ // diagnostic timestamp is only terminal evidence if a later exact receipt
+ // proves publication; this does not release or change any lock.
+ const orphanLockAt=f.Publish_Locked_At?timestamp(f.Publish_Locked_At):null;
+ if(f.Publish_Locked_At&&(!time(orphanLockAt,now)||orphanLockAt>now-DAY))return null;
+ let historical=null;
+ if(f.Do_Not_Publish===true){
+  // Only the already-reviewed historical Story generation explicitly
+  // requiring this protective flag may qualify. All other holds remain.
+  if(orphanLockAt!==null)return null;
+  historical=historicalStoryReceipt({id:record.id,profileId:one(f.Content_Profile),platform:f.Platform,source:'factory_publication_reconciliation'},
+   {airtable_record_id:record.id,platform:f.Platform,platform_output_type:f.Platform_Output_Type,error_messages:f,
+    output_status:f.Output_Status,publish_status:f.Publish_Status,do_not_publish:f.Do_Not_Publish,test_run_id:f.Test_Run_ID,
+    platform_post_url:f.Platform_Post_URL,published_at:f.Published_At,scheduled_post_date:f.Scheduled_Post_Date},identity,now);
+  if(!historical||historical.historicalProof.outputNumber!==Number(f.Output_ID))return null;
+ }
+ return {f,identity,profile:one(f.Content_Profile),number:Number(f.Output_ID),orphanLockAt,historical};
 }
 function sameSummary(summary,record,candidate,now){
  return summary?.id===record.id&&summary.profileId===candidate.profile&&summary.platform===candidate.f.Platform&&
@@ -35,16 +78,29 @@ function sameSummary(summary,record,candidate,now){
    time(summary.publishedAt,summary.checkedAt)&&REASON.test(summary.evidence||'');
 }
 export function factoryReceiptMatchesCanonical(record,summary,receipt,now=Date.now()){
- const c=canonicalCandidate(record);if(!c||!sameSummary(summary,record,c,now))return false;
+ const c=canonicalCandidate(record,now);if(!c||!sameSummary(summary,record,c,now))return false;
  const f=c.f,id=c.identity;
  if(receipt?.schema!==1||!['id','profileId','platform','disposition','remoteId','evidence','publishedAt','checkedAt'].every(k=>receipt[k]===summary[k])||
     receipt.kind!==id.kind||(receipt.session??null)!==(id.session??null)||receipt.source!==summary.source||
     timestamp(receipt.canonicalPublishedAt)!==timestamp(f.Published_At)||timestamp(f.Published_At)>receipt.checkedAt||
     !Number.isFinite(receipt.observedScheduleAt??receipt.dueAt)||(receipt.observedScheduleAt??receipt.dueAt)!==timestamp(f.Scheduled_Post_Date))return false;
+ if(c.orphanLockAt!==null&&receipt.checkedAt<=c.orphanLockAt)return false;
+ if(c.historical){
+  const h=c.historical;
+  if(receipt.evidence!==h.evidence||receipt.permalink!==h.permalink||receipt.publishedAt!==h.publishedAt||
+      !Object.keys(h.historicalProof).every(k=>receipt.historicalProof?.[k]===h.historicalProof[k]))return false;
+ }
  // Every saved permalink, not just one matching link, must identify the same
  // provider post. Preserve a conflicting/new URL as an outstanding diagnostic.
  for(const url of [f.Platform_Post_URL,f.Manual_Published_URL].map(clean).filter(Boolean)){
-  if(!savedPublicReceiptMatchesProvider({fields:{Platform_Post_URL:url}},{permalink:receipt.permalink,platform:f.Platform}))return false;
+  if(savedPublicReceiptMatchesProvider({fields:{Platform_Post_URL:url}},{permalink:receipt.permalink,platform:f.Platform}))continue;
+  if(id.kind==='instagram_story'&&storyPath(url)&&storyPath(url)===storyPath(receipt.permalink))continue;
+  // Provider-confirmed Facebook video IDs are global, unlike profile slugs.
+  // Compare whole numeric path/query identities, never substring matching.
+  if(id.kind==='facebook_reel'&&receipt.evidence==='facebook_owned_page_exact_reel_complete'&&
+      /^\d{6,35}$/.test(receipt.accountId||'')&&exactFacebookVideoLink(url)===id.remoteId&&
+      exactFacebookVideoLink(receipt.permalink)===id.remoteId)continue;
+  return false;
  }
  return true;
 }
@@ -60,7 +116,7 @@ async function exactReceipt(bucket,key){
 }
 export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.now()){
  const unchanged={rows,rawCount:rows.length,verifiedOutputNumbers:[],status:'not_required'};
- if(!bucket?.get||!rows.some(canonicalCandidate))return unchanged;
+ if(!bucket?.get||!rows.some(row=>canonicalCandidate(row,now)))return unchanged;
  try{
   const {ledger}=await readOverdueLedger(bucket,now);if(!ledger)return {...unchanged,status:'unavailable'};
   const open=new Set(ledger.entries.map(e=>e.id)),summaries=new Map(),conflicts=new Set();
@@ -71,7 +127,7 @@ export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.no
   }
   const verified=new Set(),numbers=[];let checked=0;
   for(const row of rows){
-   const c=canonicalCandidate(row),summary=summaries.get(row.id);
+   const c=canonicalCandidate(row,now),summary=summaries.get(row.id);
    if(!c||!summary||open.has(row.id)||conflicts.has(row.id)||!sameSummary(summary,row,c,now)||checked>=MAX_RECEIPTS)continue;
    checked++;
    let receipt;try{receipt=await exactReceipt(bucket,PREFIX+row.id+'/'+summary.checkedAt+'.json');}catch{continue;}
@@ -80,3 +136,4 @@ export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.no
   return {rows:rows.filter(row=>!verified.has(row.id)),rawCount:rows.length,verifiedOutputNumbers:numbers.sort((a,b)=>a-b),status:'checked'};
  }catch{return {...unchanged,status:'unavailable'};}
 }
+
