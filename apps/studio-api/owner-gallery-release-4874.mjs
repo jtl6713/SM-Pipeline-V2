@@ -84,6 +84,9 @@ export const GALLERY_RELEASE_PLAN = Object.freeze({
   recr4kD97CT3X2JLX: { number: 10802, photos: 4, existing: true, nov: true, hold: null, was: "2026-11-21T19:30:00+00:00", at: "2027-02-10T21:00:00.000Z" },
   recWgwW0HYmgq4EZG: { number: 10818, photos: 8, existing: true, nov: true, hold: null, was: "2026-11-22T00:30:00+00:00", at: "2027-02-09T21:00:00.000Z" },
   rec85DydkVD94FCfm: { number: 10767, photos: 4, existing: true, parentFailed: true, hold: PARENT, was: "2026-12-17T11:31:00+00:00", at: "2027-02-07T21:00:00.000Z" },
+  // Overdue since Dec 28: one had unmarked slides (owner's yes, Dec 29), the other had none.
+  recQidcyvqmvpwGv7: { number: 10014, photos: 4, existing: true, hold: null, was: "2026-12-29T03:24:21.267+00:00", at: "2027-02-13T19:00:00.000Z" },
+  rec76YjHBBzmKIddK: { number: 10910, photos: 4, hold: null, was: "2026-12-29T03:24:21.267+00:00", at: "2027-02-08T19:00:00.000Z" },
 });
 
 const enc = encodeURIComponent;
