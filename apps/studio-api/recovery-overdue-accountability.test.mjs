@@ -26,7 +26,7 @@ test('invalid or stale membership cannot erase outstanding identities',()=>{
 
 
 import {OVERDUE_LEDGER_KEY,enrollFactoryReceiptCohort,readOverdueLedger,recordOverdueObservation,overdueEntriesDue} from './recovery-overdue-accountability.mjs';
-import {FACTORY_RECEIPT_COHORT} from './recovery-factory-receipt-cohort.mjs';
+import {FACTORY_RECEIPT_COHORT,FACTORY_RECEIPT_COHORT_VERSION} from './recovery-factory-receipt-cohort.mjs';
 function bucketFixture(){
  let object=null,seq=0;
  return {async get(key){assert.equal(key,OVERDUE_LEDGER_KEY);return object?{etag:object.etag,json:async()=>structuredClone(object.body)}:null;},
@@ -37,8 +37,9 @@ function bucketFixture(){
 }
 test('35 exact Factory records are enrolled once atomically without artificial overdue timestamps or new database reads',async()=>{
  const bucket=bucketFixture(),initial=await readOverdueLedger(bucket,now);
- assert.equal(new Set(FACTORY_RECEIPT_COHORT.map(x=>x.id)).size,35);
- const result=await enrollFactoryReceiptCohort(bucket,initial.ledger,initial.etag,FACTORY_RECEIPT_COHORT,1,now);
+ const original=FACTORY_RECEIPT_COHORT.filter(x=>x.number!==12886);
+ assert.equal(new Set(original.map(x=>x.id)).size,35);
+ const result=await enrollFactoryReceiptCohort(bucket,initial.ledger,initial.etag,original,1,now);
  assert.equal(result.status,'enrolled');
  assert.equal(result.ledger.entries.length,35);
  assert.ok(result.ledger.entries.every(e=>e.dueAt===null&&e.state==='verification_required'&&e.source==='factory_publication_reconciliation'));
@@ -149,4 +150,22 @@ test('exact fence enrollment preserves the 32 ordinary Home slots and rejects fu
  assert.equal((await registerFactoryDiagnostics(b,[{...candidate,observedAt:now+10000}],[exact],{[profile]:uuid},now,now+2)).open,224);
  ledger=(await readOverdueLedger(b,now+2)).ledger;
  assert.equal(ledger.factoryDiagnosticObservations[0].status,'canonical_identity_unverified');
+});
+
+test('Factory cohort v2 adds only the newly verified Reel identity, preserves old receipts and Home ownership',async()=>{
+ const bucket=bucketFixture(),old=FACTORY_RECEIPT_COHORT.filter(x=>x.number!==12886);
+ const first=await enrollFactoryReceiptCohort(bucket,null,null,old,1,now);
+ assert.equal(first.status,'enrolled');
+ const {ledger,etag}=await readOverdueLedger(bucket,now);
+ const resolved={...old[0],source:'factory_publication_reconciliation',disposition:'published',remoteId:'abcdefghijkl',evidence:'provider_verified',resolvedAt:now,checkedAt:now,publishedAt:now-1000};
+ const seeded={...ledger,entries:ledger.entries.filter(e=>e.id!==resolved.id),factoryReceiptCohortResolved:[resolved]};
+ assert.ok(await bucket.put(OVERDUE_LEDGER_KEY,JSON.stringify(seeded),{onlyIf:{etagMatches:etag}}));
+ const current=await readOverdueLedger(bucket,now);
+ const result=await enrollFactoryReceiptCohort(bucket,current.ledger,current.etag,FACTORY_RECEIPT_COHORT,FACTORY_RECEIPT_COHORT_VERSION,now+1000);
+ assert.equal(result.status,'enrolled');assert.equal(result.ledger.factoryReceiptCohortVersion,2);
+ assert.equal(result.ledger.entries.length,35);assert.deepEqual(result.ledger.factoryReceiptCohortResolved,[resolved]);
+ assert.equal(result.ledger.entries.some(e=>e.id===resolved.id),false);
+ const newRow=result.ledger.entries.find(e=>e.id==='recAN0KGpQ5tABO7D');
+ assert.equal(newRow.profileId,'recF7UAn0LkMZZrWZ');assert.equal(newRow.state,'verification_required');
+ assert.equal((await enrollFactoryReceiptCohort(bucket,result.ledger,'bogus',FACTORY_RECEIPT_COHORT,1,now+2000)).status,'cohort_rejected');
 });
