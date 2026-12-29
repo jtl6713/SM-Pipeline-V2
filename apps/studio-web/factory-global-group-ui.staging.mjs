@@ -91,7 +91,7 @@ const server=createServer(async(req,res)=>{
     const visible=jobVisible&&job&&(!filter || job.profile_ids.includes(filter));
     const batch=visible?job:null;
     send(res,{...(batch||{ok:true,batch:true,status:"idle",job_id:null,items:[]}),
-      scope:"all",view:bounded?"active":undefined,filter_profile_id:bounded?(filter||null):undefined,
+      scope:"all",view:bounded?"active":url.searchParams.get("view") || undefined,filter_profile_id:bounded?(filter||null):undefined,
       discovery:bounded?{mode:"bounded-r2-cursor",complete:true,
         child_cursor:null,group_cursor:null,child_scanned:0,group_scanned:batch?1:0}:undefined,
       batches:batch?[batch]:[],
@@ -199,6 +199,9 @@ try{
   await phone.waitForFunction(()=>Boolean(window.StudioFactoryDesk?.load));
   await phone.evaluate(()=>document.querySelector("#page-factory").classList.add("active"));
   await phone.evaluate(()=>window.StudioFactoryDesk.load());
+  await phone.waitForFunction(()=>document.getElementById("factoryBatchSummary").textContent.includes("0 active · 0 approved"),null,{timeout:10000});
+  assert.equal(await phone.locator(".factory-batch-activity-choice").count(),0,"Past successes stay out of the active list");
+  await phone.locator("#factoryBatchCompletedToggle").click();
   await phone.waitForFunction(()=>document.querySelector("#factoryBatchSummary").textContent.includes("4 approved"));
   await phone.locator(".factory-batch-activity-choice").first().click();
   assert.equal(await phone.locator(".factory-batch-child").count(),2);
