@@ -8,7 +8,7 @@ import { savedPublicReceiptMatchesProvider } from './exception-recovery-actions.
 import { historicalStoryReceipt } from './recovery-historical-story-proof-5787.mjs';
 const REC=/^rec[A-Za-z0-9]{14}$/;
 const REASON=/^[a-z0-9_]{1,80}$/;
-const MAX_RECEIPTS=67, MAX_CACHE=128, MAX_RECEIPT_BYTES=8192;
+const MAX_RECEIPTS=68, MAX_CACHE=128, MAX_RECEIPT_BYTES=8192;
 const PREFIX='studio/state/recovery-4874/overdue-resolutions-v1/';
 const clean=v=>typeof v==='string'?v.trim():'';
 const time=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now;
