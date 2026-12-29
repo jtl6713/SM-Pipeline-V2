@@ -178,7 +178,7 @@ import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
 import { originalFactoryIntent, originalIntentCoversGallery, originalIntentCoversSupabaseOutage, isOriginalIntentFailure } from "./factory-original-intent.mjs";
 import { factoryOutageCopyRequiresReview } from "./factory-copy-alignment.mjs";
-import { factoryObservedApprovalProgress, factoryCanonicalCompletedReceiptRead } from "./factory-approval-observed-progress.mjs";
+import { factoryObservedApprovalProgress, factoryCanonicalCompletedReceiptRead, factoryProjectLaterApprovedFailures } from "./factory-approval-observed-progress.mjs";
 import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discovery.mjs";
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
 import {
@@ -14984,7 +14984,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
         : null;
       return respond(request, env, {
         ok: true, scope: "all", exact_request_id: exactRequest,
-        batches: group ? [{ ...group, progress_verification: observed }] : [],
+        batches: group ? [factoryProjectLaterApprovedFailures(group, observed)] : [],
       });
     }
     // Keep Quality Agent read-only; use bounded summaries, not full Factory history.
@@ -15189,7 +15189,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
       : [];
     const observedByRequest = new Map(observedEntries);
     const progressBatches = batches.map(job => observedByRequest.has(job.request_id)
-      ? { ...job, progress_verification: observedByRequest.get(job.request_id) }
+      ? factoryProjectLaterApprovedFailures(job, observedByRequest.get(job.request_id))
       : job);
     const hasMore = visible.length > offset + limit ||
       history.has_more || groupHistory.has_more;
