@@ -13,6 +13,7 @@ import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWrit
 import { proposeCarouselProvenanceRepair, repairCarouselSlideProvenance } from "./carousel-provenance-repair.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
+import { AP1C_PUBLIC_HEAD_OBSERVATIONS, AP1C_PUBLIC_HEAD_PRIORITY } from "./carousel-ap1c-external-head-5787.mjs";
 import { renderingReviewHoldPresent, RENDER_REVIEW_HOLD_FIELDS } from "./rendering-review-publication-hold.mjs";
 
 export const AP1C_IMAGE_URL_HEAL_RECEIPT = "Studio_Carousel_Ap1c_Image_Url_Heal_v1";
@@ -85,7 +86,8 @@ const safeCursorOutcome=(result,candidate,nowMs)=>{
   const reason=healed?.proof||deferred?.reason||result?.skipped||"no_matching_output";
   return {at:new Date(nowMs).toISOString(),output_number:candidate?.output_number??null,
     outcome:healed?"rearmed":deferred?"deferred":result?.skipped?"skipped":"empty",
-    reason:AP1C_OUTCOME_REASON.test(reason)?reason:"unverified"};
+    reason:AP1C_OUTCOME_REASON.test(reason)?reason:"unverified",
+    ...(healed&&Number.isSafeInteger(healed.externalHeadProofCount)&&healed.externalHeadProofCount>0&&healed.externalHeadProofCount<=10?{external_head_r2_match_count:healed.externalHeadProofCount}:{})};
 };
 // Compact last decision + unique recent outputs, not retry-attempt counts.
 // Output numbers and enumerated diagnostics only: no provider payloads/media URLs.
@@ -94,7 +96,7 @@ function cursorActivity(cursor,result,candidate,nowMs,last){
   const retained=Array.isArray(prior)?[...new Map(prior.slice(-40).filter(r=>r&&Number.isSafeInteger(r.output_number)&&r.output_number>0&&
     typeof r.at==="string"&&Number.isFinite(Date.parse(r.at))&&Date.parse(r.at)<=nowMs&&
     ["rearmed","deferred","skipped"].includes(r.outcome)&&typeof r.reason==="string"&&AP1C_OUTCOME_REASON.test(r.reason)&&r.output_number!==observation.output_number)
-    .map(r=>[r.output_number,{at:r.at,output_number:r.output_number,outcome:r.outcome,reason:r.reason}])).values()]:[];
+    .map(r=>[r.output_number,{at:r.at,output_number:r.output_number,outcome:r.outcome,reason:r.reason,...(r.outcome==="rearmed"&&Number.isSafeInteger(r.external_head_r2_match_count)&&r.external_head_r2_match_count>0&&r.external_head_r2_match_count<=10?{external_head_r2_match_count:r.external_head_r2_match_count}:{})}])).values()]:[];
   const recent=observation.output_number!==null?[...retained.slice(-39),observation]:retained.slice(-40);
   const priorRepairs=Array.isArray(cursor?.provenance_restorations)?cursor.provenance_restorations.slice(-40):[];
   const restorations=new Map(priorRepairs.filter(r=>r&&Number.isSafeInteger(r.output_number)&&r.output_number>0&&
@@ -103,7 +105,9 @@ function cursorActivity(cursor,result,candidate,nowMs,last){
   if(candidate&&Number.isSafeInteger(result?.provenanceRestored)&&result.provenanceRestored>0&&result.provenanceRestored<=10){
     restorations.delete(candidate.output_number);restorations.set(candidate.output_number,{output_number:candidate.output_number,slide_count:result.provenanceRestored,at:observation.at});
   }
-  return {schema:1,last,last_observation:observation,recent,provenance_restorations:[...restorations.values()].slice(-40)};
+  return {schema:1,last,last_observation:observation,recent,provenance_restorations:[...restorations.values()].slice(-40),
+    ...(Number.isSafeInteger(cursor?.external_priority_last)?{external_priority_last:cursor.external_priority_last}:{}),
+    ...(cursor?.external_priority_complete===true?{external_priority_complete:true}:{})};
 }
 
 // Preserve every authorization condition, but retain the actual predicate
@@ -187,18 +191,70 @@ export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
       }))return blocked("saved_or_ambiguous_child_activity");
   return {ok:true,stage:"Ready for Asset Prep",proof:orphanedLock?"orphaned_ap1c_lock_asset_prep_verified":assetPrepOnly?"future_scheduled_asset_prep_verified":"definite_first_child_rejection_approved_sources",urls:sources,...(assetPrepOnly?{assetPrepOnly:true}:{}),...(orphanedLock?{orphanedLock}:{})};
 }
-export async function publicJpegAvailable(url,fetcher=fetch) {
+// Bound concurrent CDN requests inside the shared cron's connection budget.
+// Cloudflare treats redirect modes and abort signals differently from Node.
+// A manual redirect is never followed, and a local controller enforces a
+// deadline without relying on AbortSignal.timeout availability.
+export const AP1C_PUBLIC_HEAD_TTL_MS=60*60*1000;
+const MAX_HEAD_BYTES=5*1024*1024;
+const trustedPreview=url=>{
+  if(typeof url!=="string"||!CDN.test(url)||url.includes(".."))return null;
+  try{const u=new URL(url);return u.origin==="https://media.chicagoshining.com"&&!u.search&&!u.hash&&u.href===url?u.pathname.slice(1):null;}
+  catch{return null;}
+};
+export async function publicJpegAvailable(url,fetcher=(...args)=>fetch(...args)) {
+  if(!trustedPreview(url))return {ok:false,reason:"public_source_head_unverified"};
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),4000);
   try {
-    const response=await fetcher(url,{method:"HEAD",redirect:"error",signal:AbortSignal.timeout(4000)});
-    if(!response.ok)return {ok:false,reason:Number.isInteger(response.status)&&response.status>=300&&response.status<=599?"public_source_head_http_"+response.status:"public_source_head_unverified"};
+    const response=await fetcher(url,{method:"HEAD",redirect:"manual",signal:controller.signal,
+      headers:{Accept:"image/jpeg,image/png,image/webp"}});
+    if(response.status!==200)return {ok:false,reason:Number.isInteger(response.status)&&response.status>=100&&response.status<=599?"public_source_head_http_"+response.status:"public_source_head_invalid_response"};
     return /^image\//i.test(response.headers.get("content-type")||"")?{ok:true}:{ok:false,reason:"public_source_head_non_image"};
-  }catch(error){return {ok:false,reason:error?.name==="TimeoutError"||error?.name==="AbortError"?"public_source_head_timeout":"public_source_head_unverified"};}
+  }catch(error){return {ok:false,reason:controller.signal.aborted||error?.name==="TimeoutError"||error?.name==="AbortError"?"public_source_head_timeout":"public_source_head_unverified"};}
+  finally{clearTimeout(timer);}
 }
-async function verifyPublicSources(urls,verifyPublic){
- const checks=await Promise.all(urls.map(url=>verifyPublic(url)));
- const failed=checks.find(r=>r!==true&&r?.ok!==true);
- return failed===undefined&&checks.every(r=>r===true||r?.ok===true)?null:
-  typeof failed?.reason==="string"&&/^public_source_head_(?:http_[3-5]\d\d|non_image|timeout|unverified)$/.test(failed.reason)?failed.reason:"public_source_head_unverified";
+function freshExternalProof(proof,nowMs){
+  return proof&&Number.isSafeInteger(proof.checkedAt)&&proof.checkedAt<=nowMs&&nowMs-proof.checkedAt<=AP1C_PUBLIC_HEAD_TTL_MS&&
+    /^[0-9a-f]{32}(?:-\d+)?$/.test(proof.etag)&&Number.isSafeInteger(proof.size)&&proof.size>0&&proof.size<=MAX_HEAD_BYTES;
+}
+export function externalPriorityCandidates(cursor,nowMs,observations=AP1C_PUBLIC_HEAD_OBSERVATIONS,roster=AP1C_PUBLIC_HEAD_PRIORITY){
+  if(cursor?.external_priority_complete===true)return [];
+  const last=Number.isSafeInteger(cursor?.external_priority_last)?cursor.external_priority_last:0;
+  return roster.filter(number=>number>last&&observations.some(p=>p.number===number)&&
+    observations.filter(p=>p.number===number).every(p=>freshExternalProof(p,nowMs)));
+}
+export async function exactExternalHeadR2Proof(bucket,row,url,nowMs,observations=AP1C_PUBLIC_HEAD_OBSERVATIONS){
+  const key=trustedPreview(url),number=row?.output_number,recordId=row?.airtable_record_id;
+  if(!bucket?.head||!key||!REC.test(recordId||"")||!key.startsWith("studio/previews/lettered/"+recordId+"/"))return false;
+  const proof=observations.find(p=>p.number===number&&p.url===url);
+  if(!freshExternalProof(proof,nowMs)||key!=="studio/previews/lettered/"+recordId+"/"+(proof.order-1)+".jpg")return false;
+  try{
+    const head=await bucket.head(key);
+    return !!head&&head.key===key&&String(head.etag||"").replace(/^"|"$/g,"")===proof.etag&&head.size===proof.size&&
+      (!head.httpMetadata?.contentType||head.httpMetadata.contentType.toLowerCase().split(";")[0]==="image/jpeg");
+  }catch{return false;}
+}
+export async function verifyPublicSources(urls,verifyPublic,{bucket,row,nowMs,observations}={}){
+  let externalProofCount=0;
+  // Two connections maximum, same number of public HEAD calls as before.
+  for(let start=0;start<urls.length;start+=2){
+    const batch=urls.slice(start,start+2);
+    const checks=await Promise.all(batch.map(async url=>{
+      const result=await verifyPublic(url);
+      if(result===true||result?.ok===true)return {ok:true};
+      // Never turn an actual HTTP refusal, redirect, wrong MIME or missing
+      // object into success. Only a transport-only ambiguity can be settled by
+      // independent, time-bounded public evidence AND unchanged R2 metadata.
+      if(["public_source_head_unverified","public_source_head_timeout"].includes(result?.reason)&&
+          await exactExternalHeadR2Proof(bucket,row,url,nowMs,observations))return {ok:true,external:true};
+      return {ok:false,reason:typeof result?.reason==="string"&&/^public_source_head_(?:http_[1-5]\d\d|non_image|timeout|unverified|invalid_response)$/.test(result.reason)?result.reason:"public_source_head_unverified"};
+    }));
+    const failure=checks.find(r=>r.ok!==true);
+    if(failure)return {ok:false,reason:failure.reason,externalProofCount};
+    externalProofCount+=checks.filter(r=>r.external===true).length;
+  }
+  return {ok:true,externalProofCount};
 }
 /**
  * Existing scheduled owner only. One indexed candidate, two exact narrow
@@ -231,20 +287,24 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
     const stored=await bucket.get(CURSOR_KEY);
     const cursor=stored?JSON.parse(await stored.text()):{schema:1,last:0};
     if(cursor?.schema!==1||!Number.isSafeInteger(cursor.last)||cursor.last<0)return {healed:[],skipped:"invalid_cursor"};
-    const rows=await read(scope+"&output_number=gt."+cursor.last+"&select=airtable_record_id,output_number&order=output_number.asc&limit=1");
+    const priority=options.verifyPublic?[]:externalPriorityCandidates(cursor,nowMs);
+    const priorityMode=priority.length>0;
+    const candidateFilter=priorityMode?"&output_number=in.("+priority.join(",")+")":"&output_number=gt."+cursor.last;
+    const rows=await read(scope+candidateFilter+"&select=airtable_record_id,output_number&order=output_number.asc&limit=1");
     if(!Array.isArray(rows)||rows.length>1)return {healed:[],skipped:"candidate_read_unverified"};
     const candidate=rows[0];
     if(!candidate){
       const result={healed:[],deferred:[]};
       // One bounded R2 observation; no database read or provider action.
-      await bucket.put(CURSOR_KEY,JSON.stringify(cursorActivity(cursor,result,null,nowMs,0)));
+      await bucket.put(CURSOR_KEY,JSON.stringify(cursorActivity(priorityMode?{...cursor,external_priority_complete:true}:cursor,result,null,nowMs,priorityMode?cursor.last:0)));
       return result;
     }
-    if(!REC.test(candidate.airtable_record_id||"")||!Number.isSafeInteger(candidate.output_number)||candidate.output_number<=cursor.last)
+    if(!REC.test(candidate.airtable_record_id||"")||!Number.isSafeInteger(candidate.output_number)||(priorityMode?!priority.includes(candidate.output_number):candidate.output_number<=cursor.last))
       return {healed:[],skipped:"candidate_identity_unverified"};
     // Advance before evaluating this one exact candidate; no tight loop over
     // the oldest failed package. A failed/changed lease keeps its diagnosis.
-    const saved=await bucket.put(CURSOR_KEY,JSON.stringify({...cursor,last:candidate.output_number}));
+    const advanced=priorityMode?{...cursor,external_priority_last:candidate.output_number}:{...cursor,last:candidate.output_number};
+    const saved=await bucket.put(CURSOR_KEY,JSON.stringify(advanced));
     if(!saved)return {healed:[],skipped:"cursor_write_unverified"};
     const id=candidate.airtable_record_id;
     let provenanceRepaired=0;
@@ -277,24 +337,25 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
         decision=carouselAp1cMediaDecision(row,slides,nowMs);
       }
       if(!decision.ok)return deferred(decision.reason);
-      const sourceFailure=await verifyPublicSources(decision.urls,verifyPublic);
-      if(sourceFailure)return deferred(provenanceRepaired?"provenance_repaired_"+sourceFailure:sourceFailure);
+      const publicProof=await verifyPublicSources(decision.urls,verifyPublic,{bucket,row,nowMs});
+      if(!publicProof.ok)return deferred(provenanceRepaired?"provenance_repaired_"+publicProof.reason:publicProof.reason);
       const patch=carouselAp1cImageUrlHealPatch(row,nowMs,{assetPrepOnly:decision.assetPrepOnly===true,orphanedLock:decision.orphanedLock??null});
       if(!patch)return deferred("retry_not_authorized");
       patch.body.ig_carousel_status=decision.stage;
       patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].proof=decision.proof;
       patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].slide_count=decision.urls.length;
+      patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].independent_external_head_r2_match_count=publicProof.externalProofCount;
       if(provenanceRepaired)patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].provenance_repaired_slide_count=provenanceRepaired;
       const updated=await write("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)
         +"&published_at=is.null&ig_carousel_status=eq."+encodeURIComponent("Assets Ready"),
         {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Publish_Started_At","Last_Publish_Attempt_At","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs","IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count",...RENDER_REVIEW_HOLD_FIELDS,"SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]});
       return Array.isArray(updated)&&updated.length===1&&updated[0].airtable_record_id===id
-        ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:provenanceRepaired?"owner_exact_source_provenance_repaired":decision.proof}],deferred:[],...(provenanceRepaired?{provenanceRestored:provenanceRepaired}:{})}
+        ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:provenanceRepaired?"owner_exact_source_provenance_repaired":decision.proof,externalHeadProofCount:publicProof.externalProofCount}],deferred:[],...(provenanceRepaired?{provenanceRestored:provenanceRepaired}:{})}
         :deferred("conditional_rearm_unconfirmed");
     });}catch(error){result={healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified",...(provenanceRepaired?{provenanceRestored:provenanceRepaired}:{})};}
     // The position was already advanced before exact reads. This second
     // small R2 write never retries a provider call or modifies canonical rows.
-    await bucket.put(CURSOR_KEY,JSON.stringify(cursorActivity(cursor,result,candidate,nowMs,candidate.output_number)))
+    await bucket.put(CURSOR_KEY,JSON.stringify(cursorActivity(advanced,result,candidate,nowMs,advanced.last)))
       .catch(()=>console.warn("AP1C activity receipt unavailable"));
     return result;
   });}catch(error){return {healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified"};}

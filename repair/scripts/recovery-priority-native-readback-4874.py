@@ -1366,6 +1366,8 @@ def ap1c_cursor_snapshot(cursor,now):
     if not isinstance(cursor,dict) or cursor.get("schema")!=1 or not integer(cursor.get("last")):
         return {"status":"not_observed_or_invalid"}
     position={"lastOutputNumber":cursor["last"]}
+    if integer(cursor.get("external_priority_last")):position["externalPriorityLast"]=cursor["external_priority_last"]
+    if cursor.get("external_priority_complete") is True:position["externalPriorityComplete"]=True
     def observation(r,empty=False):
         if not isinstance(r,dict) or not isinstance(r.get("at"),str) or not isinstance(r.get("reason"),str) or not re.fullmatch(r"[a-z0-9_]{1,80}",r["reason"]):return None
         try: at=datetime.fromisoformat(r["at"].replace("Z","+00:00")).timestamp()*1000
@@ -1374,7 +1376,10 @@ def ap1c_cursor_snapshot(cursor,now):
         n=r.get("output_number")
         if r.get("outcome")=="empty" and empty and n is None:pass
         elif r.get("outcome") not in ("deferred","rearmed","skipped") or not integer(n) or not 0<n:return None
-        return {"outputNumber":n,"at":r["at"],"outcome":r["outcome"],"reason":r["reason"]}
+        result={"outputNumber":n,"at":r["at"],"outcome":r["outcome"],"reason":r["reason"]}
+        matched=r.get("external_head_r2_match_count")
+        if r["outcome"]=="rearmed" and integer(matched) and 0<matched<=10:result["externalHeadR2MatchCount"]=matched
+        return result
     last=observation(cursor.get("last_observation"),True)
     rows=cursor.get("recent")
     if last is None or not isinstance(rows,list) or len(rows)>40:
@@ -1399,7 +1404,7 @@ def ap1c_cursor_snapshot(cursor,now):
             provenance={"status":"bounded_metadata_restoration_readbacks","uniqueOutputs":len(proven),"lastVerifiedRepairSlideCount":sum(r["slideCount"] for r in proven),"receipts":proven,"publicationProof":False}
         else:provenance={"status":"invalid"}
     return {"status":"bounded_distinct_decisions","lastObservation":last,"distinctOutputCount":len(kept),"reasonCounts":counts,
-            "rearmedUnique":sum(r["outcome"]=="rearmed" for r in kept),"providerPublicationProof":False,"recent":kept,"provenanceRestorations":provenance,**position}
+            "rearmedUnique":sum(r["outcome"]=="rearmed" for r in kept),"rearmedWithExternalHeadR2Match":sum(r.get("externalHeadR2MatchCount",0)>0 for r in kept),"providerPublicationProof":False,"recent":kept,"provenanceRestorations":provenance,**position}
 
 def aged_monitor_snapshot(value,now):
     if not isinstance(value,dict) or value.get("schema")!=1 or not isinstance(value.get("entries"),list) or len(value["entries"])>4:
@@ -1476,6 +1481,9 @@ class CompactRecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(ap1c_cursor_snapshot({**c,"provenance_restorations":[restoration,restoration]},now)["provenanceRestorations"]["status"],"invalid")
         self.assertEqual(ap1c_cursor_snapshot({**c,"recent":[row,row]},now)["status"],"decision_evidence_invalid")
         self.assertEqual(ap1c_cursor_snapshot({"schema":1,"last":10043},now)["status"],"observed_position_only")
+        e={"at":row["at"],"output_number":10151,"outcome":"rearmed","reason":"future_scheduled_asset_prep_verified","external_head_r2_match_count":4}
+        ex=ap1c_cursor_snapshot({**c,"last_observation":e,"recent":[e],"external_priority_last":10151},now)
+        self.assertEqual((ex["externalPriorityLast"],ex["rearmedWithExternalHeadR2Match"],ex["recent"][0]["externalHeadR2MatchCount"]),(10151,1,4))
     def test_historical_receipt_prefix_exact_identity_and_not_current_proof(self):
         now=1798443600000;checked=now-1000
         item={"id":"recAAAAAAAAAAAAAA","number":400,"profileId":"recBBBBBBBBBBBBBB","platform":"YouTube"}
