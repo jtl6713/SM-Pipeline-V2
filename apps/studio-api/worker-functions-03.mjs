@@ -10599,7 +10599,8 @@ export function cadenceScheduleSync(ctx, env, options = {}) {
 }
 /*__STUDIO_WORKER_END:cadenceScheduleSync__*/
 
-export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false, postIncidentOnly = false, agentRecoveryProfiles = null, agentRecoveryHealthy = () => true } = {}) {
+export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = null, guardedSelectedPhotoOnly = false, postIncidentOnly = false, agentRecoveryProfiles = null, agentRecoveryHealthy = () => true, manualSubmittedOnly = false } = {}) {
+  if(manualSubmittedOnly&&guardedSelectedPhotoOnly)throw Error("Manual hand-off recovery is not a guarded lane");
   if(postIncidentOnly&&!guardedSelectedPhotoOnly)throw Error("Interrupted Production requires guarded discovery");
   const agentEvaluation=agentRecoveryProfiles!==null?{status:'adapter_evaluated',scanned:0,examined:0,attempted:0,confirmedPromoted:0,deferred:0,scopeWithheld:0,healthDeferred:false}:null;
   if(agentEvaluation&&(!guardedSelectedPhotoOnly||!exactProductionAgentProfiles(agentRecoveryProfiles)||!agentRecoveryHealthy()))return {status:'scope_or_health_unverified'};
@@ -10621,6 +10622,8 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
       + "&or=(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.)"
       + "&production_job->>step=eq.stamp"
       + "&production_job->>detail=eq." + encodeURIComponent("Waiting for complete committed platform destination handoff")
+      // Origin-tagged requests belong to the guarded lanes.
+      + (manualSubmittedOnly ? "&or=(production_notes.is.null,production_notes.not.like." + encodeURIComponent("origin=*") + ")" : "")
       + "&select=airtable_record_id,request_status,production_notes,production_job,publish_status,created_at,updated_at,idea_candidate_id,promoted_content_item_id"
       + "&order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At.asc.nullsfirst,publish_status->>Submitted_At.asc.nullslast,updated_at.asc.nullslast"
       + "&limit=" + encodeURIComponent(String(Math.min(16, Math.max(4, limit * 2))))
@@ -10648,6 +10651,12 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
       || (!libraryRecovery && !selectedPhotoReviewFanout(f(pendingRequest,"Production_Notes"),f(pendingRequest,"Request_Status"))))) continue;
     let leaseIdeaId = null, leaseToken = null, leaseHeartbeat = null, recoveryProbe = false;
     let scopedProfile=null, scopeVerified=!agentEvaluation;
+    if (manualSubmittedOnly) {
+      // A failed proof cannot change by itself, so look again only once a day.
+      const last = Date.parse(String(f(pendingRequest, "Studio_Approval_Recovery_Last_Attempt_At") || ""));
+      const withheld = String(f(pendingRequest, "Studio_Approval_Recovery_Error") || "").startsWith("ownership proof withheld");
+      if (Number.isFinite(last) && Date.now() - last < (withheld ? 24 : 0.5) * 3600000) continue;
+    }
     const age = submittedApprovalAge(f(pendingRequest, "Submitted_At"));
     // Missing Submitted_At is common in Supabase-origin autonomous requests.
     // Do not silently discard them: the separate two-way I4 ownership proof
@@ -10956,6 +10965,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
   }
   // Guarded scheduling never enters the broad historical Promoted repair lane.
   if (guardedSelectedPhotoOnly) {if(agentEvaluation){agentEvaluation.attempted=attemptedSubmitted?1:0;return agentEvaluation;}return [];}
+  if (manualSubmittedOnly) return [];
 
   const requests = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit,
