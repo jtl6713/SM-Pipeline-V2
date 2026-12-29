@@ -236,3 +236,5 @@
 2026-12-28 CT — 0.10.1514-photo-tiktok-status-4874: Create a photo-ready TikTok post as In Production while its set is still Submitted, so the database set check no longer stops the remaining posts (#4874).
 
 2026-12-28 CT — 0.10.1515-approved-ai-composites-5925: Preserve approved AI split-screen stills at storyboard preflight and attachment (#5925).
+
+2026-12-28 CT — 0.10.1516-compact-frozen-observation-5787: Correct the verified 13,108-row population exceeding the obsolete 12,000-row frozen observation ceiling. Preserve all physical source IDs/revisions and scope counts in one MVCC statement, compact only settled unheld typed-receipt rows outside Home/failed scopes, fail closed on the bounded 20,000 ceiling before materialization, and prevent false live-scan truncation. Requires coordinated diagnostic-only SQL migration before source activation. Restrict expensive full parity audit to relevant protected releases or explicit verification; ordinary bounded agent and deployment checks unchanged. No renderer/Runner action, provider writes, business-output edits or increased statement timeout. Verify actual production capture and complete parity separately.

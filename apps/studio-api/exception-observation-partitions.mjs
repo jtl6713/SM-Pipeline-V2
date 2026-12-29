@@ -1,3 +1,4 @@
+import { FROZEN_OBSERVATION_MAX_ROWS } from "./exception-observation-limits.mjs";
 /** Audit-only partition reducer. No provider or business-row mutations. */
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
@@ -24,7 +25,7 @@ function addGroup(dst,src) {
 }
 /** Merge independently evaluated disjoint intervals, not raw database payloads. */
 export function mergeFrozenCensusPartitions(parts,{observationId,observedAt,rowCount}) {
-  if(!Array.isArray(parts)||!parts.length||!observationId||!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>12000) fail("invalid observation manifest");
+  if(!Array.isArray(parts)||!parts.length||!observationId||!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>FROZEN_OBSERVATION_MAX_ROWS) fail("invalid observation manifest");
   const at=Date.parse(observedAt);
   if(!Number.isFinite(at)) fail("invalid observation clock");
   const totals={},by_profile=Object.create(null),by_platform=Object.create(null);
@@ -109,7 +110,7 @@ export function mergeFrozenCensusPartitions(parts,{observationId,observedAt,rowC
 async function readFrozenPartition({observation,partitionStart,pageOutputs,mapOutput},consume) {
   const rowCount=observation?.row_count,observedAt=observation?.observed_at,observationId=observation?.id;
   const at=Date.parse(observedAt);
-  if(!observationId||!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>12000||
+  if(!observationId||!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>FROZEN_OBSERVATION_MAX_ROWS||
     !Number.isFinite(at)||!Number.isSafeInteger(partitionStart)||partitionStart<0||
     partitionStart>=rowCount||partitionStart%FROZEN_CENSUS_PARTITION_ROWS!==0||
     typeof pageOutputs!=="function"||typeof mapOutput!=="function") fail("invalid partition request");

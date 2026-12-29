@@ -1,0 +1,38 @@
+name: Compact exception observation PostgreSQL contract
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/migrations/20261229_compact_exception_observation_5787.sql'
+      - 'apps/studio-api/tests/compact-exception-observation-5787.sql'
+      - 'apps/studio-api/exception-observation-limits.mjs'
+      - 'apps/studio-api/exception-observation-partitions*.mjs'
+      - '.github/workflows/compact-exception-observation-5787.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:17.6
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: observation_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d observation_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/studio-api/exception-observation-partitions.test.mjs
+      - name: Exact 13108-row coverage, compaction, overflow and role grants
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: fixture-only
+          PGDATABASE: observation_fixture
+        run: psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/compact-exception-observation-5787.sql

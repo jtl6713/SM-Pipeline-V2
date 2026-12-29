@@ -28,8 +28,31 @@ jobs:
     name: Audit script syntax and safe scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      run_live: ${{ steps.scope.outputs.run_live }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+      - name: Limit full source parity audit to relevant protected releases
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_live=false
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            run_live=true
+          elif [[ "$EVENT" == workflow_run ]]; then
+            changed=$(git diff --name-only HEAD^1 HEAD)
+            if grep -Eq '^(apps/studio-api/(migrations/.*exception_observation.*[.]sql|exception-observation-(partitions|limits)[.]mjs|exception-recovery-(counts|home-parity|qa-parity)[.]mjs)|repair/scripts/exception-recovery-production-audit[.]mjs)$' <<<"$changed"; then
+              run_live=true
+            fi
+          fi
+          echo "run_live=$run_live" >> "$GITHUB_OUTPUT"
+          echo "full_snapshot_requested=$run_live (other deployments retain their ordinary bounded checks)"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -65,7 +88,7 @@ jobs:
   live:
     name: Authenticated deployed conversation, provider and counts audit
     # Main push validates the contract only; wait for successful Worker deployment before live audit.
-    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    if: needs.contract.outputs.run_live == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'))
     needs: contract
     runs-on: ubuntu-latest
     timeout-minutes: 12
