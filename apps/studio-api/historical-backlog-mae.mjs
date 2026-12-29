@@ -332,6 +332,22 @@ export function historicalLedgerMatches(entry,lane,receipt){
    ms(hits[0].scheduled_iso)===ms(receipt.scheduled_for)&&Number.isFinite(ms(hits[0].committed_timestamp));
 }
 
+// #4874: the projected record is not the saved history bag. These differences are
+// not provider activity, so compare them as unchanged. Attempt counts, provider
+// identities, responses, locks and errors still compare exactly, and the live
+// schedule and retry columns are validated separately from this history.
+const ISO_INSTANT=/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+const HISTORICAL_COLUMN_OWNED=new Set(["Scheduled_Post_Date","Publish_Retry_Eligible","Publish_Status"]);
+export function historicalFieldValue(key,saved,live,nowMs){
+ if((key==="_runner_record_projection"||key==="_airtable_links")&&live===undefined)return saved;
+ if(HISTORICAL_COLUMN_OWNED.has(key))return saved;
+ if(typeof saved==="string"&&typeof live==="string"&&ISO_INSTANT.test(saved)&&ISO_INSTANT.test(live)&&
+    Number.isFinite(ms(saved))&&ms(saved)===ms(live))return saved;
+ if(key==="IG_Carousel_Next_Retry_At"&&!has(saved)&&has(live)&&ms(live)<=nowMs)return saved;
+ // Restarting photo preparation is not a send; container and media IDs are checked separately.
+ if(key==="IG_Carousel_Status"&&saved==="Assets Ready"&&live==="Ready for Asset Prep")return saved;
+ return live;
+}
 export function historicalRecordEvidence(record,nowMs){
  const f=record?.fields||{},p=f[HISTORICAL_PROOF];
  if(!p?.media||!p.original_history)return deny("historical_qualification_required");
@@ -341,7 +357,7 @@ export function historicalRecordEvidence(record,nowMs){
   asset_set_revision:"Asset_Set_Revision",selected_clip_count:"Selected_Clip_Count",image_count:"Image_Count"};
  const row={...p.media,error_messages:{...p.original_history,[HISTORICAL_PROOF]:p,[HISTORICAL_RECEIPT]:f[HISTORICAL_RECEIPT]}};
  for(const [k,name] of Object.entries(mapping))if(Object.hasOwn(f,name))row[k]=f[name];
- for(const k of Object.keys(p.original_history))row.error_messages[k]=f[k];
+ for(const k of Object.keys(p.original_history))row.error_messages[k]=historicalFieldValue(k,p.original_history[k],f[k],nowMs);
  if(historicalTikTokCatchupScope(record,nowMs)&&p.original_history.TikTok_Draft_Status==="Waiting for Schedule"&&
     f.TikTok_Draft_Status==="Ready for Assets")
   row.error_messages.TikTok_Draft_Status=p.original_history.TikTok_Draft_Status;
