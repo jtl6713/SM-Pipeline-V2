@@ -417,6 +417,24 @@ export function legacyOwnedPrecreationHistoryEligible(output, marker, visibility
   );
 }
 
+// A replacement gallery whose original was never handed to a publisher has no
+// possible duplicate, so it needs no page reconciliation receipt. This reads
+// only saved facts: the archived original history holds nothing but its review
+// date, it was still "Not Ready", and no send, attempt, lock, provider or
+// container evidence exists. Any such trace keeps the ordinary receipt rule.
+const SEND_TRACE=/dispatch|attempt|publish_(?:started|locked|error|retry|status)|platform_(?:post|media)_id|photo_id|post_id|container|children|provider|remote_/i;
+export function legacyOwnedNeverSent(output, marker) {
+  const bag=output?.error_messages||{}, hold=marker?.original_hold, past=marker?.original_review_history;
+  if (!marker || Object.hasOwn(bag,"SM_4630_Current_Visibility_Review_Handoff_v1") ||
+      marker.provider_reconciliation_claimed!==false || Object.hasOwn(marker,"original_error_messages") ||
+      hold?.operation!=="false_human_revision_reclassification" || hold.previous_publish_status!=="Not Ready" ||
+      hold.publishing_authorized!==false || output.fb_publish_status || output.publish_next_retry_at ||
+      !past || typeof past!=="object" || Object.keys(past).join()!=="Review_Decision_At" ||
+      !Number.isFinite(Date.parse(past.Review_Decision_At||"")) ||
+      !marker.original_caption || marker.original_caption===output.output_caption) return false;
+  return !Object.keys(bag).some(k=>SEND_TRACE.test(k));
+}
+
 export async function preflightLegacyOwnedGallery(env, output) {
   const bag=output?.error_messages||{}, key=legacyMarkerKey(bag);
   if (!key) return null;
@@ -432,13 +450,14 @@ export async function preflightLegacyOwnedGallery(env, output) {
       m.fresh_authenticated_approval_required!==true||m.publishing_authorized!==false||m.provider_writes!==0||
       !SHA256.test(String(m.package_sha256||""))||!Number.isFinite(Date.parse(m.at||""))||
       !Number.isFinite(Date.parse(output.updated_at||""))||
+      (!legacyOwnedNeverSent(output,m)&&(
       !legacyOwnedPrecreationHistoryEligible(output,m,v)||v.provider_writes!==0||
       v.publishing_authorized!==false||v.historical_nonpublication_proved!==false||
       v.fresh_authenticated_approval_required!==true||v.replacement_receipt!==key||
       v.current_visible_page_album_and_caption_reconciliation?.correct_owner!==true||
       v.current_visible_page_album_and_caption_reconciliation?.published_posts_bounded_complete!==true||
       v.current_visible_page_album_and_caption_reconciliation?.exact_caption_match!==false||
-      v.current_visible_page_album_and_caption_reconciliation?.complete_album_match!==false||
+      v.current_visible_page_album_and_caption_reconciliation?.complete_album_match!==false))||
       !m.prior_selected_assets||!Array.isArray(m.prior_render_clip_list)||
       selected?.authority!=="verified_owned_catalog_recovery_proposal"||selected.production_request_record_id||
       selected[key]?.package_sha256!==m.package_sha256||selected[key]?.legacy_request_id_absent!==true||

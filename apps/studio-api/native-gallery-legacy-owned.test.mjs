@@ -102,3 +102,30 @@ test("recorded attempt must be true first-creation failure; ambiguity, bad count
     await assert.rejects(preflightLegacyOwnedGallery(env,f.output),/native_gallery_legacy_owned_/);assert.equal(calls.length,0);
   });}
 });
+
+function neverSentFixture(){
+  const f=fixture(), out=f.output, m=out.error_messages[K];
+  delete out.error_messages.SM_4630_Current_Visibility_Review_Handoff_v1;
+  out.output_caption="A look back at Wrigley after dark.";
+  Object.assign(m,{provider_reconciliation_claimed:false,original_caption:"Chasing that Wrigley glow after dark?",
+    original_review_history:{Review_Decision_At:"2026-11-01T05:47:56.901Z"},
+    original_hold:{operation:"false_human_revision_reclassification",previous_publish_status:"Not Ready",publishing_authorized:false}});
+  return f;
+}
+test("a replaced gallery that was never sent can enter fresh authenticated approval without a page receipt",async()=>{
+  const f=neverSentFixture();await withMock(f,async(env,calls)=>{
+    assert.equal((await preflightLegacyOwnedGallery(env,f.output)).pending,2);assert.equal(calls.length,5);
+    await assert.rejects(finalizeNycOwnerGalleryOnFactoryClick(env,f.output,{requestId:"request123",approvedByUserRecordId:"not-actor",submittedAt}),/new authenticated/);
+    assert.equal((await finalizeNycOwnerGalleryOnFactoryClick(env,f.output,{requestId:"request123",approvedByUserRecordId:rid,submittedAt})).eligible,true);
+  });
+});
+test("any trace of an earlier send still needs the page receipt",async()=>{
+  const bag=o=>f=>Object.assign(f.output.error_messages,o), m=o=>f=>Object.assign(f.output.error_messages[K],o);
+  const mods=[bag({Studio_Publish_Dispatch_At:""}),bag({FB_Publish_Status:"Ready for Assets"}),bag({FB_Photo_IDs_JSON:"[]"}),bag({IG_Carousel_Children_JSON:"[]"}),
+    bag({Publish_Error_Message:"x"}),bag({SM_4630_Current_Visibility_Review_Handoff_v1:{}}),
+    m({original_review_history:{Review_Decision_At:"2026-11-01T05:47:56.901Z",Studio_Publish_Dispatch_At:"2026-11-13T17:31:27.495Z"}}),m({original_review_history:null}),
+    m({original_error_messages:{}}),m({provider_reconciliation_claimed:true}),m({original_caption:"A look back at Wrigley after dark."}),
+    m({original_hold:{operation:"false_human_revision_reclassification",previous_publish_status:"Ready to Publish",publishing_authorized:false}}),m({original_hold:null}),
+    f=>{f.output.fb_publish_status="Ready for Assets";}];
+  for(const mutate of mods){const f=neverSentFixture();mutate(f);await withMock(f,async(env,calls)=>{await assert.rejects(preflightLegacyOwnedGallery(env,f.output),/review_identity_invalid/);assert.equal(calls.length,0);});}
+});
