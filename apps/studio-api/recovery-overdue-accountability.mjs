@@ -77,11 +77,27 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
  try{
   const {ledger,etag}=await readOverdueLedger(bucket,now);
   if(ledger&&!(handoff?.observedAt>ledger.observedAt))return {status:'already_observed',open:ledger.entries.length};
-  // A cached snapshot taken before a verified resolution cannot reopen it.
-  const settled=new Map((ledger?.resolved??[]).map(r=>[r.id,r.resolvedAt]));
-  const rows=Array.isArray(handoff?.rows)?handoff.rows.filter(r=>!(settled.get(r?.id)>=handoff.observedAt)):handoff?.rows;
   const previous=ledger?.entries??[];
-  const entries=reconcileOverdueAccountability(previous,{...handoff,rows},now);
+  // Validate the complete sealed snapshot before removing stale members.
+  const fresh=sanitizeHistoricalPastDueHandoff(handoff,now);
+  if(!fresh)return {status:'observation_rejected',open:previous.length};
+  // The permanent Factory cohorts outlive the recent-resolution ring. A
+  // cached observation predating independent verification cannot recreate
+  // an incident merely because that ring rotated. A newer observation or
+  // conflicting identity must still enter verification; never suppress it.
+  const settled=new Map(),conflicts=new Set();
+  for(const r of [...(ledger?.resolved??[]),...(ledger?.factoryReceiptCohortResolved??[]),...(ledger?.factoryReceiptSupplementResolved??[])]){
+   if(!time(r.checkedAt)||r.checkedAt>r.resolvedAt||r.resolvedAt>now)continue;
+   const prior=settled.get(r.id);
+   if(!prior||r.checkedAt>prior.checkedAt){settled.set(r.id,r);conflicts.delete(r.id);}
+   else if(r.checkedAt===prior.checkedAt&&['profileId','platform','remoteId','disposition','evidence','publishedAt','resolvedAt','source'].some(k=>r[k]!==prior[k]))conflicts.add(r.id);
+  }
+  const rows=fresh.rows.filter(row=>{
+   const r=settled.get(row.id);
+   return !(r&&!conflicts.has(row.id)&&r.profileId===row.profileId&&r.platform===row.platform&&
+     ['published','delivered_to_inbox'].includes(r.disposition)&&r.checkedAt>=fresh.observedAt);
+  });
+  const entries=reconcileOverdueAccountability(previous,{...fresh,rows},now);
   if(entries===null)return {status:'observation_rejected',open:previous.length};
   const shape=list=>JSON.stringify(list.map(({lastSeen,...e})=>e));
   if(ledger&&shape(entries)===shape(previous)&&handoff.observedAt-ledger.observedAt<30*MINUTE)
@@ -375,3 +391,4 @@ export async function settleNativeStoryCapture(bucket,event,outcome,now=Date.now
   return {status:'contended'};
  }catch{return {status:'unavailable'};}
 }
+
