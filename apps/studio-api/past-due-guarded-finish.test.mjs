@@ -68,7 +68,7 @@ test("stale first TTD0 preparation is a metadata rearm, not provider delivery", 
 test("scoped autonomous cycle rearms at most once, keeps three bounded reads and never pulses TTD1", async () => {
   const candidate=stalePrep(), id=candidate.airtable_record_id;
   const original=globalThis.fetch;
-  let reads=0,writes=0,pulses=0;
+  let reads=0,writes=0,pulses=0,journals=0;
   try {
     globalThis.fetch=async (url,init={})=>{
       const u=new URL(String(url));
@@ -83,9 +83,9 @@ test("scoped autonomous cycle rearms at most once, keeps three bounded reads and
     };
     const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"test-key",STUDIO_OVERDUE_SHARED_FENCE:"false"};
     const pulse=async()=>{pulses++;throw new Error("unexpected provider pulse");};
-    const opts={exactRecordIds:[id],nowMs:NOW,pulses:{tiktok_ttd0:pulse,tiktok_ttd1:pulse}};
+    const opts={exactRecordIds:[id],nowMs:NOW,pulses:{tiktok_ttd0:pulse,tiktok_ttd1:pulse},journal:async()=>{journals++;return true;}};
     const result=await studioFinishPastDueGuardedCreates(env,opts);
-    assert.equal(reads,3);assert.equal(writes,1);assert.equal(pulses,0);
+    assert.equal(reads,3);assert.equal(writes,1);assert.equal(pulses,0);assert.equal(journals,0);
     assert.deepEqual(result.pulsed.map(({lane,ok})=>({lane,ok})),[{lane:"tiktok_ttd0_rearm",ok:true}]);
   } finally {globalThis.fetch=original;}
 });
