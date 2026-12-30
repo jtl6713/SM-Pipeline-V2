@@ -82,7 +82,7 @@ def receipt(raw, lane, phase, now, min_at):
         return None
     if lane == LANES[0]:
         ks = ("examined", "queued", "errors")
-        if n.get("status") != "returned" or not all(integer(n.get(k)) for k in ks) or n["examined"] > (1 if restricted else 500) or n["queued"] > (1 if restricted else 3) or n["errors"] != 0 or n["queued"] > n["examined"]:
+        if n.get("status") != "returned" or not all(integer(n.get(k)) for k in ks) or n["examined"] > (10 if restricted else 500) or n["queued"] > (10 if restricted else 3) or n["errors"] != 0 or n["queued"] > n["examined"]:
             return None
     elif owner == "legacy":
         ks = ()
@@ -246,6 +246,13 @@ class Tests(unittest.TestCase):
         now=int(datetime.fromisoformat("2026-12-28T06:00:00+00:00").timestamp()*1000)
         release=now-3600000
         self.assertEqual(handoff_entry_snapshot(raw,now,release)["withinTarget"],[row])
+        self.assertEqual(handoff_entry_snapshot(raw,now,release)["armedFastLate"],1)
+        fast={**row,"entered_production_at":"2026-12-28T05:28:57.825787Z","elapsed_ms":50000,"armed_to_production_ms":50000,"fast_target_status":"within_target","armed_fast_target_status":"within_target"}
+        fast_raw={**raw,"within_target":[fast],"armed_fast_successes":[fast]}
+        self.assertEqual(handoff_entry_snapshot(fast_raw,now,release)["armedFastWithinTarget"],1)
+        self.assertEqual(handoff_entry_snapshot(fast_raw,now,release)["armedFastSuccesses"],[fast])
+        self.assertEqual(handoff_entry_snapshot({**fast_raw,"armed_fast_successes":[fast,fast]},now,release)["status"],"unverified")
+        self.assertEqual(handoff_entry_snapshot({**raw,"armed_fast_successes":[row]},now,release)["status"],"unverified")
         self.assertEqual(handoff_entry_snapshot(raw,now,now)["withinTarget"],[])
         self.assertEqual(handoff_entry_snapshot({**raw,"within_target":[{**row,"entered_production_at":"2026-12-28T05:58:07.825788Z"}]},now,release)["status"],"unverified")
         self.assertEqual(handoff_entry_snapshot({**raw,"within_target":[{**row,"elapsed_ms":0}]},now,release)["status"],"unverified")
@@ -298,9 +305,11 @@ class Tests(unittest.TestCase):
         self.assertEqual(check(raw)["quarantinedSlot"],29964880)
         self.assertNotIn("sensitive",json.dumps(check(raw)))
         self.assertIsNone(check(raw,LANES[1]))
-        raw["lastReceipt"]["native"]["examined"]=2
+        raw["lastReceipt"]["native"].update(examined=10,queued=10)
+        self.assertEqual(check(raw)["native"]["queued"],10)
+        raw["lastReceipt"]["native"]["examined"]=11
         self.assertIsNone(check(raw))
-        raw["lastReceipt"]["native"]["examined"]=1
+        raw["lastReceipt"]["native"].update(examined=1,queued=1)
         original["inFlight"]["startedAt"]+=1
         self.assertIsNone(check(raw))
 
@@ -1272,26 +1281,39 @@ def handoff_entry_snapshot(raw, now, release_at):
         try:return datetime.fromisoformat(v.replace("Z","+00:00"))
         except ValueError:return None
     def rec(v):return isinstance(v,str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",v) is not None
-    result={"status":"observed","withinTarget":[],"late":[]}
-    seen=set()
-    for key,out in (("within_target","withinTarget"),("late","late")):
-        rows=raw.get(key)
+    result={"status":"observed","withinTarget":[],"late":[],"armedFastSuccesses":[],"armedFastWithinTarget":0,"armedFastLate":0}
+    seen={}; fast_seen=set()
+    for key,out in (("within_target","withinTarget"),("late","late"),("armed_fast_successes","armedFastSuccesses")):
+        rows=raw.get(key,[]) if key=="armed_fast_successes" else raw.get(key)
         if not isinstance(rows,list) or len(rows)>8:return {"status":"unverified"}
         for row in rows:
-            if (not isinstance(row,dict) or row.get("status")!=key or not all(rec(row.get(k)) for k in ("idea_id","request_id","profile_id","content_item_id")) or
+            if (not isinstance(row,dict) or row.get("status")!=("within_target" if key=="armed_fast_successes" else key) or not all(rec(row.get(k)) for k in ("idea_id","request_id","profile_id","content_item_id")) or
                 not isinstance(row.get("selection_revision"),str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",row["selection_revision"]) or
                 not integer(row.get("output_count")) or not 1<=row["output_count"]<=20 or row.get("source") not in ("selected_vo_acceptance","photo_wait_ready","native_selected_ready","library_selection_ready","storyboard_acceptance","automatic_ez_acceptance","direct_vibe_upload","direct_finished_video_upload")):return {"status":"unverified"}
             identity=(row["request_id"],row["selection_revision"])
-            if identity in seen:return {"status":"unverified"}
-            seen.add(identity)
+            if identity in seen and (key!="armed_fast_successes" or seen[identity]!=row):return {"status":"unverified"}
+            if key=="armed_fast_successes":
+                if identity in fast_seen:return {"status":"unverified"}
+                fast_seen.add(identity)
+            previously_seen=identity in seen
+            seen[identity]=row
             a=instant(row.get("authorized_at") if row["source"].startswith("direct_") else row.get("approved_at"))
             b=instant(row.get("armed_at")); e=instant(row.get("eligible_at")); t=instant(row.get("entered_production_at")); o=instant(row.get("observed_at"))
             if any(x is None for x in (a,b,e,t,o)) or e!=max(a,b) or t<e or o<t or o.timestamp()*1000>now:return {"status":"unverified"}
             delta=t-e
             elapsed_us=(delta.days*86400+delta.seconds)*1000000+delta.microseconds
-            if type(row.get("elapsed_ms")) not in (int,float) or row["elapsed_ms"]!=elapsed_us/1000 or (elapsed_us<=1800000000)!=(key=="within_target"):return {"status":"unverified"}
+            if type(row.get("elapsed_ms")) not in (int,float) or row["elapsed_ms"]!=elapsed_us/1000 or (elapsed_us<=1800000000)!=(key!="late"):return {"status":"unverified"}
+            arm_delta=t-b
+            arm_us=(arm_delta.days*86400+arm_delta.seconds)*1000000+arm_delta.microseconds
+            if "armed_to_production_ms" in row and (type(row["armed_to_production_ms"]) not in (int,float) or row["armed_to_production_ms"]!=arm_us/1000):return {"status":"unverified"}
+            if "armed_fast_target_status" in row and row["armed_fast_target_status"]!=("within_target" if arm_us<60000000 else "late"):return {"status":"unverified"}
+            if "fast_target_status" in row and row["fast_target_status"]!=("within_target" if elapsed_us<60000000 else "late"):return {"status":"unverified"}
+            if key=="armed_fast_successes" and arm_us>=60000000:return {"status":"unverified"}
             if t.timestamp()*1000>=release_at:
-                result[out].append(row)
+                if key!="armed_fast_successes":result[out].append(row)
+                if b.timestamp()*1000>=release_at:
+                    if not previously_seen:result["armedFastWithinTarget" if arm_us<60000000 else "armedFastLate"]+=1
+                    if key=="armed_fast_successes":result[out].append(row)
     return result
 
 def cohort_publication_snapshot(ledger, cohort, now):

@@ -217,15 +217,24 @@ export function readyJobAccountability(job,nowMs=Date.now()){
     return {status:"open_queue_case",stage:job.stage||null};
   return {status:"unverified"};
 }
+const fastCounts=()=>({within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0});
+function addFastEvidence(summary,evidence){
+  for(const [key,field] of [["fast_target","fast_target_status"],["armed_fast_target","armed_fast_target_status"]]){
+    const counts=summary[key],status=evidence?.[field];
+    counts[Object.hasOwn(counts,status)?status:"unknown"]++;
+  }
+}
 export function summarizeExactHandoffs(jobs){
   const unique=new Map((jobs||[]).map(job=>[job.idea_id,job]));
   const summary={scope:"requested_exact_idea_ids_only",requested:unique.size,found:0,not_found:0,unreadable:0,
     within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0,
-    verified_factory_boundaries:0,unresolved_blocked:0,completion_evidence_unavailable:0};
+    verified_factory_boundaries:0,unresolved_blocked:0,completion_evidence_unavailable:0,
+    fast_target:fastCounts(),armed_fast_target:fastCounts()};
   for(const job of unique.values()){
     if(job.read_error){summary.unreadable++;continue;}
     if(!job.found){summary.not_found++;continue;}
     summary.found++;
+    addFastEvidence(summary,job.handoff_sla);
     const status=job.handoff_sla?.status;
     if(["within_target","late","awaiting_entry_verification","deadline_passed_entry_unverified"].includes(status))summary[status]++;
     else summary.unknown++;
@@ -244,13 +253,16 @@ export function summarizeExactHandoffs(jobs){
 // new database queries. Unknown evidence is never counted as a breach.
 export function summarizeSelectedHandoffTurn(jobs, nowMs=Date.now()){
   const summary={scope:"selected_queue_snapshots_only",observed_at:iso(nowMs),
-    selected:0,within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0,jobs:[]};
+    selected:0,within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0,
+    fast_target:fastCounts(),armed_fast_target:fastCounts(),jobs:[]};
   for(const job of new Map((jobs||[]).filter(job=>rec.test(job?.idea_id||"")).map(job=>[job.idea_id,job])).values()){
     const evidence=jobHandoffSla(job,nowMs);
     const status=["within_target","late","awaiting_entry_verification","deadline_passed_entry_unverified"].includes(evidence.status)?evidence.status:"unknown";
     summary.selected++;
     summary[status]++;
+    addFastEvidence(summary,evidence);
     summary.jobs.push({idea_id:job.idea_id,status,source:evidence.source??null,
+      fast_target_status:evidence.fast_target_status??"unknown",armed_fast_target_status:evidence.armed_fast_target_status??"unknown",
       eligible_at:evidence.eligible_at??null,deadline_at:evidence.deadline_at??null,
       reason:evidence.reason??null});
   }
@@ -274,15 +286,24 @@ export async function recordCommittedHandoffObservation(bucket,clock,expected,re
     request_id:entry.request_id,selection_revision:entry.selection_revision,content_item_id:entry.content_item_id,
     ...(clock.approved_at?{approved_at:clock.approved_at}:{authorized_at:clock.authorized_at}),
     armed_at:clock.armed_at,eligible_at:clock.eligible_at,entered_production_at:entry.entered_production_at,
-    elapsed_ms:measured.elapsed_ms,output_count:entry.output_count,observed_at:iso(nowMs)};
+    elapsed_ms:measured.elapsed_ms,armed_to_production_ms:measured.armed_to_production_ms,
+    fast_target_status:measured.fast_target_status,armed_fast_target_status:measured.armed_fast_target_status,
+    output_count:entry.output_count,observed_at:iso(nowMs)};
   for(let retry=0;retry<3;retry++){
     const prior=await bucket.get(HANDOFF_PROOF_KEY);
     const old=prior?JSON.parse(await prior.text()):{schema:1,source:"canonical_promoted_write_response",within_target:[],late:[]};
     if(old.schema!==1||old.source!=="canonical_promoted_write_response"||!Array.isArray(old.within_target)||!Array.isArray(old.late)||
-       old.within_target.length>8||old.late.length>8||(prior&&!prior.etag))return false;
+       old.within_target.length>8||old.late.length>8||
+       (old.armed_fast_successes!==undefined&&(!Array.isArray(old.armed_fast_successes)||old.armed_fast_successes.length>8))||
+       (prior&&!prior.etag))return false;
     if([...old.within_target,...old.late].some(x=>x.request_id===observation.request_id&&x.selection_revision===observation.selection_revision))return true;
     const next={...old,[observation.status]:[...old[observation.status],observation]
       .sort((a,b)=>String(b.entered_production_at).localeCompare(String(a.entered_production_at))).slice(0,8)};
+    // A genuine strict armed-to-entry success survives ordinary 30-minute
+    // sample rotation, without inventing or backfilling historical entries.
+    if(observation.armed_fast_target_status==="within_target")next.armed_fast_successes=[
+      ...(old.armed_fast_successes||[]).filter(x=>x.request_id!==observation.request_id||x.selection_revision!==observation.selection_revision),observation,
+    ].sort((a,b)=>String(b.entered_production_at).localeCompare(String(a.entered_production_at))).slice(0,8);
     const saved=await bucket.put(HANDOFF_PROOF_KEY,JSON.stringify(next),{httpMetadata:{contentType:"application/json"},
       onlyIf:prior?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"}});
     if(saved)return true;

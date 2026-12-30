@@ -1,3 +1,4 @@
+import {recordArmedReadyHint} from "./ready-production-armed-hints.mjs";
 import { validHandoffClock } from "./idea-production-handoff-sla.mjs";
 import { interruptedStampTurn, committedStampReceipt } from "./historical-stamp-4874.mjs";
 import { WORKER_CLAIM_DENIALS } from "./worker-shared-admission.mjs";
@@ -158,6 +159,14 @@ export function readyProductionBuildJob({ ideaId, profileId = null, createdAt = 
 }
 
 export async function readyProductionEnqueue(bucket, options) {
+  const result=await readyProductionEnqueueState(bucket,options);
+  // A canonical arming writer can recover a missed immediate slot without
+  // scanning the database. Logging failure cannot undo a committed enqueue.
+  if(options?.handoffClock)try{await recordArmedReadyHint(bucket,result.job,options.handoffClock);}catch{console.warn("Armed handoff hint unavailable");}
+  return result;
+}
+
+async function readyProductionEnqueueState(bucket, options) {
   assertBucket(bucket);
   const job = readyProductionBuildJob(options);
   const key = readyProductionJobKey(job.idea_id);
@@ -764,6 +773,7 @@ export function readyProductionSelectJobs(jobs, {
   selectedReadyIds = [],
   exactFirstClaimIds = [],
   preparedLibraryIdeaIds = [],
+  armedHintIdeaIds = [],
   capacityRetryIdeaId = null,
 } = {}) {
   const selected = [];
@@ -773,6 +783,7 @@ export function readyProductionSelectJobs(jobs, {
   // older photo-ready planning claims. Priority changes scheduling order only:
   // the same lease, eligibility, media, revision and human-approval gates apply.
   const priority = new Set([...(priorityIdeaIds || []), ...(selectedReadyIds || [])]);
+  const armedHints=new Set(armedHintIdeaIds||[]);
   const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
   const exactFirst = new Set(exactFirstClaimIds || []);
   // A due I4 commitment has already consumed the intake reservation.
@@ -873,7 +884,7 @@ export function readyProductionSelectJobs(jobs, {
   const capacityWindow = job => job.idea_id===capacityRetryIdeaId &&
     capacityRetrySnapshot(job,Date.parse(job.last_admission_denied_at||"")) &&
     nowMs>=job.next_attempt_ms && nowMs<Date.parse(job.last_admission_denied_at)+CAPACITY_RETRY_WINDOW_MS;
-  const rank = job => committed(job) ? 4 : capacityWindow(job) ? 3.75 : approachingHandoffSla(job) ? 3.5 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
+  const rank = job => committed(job) ? 4 : capacityWindow(job) ? 3.75 : approachingHandoffSla(job) ? 3.5 : armedHints.has(job.idea_id) ? 3.25 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
     (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedFirstClaim(job) || agedRetry(job) || continuingDraft(job) || agedScheduleReconciliation(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;

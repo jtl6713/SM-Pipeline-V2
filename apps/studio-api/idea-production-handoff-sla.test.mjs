@@ -222,3 +222,15 @@ test("strict sixty-second target does not hide elapsed arming time or replace th
  assert.equal(measureHandoffSla(clock,null,at(6)).fast_target_status,"deadline_passed_entry_unverified");
 });
 
+
+test("sub-minute success has independent durable retention and scoped fast-target totals",async()=>{
+ const i=idea(),clock=selectedVoHandoffClock(i),r=request(),entry=buildHandoffEntry(clock,r,id(7),fanout,new Date(at(4,20)).toISOString());
+ Object.assign(r.fields,{Request_Status:"Promoted",Promoted_Content_Item:[id(7)],Studio_Production_Handoff_Receipt:entry});
+ let raw=null;const bucket={get:async()=>raw?{etag:"etag",text:async()=>raw}:null,put:async(_key,value)=>{raw=value;return {etag:"etag"};}};
+ assert.equal(await recordCommittedHandoffObservation(bucket,clock,entry,r,at(5)),true);
+ assert.equal(JSON.parse(raw).armed_fast_successes[0].armed_to_production_ms,20000);
+ const job={idea_id:id(1),profile_id:id(2),production_request_id:id(3),selected_photo_revision:rev,handoff_clock:clock,handoff_entry:entry,status:"awaiting_review"};
+ const summary=summarizeSelectedHandoffTurn([job,job],at(5));
+ assert.equal(summary.selected,1);assert.equal(summary.armed_fast_target.within_target,1);
+ assert.equal(summary.fast_target.within_target,1);
+});
