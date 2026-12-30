@@ -13,6 +13,15 @@ const text=v=>String(v??"").trim();
 const identity=/^rec[A-Za-z0-9]{14}$/;
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const conflict=message=>Object.assign(new Error(message),{status:409});
+// #5787: Balanced is a search preference, not a rejection of originals
+// explicitly selected by the owner. Keep the sourcing mode unchanged.
+// Only the exact committed manual selection can enter this extension;
+// watcher-assigned Balanced candidates and Explore/new-only briefs retain
+// their existing separate qualification and acquisition rules.
+const selectedNarratedLibraryMode=fields=>fields.Asset_Sourcing_Mode==="existing"||
+  (fields.Asset_Sourcing_Mode==="balanced"&&fields.Studio_Candidate_Manual_Selection===true&&
+    fields.Studio_Candidate_Auto_Assigned_Ids==null);
+
 
 // This is a readiness adapter for the existing selected-photo intent, not a
 // new producer. Existing native/dedicated routes retain their own admission.
@@ -31,7 +40,7 @@ export function automaticNarratedCandidate(fields={},now=Date.now()){
   // acquisition brief. Use the saved count contract (exact/range) rather
   // than requiring an unrelated Required_New_Image_Count. Preserve explicit
   // profile-default VO until a canonical effective value can be verified.
-  if(!acquisition&&configured==="Vertical Short Video"&&fields.Asset_Sourcing_Mode==="existing"&&
+  if(!acquisition&&configured==="Vertical Short Video"&&selectedNarratedLibraryMode(fields)&&
       fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&
       fields.Studio_Candidate_Manual_Selection===true&&fields.Studio_Photo_Wait_Status==="Not Needed"&&
       selectedPhotoNarrationCandidate(fields.Production_Include_Voiceover)){
@@ -64,7 +73,7 @@ export function automaticNarratedCandidate(fields={},now=Date.now()){
 
 export function automaticNarratedRoute(fields,profile){
   if(profile?.fields?.Active!==true || profile.fields.Autonomous_Produce_Enabled!==true)return null;
-  if(fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&fields.Asset_Sourcing_Mode==="existing"&&
+  if(fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&selectedNarratedLibraryMode(fields)&&
       fields.Production_Content_Type==="Vertical Short Video"&&!selectedPhotoNarrationEnabled(fields.Production_Include_Voiceover,profile.fields))return null;
   const explicit=list(fields.Production_Target_Platforms);
   const platforms=autonomousItem4Platforms(explicit,{fallback:!explicit.length});
@@ -85,7 +94,7 @@ export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
   // Machine-assigned and new-acquisition photos retain their locality gate;
   // source ownership, rights, classification and exclusions still apply.
   const acquisition=candidateRequiresNewMedia(fields);
-  const ordinaryOwnerOriginal=!acquisition&&ownerSelected&&fields.Asset_Sourcing_Mode==="existing"&&
+  const ordinaryOwnerOriginal=!acquisition&&ownerSelected&&selectedNarratedLibraryMode(fields)&&
       fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea";
   if(acquisition?!candidateWatchLocationMatches(fields,asset):
       (!ordinaryOwnerOriginal&&!existingNarratedPhotoLocationMatches(fields,a)))return null;
@@ -215,7 +224,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
   // Keyset pagination avoids skipping rows when successful CAS removes them.
   for(let page=0;page<(restricted?exactIdeaIds.length:5)&&result.queued<limit&&healthy();page++){
     let rows;
-    try{rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,payload->>Asset_Sourcing_Mode.eq.existing,payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
+    try{rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,or(payload->>Asset_Sourcing_Mode.eq.existing,and(payload->>Asset_Sourcing_Mode.eq.balanced,payload->>Studio_Candidate_Auto_Assigned_Ids.is.null)),payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
       narratedLocalRejectionFilter(priorLocalRejections.rows,now())+
       (restricted?"&airtable_record_id=eq."+encodeURIComponent(exactIdeaIds[page])+"&limit=1":
        (cursor?"&airtable_record_id=gt."+encodeURIComponent(cursor):"")+"&order=airtable_record_id.asc&limit=100"));
@@ -271,3 +280,4 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
   await saveNarratedLocalRejections(env.STUDIO_MEDIA,priorLocalRejections,observedLocalRejections,now());
   return result;
 }
+
