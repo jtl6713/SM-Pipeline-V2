@@ -9,6 +9,7 @@ import {sanitizeHistoricalPastDueHandoff} from './recovery-past-due-handoff.mjs'
 export const OVERDUE_LEDGER_KEY='studio/state/recovery-4874/overdue-accountability-v1.json';
 const RECEIPT_PREFIX='studio/state/recovery-4874/overdue-resolutions-v1/';
 const MAX_ENTRIES=256,MAX_RESOLVED=32,MINUTE=60000;
+const SUPPLEMENT=Object.freeze({id:'recAN0KGpQ5tABO7D',number:12886,platform:'Facebook',profileId:'recF7UAn0LkMZZrWZ'});
 const RECORD=/^rec[A-Za-z0-9]{14}$/,REASON=/^[a-z0-9_]{1,80}$/;
 const PLATFORMS=['Facebook','Instagram','TikTok','YouTube'];
 const STATES=['overdue','verification_required'];
@@ -112,27 +113,42 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
  * The enrollment version is saved atomically with entries, and survives
  * Home observations and the bounded recent-resolution ring.
  */
+export function needsFactoryReceiptEnrollment(ledger,version){
+ if(version!==2)return ledger?.factoryReceiptCohortVersion!==version;
+ if(ledger?.factoryReceiptSupplementVersion!==2)return true;
+ // The enrollment bit is not ownership evidence: the exact supplement may
+ // have been already settled by ordinary Home before its cohort enrolled.
+ // Reacquire only this known identity if neither live ownership nor a pinned
+ // receipt survives. Ordinary recent exits do not satisfy the durable pin.
+ return !(ledger.entries??[]).some(e=>e.id===SUPPLEMENT.id)&&
+        !(ledger.factoryReceiptSupplementResolved??[]).some(e=>e.id===SUPPLEMENT.id);
+}
 export async function enrollFactoryReceiptCohort(bucket,ledger,etag,cohort,version,now){
- if(version===1&&ledger?.factoryReceiptCohortVersion===1||version===2&&ledger?.factoryReceiptSupplementVersion===2)return {status:'already_enrolled',ledger};
+ if(!needsFactoryReceiptEnrollment(ledger,version))return {status:'already_enrolled',ledger};
  if(![1,2].includes(version)||version===1&&ledger?.factoryReceiptSupplementVersion!==undefined||
     !Array.isArray(cohort)||!cohort.length||cohort.length>MAX_ENTRIES||
     new Set(cohort.map(r=>r.id)).size!==cohort.length)return {status:'cohort_rejected',ledger};
  const supplement=version===2;
+ if(supplement&&!cohort.some(row=>Object.keys(SUPPLEMENT).every(k=>row?.[k]===SUPPLEMENT[k])))return {status:'cohort_rejected',ledger};
  const entries=new Map((ledger?.entries??[]).map(e=>[e.id,e]));
  const resolved=new Map([...(ledger?.resolved??[]),...(ledger?.factoryReceiptCohortResolved??[]),...(ledger?.factoryReceiptSupplementResolved??[])].map(e=>[e.id,e]));
  for(const row of cohort){
   if(!RECORD.test(row?.id||'')||!RECORD.test(row?.profileId||'')||!PLATFORMS.includes(row.platform))
    return {status:'cohort_rejected',ledger};
   const added=supplement&&row.number===12886;
+  if(added&&!Object.keys(SUPPLEMENT).every(k=>row[k]===SUPPLEMENT[k]))return {status:'cohort_identity_mismatch',ledger};
   // A v1 enrollment already owned or settled the original roster. Never
   // recreate it simply because a recent exit has rotated out of the ring.
   if(supplement&&ledger?.factoryReceiptCohortVersion===1&&!added)continue;
   const old=entries.get(row.id)??resolved.get(row.id);
-  if(added&&!old&&entries.size>=MAX_ENTRIES-32)return {status:'cohort_capacity_deferred',ledger};
   if(old){
    if(old.profileId!==row.profileId||old.platform!==row.platform)return {status:'cohort_identity_mismatch',ledger};
-   continue;
+   // Never replace an extant owner. For this supplement only, an ordinary
+   // ring exit without its pinned receipt is eligible for fresh read-only
+   // verification; keep the historic exit and require new exact proof.
+   if(!added||entries.has(row.id)||(ledger?.factoryReceiptSupplementResolved??[]).some(r=>r.id===row.id))continue;
   }
+  if(added&&entries.size>=MAX_ENTRIES-32)return {status:'cohort_capacity_deferred',ledger};
   entries.set(row.id,{id:row.id,profileId:row.profileId,platform:row.platform,dueAt:null,
    firstSeen:now,lastSeen:now,nextCheckAt:now,state:'verification_required',source:added?'factory_publication_reconciliation_supplement':'factory_publication_reconciliation'});
  }
@@ -391,4 +407,5 @@ export async function settleNativeStoryCapture(bucket,event,outcome,now=Date.now
   return {status:'contended'};
  }catch{return {status:'unavailable'};}
 }
+
 
