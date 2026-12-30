@@ -11,7 +11,7 @@ import { committedItem4FamilyIssue } from "./quality-committed-fanout-20261213.m
  * Approval deliberately stops at Ready to Schedule with auto publish disabled.
  */
 import {
-  supabaseRest, airtableShapedOutputFromSupabase,
+  supabaseRest, airtableShapedOutputFromSupabase, readSupabasePipelineSetting,
 } from "./supabase-pipeline-reads.mjs";
 import { makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
 import { evaluateReviewPackage, formalFactoryApprovalReady, verifyReviewImages } from "./review-package-readiness.mjs";
@@ -27,7 +27,7 @@ import { generatedAudioSource, originalAudioIntentIssue } from "./factory-audio-
 import { factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
   maeZonedDateTimeParts, maeZonedWallToUtcMs,
-  maeScheduleNextSlot, maeNormalizeTimeZone, maeTimeZoneFromTheme, MAE_SUGGEST_HORIZON_DAYS,
+  maeScheduleNextSlot, maeNormalizeTimeZone, maeTimeZoneFromTheme, MAE_SCHEDULE_HORIZON_SETTING, maeNormalizeHorizonDays,
   MAE_SCHEDULE_GAP_MS, MAE_SUGGEST_LEAD_MS, MAE_SCHEDULE_OPEN_START_MINUTES, MAE_SCHEDULE_OPEN_END_MINUTES,
 } from "./mae-schedule.mjs";
 import { factoryBatchRolloutAcceptsOutput } from "./factory-batch-rollout.mjs";
@@ -550,10 +550,15 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
   }
   const zone = maeNormalizeTimeZone(entry.profileTimeZone);
   const clock = new Date();
+  // The saved publication window (Operations, Global) decides how far ahead an
+  // approval may land. A fixed 30 here stacked months of posts into one.
+  const saved = entry.keyDate ? null
+    : await readSupabasePipelineSetting(env, MAE_SCHEDULE_HORIZON_SETTING).catch(() => null);
+  const horizon = maeNormalizeHorizonDays(saved?.fields?.Setting_Value);
   const window = entry.keyDate ? exactDay(entry.keyDate.date,zone,clock)
-    : seasonalWindow(row, zone, MAE_SUGGEST_HORIZON_DAYS, clock);
+    : seasonalWindow(row, zone, horizon, clock);
   const now = window.now || clock;
-  const days = window.horizonDays ?? MAE_SUGGEST_HORIZON_DAYS;
+  const days = window.horizonDays ?? horizon;
   const occupancy = [];
   const reservations = [];
   const eventMeta = Boolean(entry.keyDate) && ["Instagram", "Facebook"].includes(row.platform)

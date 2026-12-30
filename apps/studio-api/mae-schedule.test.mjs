@@ -58,11 +58,11 @@ test("nyc and miami map to America/New_York", () => {
   assert.equal(maeTimeZoneFromTheme("la"), "America/Los_Angeles");
 });
 
-test("horizon defaults to 30 days and is configurable", () => {
-  assert.equal(MAE_SUGGEST_HORIZON_DAYS, 30);
+test("horizon defaults to 90 days and is configurable", () => {
+  assert.equal(MAE_SUGGEST_HORIZON_DAYS, 90);
   assert.equal(MAE_SCHEDULE_HORIZON_SETTING, "STUDIO_SCHEDULE_HORIZON_DAYS");
   assert.equal(maeNormalizeHorizonDays(14), 14);
-  assert.equal(maeNormalizeHorizonDays(0), 30);
+  assert.equal(maeNormalizeHorizonDays(0), 90);
   assert.equal(maeNormalizeHorizonDays(200), 90);
 });
 

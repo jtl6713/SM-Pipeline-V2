@@ -69,7 +69,7 @@ test("recordMaeCapacityExhaustion writes R2 receipt and posts desk once", async 
   assert.ok(objects.has(key));
   const receipt = JSON.parse(objects.get(key));
   assert.equal(receipt.kind, MAE_CAPACITY_KIND);
-  assert.equal(receipt.horizon_days, 30);
+  assert.equal(receipt.horizon_days, 90);
   assert.equal(receipt.occupied_count, 296);
   assert.equal(receipt.owner_directive, "issue_4038_occupancy_audit_measure_only");
 });
@@ -149,13 +149,15 @@ test("predue clock rebook surfaces mae_capacity_exhausted without writing a slot
     dense.push(Date.parse(slot.iso));
     if (dense.length > 5000) throw new Error("capacity fill did not terminate");
   }
-  assert.ok(dense.length > 200, "fixture must exhaust the 30-day MAE horizon");
+  assert.ok(dense.length > 200, "fixture must exhaust the 90-day MAE horizon");
   const rest = async (query) => {
     if (String(query).includes("scheduled_post_date=gt.")) {
+      const page = new URLSearchParams(String(query).split("?")[1]);
+      const from = Number(page.get("offset") || 0);
       return dense.map((ms, i) => ({
         airtable_record_id: "recOcc" + String(i).padStart(10, "0"),
         scheduled_post_date: new Date(ms).toISOString(),
-      }));
+      })).slice(from, from + Number(page.get("limit") || 500));
     }
     throw new Error("unexpected rest " + query);
   };

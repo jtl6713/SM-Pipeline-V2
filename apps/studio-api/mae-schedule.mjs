@@ -1,7 +1,7 @@
 /** Strict MAE-first, balanced-overflow scheduling in profile-local time.
  *
  * Primary pass (MAE first): fill Morning → Afternoon → Evening on Day 1,
- * then Day 2, and so on through the configured horizon (default 30 days).
+ * then Day 2, and so on through the configured horizon (default 90 days).
  * Skip occupied or past windows; never overwrite existing reservations.
  *
  * Secondary pass (balanced overflow): once every available MAE slot in the
@@ -21,7 +21,9 @@
  * 90 minutes leaves room for overflow midpoints between MAE windows under the
  * 10:30 PM blackout (5:00 / 10:30 / 16:00 remain 5.5h apart with evening room). */
 export const MAE_SCHEDULE_GAP_MS = 90 * 60 * 1000;
-export const MAE_SUGGEST_HORIZON_DAYS = 30;
+// Owner decision 2026-12-30: the publication window is 90 days. The saved setting
+// still wins; this is only what a failed or missing read falls back to.
+export const MAE_SUGGEST_HORIZON_DAYS = 90;
 export const MAE_PRIORITY_SCHEDULE_WINDOWS = Object.freeze([
   "05:30-07:00",
   "11:30-13:00",
