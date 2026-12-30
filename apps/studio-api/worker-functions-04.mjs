@@ -6,6 +6,7 @@ import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mj
 import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
 import {boundedFirstClaimRecovery,freshAcceptedWakeJob} from "./ready-production-dispatch-budget.mjs";
+import {readArmedReadyHints,readFreshArmedWakeHint} from "./ready-production-armed-hints.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof, photoReadyCommittedContinuation } from "./photo-ready-auto-route.mjs";
@@ -12162,9 +12163,15 @@ async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
   return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
-async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path) } = {}) {
+async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path), exactAcceptedWake=null } = {}) {
   if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
+  if(exactAcceptedWake){
+    const identity=selectedVoDeliveryIdentity(idea.fields);
+    if(!identity||identity.selection_revision!==exactAcceptedWake.selection_revision||
+        identity.production_request_id!==exactAcceptedWake.request_id||idea.id!==exactAcceptedWake.idea_id)
+      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"retry",last_error:"selected_vo_wake_revision_changed",retry_delay_ms:60000});
+  }
   const delivery = await verifyReadyProductionDelivery(env,idea,lease,{f,firstLinkedRecordId,readyProductionRequestForIdea,timedScriptFromNotes,item4AssetManifest});
   if (delivery.blocked) return delivery.result;
   let requestRecord = delivery.requestRecord;
@@ -12555,7 +12562,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // Rotate the bounded R2 scan to avoid starving later keys.
   let page;
   if(exactWake){
-    const job=freshAcceptedWakeJob(await readyProductionRead(env.STUDIO_MEDIA,exactWake.idea_id),exactWake);
+    const snapshot=await readyProductionRead(env.STUDIO_MEDIA,exactWake.idea_id);
+    const hint=snapshot?.selected_photo_revision===undefined?await readFreshArmedWakeHint(env.STUDIO_MEDIA,exactWake):null;
+    const job=freshAcceptedWakeJob(snapshot,exactWake,Date.now(),hint);
     if(!job)return {ok:true,status:"wake_not_due"};
     page={jobs:[job],scanned:1,nextCursor:null};
   }else{
@@ -12736,6 +12745,13 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     const agedMonitor=await observeReadyAgedMonitor(env.STUDIO_MEDIA,jobs);
     if(agedMonitor&&!jobs.some(row=>row.idea_id===agedMonitor.idea_id))jobs.push(agedMonitor);
   } catch { console.warn("Ready-production aged-monitor hint unavailable"); }
+  const armedHintIdeaIds=[];
+  if(!exactWake)try{
+    for(const job of await readArmedReadyHints(env.STUDIO_MEDIA,jobs,id=>readyProductionRead(env.STUDIO_MEDIA,id))){
+      if(!jobs.some(row=>row.idea_id===job.idea_id))jobs.push(job);
+      armedHintIdeaIds.push(job.idea_id);
+    }
+  }catch{console.warn("Armed handoff hints unavailable");}
   let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)), {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
@@ -12743,6 +12759,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     selectedReadyIds,
     exactFirstClaimIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
+    armedHintIdeaIds,
     capacityRetryIdeaId:capacityRetryCandidate,
   });
   // Exact one-time stale receipt-only turn. No new production dispatch and no
@@ -12880,7 +12897,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           prior.status !== "retry_wait" || !["awaiting_i4_parent","waiting_assets",
             "waiting_variants","production_backpressure"].includes(prior.stage)),
 
-        pressureRead,
+        pressureRead,exactAcceptedWake:exactWake,
       });
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
