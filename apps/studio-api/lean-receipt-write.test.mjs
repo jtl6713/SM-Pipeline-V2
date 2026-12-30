@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   leanReceiptExpectedTyped,
+  readSupabaseExactOutputFamily,
+  studioSideTableRead,
   mergeScannedReceiptWrite,
   patchOutputReceipts,
   scannedReceiptConflict,
@@ -322,4 +324,54 @@ test("AP1C guarded receipt writes fence exact lock and package evidence without 
  await assert.rejects(()=>patchOutputReceipts({SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test"},
    "platform_outputs?airtable_record_id=eq."+ID,{...args,guardReceiptKeys:["unknown"]}),/rejected additional guard key/);
  assert.equal(calls.length,1);
+});
+
+test("exact six-output family is one bounded indexed read with unchanged individual proof shape", async t => {
+  const ids=Array.from({length:6},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
+  const env={SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test",STUDIO_WRITE_SOURCE:"supabase",AIRTABLE_OUTPUT_TABLE_ID:"tblOutputs"};
+  const rows=ids.map((id,i)=>({airtable_record_id:id,output_number:110+i,platform:i%2?"Facebook":"Instagram",
+    studio_output_type:i<2?"Story":"Reel",output_status:"Ready for Review",render_status:"Rendered",review_status:"Pending Review",
+    publish_status:"Not Ready",do_not_publish:i===0,publish_hold_reason:i===0?"Owner hold":null,
+    selected_assets:[{id:"asset-"+i}],error_messages:{Studio_Output_Notes:"preserve",Publish_Hold_Reason:"stale",Studio_Review_Package_Receipt:{ok:true}},
+    content_items:{airtable_record_id:"rec00000000000099",content_number:99,content_title:"Fixture"},
+    content_profiles:{airtable_record_id:"rec00000000000098"}}));
+  const paths=[];
+  t.mock.method(globalThis,"fetch",async url=>{
+    const u=new URL(url); paths.push(u);
+    assert.equal(u.pathname,"/rest/v1/platform_outputs");
+    const filter=u.searchParams.get("airtable_record_id");
+    const result=filter.startsWith("in.")?[...rows].reverse():rows.filter(r=>filter==="eq."+r.airtable_record_id);
+    return new Response(JSON.stringify(result),{status:200});
+  });
+  const batch=await readSupabaseExactOutputFamily(env,ids);
+  assert.equal(paths.length,1);
+  assert.equal(paths[0].searchParams.get("airtable_record_id"),"in.("+ids.join(",")+")");
+  assert.equal(paths[0].searchParams.get("limit"),"6");
+  assert.deepEqual(batch.map(r=>r.id),ids);
+  const individual=await Promise.all(ids.map(id=>studioSideTableRead(env,env.AIRTABLE_OUTPUT_TABLE_ID,id)));
+  assert.deepEqual(batch,individual);
+  assert.equal(paths.length,7);
+  assert.equal(paths[0].searchParams.get("select"),paths[1].searchParams.get("select"));
+  assert.equal(batch[0].fields.Publish_Hold_Reason,"Owner hold");
+  assert.equal(batch[1].fields.Publish_Hold_Reason,null);
+  assert.equal(batch[0].fields.Selected_Assets_JSON,JSON.stringify(rows[0].selected_assets));
+});
+test("exact family fails closed on duplicate, missing, unrelated and transport results",async t=>{
+  const ids=["rec00000000000001","rec00000000000002"];
+  const env={SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test",STUDIO_WRITE_SOURCE:"supabase"};
+  let result=[],calls=0,status=200;
+  t.mock.method(globalThis,"fetch",async()=>{calls++;return new Response(JSON.stringify(result),{status});});
+  assert.deepEqual(await readSupabaseExactOutputFamily(env,[]),[]);
+  for(const bad of [[ids[0],ids[0]],["recBAD"],Array.from({length:21},(_,i)=>"rec"+String(i+1).padStart(14,"0"))])
+    await assert.rejects(readSupabaseExactOutputFamily(env,bad),/identity is invalid/);
+  await assert.rejects(readSupabaseExactOutputFamily({},ids),/unavailable/);
+  assert.equal(calls,0);
+  for(const malformed of [[],[{airtable_record_id:ids[0]}], [{airtable_record_id:ids[0]},{airtable_record_id:ids[0]}],
+      [{airtable_record_id:ids[0]},{airtable_record_id:"rec00000000000009"}],{error:"invalid"}]){
+    result=malformed;
+    await assert.rejects(readSupabaseExactOutputFamily(env,ids),/incomplete|mismatch/);
+  }
+  status=503;result={error:"unavailable"};
+  await assert.rejects(readSupabaseExactOutputFamily(env,ids),/503/);
+  assert.equal(calls,6);
 });

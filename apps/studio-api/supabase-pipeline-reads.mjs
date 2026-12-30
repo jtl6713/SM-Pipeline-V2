@@ -10380,6 +10380,34 @@ async function readOutputRow(env, id) {
   return shapeDeskHealRecord(row);
 }
 
+// Exact family monitoring must use the same projection as individual action
+// reads. Keep the indexed ID filter and hard cap; never discover other outputs
+// or infer a missing row from a transport failure. Retain typed selected assets
+// already present on exact individual reads.
+export async function readSupabaseExactOutputFamily(env, ids) {
+  if (!Array.isArray(ids) || ids.length > 20 ||
+      ids.some(id => typeof id !== "string" || !/^rec[A-Za-z0-9]{14}$/.test(id)) ||
+      new Set(ids).size !== ids.length)
+    throw new Error("Exact output family identity is invalid");
+  if (ids.length === 0) return [];
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase")
+    throw new Error("Canonical output family read unavailable");
+  const rows = await supabaseRest(env,
+    `platform_outputs?airtable_record_id=in.(${ids.map(encodeURIComponent).join(",")})&select=${OUTPUT_SELECT},selected_assets&limit=${ids.length}`);
+  if (!Array.isArray(rows) || rows.length !== ids.length)
+    throw new Error("Exact output family read incomplete");
+  const byId = new Map();
+  const wanted = new Set(ids);
+  for (const row of rows) {
+    const id = row?.airtable_record_id;
+    if (!wanted.has(id) || byId.has(id)) throw new Error("Exact output family identity mismatch");
+    const shaped = shapeDeskHealRecord(row);
+    if (shaped?.id !== id) throw new Error("Exact output family shape mismatch");
+    byId.set(id, shaped);
+  }
+  return ids.map(id => byId.get(id));
+}
+
 async function readContentRow(env, id) {
   const rows = await supabaseRest(
     env,
