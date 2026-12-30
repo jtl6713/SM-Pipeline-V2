@@ -188,3 +188,49 @@ test('supplement closure creates its own immutable receipt without modifying the
  assert.equal(ledger.factoryReceiptSupplementResolved[0].remoteId,proof.remoteId);
  assert.ok(objects.has('studio/state/recovery-4874/overdue-resolutions-v1/'+entry.id+'/'+proof.checkedAt+'.json'));
 });
+
+test('aged Home observations cannot reopen either pinned Factory cohort after recent exits rotate out',async()=>{
+ const b=bucketFixture();
+ await recordOverdueObservation(b,handoff([]),now);
+ const {ledger,etag}=await readOverdueLedger(b,now);
+ const proof=n=>({id:id(n),profileId:profiles[0],platform:'Instagram',disposition:'published',remoteId:String(n),
+  evidence:'provider_verified',publishedAt:now-10000,checkedAt:now+3000,resolvedAt:now+4000});
+ const pinned={...ledger,factoryReceiptCohortVersion:1,factoryReceiptSupplementVersion:2,
+  factoryReceiptCohortResolved:[proof(10)],factoryReceiptSupplementResolved:[proof(11)],
+  resolved:Array.from({length:32},(_,i)=>proof(100+i))};
+ await b.put(OVERDUE_LEDGER_KEY,JSON.stringify(pinned),{onlyIf:{etagMatches:etag}});
+ const stale=await recordOverdueObservation(b,handoff([row(10),row(11),row(12)],now+2000),now+5000);
+ assert.equal(stale.status,'recorded');assert.equal(stale.open,1);
+ const current=await readOverdueLedger(b,now+5000);
+ assert.deepEqual(current.ledger.entries.map(e=>e.id),[id(12)]);
+ assert.deepEqual(current.ledger.resolved,pinned.resolved);
+ assert.deepEqual(current.ledger.factoryReceiptCohortResolved,pinned.factoryReceiptCohortResolved);
+ assert.deepEqual(current.ledger.factoryReceiptSupplementResolved,pinned.factoryReceiptSupplementResolved);
+ // A genuinely newer observation reopens verification as before.
+ const newer=await recordOverdueObservation(b,handoff([row(10),row(11),row(12)],now+6000),now+6000);
+ assert.equal(newer.open,3);
+});
+
+test('stale suppression cannot hide a malformed snapshot, changed identity, or equal-time receipt conflict',async()=>{
+ const b=bucketFixture();
+ await recordOverdueObservation(b,handoff([]),now);
+ const {ledger,etag}=await readOverdueLedger(b,now);
+ const proof=n=>({id:id(n),profileId:profiles[0],platform:'Instagram',disposition:'published',remoteId:String(n),
+  evidence:'provider_verified',publishedAt:now-10000,checkedAt:now+3000,resolvedAt:now+4000});
+ const seeded={...ledger,factoryReceiptCohortResolved:[proof(10),proof(11)],resolved:[{...proof(11),remoteId:'changed'}]};
+ await b.put(OVERDUE_LEDGER_KEY,JSON.stringify(seeded),{onlyIf:{etagMatches:etag}});
+ assert.equal((await recordOverdueObservation(b,handoff([row(10),row(10)],now+2000),now+5000)).status,'observation_rejected');
+ const r=await recordOverdueObservation(b,handoff([{...row(10),platform:'Facebook'},row(11)],now+2000),now+5000);
+ assert.equal(r.open,2);
+ assert.deepEqual((await readOverdueLedger(b,now+5000)).ledger.entries.map(e=>e.id),[id(10),id(11)]);
+});
+
+test('newer observation between provider check and ledger commit is not suppressed',async()=>{
+ const b=bucketFixture();await recordOverdueObservation(b,handoff([]),now);
+ const {ledger,etag}=await readOverdueLedger(b,now);
+ const resolved={id:id(10),profileId:profiles[0],platform:'Instagram',disposition:'published',remoteId:'100',
+  evidence:'provider_verified',publishedAt:now-10000,checkedAt:now+1000,resolvedAt:now+3000};
+ await b.put(OVERDUE_LEDGER_KEY,JSON.stringify({...ledger,factoryReceiptSupplementResolved:[resolved]}),{onlyIf:{etagMatches:etag}});
+ assert.equal((await recordOverdueObservation(b,handoff([row(10)],now+2000),now+4000)).open,1);
+});
+
