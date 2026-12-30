@@ -101,8 +101,13 @@ export function ideaHandoffClock(idea,request=null){
   const selected=selectedVoHandoffClock(idea);
   if(selected)return selected;
   const f=idea?.fields||{},r=f.Studio_Idea_Arming_Receipt,profile=sole(f.Content_Profile);
+  // The ordinary automatic photo listener commits a request-bound Ready
+  // receipt while the Idea is still Generated. No human approval is part of
+  // that route; do not manufacture an Approved_At or delay the clock.
+  const autonomousPhoto=r?.source==="photo_wait_ready"&&
+    !f.Studio_Selected_VO_Receipt&&!f.Studio_Selected_VO_Pending;
   if(!r||r.schema!=="studio.idea-arming.1"||!ARM_ROUTES.has(r.source)||!scopeMatches(f,r.source)||
-      !["Approved","Promoted"].includes(f.Candidate_Status)||f.Studio_Hold_At||f.Test_Run_ID||
+      !(autonomousPhoto?["Generated","Approved","Promoted"]:["Approved","Promoted"]).includes(f.Candidate_Status)||f.Studio_Hold_At||f.Test_Run_ID||
       r.idea_id!==idea.id||r.profile_id!==profile||!rec.test(profile||"")||!rec.test(idea.id||"")||
       !rev.test(r.selection_revision||"")||!idsValid(r.selected_ids)||
       (r.request_id!==null&&!rec.test(r.request_id||""))||(!unbound(r.source)&&!r.request_id))return null;
@@ -111,11 +116,21 @@ export function ideaHandoffClock(idea,request=null){
   if(unbound(r.source)&&(!exact(r.selected_ids,f.Studio_Matched_Media_Assets)||
       !exact(r.selected_ids,f.Verified_Library_Asset_IDs)))return null;
   const approval=timestamp(f.Approved_At),armed=timestamp(r.armed_at);
-  if(!Number.isFinite(approval)||!Number.isFinite(armed))return null;
-  const eligible=Math.max(approval,armed);
+  if(!Number.isFinite(armed)||(!autonomousPhoto&&!Number.isFinite(approval)))return null;
+  const eligible=autonomousPhoto?armed:Math.max(approval,armed);
   return {schema:"studio.idea-handoff-clock.1",source:r.source,idea_id:idea.id,profile_id:profile,
-    request_id:r.request_id,selection_revision:r.selection_revision,selected_ids:r.selected_ids,approved_at:iso(approval),
+    request_id:r.request_id,selection_revision:r.selection_revision,selected_ids:r.selected_ids,
+    approved_at:Number.isFinite(approval)?iso(approval):null,...(autonomousPhoto?{approval_required:false}:{}),
     armed_at:iso(armed),eligible_at:iso(eligible),deadline_at:iso(eligible+IDEA_HANDOFF_TARGET_MS)};
+}
+// Rediscover only exact currently armed automatic photo receipts from the
+// already-loaded canonical projection. Ranking is not promotion authority.
+export function automaticPhotoReceiptDiscoveryClock(idea){
+  const f=idea?.fields||{};
+  if(!["Generated","Approved"].includes(f.Candidate_Status)||f.Promoted_Content_Record_ID||
+      f["Content Items"]?.length||f.Studio_Photo_Wait_Status!=="Ready")return null;
+  const clock=ideaHandoffClock(idea);
+  return clock?.source==="photo_wait_ready"&&clock.approval_required===false?clock:null;
 }
 // Manifest equality is required for non-selected-VO arming before stamping a
 // Production entry. A new request may only bind the unbound native receipt.
@@ -157,7 +172,12 @@ export function validHandoffClock(clock, job) {
       !(a.status==="unverified"&&Object.keys(a).length===1||
         a.status==="verified"&&a.source==="library_selection_ready"&&rev.test(a.selection_revision||"")&&
         Number.isFinite(timestamp(a.armed_at))&&timestamp(a.armed_at)<=timestamp(clock.armed_at))))return false;
-  const eligible=Math.max(timestamp(clock.approved_at),timestamp(clock.armed_at));
+  // Only the ordinary automatic photo route may omit approval. Old clocks
+  // keep their original semantics; other routes cannot opt out of approval.
+  const photoAuto=clock.approval_required===false;
+  if(photoAuto&&(clock.source!=="photo_wait_ready"||
+      (clock.approved_at!==null&&!Number.isFinite(timestamp(clock.approved_at)))))return false;
+  const eligible=photoAuto?timestamp(clock.armed_at):Math.max(timestamp(clock.approved_at),timestamp(clock.armed_at));
   return Number.isFinite(eligible) && timestamp(clock.eligible_at)===eligible &&
     timestamp(clock.deadline_at)===eligible+IDEA_HANDOFF_TARGET_MS;
 }

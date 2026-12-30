@@ -37,3 +37,12 @@ test('all fixed release cohorts retain the existing exact read budgets',async()=
   assert.equal(r.jobs.length,count);assert.equal(keys.length,count+1);assert.equal(new Set(keys).size,count+1);
  }
 });
+
+test('armed cohort readback is exactly nine named jobs plus one heartbeat, with no mutation',async()=>{
+ const ids=["recV1GIQuGdS8ou8A", "recJ1YcjutbVYgbrZ", "recqReNgdxyOjEYVH", "reczwi0lTvkBKebjZ", "rectaT5EarJm5Hf26", "rec7Xt7VsMcJA6IGh", "reccGhTShDzQuVDTn", "recpnpaMnBxoDEwaB", "recgEiH7XA1cRj1im"];
+ const {bucket,keys}=fixture();
+ const r=await readReadyProductionReleaseEvidence(bucket,'armed_cohort');
+ assert.equal(r.release_group,'armed_cohort');assert.deepEqual(r.jobs.map(x=>x.idea_id),ids);
+ assert.deepEqual(keys,[heartbeat,...ids.map(readyProductionJobKey)]);
+ assert.equal(r.handoff_summary.requested,9);
+});

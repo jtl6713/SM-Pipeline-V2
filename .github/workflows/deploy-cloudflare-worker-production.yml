@@ -1200,7 +1200,7 @@ jobs:
                 if(request.method!=="GET")return new Response("Method not allowed",{status:405});
                 const group=url.searchParams.get("group")||"baseline";
                 if([...url.searchParams.keys()].some(k=>k!=="group")||url.searchParams.getAll("group").length>1||
-                   !["baseline","multi_profile","ordinary","canaries"].includes(group))
+                   !["baseline","multi_profile","ordinary","canaries","armed_cohort"].includes(group))
                   return new Response("Invalid release group",{status:400});
                 try{
                   const data=await env.READY_RELEASE.read(group);
@@ -2219,6 +2219,22 @@ jobs:
             exit 1
           fi
           jq -c '{inspected_at,canaries:[.jobs[]|{idea_id,found,read_error,status,stage,attempts,consecutive_admission_deferrals,last_admission_denial,last_admission_denied_at,last_error,production_request_id,updated_at,next_attempt_ms,lease_expires_ms}],cron:{updated_at:.heartbeat.updated_at,status:.heartbeat.status,stage:.heartbeat.stage,claimed:.heartbeat.claimed,discovered:.heartbeat.discovered,selected:.heartbeat.selected,claim_conflicts:.heartbeat.claim_conflicts,admission_deferrals:.heartbeat.admission_deferrals,optional_draft_read_errors:.heartbeat.optional_draft_read_errors}}' /tmp/ready-production-4615-canaries.json
+
+      - name: Observe exact nine armed Idea handoff and Factory receipts (read-only, #5787)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          API_ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          SUBDOMAIN=$(curl -fsS "$API_ROOT/workers/subdomain" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er '.result.subdomain')
+          TOKEN=$(cat /tmp/verify-token.txt)
+          URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/ready-production-diagnostic"
+          CODE=$(curl -sS --max-time 60 -o /tmp/armed-idea-cohort-5787.json -w '%{http_code}' "${URL}?group=armed_cohort" || true)
+          if [[ "$CODE" != "200" ]] || ! jq -e '.ok==true and .read_only==true and .source=="worker_r2_binding" and .release_group=="armed_cohort" and (.jobs|length)==9 and ([.jobs[].idea_id]|sort)==(["recV1GIQuGdS8ou8A","recJ1YcjutbVYgbrZ","recqReNgdxyOjEYVH","reczwi0lTvkBKebjZ","rectaT5EarJm5Hf26","rec7Xt7VsMcJA6IGh","reccGhTShDzQuVDTn","recpnpaMnBxoDEwaB","recgEiH7XA1cRj1im"]|sort)' /tmp/armed-idea-cohort-5787.json >/dev/null 2>&1; then
+            echo "Armed cohort receipts unavailable (HTTP $CODE); no readiness or SLA claim" >&2
+            exit 1
+          fi
+          jq -c '{armed_cohort_inspected_at:.inspected_at,handoff_summary,jobs:[.jobs[]|{idea_id,found,status,stage,attempts,pressure_reason,consecutive_admission_deferrals,last_admission_denial,last_error,production_request_id,updated_at,next_attempt_ms,handoff_sla,accountability,expected_output_count,output_count,plan_check_reason,pending_output_routes}]}' /tmp/armed-idea-cohort-5787.json
 
       - name: Run exact authorized Quality Agent canary and report independent Factory proof
         id: quality_canary
