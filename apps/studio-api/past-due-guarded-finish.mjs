@@ -166,6 +166,51 @@ export function exactTikTokDriveFinal(row, bag = bagOf(row)) {
   } catch { return false; }
 }
 
+/** Only the definite native video-asset preparation retry, never an inbox send.
+ * The Runner owns its attempt counter and retry deadline; a guarded pass must
+ * not promote or reset them. Require the exact rendered Drive source and no
+ * saved provider/dispatch identity, not merely a Retry Pending label.
+ */
+export function dueTikTokVideoPrepRetry(row, nowMs = Date.now()) {
+  if (!approvedDue(row, nowMs) || row.do_not_publish !== false || row.platform !== "TikTok"
+      || row.publish_status !== "Ready to Publish" || row.tiktok_draft_status !== "Retry Pending"
+      || row.publish_retry_eligible !== true) return false;
+  const type = `${row.platform_output_type || ""} ${row.studio_output_type || ""}`;
+  if (!/Video/i.test(type) || /Slideshow|Photo/i.test(type) || !exactTikTokDriveFinal(row)) return false;
+  const b = bagOf(row);
+  if (textValue(b.TikTok_Draft_Status) && textValue(b.TikTok_Draft_Status) !== "Retry Pending") return false;
+  if (textValue(b.Publish_Error_Stage) !== "TTD0_VIDEO_ASSET" || hasTikTokReceipt(b)
+      || [b.Publish_Locked_By, b.Publish_Locked_At, b.Publish_Started_At, b.Studio_Publish_Dispatch_At].some(textValue)
+      || !["", "0"].includes(textValue(b.Studio_Publish_Dispatch_Count))
+      || !/^[1-4]$/.test(textValue(b.Publish_Attempt_Count))) return false;
+  const tried = Date.parse(textValue(b.Last_Publish_Attempt_At));
+  const retry = Date.parse(textValue(row.publish_next_retry_at));
+  return Number.isFinite(tried) && Number.isFinite(retry) && retry >= tried + 10*60*1000 && retry <= nowMs;
+}
+
+/** The existing shaped point-read is the pre-dispatch fence for the retry. */
+export function tikTokVideoRetryStillCurrent(row, shaped, nowMs = Date.now()) {
+  if (!dueTikTokVideoPrepRetry(row, nowMs) || shaped?.id !== row.airtable_record_id) return false;
+  const f = shaped.fields || {}, b = bagOf(row);
+  const at = v => Date.parse(textValue(v));
+  return f.Platform === "TikTok" && f.Output_Status === "Approved for Publishing"
+    && f.Review_Status === "Approved" && f.Publish_Status === row.publish_status
+    && f.Auto_Publish_Enabled === true && f.Do_Not_Publish === false && !textValue(f.Test_Run_ID)
+    && !textValue(f.Publish_Hold_Reason) && !textValue(f.Published_At) && !textValue(f.Platform_Post_URL)
+    && f.TikTok_Draft_Status === "Retry Pending" && f.Publish_Error_Stage === b.Publish_Error_Stage
+    && f.Publish_Retry_Eligible === true && f.Render_Status === "Rendered"
+    && textValue(f.Publish_Attempt_Count) === textValue(b.Publish_Attempt_Count)
+    && at(f.Last_Publish_Attempt_At) === at(b.Last_Publish_Attempt_At)
+    && at(f.Publish_Next_Retry_At) === at(row.publish_next_retry_at)
+    && at(f.Scheduled_Post_Date) === at(row.scheduled_post_date)
+    && f.Final_File_URL === row.final_file_url && f.Final_File_ID === b.Final_File_ID
+    && textValue(f.Publish_Asset_URL) === textValue(row.publish_asset_url)
+    && textValue(f.Studio_Preview_URL) === textValue(row.studio_preview_url)
+    && !hasTikTokReceipt(f)
+    && ![f.Publish_Locked_By,f.Publish_Locked_At,f.Publish_Started_At,f.Studio_Publish_Dispatch_At].some(textValue)
+    && ["","0"].includes(textValue(f.Studio_Publish_Dispatch_Count));
+}
+
 export function staleTikTokPrepCandidate(row, nowMs = Date.now()) {
   if (!approvedDue(row, nowMs) || row.do_not_publish !== false || row.platform !== "TikTok"
       || row.publish_status !== "Ready to Publish" || row.tiktok_draft_status !== "Preparing Assets"
@@ -265,6 +310,7 @@ export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
     if (hasTikTokReceipt(bag)) return null;
     if (String(bag.TikTok_Draft_Publish_ID || row.tiktok_draft_publish_id || "").trim()) return null;
     const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
+    if (draft === "Retry Pending") return dueTikTokVideoPrepRetry(row, nowMs) ? "tiktok_ttd0" : null;
     if (draft && !/^(Waiting for Schedule|Ready for Assets|Ready for Delivery)$/i.test(draft)) return null;
     const delivery = /^Ready for Delivery$/i.test(draft);
     const slideshow = /Slideshow|Photo/i.test(type);
@@ -739,7 +785,7 @@ async function finishPastDueGuardedCreates(env, options = {}) {
     "studio_output_type", "review_status", "output_status", "publish_status",
     "do_not_publish", "test_run_id", "published_at", "platform_post_url",
     "publish_hold_reason", "auto_publish_enabled", "scheduled_post_date",
-    "publish_next_retry_at", "publish_asset_url", "studio_preview_url",
+    "publish_next_retry_at", "publish_retry_eligible", "publish_asset_url", "studio_preview_url",
     "tiktok_draft_status", "tiktok_draft_type",
     "image_output_selected", "image_count", "final_file_url", "render_status", "render_total_frames", "updated_at",
     receiptKeySelect(GUARDED_CREATE_RECEIPT_KEYS),
@@ -841,7 +887,14 @@ async function finishPastDueGuardedCreates(env, options = {}) {
         pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null, skipped: "reread" });
         continue;
       }
-      if (lane === "tiktok_ttd0") {
+      if (lane === "tiktok_ttd0" && row.tiktok_draft_status === "Retry Pending") {
+        // Do not convert to fresh prep or clear native retry evidence. TTD0
+        // rechecks due/ceiling and prepares only; TTD1 remains separately fenced.
+        if (!tikTokVideoRetryStillCurrent(row, shaped, nowMs)) {
+          pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null, skipped: "native_retry_changed" });
+          continue;
+        }
+      } else if (lane === "tiktok_ttd0") {
         // The exact source of a Drive-only video must survive the existing
         // authoritative shaped reread before native media preparation starts.
         if (!cdnVideo(cdnOf(row, bagOf(row))) && exactTikTokDriveFinal(row)) {
