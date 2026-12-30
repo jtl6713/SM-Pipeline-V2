@@ -60,27 +60,6 @@ def planned_texts(notes, script):
     need(" ".join(" ".join(texts).split()) == " ".join(script.split()), "timeline_script_mismatch")
     return texts, digest(json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=False))
 
-def find_matches(items, texts, voice, start, end):
-    found=[]
-    counts=[]
-    for text in texts:
-        exact={}
-        for row in items:
-            if (row.get("text")==text and row.get("voice_id")==voice and row.get("model_id")==MODEL
-                    and row.get("source")=="TTS" and type(row.get("date_unix")) is int and start<=row["date_unix"]<=end):
-                ident=row.get("history_item_id")
-                need(isinstance(ident,str) and re.fullmatch(r"[A-Za-z0-9_-]{8,128}",ident),"history_id_invalid")
-                need(ident not in exact or exact[ident]==row,"history_conflict")
-                exact[ident]=row
-        counts.append(len(exact))
-        if len(exact)==1:
-            found.append(next(iter(exact.values())))
-    if len(found)!=len(texts): return counts,[]
-    need(all(isinstance(r.get("request_id"),str) and r["request_id"] and r.get("content_type")=="audio/mpeg" for r in found),"provider_request_invalid")
-    need(len({r["history_item_id"] for r in found})==len({r["request_id"] for r in found})==len(texts),"provider_id_reuse")
-    need([r["date_unix"] for r in found]==sorted(r["date_unix"] for r in found),"provider_order")
-    return counts,found
-
 def original_claim_candidates(items, voice, start, end, expected, fingerprint):
     """Compare provider history to the lease, not to the presently saved script."""
     scoped={}
@@ -199,27 +178,8 @@ def main():
             scoped_count,claim_matches=original_claim_candidates(items,voice,start,end,
                 p["lease"].rsplit(":",1)[1],runtime)
             row.update(scoped_provider_history_count=scoped_count,original_claim_candidates=claim_matches)
-            counts,matched=find_matches(items,texts,voice,start,end)
-            row["matches"]=counts
-            candidates=[]
-            for index_,(text,count) in enumerate(zip(texts,counts),1):
-                if count!=1: continue
-                _,single=find_matches(items,[text],voice,start,end)
-                need(len(single)==1,"partial_receipt_invalid")
-                item=single[0]
-                candidates.append({"scene":index_,"history_item_id":item["history_item_id"],
-                                   "request_id":item["request_id"],"date_unix":item["date_unix"],
-                                   "text_sha256":digest(text)})
-            need(len({x["history_item_id"] for x in candidates})==len(candidates) and
-                 len({x["request_id"] for x in candidates})==len(candidates),"partial_provider_id_reuse")
-            row.update(unique_candidates=candidates,missing=[i for i,c in enumerate(counts,1) if c==0],
-                       ambiguous=[i for i,c in enumerate(counts,1) if c>1])
-            if not match:
-                row["state"]="fingerprint_conflict_readonly_candidates"
-            elif not matched:
-                row["state"]="ambiguous_or_missing_history"
-            else:
-                row["state"]="original_exact_history_candidates"
+            row["state"]=("original_claim_fingerprint_match" if len(claim_matches)==1 else
+                          "original_claim_not_uniquely_observed")
         except Exception as exc:
             reason=str(exc)
             row.update(state="unverified",reason=reason if re.fullmatch(r"[a-z_]+",reason) else type(exc).__name__)
@@ -250,9 +210,6 @@ def selftest():
     assert planned_texts(notes,text)[0]==[text]
     item={"history_item_id":"history00001","request_id":"request01","text":text,"voice_id":voice,"model_id":MODEL,
           "source":"TTS","date_unix":1797500100,"content_type":"audio/mpeg"}
-    assert find_matches([item,item],[text],voice,1797500000,1797501200)==([1],[item])
-    assert find_matches([dict(item,voice_id="wrong")],[text],voice,1797500000,1797501200)==([0],[])
-    assert find_matches([item,dict(item,history_item_id="history00002")],[text],voice,1797500000,1797501200)==([2],[])
     assert original_claim_candidates([item,item],voice,1797500000,1797501200,lease.rsplit(":",1)[1],script_fingerprint)[0]==1
     assert len(original_claim_candidates([item],voice,1797500000,1797501200,lease.rsplit(":",1)[1],script_fingerprint)[1])==1
     assert original_claim_candidates([item],voice,1797500000,1797501200,"different",script_fingerprint)==(1,[])
@@ -262,7 +219,7 @@ def selftest():
                     lambda:planned_texts(notes,"changed"),
                     lambda:planned_texts(notes+"\n"+notes,text),
                     lambda:index([{"id":"x"},{"id":"x"}],"id"),
-                    lambda:find_matches([dict(item,request_id="")],[text],voice,1797500000,1797501200)):
+                    lambda:original_claim_candidates([dict(item,request_id="")],voice,1797500000,1797501200,lease.rsplit(":",1)[1],script_fingerprint)):
         try: invalid()
         except RuntimeError: pass
         else: raise AssertionError("invalid evidence accepted")
