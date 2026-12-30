@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {selectedVoReceiptDiscoveryClock,selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn,recordCommittedHandoffObservation,projectHandoffRequestProfile} from "./idea-production-handoff-sla.mjs";
+import {automaticPhotoReceiptDiscoveryClock,selectedVoReceiptDiscoveryClock,selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn,recordCommittedHandoffObservation,projectHandoffRequestProfile} from "./idea-production-handoff-sla.mjs";
 
 const id=n=>"rec"+String(n).padStart(14,"0");
 const rev="12345678-1234-4234-8234-123456789abc";
@@ -301,4 +301,36 @@ test("accepted selected narration stays visible in canonical discovery without a
    {Studio_Matched_Media_Assets:[id(6),id(5)]}]){
    assert.equal(selectedVoReceiptDiscoveryClock({...i,fields:{...i.fields,...patch}}),null);
  }
+});
+
+
+test("request-bound automatic photo Ready starts the clock at committed arming without approval",()=>{
+  const i=idea();delete i.fields.Studio_Selected_VO_Receipt;delete i.fields.Approved_At;
+  i.fields.Candidate_Status="Generated";i.fields.Studio_Photo_Wait_Status="Waiting";
+  i.fields.Studio_Idea_Arming_Receipt=canonicalArmingReceipt(i,{source:"photo_wait_ready",requestId:id(3),ids:[id(5),id(6)],revision:rev,now:new Date(at(4)).toISOString()});
+  i.fields.Studio_Photo_Wait_Status="Ready";
+  const clock=automaticPhotoReceiptDiscoveryClock(i);
+  assert.ok(clock);assert.equal(clock.approval_required,false);assert.equal(clock.approved_at,null);
+  assert.equal(clock.eligible_at,new Date(at(4)).toISOString());
+  assert.equal(clock.deadline_at,new Date(at(34)).toISOString());
+  const job={idea_id:id(1),profile_id:id(2),production_request_id:id(3),handoff_clock:clock,status:"queued"};
+  assert.equal(validHandoffClock(clock,job),true);
+  assert.equal(jobHandoffSla(job,at(35)).armed_fast_target_status,"deadline_passed_entry_unverified");
+  assert.equal(genericHandoffRequestMatches(clock,request(),[id(5),id(6)]),true);
+  assert.equal(genericHandoffRequestMatches(clock,request(),[id(6),id(5)]),false);
+  const entry=buildHandoffEntry(clock,request(),id(7),fanout,new Date(at(4,59)).toISOString());
+  assert.equal(measureHandoffSla(clock,entry,at(5)).armed_to_production_ms,59000);
+  assert.equal(measureHandoffSla(clock,entry,at(5)).armed_fast_target_status,"within_target");
+  assert.equal(buildHandoffEntry(clock,request(),id(7),{...fanout,linked:5},new Date(at(4,59)).toISOString()),null);
+  assert.equal(buildHandoffEntry(clock,{...request(),id:id(8)},id(7),fanout,new Date(at(4,59)).toISOString()),null);
+  const promoted={...i,fields:{...i.fields,Candidate_Status:"Promoted",Studio_Photo_Wait_Status:"Not Needed",Approved_At:new Date(at(5)).toISOString(),Promoted_Content_Record_ID:id(7)}};
+  assert.equal(ideaHandoffClock(promoted).eligible_at,clock.eligible_at);
+  assert.equal(automaticPhotoReceiptDiscoveryClock(promoted),null);
+  for(const patch of [{Candidate_Status:"On Hold"},{Studio_Production_Mode:"manual"},{Studio_Production_Source:"script_a_short"},{Studio_Hold_At:new Date(at(3)).toISOString()},{Test_Run_ID:"test"},{Studio_Matched_Media_Assets:[id(6),id(5)]},{Studio_Photo_Wait_Status:"Waiting"},{Studio_Idea_Arming_Receipt:null},{Studio_Selected_VO_Pending:{pending:true}},{Studio_Selected_VO_Receipt:{schema:"unverified"}}]){
+    assert.equal(automaticPhotoReceiptDiscoveryClock({...i,fields:{...i.fields,...patch}}),null,JSON.stringify(patch));
+  }
+  assert.equal(validHandoffClock({...clock,source:"native_selected_ready"}),false);
+  assert.equal(validHandoffClock({...clock,approved_at:"bad"}),false);
+  assert.equal(validHandoffClock({...clock,approval_required:undefined}),false);
+  assert.equal(validHandoffClock({...clock,request_id:null}),false);
 });

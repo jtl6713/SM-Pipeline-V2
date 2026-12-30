@@ -1,6 +1,6 @@
 import { excludeVerifiedFactoryRetirements } from "./factory-terminal-retirement-exits.mjs";
 import { calendarStore, upcomingDates } from "./key-dates.mjs";
-import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn, selectedVoReceiptDiscoveryClock } from "./idea-production-handoff-sla.mjs";
+import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn, selectedVoReceiptDiscoveryClock, automaticPhotoReceiptDiscoveryClock } from "./idea-production-handoff-sla.mjs";
 import { readyProductionCronJournal } from "./ready-production-cron-journal.mjs";
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
@@ -12517,7 +12517,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const enqueued = [];
   const selectedReadyIds = new Set();
   const exactFirstClaimIds = new Set();
-  const canonicalSelectedReceiptIds = new Set();
+  const canonicalArmedReceiptIds = new Set();
   let correctedMatchReads=0;
   for (const idea of discovered) {
     try {
@@ -12557,9 +12557,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
       // Current canonical receipt can recover priority for older unbound
       // queue records without binding them or manufacturing a new arming.
-      if(productionModeRoutingEnabled(env)&&selectedVoReceiptDiscoveryClock(idea)&&
+      if(productionModeRoutingEnabled(env)&&(selectedVoReceiptDiscoveryClock(idea)||automaticPhotoReceiptDiscoveryClock(idea))&&
           result.job?.idea_id===idea.id&&["queued","retry_wait"].includes(result.job.status))
-        canonicalSelectedReceiptIds.add(idea.id);
+        canonicalArmedReceiptIds.add(idea.id);
       if(nativeCandidate && result.job?.status==="queued" && result.job.stage==="discovered")
         selectedReadyIds.add(idea.id);
       enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
@@ -12758,7 +12758,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     const agedMonitor=await observeReadyAgedMonitor(env.STUDIO_MEDIA,jobs);
     if(agedMonitor&&!jobs.some(row=>row.idea_id===agedMonitor.idea_id))jobs.push(agedMonitor);
   } catch { console.warn("Ready-production aged-monitor hint unavailable"); }
-  const armedHintIdeaIds=[...canonicalSelectedReceiptIds];
+  const armedHintIdeaIds=[...canonicalArmedReceiptIds];
   if(!exactWake)try{
     for(const job of await readArmedReadyHints(env.STUDIO_MEDIA,jobs,id=>readyProductionRead(env.STUDIO_MEDIA,id))){
       if(!jobs.some(row=>row.idea_id===job.idea_id))jobs.push(job);
