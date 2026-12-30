@@ -42,6 +42,7 @@ export const GUARDED_CREATE_RECEIPT_KEYS = Object.freeze([
   "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Publish_ID", "TikTok_Draft_Status",
   "Studio_Publish_Dispatch_Count", "Studio_Publish_Dispatch_At",
   "Publish_Started_At", "Publish_Locked_By", "Publish_Locked_At",
+  "Last_Publish_Attempt_At", "TikTok_Draft_Delivered_At", "TikTok_Publish_ID", "Manual_Published_URL",
   "Studio_Story_Video_Stage_v1",
 ]);
 
@@ -137,6 +138,53 @@ function cdnOf(row, bag) {
 function cdnVideo(url) {
   const value = String(url || "").trim();
   return CDN.test(value) && !CDN_STILL.test(value);
+}
+
+// A lost first TTD0 attempt can leave an otherwise approved output in
+// Preparing Assets forever. TTD0 only prepares media; TTD1 is the separate
+// provider-init operation. Re-arm only a provably old first TTD0 lock, never
+// an ambiguous dispatch or a delivery, and keep its attempt/lock evidence.
+const TTD0_STALE_MS = 60 * 60 * 1000;
+export function staleTikTokPrepCandidate(row, nowMs = Date.now()) {
+  if (!approvedDue(row, nowMs) || row.do_not_publish !== false || row.platform !== "TikTok"
+      || row.publish_status !== "Ready to Publish" || row.tiktok_draft_status !== "Preparing Assets"
+      || !/^rec[A-Za-z0-9]{14}$/.test(row.airtable_record_id || "")) return false;
+  const bag = bagOf(row);
+  const text = value => String(value ?? "").trim();
+  if (text(bag.TikTok_Draft_Status) && text(bag.TikTok_Draft_Status) !== "Preparing Assets") return false;
+  if (text(bag.Publish_Locked_By) !== "TTD0" || text(bag.Publish_Error_Stage)
+      || text(bag.Publish_Attempt_Count) !== "1"
+      || (text(bag.Studio_Publish_Dispatch_Count) && text(bag.Studio_Publish_Dispatch_Count) !== "0")
+      || [bag.Studio_Publish_Dispatch_At, bag.TikTok_Draft_Publish_ID, bag.TikTok_Publish_ID,
+          bag.TikTok_Draft_Email_Sent_At, bag.TikTok_Draft_Delivered_At, bag.Platform_Post_ID,
+          bag.Platform_Media_ID, bag.Manual_Published_URL].some(value => text(value))) return false;
+  const stamps = [row.updated_at, bag.Publish_Started_At, bag.Publish_Locked_At, bag.Last_Publish_Attempt_At]
+    .map(value => Date.parse(text(value)));
+  if (stamps.some(at => !Number.isFinite(at) || at > nowMs - TTD0_STALE_MS)) return false;
+  if (stamps[1] !== stamps[2] || stamps[1] !== stamps[3] || stamps[0] < stamps[1]) return false;
+  const type = `${row.platform_output_type || ""} ${row.studio_output_type || ""}`;
+  const cdn = cdnOf(row, bag);
+  const photo = /Slideshow|Photo/i.test(type);
+  return photo ? CDN_STILL.test(cdn) || row.image_output_selected === true : /Video/i.test(type) && cdnVideo(cdn);
+}
+
+export async function rearmStaleTikTokPrep(env, row, nowMs, rest = supabaseRest) {
+  if (!staleTikTokPrepCandidate(row, nowMs)) return false;
+  // Revision CAS: a concurrent native completion, receipt or authorized hold
+  // wins. Only the typed status and revision change; do not erase the bag,
+  // recreate a provider object, change schedule, or reset the attempt count.
+  const query = "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
+    + "&updated_at=eq." + encodeURIComponent(row.updated_at)
+    + "&tiktok_draft_status=eq.Preparing%20Assets&platform=eq.TikTok"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+    + "&publish_status=eq.Ready%20to%20Publish&do_not_publish=eq.false&auto_publish_enabled=eq.true"
+    + "&test_run_id=is.null&published_at=is.null&platform_post_url=is.null"
+    + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)&select=airtable_record_id,tiktok_draft_status,updated_at";
+  const at = new Date(nowMs).toISOString();
+  const changed = await rest(env, query, { method: "PATCH", headers: { Prefer: "return=representation" },
+    body: { tiktok_draft_status: "Ready for Assets", updated_at: at } });
+  return Array.isArray(changed) && changed.length === 1 && changed[0].airtable_record_id === row.airtable_record_id
+    && changed[0].tiktok_draft_status === "Ready for Assets" && Date.parse(changed[0].updated_at) === nowMs;
 }
 
 /** Saved container whose upload already failed. Polling it again cannot publish. */
@@ -658,7 +706,7 @@ async function finishPastDueGuardedCreates(env, options = {}) {
     "publish_hold_reason", "auto_publish_enabled", "scheduled_post_date",
     "publish_next_retry_at", "publish_asset_url", "studio_preview_url",
     "tiktok_draft_status", "tiktok_draft_type",
-    "image_output_selected", "image_count", "final_file_url", "render_total_frames",
+    "image_output_selected", "image_count", "final_file_url", "render_total_frames", "updated_at",
     receiptKeySelect(GUARDED_CREATE_RECEIPT_KEYS),
   ].join(",");
   const createEnv = withSupabaseEgressLane(env, "past_due_guarded_create");
@@ -703,8 +751,8 @@ async function finishPastDueGuardedCreates(env, options = {}) {
   }
   // Two IG Story creates, one first-send Facebook Story, one TTD0 prep, and
   // one TTD1 send per minute. A counted Facebook Story stays out of this lane.
-  const caps = { ig_story_create: 2, ig_reel_create: 1, tiktok_ttd0: 1, tiktok_ttd1: 1, fb_story_create: 1 };
-  const counts = { ig_story_create: 0, ig_reel_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0, fb_story_create: 0 };
+  const caps = { ig_story_create: 2, ig_reel_create: 1, tiktok_ttd0: 1, tiktok_ttd1: 1, fb_story_create: 1, tiktok_ttd0_rearm: 1 };
+  const counts = { ig_story_create: 0, ig_reel_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0, fb_story_create: 0, tiktok_ttd0_rearm: 0 };
   const picked = [];
   const seen = new Set();
   let stageRow = null;
@@ -712,9 +760,9 @@ async function finishPastDueGuardedCreates(env, options = {}) {
   for (const row of orderHistoricalPastDueRows([...tiktokRows, ...facebookStoryRows, ...rows],historical)) {
     if (!row?.airtable_record_id || seen.has(row.airtable_record_id) ||
         (exactIds && !exactIds.has(row.airtable_record_id)) || excluded.has(row.airtable_record_id)) continue;
-    const lane = pastDueGuardedCreateLane(row, nowMs);
+    const lane = pastDueGuardedCreateLane(row, nowMs) || (staleTikTokPrepCandidate(row, nowMs) ? "tiktok_ttd0_rearm" : null);
     if (!lane && !stageRow && pastDueStoryVideoStageCandidate(row, nowMs)) stageRow = row;
-    if (lane !== "ig_story_create" && lane !== "ig_reel_create" && lane !== "tiktok_ttd0" && lane !== "tiktok_ttd1" && lane !== "fb_story_create") continue;
+    if (!Object.hasOwn(caps, lane || "")) continue;
     if (counts[lane] >= caps[lane]) continue;
     seen.add(row.airtable_record_id);
     counts[lane] += 1;
@@ -728,11 +776,19 @@ async function finishPastDueGuardedCreates(env, options = {}) {
   }
   // Reel first: Story Graph creates can burn the waitUntil budget and leave
   // past-due Reels (11095) never pulsed even when they were in the pick list.
-  const laneRank = { ig_reel_create: 0, tiktok_ttd0: 1, tiktok_ttd1: 2, ig_story_create: 3, fb_story_create: 4 };
+  const laneRank = { ig_reel_create: 0, tiktok_ttd0: 1, tiktok_ttd1: 2, ig_story_create: 3, fb_story_create: 4, tiktok_ttd0_rearm: 5 };
   picked.sort((a, b) => (laneRank[a.lane] ?? 9) - (laneRank[b.lane] ?? 9));
   for (const item of picked) {
     const { lane, row } = item;
     try {
+      if (lane === "tiktok_ttd0_rearm") {
+        const rearmed = await rearmStaleTikTokPrep(createEnv, row, nowMs);
+        pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null,
+          ok: rearmed, skipped: rearmed ? null : "revision_changed_or_unconfirmed" });
+        // The next normal scheduler turn claims the ready status; no provider
+        // pulse is made during the re-arm turn.
+        continue;
+      }
       // Fresh-video fences block first-send collisions on the ordinary lane.
       // Past-due tips already missed their slot; skipping them forever keeps
       // Home Past Due stuck after a prior failed create claim.
