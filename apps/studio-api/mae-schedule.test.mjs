@@ -148,7 +148,7 @@ test("90 MAE posts fill all 30 days with three each", () => {
   for (const count of byDay.values()) assert.equal(count, 3);
 });
 
-test("91st post is Day 1 widest valid gap; 92nd is Day 2", () => {
+test("91st post is Day 1 at 7:00; 92nd is Day 2", () => {
   const zone = "America/New_York";
   const now = new Date("2026-10-05T08:00:00Z");
   const occupied = fillMaeHorizon(zone, { year: 2026, month: 10, day: 5 }, 30);
@@ -171,6 +171,18 @@ test("91st post is Day 1 widest valid gap; 92nd is Day 2", () => {
     horizonDays: 30,
   });
   assert.equal(dayOf(second, zone), "2026-10-06");
+  assert.deepEqual([localParts(first, zone), localParts(second, zone)], [{ hour: 7, minute: 0 }, { hour: 7, minute: 0 }]);
+});
+
+test("six posts per day stay inside the three windows before any other time is used", () => {
+  const zone = "America/New_York", now = new Date("2026-10-05T08:00:00Z"), occupied = [], seen = [];
+  const next = () => maePickBalancedSuggestedIso([], now, { timeZone: zone, occupiedMs: occupied, platformOccupiedMs: occupied, horizonDays: 5 });
+  for (let i = 0; i < 30; i++) {
+    const iso = next(), { hour, minute } = localParts(iso, zone);
+    seen.push(`${hour}:${minute}`); occupied.push(Date.parse(iso));
+  }
+  assert.deepEqual([...new Set(seen)], ["5:30", "11:30", "16:30", "7:0", "13:0", "18:0"]);
+  assert.ok(!seen.includes(`${localParts(next(), zone).hour}:${localParts(next(), zone).minute}`));
 });
 
 test("120th post is Day 30 overflow; 121st returns to Day 1", () => {
