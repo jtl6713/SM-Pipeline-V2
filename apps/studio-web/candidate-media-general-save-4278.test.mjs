@@ -188,3 +188,13 @@ test("#3334 candidate picker blocks incompatible additions but allows removing p
  pick("recNew");assert.deepEqual([...sandbox.ideaLibrarySelected],["recOld","recNew"]);
  sandbox.ideaLibrarySelected.add("recGraphic");pick("recGraphic");assert.deepEqual([...sandbox.ideaLibrarySelected],["recOld","recNew"]);assert.equal(paint,2);
 });
+
+test("#3334 a location-unverified photo is advice: it shows a label and can be selected",()=>{
+ const start=source.indexOf('  $("ideaLibraryGrid")?.addEventListener("click",'),end=source.indexOf('  $("ideaLibraryPickerForm")?.addEventListener',start);
+ let click;const messages=[];
+ const sandbox={activeIdea:{},candidateMediaBusy:false,candidateMediaUiAllowed:()=>true,ideaLibraryPickerTouched:false,ideaLibrarySelected:new Set(),ideaLibraryPickerItems:[{id:"recPlace",media_class:"Image",candidate_media_block_reason:null,location_confirmation_required:true}],renderIdeaLibraryPicker(){},setManageMessage:(...args)=>messages.push(args),$:()=>({addEventListener:(_event,fn)=>{click=fn;}})};
+ vm.createContext(sandbox);vm.runInContext(source.slice(start,end),sandbox);
+ click({target:{closest:selector=>selector==="[data-library-id]"?{dataset:{libraryId:"recPlace"}}:null}});
+ assert.deepEqual([...sandbox.ideaLibrarySelected],["recPlace"]);assert.equal(messages.length,0);
+ assert.match(source,/item\.location_confirmation_required\) \{\s+tags\.push\([^\n]*Location unverified · manual choice/);
+});

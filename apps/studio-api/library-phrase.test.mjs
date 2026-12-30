@@ -37,3 +37,18 @@ test("quoted search looks up the phrase in the asset name", () => {
     'FIND("staten island ferry", LOWER({Asset Name}))',
   );
 });
+
+test("quoted picker search sends one phrase filter to Supabase, with curly or straight quotes", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { libraryAssetSearchOrFilter } = await import("./supabase-pipeline-reads.mjs");
+  const source = readFileSync(new URL("./worker-functions-01.mjs", import.meta.url), "utf8");
+  const body = source.match(/function phraseOrQueryForSupabaseLibrary\(query\) \{[\s\S]*?\n\}/)[0];
+  const build = Function("libraryQuotedPhrase", "return " + body)(libraryQuotedPhrase);
+  for (const typed of ['"Lincoln Park Boardwalk"', "“Lincoln Park Boardwalk”", "'Lincoln Park Boardwalk'"]) {
+    assert.equal(build(typed), '"Lincoln Park Boardwalk"');
+    const filter = decodeURIComponent(libraryAssetSearchOrFilter(build(typed)));
+    assert.match(filter, /asset_name\.ilike\.\W*lincoln park boardwalk\W/);
+    assert.doesNotMatch(filter, /ilike\.\W*park\*/);
+  }
+  assert.equal(build(" boardwalk "), "boardwalk");
+});
