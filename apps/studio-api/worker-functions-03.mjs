@@ -89,6 +89,7 @@ import {
   listSupabaseManualActionOutputs,
   listSupabaseFocusedExceptionOutputs,
   readSupabaseShapedOutput,
+  readSupabaseExactOutputFamily,
   listSupabaseScheduleGrid,
   listSupabaseContentItems,
   listSupabaseOverviewPack,
@@ -11805,17 +11806,25 @@ export async function listStudioContinuationCandidates(env, options = {}) {
     const strict = options.requireCompleteRead === true;
     const links = outputRows.flatMap((row) => arrayOrEmpty(f(row, "Platform_Output")));
     const ids = links.filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || "")));
-    if (strict && (ids.length > limit || ids.length !== links.length))
-      throw new HttpError(409, "Production output links cannot be verified against the plan");
+    if (strict) {
+      if (ids.length > Math.min(limit,20) || ids.length !== links.length ||
+          new Set(ids).size !== ids.length || ids.some(id=>!/^rec[A-Za-z0-9]{14}$/.test(id)))
+        throw new HttpError(409, "Production output links cannot be verified against the plan");
+      try {
+        // One indexed exact read replaces up to twenty serial output reads
+        // inside the shared admission lease, with the same full receipt shape.
+        return await readSupabaseExactOutputFamily(env,ids);
+      } catch {
+        throw new HttpError(503, "Production output read unavailable during plan verification");
+      }
+    }
     const records = [];
     for (const id of ids.slice(0, limit)) {
       let row;
       try { row = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id); }
       catch (error) {
-        if (strict) throw new HttpError(503, "Production output read unavailable during plan verification");
         continue;
       }
-      if (strict && row?.id !== id) throw new HttpError(503, "Production output identity unverified during plan verification");
       records.push(row);
     }
     return records;

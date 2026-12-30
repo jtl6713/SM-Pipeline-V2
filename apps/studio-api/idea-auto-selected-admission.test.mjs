@@ -245,19 +245,25 @@ test("automatic monitoring preserves open revisions and avoids duplicate work on
  assert.equal(ambiguous.complete,false);assert.equal(reads,1);
 });
 
-test("a failed linked output read does not look like a missing destination",async()=>{
+test("a failed linked output family read does not look like a missing destination",async()=>{
  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  const body=source.slice(source.indexOf("export async function listStudioContinuationCandidates("),
   source.indexOf("/*__STUDIO_WORKER_END:listStudioContinuationCandidates__")).replace("export ","");
  class HttpError extends Error {constructor(status,message){super(message);this.status=status;}}
- let calls=0;
- const list=Function("outputRowsForProductionRequest","arrayOrEmpty","f","airtableFetch","HttpError",
-  body+";return listStudioContinuationCandidates")(async()=>[{Platform_Output:["recA","recB","recC"]}],x=>x,
-  (r,k)=>r[k],async(_env,_table,id)=>{calls++;if(id==="recB")throw Error("unavailable");return {id};},HttpError);
- const opts={requestRecordId:"recPlan",requireCompleteRead:true};
- await assert.rejects(list({},opts),{status:503});assert.equal(calls,2);
- await assert.rejects(list({},{...opts,limit:2}),{status:409});assert.equal(calls,2);
- assert.deepEqual(await list({},{requestRecordId:"recPlan"}),[{id:"recA"},{id:"recC"}]);
+ let batchCalls=0,individualCalls=0,links=ids.slice(0,3),failed=true;
+ const list=Function("outputRowsForProductionRequest","arrayOrEmpty","f","airtableFetch","HttpError","readSupabaseExactOutputFamily",
+  body+";return listStudioContinuationCandidates")(async()=>[{Platform_Output:links}],x=>x,
+  (r,k)=>r[k],async(_env,_table,id)=>{individualCalls++;if(id===ids[1])throw Error("unavailable");return {id};},HttpError,
+  async(_env,requested)=>{batchCalls++;assert.deepEqual(requested,links);if(failed)throw Error("unavailable");return requested.map(id=>({id}));});
+ const opts={requestRecordId:ids[8],requireCompleteRead:true};
+ await assert.rejects(list({},opts),{status:503});assert.equal(batchCalls,1);assert.equal(individualCalls,0);
+ await assert.rejects(list({},{...opts,limit:2}),{status:409});assert.equal(batchCalls,1);
+ failed=false;
+ assert.deepEqual(await list({},opts),links.map(id=>({id})));assert.equal(batchCalls,2);
+ links=[ids[0],ids[0]];
+ await assert.rejects(list({},opts),{status:409});assert.equal(batchCalls,2);
+ links=ids.slice(0,3);
+ assert.deepEqual(await list({},{requestRecordId:ids[8]}),[{id:ids[0]},{id:ids[2]}]);assert.equal(individualCalls,3);
 });
 
 test("complete operator-held-only family avoids producer and continuation work but remains incomplete",async()=>{
