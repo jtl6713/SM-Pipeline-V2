@@ -1,3 +1,4 @@
+import {verifyFacebookStoryOwnerRetirement} from "./factory-facebook-story-retirement-proof.mjs";
 // #4874: distinguish exact, already-recorded owner retirements from actionable
 // Factory diagnostics. No lifecycle mutation or provider read. Do not infer
 // retirement from Skipped/Do_Not_Publish alone, or from a sibling's status.
@@ -14,6 +15,8 @@ const frac=v=>{const m=typeof v==="string"?/[T ]\d{2}:\d{2}:\d{2}(?:\.(\d{1,6}))
 const sameTime=(a,b,now)=>Number.isFinite(timestamp(a))&&timestamp(a)>0&&timestamp(a)<=now&&timestamp(a)===timestamp(b)&&frac(a)!==null&&frac(a)===frac(b);
 
 export function verifyFactoryTerminalRetirement(row, now=Date.now()) {
+  const ownerStory=verifyFacebookStoryOwnerRetirement(row,now);
+  if(ownerStory)return ownerStory;
   const b=row?.error_messages;
   if(!b||typeof b!=="object"||Array.isArray(b)||!UUID.test(row.id||"")||
      !UUID.test(row.content_item_id||"")||!UUID.test(row.content_profile_id||"")||
