@@ -8416,6 +8416,7 @@ const AZ_SCHEDULE_LEAD_MS = 10 * 60 * 1000;
 /*__STUDIO_WORKER_EXTRACT:item4ReconcileVariants__*/
 /*__STUDIO_WORKER_EXTRACT:runItem4VariantPrepareCore__*/
 /*__STUDIO_WORKER_EXTRACT:ensureItem4VariantsReadyForPromotion__*/
+/*__STUDIO_WORKER_EXTRACT:prepareItem4VariantsForScheduledHandoff__*/
 /*__STUDIO_WORKER_EXTRACT:prepareItem4Variants__*/
 /*__STUDIO_WORKER_EXTRACT:getItem4Variants__*/
 /*__STUDIO_WORKER_EXTRACT:item4ResumePendingMasterAuthority__*/
