@@ -281,7 +281,8 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
       const scoped=exactIdeaIds.map(id=>rows.find(row=>row.airtable_record_id===id)).filter(Boolean).slice(0,limit);
       for(let start=0;start<scoped.length&&healthy();start+=3){
         const outcomes=await Promise.allSettled(scoped.slice(start,start+3).map(processRow));
-        result.errors+=outcomes.filter(outcome=>outcome.status==="rejected").length;
+        const rejected=outcomes.filter(outcome=>outcome.status==="rejected").length;
+        result.examined+=rejected;result.errors+=rejected;
       }
     }else for(const row of rows){
       if(result.queued>=limit||!healthy())break;
