@@ -249,3 +249,78 @@ test('#4874 restricted post-cancel Ideas performs only exact indexed lookup and 
  assert.deepEqual(await reconcileAutomaticNarratedIdeas(env,{...deps,exactIdeaIds:[ideas]}),{status:'scope_or_health_unverified'});assert.equal(commits,1);
  assert.deepEqual(await reconcileAutomaticNarratedIdeas(env,{...deps,exactIdeaIds:[ideas],rest:async()=>{throw Error('unavailable');}}),{status:'scope_or_health_unverified'});
 });
+
+
+// #5787 Chicago live cohort 2026-12-30: five Generated automatic videos,
+// Balanced sourcing, 6/6/7/7/9 owner-selected photos, range 5–10, four
+// destinations and inherited VO. No request, new-only acquisition or hold.
+// Synthetic IDs/assets exercise the production predicate without copying
+// owner media or inventing source-verification receipts for live records.
+const chicagoBalanced=(profile,selected,vo)=>({
+ ...fields(profile,selected),Candidate_Title:"Chicago neighborhood short",Primary_Location:"Chicago",
+ Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Asset_Sourcing_Mode:"balanced",
+ Studio_Candidate_Auto_Assigned_Ids:null,Production_Content_Type:"Vertical Short Video",
+ Production_Include_Voiceover:vo,Required_New_Image_Count:null,Asset_Readiness:"Needs new media",
+ Verified_Library_Asset_IDs:[],Production_Carousel_Slide_Count_Mode:"Target range",
+ Production_Carousel_Slide_Count:10,Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:10,
+ Production_Target_Platforms:["Instagram","Facebook","TikTok","YouTube"],
+});
+test("all five observed Balanced selected-media shapes qualify, preserve sourcing, and queue one native intent per restricted turn",async()=>{
+ const profile=rec(200),profileUuid="fixture-profile",at=Date.parse("2026-12-30T14:29:34Z");
+ for(const [index,count,vo] of [[1,6,null],[2,6,null],[3,7,"Use Profile Default"],[4,7,null],[5,9,"Use Profile Default"]]){
+  const selected=ids.slice(0,count),ideaId=rec(400+index),f=chicagoBalanced(profile,selected,vo);
+  let row={airtable_record_id:ideaId,content_profile_id:profileUuid,candidate_title:f.Candidate_Title,status:"Generated",
+    production_mode:"automatic",production_source:"idea",payload:structuredClone(f),
+    updated_at:"2026-12-30T10:22:56.14Z",created_at:"2026-12-29T03:27:00.00Z"};
+  let discovery=0,writes=0,sourceChecks=0;
+  const rest=async(_e,url,opts={})=>{
+    if(opts.method==="PATCH"){
+      assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));
+      writes++;row={...row,...opts.body};return [structuredClone(row)];
+    }
+    if(url.includes("payload->>Studio_Selected_VO_Pending=is.null")){
+      discovery++;
+      assert.ok(url.includes("payload->>Asset_Sourcing_Mode.eq.existing"));
+      assert.ok(url.includes("and(payload->>Asset_Sourcing_Mode.eq.balanced,payload->>Studio_Candidate_Auto_Assigned_Ids.is.null)"));
+      assert.match(url,new RegExp("airtable_record_id=eq."+ideaId+"&limit=1$"));
+      assert.doesNotMatch(url,/limit=100/);
+      if(row.payload.Studio_Selected_VO_Pending)return [];
+    }
+    return [structuredClone(row)];
+  };
+  const openRequests=async()=>[],resolveProfile=async()=>profileUuid;
+  const run=()=>reconcileAutomaticNarratedIdeas(env,{authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,
+    now:()=>at,uuid:()=>intent,exactIdeaIds:[ideaId],rest,resolveProfile,readProfile:async()=>({id:profile,fields:profileFields}),
+    openRequests,readAsset:async(_e,id)=>{sourceChecks++;return asset(id,profile,{Asset_Role:"Raw Photo",Location:"Owner's selected Chicago view",Raw_Source_Eligibility:null});},
+    commit:(_e,args)=>commitCandidateMedia(env,args,{rest,resolveProfile,openRequests})});
+  assert.deepEqual(automaticNarratedCandidate(f,at),{ids:selected,required:5,maximum:10,acquisition:false});
+  assert.equal((await run()).queued,1);
+  assert.equal(discovery,1);assert.equal(writes,1);assert.ok(sourceChecks>=count);
+  assert.equal(row.payload.Asset_Sourcing_Mode,"balanced");
+  assert.equal(row.payload.Asset_Readiness,"Library candidates");
+  assert.deepEqual(row.payload.Verified_Library_Asset_IDs,selected);
+  assert.deepEqual(row.payload.Studio_Selected_VO_Pending.selected_ids,selected);
+  assert.equal(row.payload.Studio_Selected_VO_Pending.status,"queued");
+  assert.equal(row.status,"Generated");assert.equal(row.production_mode,"automatic");
+  assert.equal((await run()).queued,0);assert.equal(writes,1);
+ }
+});
+
+test("Balanced admission excludes holds, machine selections, mismatched lists, new-only briefs, manual production, and explicit no-VO",()=>{
+ const profile=rec(200),selected=ids.slice(0,7),f=chicagoBalanced(profile,selected,null);
+ const denied=[
+  {Studio_Hold_At:revision},{Candidate_Status:"On Hold"},{Studio_Production_Mode:"manual"},
+  {Studio_Candidate_Manual_Selection:false},{Studio_Candidate_Auto_Assigned_Ids:selected},
+  {Studio_Candidate_Auto_Assigned_Ids:[]},{Production_Config_Notes:"media_asset_ids="+selected.slice(1).join(",")},
+  {Asset_Sourcing_Mode:"explore"},{Candidate_Title:"New original photos only"},
+  {Production_Include_Voiceover:"No"},{"Production Requests":[rec(77)]},
+  {Studio_Selected_VO_Pending:{status:"queued"}},{Studio_Selected_VO_Receipt:{}},
+  {Production_Carousel_Slide_Count_Min:8},
+ ];
+ for(const patch of denied)assert.equal(automaticNarratedCandidate({...f,...patch},instant),null,JSON.stringify(patch));
+ assert.equal(automaticNarratedRoute(f,{id:profile,fields:{...profileFields,Include_Voiceover:false}}),null);
+ const good={Asset_Role:"Raw Photo",Raw_Source_Eligibility:null,Location:"Owner-selected city view"};
+ assert.ok(automaticNarratedAsset(f,asset(selected[0],profile,good),profile,reject));
+ for(const patch of [{Asset_Role:"Final Output"},{Rights_Status:"Unknown"},{Do_Not_Use:true},{Raw_Source_Eligibility:"Ineligible"},{Content_Profile:[rec(999)]}])
+  assert.equal(automaticNarratedAsset(f,asset(selected[0],profile,{...good,...patch}),profile,reject),null);
+});
