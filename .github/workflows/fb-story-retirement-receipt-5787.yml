@@ -1,0 +1,90 @@
+name: Recover existing Facebook Story audit receipt 5787
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/fb-story-retirement-receipt-5787.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fb-story-retirement-receipt-5787.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3159-p0-meta-provider-history-getonly
+  cancel-in-progress: false
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test -f repair/scripts/fb-story-retirement-audit-5787.py
+          python repair/scripts/fb-story-retirement-audit-5787.py --self-test
+  read-existing:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.run_attempt == 1
+    needs: validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Recover the original accepted job ID from exact durable Ops shell audit and GET its receipt
+        env:
+          OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          test -n "$OPS_TOKEN"
+          # Do not execute the prior audit again. Read only the bounded existing
+          # shell-audit tail for the exact old commit and time window. No raw
+          # commands, IPs, credentials, unrelated IDs or database data logged.
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          command=r"""$ErrorActionPreference='Stop';
+          $p=Join-Path (Get-Location) 'Deployment Logs\Local Services\ops-shell-audit.log';
+          if(!(Test-Path -LiteralPath $p)){throw 'audit_missing'};
+          $found=@();
+          foreach($line in (Get-Content -LiteralPath $p -Encoding UTF8 -Tail 160)){
+            if($line -notmatch '^\[(2026-12-30T13:57:2[0-9]|2026-12-30T13:57:3[0-4])'){continue};
+            try {$j=($line.Substring($line.IndexOf('] ')+2)|ConvertFrom-Json)} catch {continue};
+            if($j.event -eq 'start' -and $j.command -like '*1a988e57baf00aca740c3d3a75af8ec7e22693ba/repair/scripts/fb-story-retirement-audit-5787.py*' -and $j.jobId -match '^[a-f0-9-]{36}$'){$found+=$j.jobId}
+          };
+          if($found.Count -ne 1){throw 'original_job_not_unique'};
+          Write-Output ('EXISTING_AUDIT_JOB='+$found[0]);"""
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+          [[ "$code" == 202 ]] || { echo 'existing audit lookup deferred'; exit 1; }
+          job=$(jq -er '.job.id' /tmp/start.json)
+          for attempt in $(seq 1 20); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/lookup.json
+            state=$(jq -r '.job.status' /tmp/lookup.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 2
+          done
+          original=$(python - <<'PY'
+          import json,re
+          j=json.load(open('/tmp/lookup.json'))['job'];assert j['status']=='ok'
+          a=re.findall(r'(?m)^EXISTING_AUDIT_JOB=([a-f0-9-]{36})\s*$',j['log']);assert len(a)==1;print(a[0])
+          PY
+          )
+          curl -fsS --max-time 15 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$original" -o /tmp/old.json
+          python - <<'PY'
+          import json,re
+          j=json.load(open('/tmp/old.json'))['job'];print('existing_job_status='+j['status'])
+          frames=[json.loads(s.split('=',1)[1]) for s in j.get('log','').splitlines() if s.startswith('FB_STORY_RETIREMENT_AUDIT=')]
+          if len(frames)!=1:
+              logs=j.get('log','')
+              # Categorize errors without printing raw logs or sensitive values.
+              for x in ('ModuleNotFoundError','ImportError','AssertionError','Timeout','bounded_audit_failed_','source_hash_mismatch','wrong_project','wrong_authority','script_failed','UnicodeEncodeError','Invoke-WebRequest','SyntaxError','ParserError'):
+                  if x in logs:print('original_error_category='+x)
+              raise SystemExit('Original receipt missing; no new database read attempted')
+          r=frames[0]
+          assert r['counted_unique']==84 and r['db']['calls']==2 and r['db']['rows']<=252 and r['db']['decoded_bytes']<=192*1024
+          assert r['database_writes']==r['provider_calls']==r['renderer_calls']==r['provider_publication_verified']==0
+          assert sum(g['count'] for g in r['groups'])==84
+          print('FB_STORY_RETIREMENT_AUDIT='+json.dumps(r,separators=(',',':')))
+          PY
