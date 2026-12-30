@@ -770,8 +770,11 @@ async function finishPastDueGuardedCreates(env, options = {}) {
   }
   const pulses = await loadPulses(options);
   const pulsed = [];
-  // The exact IDs must be durable before the first native or provider call.
-  if (options.journal && picked.length && !await options.journal(picked.map((item) => item.row.airtable_record_id))) {
+  // Only uncertain native/provider calls go in the interruption journal. A
+  // metadata-only revision CAS cannot have sent a draft; journaling it would
+  // create a false provider-reconciliation hold after a dead invocation.
+  const providerPicks = picked.filter(item => item.lane !== "tiktok_ttd0_rearm");
+  if (options.journal && providerPicks.length && !await options.journal(providerPicks.map((item) => item.row.airtable_record_id))) {
     return { pulsed, clearedDead, alignedClocks, skipped: "create_journal_unconfirmed" };
   }
   // Reel first: Story Graph creates can burn the waitUntil budget and leave
