@@ -22,7 +22,7 @@ import { verifiedPreparedDraft, SELECTED_VO_PENDING, selectedVoIntentMatches, bu
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
-import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead, readSupabaseExactMediaFamily } from "./supabase-pipeline-reads.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
@@ -15579,7 +15579,7 @@ export async function anotherVibeCutRoute(request, env, authorization) {
 }
 /*__STUDIO_WORKER_END:anotherVibeCutRoute__*/
 
-export async function createIdeaTimedScriptRoute(request, env, url, authorization, ctx = null, pendingIntentId = null) {
+export async function createIdeaTimedScriptRoute(request, env, url, authorization, ctx = null, pendingIntentId = null, onIntakeLeaseReleased = null) {
   const recordId = ideaRecordIdFromPath(url);
   let idea = await loadAuthorizedIdea(env, recordId, authorization);
   if (parseStoryFirstNotes(f(idea, "Production_Config_Notes"))) {
@@ -15808,8 +15808,11 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
             initial.row.payload[SELECTED_VO_PENDING]?.selection_revision !== selectionRevision))
           throw new HttpError(409, "Selected-photo revision changed before narration.");
         const catalog = [];
-        for (const id of ids) {
-          const asset = await selectedVoCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, id);
+        // The same canonical projected catalogue, one indexed exact-family
+        // read before narration; keep all later per-asset checkpoint guards.
+        const catalogAssets=await readSupabaseExactMediaFamily(env,ids);
+        for (let index=0;index<ids.length;index++) {
+          const id=ids[index],asset=catalogAssets[index];
           catalogReview(asset,id,idea.fields,profileId);
           catalog.push(ideaTimedScriptCatalogRow({id, record: asset, score: 100, confidence: "high"}));
         }
@@ -16074,7 +16077,8 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         message: "Voiceover timeline saved using all " + ids.length + " assigned photos. Automatic Production will prepare the outputs for Approval Factory. Nothing publishes."}, 202);
     } finally {
       await heartbeat.stop();
-      await runnerWorkerLease(env, "release", recordId, token);
+      const release=await runnerWorkerLease(env, "release", recordId, token);
+      if(pendingIntentId&&typeof onIntakeLeaseReleased==="function")onIntakeLeaseReleased(release?.released===true);
     }
   }
   // Create VO timeline is distinct from silently accepting a Photo Set.

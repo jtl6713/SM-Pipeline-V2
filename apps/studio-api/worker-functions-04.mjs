@@ -12964,6 +12964,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     admission_deferrals: deferredByGovernor,
     max_concurrency: READY_PRODUCTION_MAX_CONCURRENCY,
     results: settled,
+    ...(exactWake?{release_confirmed:releaseConfirmed}:{}),
     final_approval: "human_only",
   };
   stage = "finished";
