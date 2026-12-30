@@ -3,6 +3,7 @@ import { directHandoffClock, isDirectHandoffSource, validDirectHandoffClock } fr
 // #5787: SLA evidence is observational, never authorization to promote.
 // Versioned selected-VO acceptance is the first supported canonical arming event.
 export const IDEA_HANDOFF_TARGET_MS = 30 * 60_000;
+export const IDEA_HANDOFF_FAST_TARGET_MS = 60_000;
 const rec = /^rec[A-Za-z0-9]{14}$/;
 const rev = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const sole = value => Array.isArray(value) && value.length===1 ? value[0] : null;
@@ -131,7 +132,7 @@ export function buildHandoffEntry(clock, request, contentId, committed, now=new 
 export function measureHandoffSla(clock, entry, nowMs=Date.now(), promoted=false) {
   if (!validHandoffClock(clock) || !Number.isFinite(nowMs) || timestamp(clock.eligible_at)>nowMs)
     return {status:"unknown",reason:"authoritative_approval_arming_evidence_unavailable"};
-  const result={...clock,target_minutes:30};
+  const result={...clock,target_minutes:30,fast_target_ms:IDEA_HANDOFF_FAST_TARGET_MS};
   if (entry) {
     const t=timestamp(entry.entered_production_at);
     if (entry.schema==="studio.idea-production-entry.1" && entry.source==="canonical_promoted_complete_fanout" &&
@@ -140,11 +141,18 @@ export function measureHandoffSla(clock, entry, nowMs=Date.now(), promoted=false
         Number.isInteger(entry.output_count) && entry.output_count>0 &&
         t>=timestamp(clock.eligible_at) && t<=nowMs) {
       const elapsed=exactHandoffElapsedMs(t,timestamp(clock.eligible_at));
-      return {...result,status:elapsed<=IDEA_HANDOFF_TARGET_MS?"within_target":"late",elapsed_ms:elapsed,entered_production_at:entry.entered_production_at,content_item_id:entry.content_item_id};
+      const armedElapsed=exactHandoffElapsedMs(t,timestamp(clock.armed_at));
+      return {...result,status:elapsed<=IDEA_HANDOFF_TARGET_MS?"within_target":"late",elapsed_ms:elapsed,
+        fast_target_status:elapsed<IDEA_HANDOFF_FAST_TARGET_MS?"within_target":"late",
+        armed_to_production_ms:armedElapsed,
+        armed_fast_target_status:armedElapsed<IDEA_HANDOFF_FAST_TARGET_MS?"within_target":"late",
+        entered_production_at:entry.entered_production_at,content_item_id:entry.content_item_id};
     }
     return {...result,status:"unknown",reason:"production_entry_receipt_mismatch"};
   }
   return {...result,status:promoted?"unknown":nowMs>=timestamp(clock.deadline_at)?"deadline_passed_entry_unverified":"awaiting_entry_verification",
+    fast_target_status:promoted?"unknown":nowMs>=timestamp(clock.eligible_at)+IDEA_HANDOFF_FAST_TARGET_MS?"deadline_passed_entry_unverified":"awaiting_entry_verification",
+    armed_fast_target_status:promoted?"unknown":nowMs>=timestamp(clock.armed_at)+IDEA_HANDOFF_FAST_TARGET_MS?"deadline_passed_entry_unverified":"awaiting_entry_verification",
     ...(promoted?{reason:"historical_or_missing_production_entry_receipt"}:{})};
 }
 export function jobHandoffSla(job, nowMs=Date.now()) {

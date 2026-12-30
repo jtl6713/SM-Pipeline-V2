@@ -1,3 +1,4 @@
+import {validHandoffClock} from "./idea-production-handoff-sla.mjs";
 // #4874: existing durable jobs must receive turns independently of discovery.
 // Retain the original two discovery/backfill minutes. On the other three, an
 // R2-only queue pass can reach the ordinary canonical claim path with no new
@@ -24,4 +25,21 @@ export async function boundedFirstClaimRecovery(read, now=Date.now()) {
     return null;
   }));
   return jobs.filter(Boolean);
+}
+
+// An exact, fresh accepted selected-photo revision can request one immediate
+// native queue turn after its intake lease has been released. This is a
+// selector only: actual admission and current canonical gates still apply.
+export function freshAcceptedWakeJob(job, identity, now = Date.now()) {
+  const clock=job?.handoff_clock;
+  if(!identity || !job || job.idea_id!==identity.idea_id ||
+      job.production_request_id!==identity.request_id ||
+      job.selected_photo_revision!==identity.selection_revision ||
+      job.status!=="queued" || !["discovered","rediscovered"].includes(job.stage) ||
+      job.owner!==null || job.lease_expires_ms!==0 || job.last_error ||
+      job.consecutive_admission_deferrals || !Number.isSafeInteger(job.next_attempt_ms) ||
+      job.next_attempt_ms>now || clock?.source!=="selected_vo_acceptance" ||
+      !validHandoffClock(clock,job)) return null;
+  const armed=Date.parse(clock.armed_at);
+  return Number.isFinite(now)&&armed<=now&&now-armed<60000?job:null;
 }

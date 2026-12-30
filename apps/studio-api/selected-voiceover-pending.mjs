@@ -257,7 +257,7 @@ export async function recoverExhaustedSelectedVo(env,{rest,shape,authorize,verif
 // One bounded, due candidate per minute. Never let a cooling-down row at the
 // head prevent unrelated due work. The shared Runner lease remains the only
 // heavy-work admission authority.
-export async function runSelectedVoPending(env, {rest, shape, authorize, execute, verifyRecovery, now=Date.now}) {
+export async function runSelectedVoPending(env, {rest, shape, authorize, execute, verifyRecovery, onAccepted, now=Date.now}) {
   const nowMs=now(), dueAt=new Date(nowMs).toISOString();
   const dueFilter="&or=(payload->Studio_Selected_VO_Pending->>next_attempt_at.is.null,payload->Studio_Selected_VO_Pending->>next_attempt_at.lte."+encodeURIComponent(dueAt)+")";
   const rows = await rest(env,"idea_candidates?payload->Studio_Selected_VO_Pending->>status=eq.queued"+dueFilter+"&select="+PENDING_SELECT+"&order=updated_at.asc&limit=1");
@@ -307,8 +307,17 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
         return finish("admission_configuration_requires_review",true,p.attempts||0,reason);
       return retry({admissionReason:reason||"unknown"});
     }
-    if (response.status===202 && result?.automatic_selected_media===true && result?.queued===true)
+    if (response.status===202 && result?.automatic_selected_media===true && result?.queued===true) {
+      // execute has settled (including its intake lease release). The durable
+      // Ready queue remains the fallback; a failed wake must never retry intake.
+      if(typeof onAccepted==="function" && ID.test(String(result.production_request_id||"")) &&
+          typeof p.selection_revision==="string") {
+        try { await onAccepted({idea_id:idea.id,request_id:result.production_request_id,
+          selection_revision:p.selection_revision},authorization); }
+        catch { console.warn("SELECTED_VO_IMMEDIATE_HANDOFF deferred"); }
+      }
       return {examined:1,status:"accepted"};
+    }
     return retry({status:response.status,...(response.status>=400&&response.status<500?{failure:{code:"request_review_unverified"}}:{})});
   } catch(error) {
     return retry({status:Number(error?.status||0),leaseLost:error?.message==="shared_workload_lease_lost",failure:error?.selectedVoFailure||((Number(error?.status)>=400&&Number(error?.status)<500)?{code:"request_review_unverified"}:null)});

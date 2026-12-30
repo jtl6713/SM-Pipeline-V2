@@ -5,7 +5,7 @@ import { readyProductionCronJournal } from "./ready-production-cron-journal.mjs"
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
-import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
+import {boundedFirstClaimRecovery,freshAcceptedWakeJob} from "./ready-production-dispatch-budget.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof, photoReadyCommittedContinuation } from "./photo-ready-auto-route.mjs";
@@ -12467,8 +12467,13 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // #907: bounded run trace on the existing Worker R2 binding.
   const startedAt = new Date().toISOString();
   const queueOnly = options.queueOnly === true;
+  const exactWake=options.exactAcceptedWake||null;
+  if(exactWake && (!queueOnly || !options.authorization?.authorized ||
+      !options.authorization.permissions?.ideas_promote || !options.authorization.permissions?.production_configure ||
+      !/^rec[A-Za-z0-9]{14}$/.test(exactWake.idea_id||""))) return {ok:false,status:"wake_scope_unverified"};
   let stage = queueOnly ? "list" : "authorization";
   const recordRun = async (status, detail = {}) => {
+    if(exactWake)return; // do not displace the scheduled agent heartbeat
     try {
       const key="studio/state/ready-production/v1/last-run.json";
       const prior=await env.STUDIO_MEDIA.get(key);
@@ -12548,6 +12553,12 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   stage = "list";
   await recordRun("running");
   // Rotate the bounded R2 scan to avoid starving later keys.
+  let page;
+  if(exactWake){
+    const job=freshAcceptedWakeJob(await readyProductionRead(env.STUDIO_MEDIA,exactWake.idea_id),exactWake);
+    if(!job)return {ok:true,status:"wake_not_due"};
+    page={jobs:[job],scanned:1,nextCursor:null};
+  }else{
   const scanKey = "studio/state/ready-production/v1/scan-cursor.json";
   let scanCursor = null;
   try {
@@ -12556,7 +12567,6 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   } catch (error) {
     console.warn("Ready-production scan cursor read failed", String(error?.message || error).slice(0, 140));
   }
-  let page;
   try {
     page = await readyProductionListPage(env.STUDIO_MEDIA, {
       maxScan: options.maxScan || 500, cursor: scanCursor,
@@ -12568,7 +12578,6 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     console.warn("Ready-production cursor invalid; restarting scan", String(error?.message || error).slice(0, 140));
     page = await readyProductionListPage(env.STUDIO_MEDIA, { maxScan: options.maxScan || 500 });
   }
-  const jobs = page.jobs;
   try {
     await env.STUDIO_MEDIA.put(scanKey, JSON.stringify({
       cursor: page.nextCursor, scanned: page.scanned, updated_at: new Date().toISOString(),
@@ -12576,6 +12585,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   } catch (error) {
     console.warn("Ready-production scan cursor write failed", String(error?.message || error).slice(0, 140));
   }
+  }
+  const jobs=page.jobs;
   // Include newly discovered jobs across scan segments; claim guards remain.
   const seenJobs = new Set(jobs.map((job) => job.idea_id));
   for (const entry of enqueued) {
@@ -12585,7 +12596,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   }
   // Exact incident-scoped first claims stay inside ordinary ranking and admission.
   // No canonical read or mutation until normal authorization and claim.
-  if(queueOnly)for(const job of await boundedFirstClaimRecovery(id=>readyProductionRead(env.STUDIO_MEDIA,id))){
+  if(queueOnly&&!exactWake)for(const job of await boundedFirstClaimRecovery(id=>readyProductionRead(env.STUDIO_MEDIA,id))){
     const index=jobs.findIndex(row=>row.idea_id===job.idea_id);
     if(index>=0)jobs[index]=job;else jobs.push(job);
     selectedReadyIds.add(job.idea_id);
@@ -12712,7 +12723,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // retry window even if the rotating R2 page moved on. No canonical reads,
   // new scheduler, claim override or early retry.
   let capacityRetryCandidate=null;
-  try{
+  if(!exactWake)try{
     const retry=await readReadyCapacityRetryHint(env.STUDIO_MEDIA,jobs);
     if(retry){
       capacityRetryCandidate=retry.idea_id;
@@ -12721,7 +12732,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   }catch{console.warn("Ready-production capacity retry hint unavailable");}
   // Preserve one ordinary overdue complete-materialized monitor when the
   // rotating page moves away. R2 selection hint only; claim/governor unchanged.
-  try {
+  if(!exactWake)try {
     const agedMonitor=await observeReadyAgedMonitor(env.STUDIO_MEDIA,jobs);
     if(agedMonitor&&!jobs.some(row=>row.idea_id===agedMonitor.idea_id))jobs.push(agedMonitor);
   } catch { console.warn("Ready-production aged-monitor hint unavailable"); }
@@ -12737,7 +12748,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // Exact one-time stale receipt-only turn. No new production dispatch and no
   // new database query unless native shared admission and exact R2 claim succeed.
   let exactCompletion=null;
-  if(studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)){
+  if(!exactWake&&studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)){
     try{
       exactCompletion=await exactCompletionCandidate(id=>readyProductionRead(env.STUDIO_MEDIA,id));
       selected=prioritizeCompletionCandidate(selected,exactCompletion,Math.min(READY_PRODUCTION_MAX_CONCURRENCY,options.maxConcurrency||READY_PRODUCTION_MAX_CONCURRENCY));
@@ -12757,6 +12768,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const deferredByGovernor = [];
   const deferAdmission = async (job, reason) => {
     deferredByGovernor.push({ idea_id: job.idea_id, reason });
+    // This extra opportunity is not a scheduled deferral. On contention,
+    // retain the original due job for the normal dispatcher without backoff.
+    if(exactWake)return;
     try {
       const generation=exactCompletion?.idea_id===job.idea_id?completionClaimGeneration(job):null;
       if(exactCompletion?.idea_id===job.idea_id&&!generation)return;
