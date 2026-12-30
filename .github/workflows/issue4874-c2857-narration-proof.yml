@@ -1,0 +1,124 @@
+name: Issue 4874 exact C2857 narration evidence
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue4874-c2857-narration-proof.py', '.github/workflows/issue4874-c2857-narration-proof.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue4874-c2857-narration-proof.py', '.github/workflows/issue4874-c2857-narration-proof.yml']
+permissions:
+  contents: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n .github/scripts/issue4615-ops-admit.sh
+          bash .github/scripts/issue4615-ops-admit.test.sh
+          python -m py_compile repair/scripts/issue4874-c2857-narration-proof.py
+          python repair/scripts/issue4874-c2857-narration-proof.py --self-test
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          t=ast.parse(Path('repair/scripts/issue4874-c2857-narration-proof.py').read_text())
+          calls=[n.func.attr for n in ast.walk(t) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)]
+          assert not set(calls)&{'post','put','patch','delete','request','execute','popen'}
+          PY
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Wait for the original exact attempt history window to close
+        run: |
+          set -euo pipefail
+          now=$(date +%s)
+          wait_seconds=$(( 1798671191 - now ))
+          if (( wait_seconds > 480 )); then
+            echo "Original attempt history window not yet closed"
+            exit 1
+          fi
+          if (( wait_seconds > 0 )); then sleep "$wait_seconds"; fi
+      - name: Protected read-only local evidence
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import base64,gzip,hashlib,json
+          from pathlib import Path
+          source=Path('repair/scripts/issue4874-c2857-narration-proof.py').read_bytes()
+          packed=base64.b64encode(gzip.compress(source,compresslevel=9)).decode()
+          expected=hashlib.sha256(source).hexdigest()
+          command=r"""$ErrorActionPreference='Stop';
+          $r='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
+          $e=Join-Path $r '.venv\Scripts\python.exe'
+          if (!(Test-Path $e)) { throw 'runner_python_missing' }
+          $t=Join-Path $env:TEMP ('n2857-'+[guid]::NewGuid().ToString('N')+'.py')
+          $o=$env:PYTHONPATH;$u=$env:PYTHONDONTWRITEBYTECODE;$c=Get-Location
+          try {
+            $m=[IO.MemoryStream]::new([Convert]::FromBase64String('@@PACKED@@'))
+            $z=[IO.Compression.GzipStream]::new($m,[IO.Compression.CompressionMode]::Decompress)
+            $f=[IO.File]::Create($t)
+            try { $z.CopyTo($f) } finally { $f.Dispose(); $z.Dispose(); $m.Dispose() }
+            if ((Get-FileHash $t -Algorithm SHA256).Hash.ToLowerInvariant() -ne '@@HASH@@') { throw 'source_hash_mismatch' }
+            $env:PYTHONPATH=$r;$env:PYTHONDONTWRITEBYTECODE='1';cd $r
+            Write-Output 'NARRATION2857_TRANSPORT=source_verified'
+            & $e $t
+            if ($LASTEXITCODE -ne 0) { throw 'probe_failed' }
+          } finally {
+            cd $c;$env:PYTHONPATH=$o;$env:PYTHONDONTWRITEBYTECODE=$u
+            Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
+          }"""
+          command='\n'.join(line.strip() for line in command.splitlines()).replace("@@PACKED@@",packed).replace("@@HASH@@",expected)
+          assert len(command)<8000,"Ops command size"
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          BASE="$BASE" OPS_TOKEN="$selected" REQUEST_FILE=/tmp/request.json RESPONSE_FILE=/tmp/start.json bash .github/scripts/issue4615-ops-admit.sh
+          job=$(jq -er '.job.id' /tmp/start.json)
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 145); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 4
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          rows=[json.loads(line.split('=',1)[1]) for line in lines if re.fullmatch(r'NARRATION2857=\{.*\}',line)]
+          for row in rows:
+              print('NARRATION2857='+json.dumps(row,separators=(',',':')))
+          for line in lines:
+              if re.fullmatch(r'NARRATION2857_(?:TRANSPORT|STOP|STAGE)=[A-Za-z_]+',line):
+                  print(line)
+          for line in lines:
+              if re.fullmatch(r'NARRATION2857_(?:CALLS|BYTES)=\{.*\}',line) or re.fullmatch(r'NARRATION2857_HTTP=(supabase|history|audio):[0-9]{3}',line): print(line)
+          print('narration2857_probe_rows='+str(len(rows)))
+          assert job['status']=='ok', 'protected_observation_failed'
+          assert sorted(x['content'] for x in rows)==[2857], 'exact_scope_incomplete'
+          assert lines.count('NARRATION2857_READONLY_COMPLETE=PASS')==1
+          PY
