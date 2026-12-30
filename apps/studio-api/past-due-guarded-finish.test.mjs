@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, pastDueStoryVideoStageCandidate, studioFinishPastDueGuardedCreates } from "./past-due-guarded-finish.mjs";
+import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, pastDueStoryVideoStageCandidate, studioFinishPastDueGuardedCreates, staleTikTokPrepCandidate, rearmStaleTikTokPrep } from "./past-due-guarded-finish.mjs";
 
 const NOW = Date.parse("2026-12-13T05:50:00.000Z");
 const MP4 = "https://media.chicagoshining.com/studio/previews/jobs/job.mp4";
@@ -28,6 +28,67 @@ function row(overrides = {}) {
     ...overrides,
   };
 }
+
+function stalePrep() {
+  const at = new Date(NOW - 2 * 60 * 60 * 1000).toISOString();
+  return row({ airtable_record_id: "rec11111111111111", platform: "TikTok", platform_output_type: "TikTok Video", tiktok_draft_status: "Preparing Assets",
+    updated_at: at, error_messages: { Publish_Locked_By: "TTD0", Publish_Locked_At: at, Publish_Started_At: at,
+      Last_Publish_Attempt_At: at, Publish_Attempt_Count: 1 } });
+}
+
+test("stale first TTD0 preparation is a metadata rearm, not provider delivery", async () => {
+  const candidate = stalePrep();
+  assert.equal(staleTikTokPrepCandidate(candidate, NOW), true);
+  assert.equal(pastDueGuardedCreateLane(candidate, NOW), null);
+  for (const changes of [ { do_not_publish:true }, { do_not_publish:null }, { publish_hold_reason:"user hold" },
+    { review_status:"Pending Review" }, { published_at:candidate.updated_at }, { platform_post_url:"https://example.com" },
+    { updated_at:new Date(NOW-1000).toISOString() }, { updated_at:"invalid" }, { auto_publish_enabled:false },
+    { test_run_id:"test" }, { scheduled_post_date:new Date(NOW+1000).toISOString() } ]) {
+    assert.equal(staleTikTokPrepCandidate({...candidate,...changes},NOW),false,JSON.stringify(changes));
+  }
+  for (const changes of [{Publish_Locked_By:"TTD1"},{Publish_Locked_At:"invalid"},{Publish_Started_At:null},
+    {Last_Publish_Attempt_At:new Date(NOW-1000).toISOString()},{Publish_Attempt_Count:2},{Publish_Attempt_Count:null},
+    {Studio_Publish_Dispatch_Count:1},{Studio_Publish_Dispatch_At:candidate.updated_at},{TikTok_Draft_Publish_ID:"id"},
+    {TikTok_Publish_ID:"id"},{TikTok_Draft_Email_Sent_At:"receipt"},{TikTok_Draft_Delivered_At:"receipt"},
+    {Manual_Published_URL:"receipt"},{Platform_Post_ID:"id"},{Platform_Media_ID:"id"},{TikTok_Draft_Status:"Processing"}]) {
+    assert.equal(staleTikTokPrepCandidate({...candidate,error_messages:{...candidate.error_messages,...changes}},NOW),false,JSON.stringify(changes));
+  }
+  const calls=[];
+  const rest=async (_,query,options)=>{calls.push({query,options});return [{airtable_record_id:candidate.airtable_record_id,tiktok_draft_status:"Ready for Assets",updated_at:new Date(NOW).toISOString()}];};
+  assert.equal(await rearmStaleTikTokPrep({},candidate,NOW,rest),true);
+  assert.equal(calls.length,1);
+  assert.match(calls[0].query,/updated_at=eq\./);
+  assert.match(calls[0].query,/do_not_publish=eq.false/);
+  assert.deepEqual(calls[0].options.body,{tiktok_draft_status:"Ready for Assets",updated_at:new Date(NOW).toISOString()});
+  assert.equal(await rearmStaleTikTokPrep({},candidate,NOW,async()=>[]),false);
+  assert.equal(await rearmStaleTikTokPrep({},{...candidate,do_not_publish:true},NOW,rest),false);
+  assert.equal(calls.length,1);
+});
+
+test("scoped autonomous cycle rearms at most once, keeps three bounded reads and never pulses TTD1", async () => {
+  const candidate=stalePrep(), id=candidate.airtable_record_id;
+  const original=globalThis.fetch;
+  let reads=0,writes=0,pulses=0,journals=0;
+  try {
+    globalThis.fetch=async (url,init={})=>{
+      const u=new URL(String(url));
+      if(init.method==="PATCH") {
+        writes++; assert.equal(u.searchParams.get("airtable_record_id"),"eq."+id);
+        assert.equal(u.searchParams.get("updated_at"),"eq."+candidate.updated_at);
+        return new Response(JSON.stringify([{airtable_record_id:id,tiktok_draft_status:"Ready for Assets",updated_at:new Date(NOW).toISOString()}]),{status:200});
+      }
+      reads++; assert.equal(u.searchParams.get("airtable_record_id"),`in.(${id})`);
+      const {error_messages:bag,...fields}=candidate;
+      return new Response(JSON.stringify([{...fields,...Object.fromEntries(GUARDED_CREATE_RECEIPT_KEYS.map(k=>[k,bag[k]??null]))}]),{status:200});
+    };
+    const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"test-key",STUDIO_OVERDUE_SHARED_FENCE:"false"};
+    const pulse=async()=>{pulses++;throw new Error("unexpected provider pulse");};
+    const opts={exactRecordIds:[id],nowMs:NOW,pulses:{tiktok_ttd0:pulse,tiktok_ttd1:pulse},journal:async()=>{journals++;return true;}};
+    const result=await studioFinishPastDueGuardedCreates(env,opts);
+    assert.equal(reads,3);assert.equal(writes,1);assert.equal(pulses,0);assert.equal(journals,0);
+    assert.deepEqual(result.pulsed.map(({lane,ok})=>({lane,ok})),[{lane:"tiktok_ttd0_rearm",ok:true}]);
+  } finally {globalThis.fetch=original;}
+});
 
 test("IG Story with CDN and no container is a create", () => {
   assert.equal(pastDueGuardedCreateLane(row(), NOW), "ig_story_create");
