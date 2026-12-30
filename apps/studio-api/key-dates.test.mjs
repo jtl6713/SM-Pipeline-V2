@@ -46,7 +46,8 @@ test("per-event authorization requires six unique destinations, topical copy and
   const item=dueEvents(calendar.events,[profile],clock)[0];
   const receipt=await occurrence(item,org);
   const rows=["Instagram","Facebook","YouTube","TikTok","Facebook","Instagram"].map((platform,i)=>({
-    platform,airtable_record_id:"rec"+i,studio_output_type:i<4?"Reel":"Story",output_title:"Christmas",updated_at:"t"}));
+    platform,airtable_record_id:"rec"+i,studio_output_type:i<4?"Reel":"Story",output_title:"Christmas",updated_at:"t",
+    do_not_publish:false,output_status:"Ready for Review",render_status:"Rendered"}));
   let submitted=0;
   const run=()=>runKeyDates({...ctx,calendar,rest:async path=>path.startsWith("idea_candidates")?
     [{airtable_record_id:receipt.id,id:crypto.randomUUID(),receipt}]:path.startsWith("production_requests")?
@@ -120,4 +121,34 @@ test("a 40-event calendar expands to 200 and rejects a 201st event before writin
   },create:async()=>prepared++});
   assert.equal(reads,1);
   assert.equal(prepared,1);
+});
+
+test("planner suggestions can reach Factory QA but commitments, holds and incomplete renders cannot",async()=>{
+  const calendar={events:[{...defaultEvents()[0],auto:true}]};
+  const receipt=await occurrence(dueEvents(calendar.events,[profile],clock)[0],org);
+  const rows=["Instagram","Facebook","YouTube","TikTok","Facebook","Instagram"].map((platform,i)=>({
+    platform,airtable_record_id:"rec"+i,studio_output_type:i<4?"Reel":"Story",output_title:"Christmas",
+    updated_at:"t",do_not_publish:false,output_status:"Ready for Review",render_status:"Rendered",
+    scheduled_post_date:"2027-01-20T15:00:00Z",studio_scheduled_at:null
+  }));
+  let submissions=0;
+  const run=()=>runKeyDates({...ctx,calendar,rest:async path=>{
+    if(path.startsWith("idea_candidates"))return [{airtable_record_id:receipt.id,id:crypto.randomUUID(),receipt}];
+    if(path.startsWith("production_requests"))return [{promoted_content_item_id:"owner"}];
+    assert.match(path,/studio_scheduled_at/);
+    return rows;
+  },submit:async()=>{submissions++;}});
+  assert.equal(await run(),"submitted");
+  for(const [key,value] of Object.entries({
+    studio_scheduled_at:"2026-12-25T14:00:00Z",review_status:"Approved",output_status:"Rejected",
+    publish_status:"Ready to Schedule",auto_publish_enabled:true,render_status:"Rendering",
+    platform_post_url:"post",youtube_stage:"private",tiktok_draft_status:"sent",publish_hold_reason:"QA",
+    do_not_publish:null,published_at:"2026-12-25T10:00:00Z"
+  })){
+    const original=rows[0];
+    rows[0]={...original,[key]:value};
+    assert.equal(await run(),"review",key);
+    rows[0]=original;
+  }
+  assert.equal(submissions,1);
 });
