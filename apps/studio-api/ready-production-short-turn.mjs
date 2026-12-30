@@ -1,3 +1,4 @@
+import { measureHandoffSla } from "./idea-production-handoff-sla.mjs";
 // #4874: only a complete, request-scoped durable variant queue can be left
 // for its existing native drain. A Partial/failed/ambiguous queue must take
 // the established repair path. A yield is not a Production entry receipt.
@@ -47,4 +48,30 @@ export function mayYieldReadyVariantTurn(turn, reconciled) {
 // uses one canonical I4 observation, never a second polling loop.
 export function scheduledPhotoPromotionOptions(turn, photoRoute) {
   return turn?.shortReadback===true && Boolean(photoRoute) ? {deferPendingReadback:true} : {};
+}
+
+// The already-committed fanout receipt is the only authority to exit an
+// admission turn. No extra query, retrospective clock, or render assertion.
+export function verifiedPhotoAdmissionEntry(clock,request,entry=request?.fields?.Studio_Production_Handoff_Receipt,now=Date.now()){
+  const f=request?.fields||{},sole=ids=>Array.isArray(ids)&&ids.length===1?ids[0]:null;
+  if(clock?.source!=="photo_wait_ready"||clock.approval_required!==false||
+     f.Request_Status!=="Promoted"||f.Test_Run_ID||entry?.request_id!==request?.id||
+     sole(f.Idea_Candidate)!==clock.idea_id||sole(f.Promoted_Content_Item)!==entry?.content_item_id||
+     (f.Content_Profile!=null&&(!Array.isArray(f.Content_Profile)||f.Content_Profile.length>1||
+       (f.Content_Profile.length===1&&sole(f.Content_Profile)!==clock.profile_id)))||
+     !Number.isSafeInteger(entry?.output_count)||entry.output_count<1||entry.output_count>20)return null;
+  const saved=f.Studio_Production_Handoff_Receipt;
+  if(!saved || ["schema","source","idea_id","profile_id","request_id","content_item_id","selection_revision","entered_production_at","output_count"]
+      .some(k=>saved[k]!==entry[k]))return null;
+  const measured=measureHandoffSla(clock,entry,now,true);
+  if(!["within_target","late"].includes(measured.status))return null;
+  return {handoff_clock:clock,handoff_entry:entry,output_count:entry.output_count,expected_output_count:entry.output_count,
+    missing_output_routes:[],plan_check_reason:"canonical_fanout_verified_factory_unobserved"};
+}
+
+// Restrict the one-owner handoff to a fresh initial native producer.
+// Existing stamp/manual/revision or recovery jobs keep established behavior.
+export function shouldTransferPhotoPreparation(flag,clock,request,entry,job,now=Date.now()){
+  return flag===true && (!job || (!job.job_id && !job.step) || job.step==="themes") &&
+    Boolean(verifiedPhotoAdmissionEntry(clock,request,entry,now));
 }

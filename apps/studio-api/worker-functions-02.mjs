@@ -2,7 +2,7 @@ import { directHandoffClock, directHandoffRequestMatches, isDirectHandoffSource 
 import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla, recordCommittedHandoffObservation, projectHandoffRequestProfile } from "./idea-production-handoff-sla.mjs";
 import { selectedVoDeliveryRequestMatches } from "./selected-voiceover-intake.mjs";
 import { promotionReadAttempts, promotionHandoffNotStarted } from "./submitted-approval-recovery.mjs";
-import { verifiedPendingVariantHandoff } from "./ready-production-short-turn.mjs";
+import { verifiedPendingVariantHandoff,shouldTransferPhotoPreparation } from "./ready-production-short-turn.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { recoverMiamiPartialFanout20261213, MIAMI_FANOUT_TARGET_20261213 } from "./miami-partial-fanout-recovery-20261213.mjs";
@@ -13382,12 +13382,18 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
     // include approved/published siblings. Do not repeat parent arming,
     // narration, P3 or directive stamping after filling missing destinations.
     // The existing guarded producer owns the normal continuation.
+    const producerOwnsPreparation=options.producerOwnsPreparation===true && shouldTransferPhotoPreparation(true,
+      handoffClock,requestRecord,handoffEntry,parseStudioProductionJob(requestRecord));
     const continuation = (options.resumeExistingProducerOnly === true
       ? (async()=>{
           const currentJob=parseStudioProductionJob(requestRecord);
           if (currentJob?.step!=="stamp" || !currentJob.job_id) return null;
           return enqueueStudioProductionJob(env, requestRecordId, {resume:true});
         })()
+      : producerOwnsPreparation
+        // Native governed producer owns preparation. Never run a second
+        // Worker P2/P3 or caption/script writer beside it.
+        ? enqueueStudioProductionJob(env,requestRecordId)
       : completeProductionRequestPromotionSideEffects(
         env,
         requestRecordId,
@@ -13671,7 +13677,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
 
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
-      env, requestRecordId, ideaRecord, ctx, { recoveryHold: requestStatus !== "Promoted", promotionReadbackRecovery: true }
+      env, requestRecordId, ideaRecord, ctx, { recoveryHold: requestStatus !== "Promoted", promotionReadbackRecovery: true,producerOwnsPreparation:shortReadback }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -13714,7 +13720,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
       promotionReadAttempts(f(requestRecord, "Submitted_At"), autonomous ? 24 : 3), autonomous ? 1250 : 750);
     if (promotionCompleted(ideaRecord)) {
       const finalized = await finalizeProductionRequestPromotion(
-        env, requestRecordId, ideaRecord, ctx, { recoveryHold: true, promotionReadbackRecovery: true }
+        env, requestRecordId, ideaRecord, ctx, { recoveryHold: true, promotionReadbackRecovery: true,producerOwnsPreparation:shortReadback }
       );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -13852,7 +13858,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
       env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true,
-        promotionReadbackRecovery: promotionHandoff?.promotionReadbackRecovery === true }
+        promotionReadbackRecovery: promotionHandoff?.promotionReadbackRecovery === true,producerOwnsPreparation:shortReadback }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {

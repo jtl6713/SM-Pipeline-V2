@@ -81,6 +81,25 @@ def find_matches(items, texts, voice, start, end):
     need([r["date_unix"] for r in found]==sorted(r["date_unix"] for r in found),"provider_order")
     return counts,found
 
+def original_claim_candidates(items, voice, start, end, expected, fingerprint):
+    """Compare provider history to the lease, not to the presently saved script."""
+    scoped={}
+    for row in items:
+        if not (row.get("voice_id")==voice and row.get("model_id")==MODEL and
+                row.get("source")=="TTS" and type(row.get("date_unix")) is int and
+                start<=row["date_unix"]<=end and isinstance(row.get("text"),str)):
+            continue
+        ident=row.get("history_item_id")
+        need(isinstance(ident,str) and re.fullmatch(r"[A-Za-z0-9_-]{8,128}",ident),"history_id_invalid")
+        need(ident not in scoped or scoped[ident]==row,"history_conflict")
+        scoped[ident]=row
+    matching=[r for r in scoped.values() if fingerprint(voice,r["text"])==expected]
+    need(all(isinstance(r.get("request_id"),str) and r["request_id"] and
+             r.get("content_type")=="audio/mpeg" for r in matching),"provider_request_invalid")
+    return len(scoped),[{"history_item_id":r["history_item_id"],"request_id":r["request_id"],
+                         "date_unix":r["date_unix"],"text_sha256":digest(r["text"])}
+                        for r in matching]
+
 def index(rows, key):
     result = {}
     for row in rows:
@@ -177,6 +196,9 @@ def main():
                 need(isinstance(cursor,str) and cursor and cursor!=params.get("start_after_history_item_id"),"history_cursor_invalid")
                 params["start_after_history_item_id"]=cursor
             else: raise RuntimeError("history_incomplete")
+            scoped_count,claim_matches=original_claim_candidates(items,voice,start,end,
+                p["lease"].rsplit(":",1)[1],runtime)
+            row.update(scoped_provider_history_count=scoped_count,original_claim_candidates=claim_matches)
             counts,matched=find_matches(items,texts,voice,start,end)
             row["matches"]=counts
             candidates=[]
@@ -231,6 +253,10 @@ def selftest():
     assert find_matches([item,item],[text],voice,1797500000,1797501200)==([1],[item])
     assert find_matches([dict(item,voice_id="wrong")],[text],voice,1797500000,1797501200)==([0],[])
     assert find_matches([item,dict(item,history_item_id="history00002")],[text],voice,1797500000,1797501200)==([2],[])
+    assert original_claim_candidates([item,item],voice,1797500000,1797501200,lease.rsplit(":",1)[1],script_fingerprint)[0]==1
+    assert len(original_claim_candidates([item],voice,1797500000,1797501200,lease.rsplit(":",1)[1],script_fingerprint)[1])==1
+    assert original_claim_candidates([item],voice,1797500000,1797501200,"different",script_fingerprint)==(1,[])
+    assert original_claim_candidates([dict(item,voice_id="wrong")],voice,1797500000,1797501200,lease.rsplit(":",1)[1],script_fingerprint)==(0,[])
     for invalid in (lambda:lease_window("not-a-lease",voice,text,1797501201),
                     lambda:lease_window(lease,voice,text,1797501000),
                     lambda:planned_texts(notes,"changed"),

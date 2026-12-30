@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifiedPendingVariantHandoff,mayYieldReadyVariantTurn,scheduledPhotoPromotionOptions} from "./ready-production-short-turn.mjs";
+import {verifiedPendingVariantHandoff,mayYieldReadyVariantTurn,scheduledPhotoPromotionOptions,verifiedPhotoAdmissionEntry,shouldTransferPhotoPreparation} from "./ready-production-short-turn.mjs";
 import {readFileSync} from "node:fs";
 const id=n=>"rec"+String(n).padStart(14,"0"),request=id(1);
 const expected=[
@@ -57,4 +57,35 @@ test("one I4 readback is internal, scoped to the governed photo route; ordinary 
  assert.match(w6,/=== "Submitted" && \(!promotionOptions\.deferPendingReadback \|\| resent\)/);
  const w4=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
  assert.match(w4,/readyAdmissionTurn:\{firstVariantTurn:lease\.job\.prior_stage!=="waiting_variants",shortReadback:true\}/);
+});
+
+test("exact independent committed admission exits to native producer without Factory success or a second clock",()=>{
+ const start=Date.parse("2026-12-30T16:00:00Z"),now=start+35000;
+ const idea=id(40),profile=id(41),request=id(42),parent=id(43);
+ const revision="11111111-1111-4111-8111-111111111111",armed=new Date(start).toISOString();
+ const clock={schema:"studio.idea-handoff-clock.1",source:"photo_wait_ready",idea_id:idea,profile_id:profile,request_id:request,
+  selection_revision:revision,selected_ids:[id(44),id(45)],approved_at:null,approval_required:false,armed_at:armed,
+  eligible_at:armed,deadline_at:new Date(start+1800000).toISOString()};
+ const entry={schema:"studio.idea-production-entry.1",source:"canonical_promoted_complete_fanout",idea_id:idea,profile_id:profile,
+  request_id:request,content_item_id:parent,selection_revision:revision,entered_production_at:new Date(start+28000).toISOString(),output_count:6};
+ const r={id:request,fields:{Request_Status:"Promoted",Idea_Candidate:[idea],Content_Profile:[profile],Promoted_Content_Item:[parent],Studio_Production_Handoff_Receipt:entry}};
+ const proof=verifiedPhotoAdmissionEntry(clock,r,entry,now);
+ assert.equal(proof.output_count,6);assert.equal(proof.expected_output_count,6);assert.equal(proof.plan_check_reason,"canonical_fanout_verified_factory_unobserved");
+ assert.equal(proof.handoff_entry.entered_production_at,entry.entered_production_at);
+ assert.equal(proof.factory_boundary_receipt,undefined);
+ assert(shouldTransferPhotoPreparation(true,clock,r,entry,null,now));
+ assert(shouldTransferPhotoPreparation(true,clock,r,entry,{job_id:"existing",step:"themes"},now));
+ assert(!shouldTransferPhotoPreparation(false,clock,r,entry,null,now));
+ for(const step of ["stamp","blocked","escalated","render","done","audio"])
+  assert(!shouldTransferPhotoPreparation(true,clock,r,entry,{job_id:"existing",step},now));
+ for(const patch of [{Request_Status:"Submitted"},{Test_Run_ID:"test"},{Idea_Candidate:[id(99)]},{Promoted_Content_Item:[id(99)]},{Content_Profile:[id(99)]},{Studio_Production_Handoff_Receipt:null}])
+  assert.equal(verifiedPhotoAdmissionEntry(clock,{...r,fields:{...r.fields,...patch}},entry,now),null);
+ assert.equal(verifiedPhotoAdmissionEntry({...clock,approval_required:true},r,entry,now),null);
+ for(const patch of [{request_id:id(99)},{selection_revision:"22222222-2222-4222-8222-222222222222"},{output_count:0},{entered_production_at:new Date(now+1).toISOString()}]){
+  const bad={...entry,...patch};assert.equal(verifiedPhotoAdmissionEntry(clock,{...r,fields:{...r.fields,Studio_Production_Handoff_Receipt:bad}},bad,now),null);
+ }
+ const w2=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8"),w6=readFileSync(new URL("./worker-functions-06.mjs",import.meta.url),"utf8");
+ assert.match(w2.replace(/^[ \t]*\/\/.*$/gm,""), /producerOwnsPreparation\s*\? enqueueStudioProductionJob\(env,requestRecordId\)\s*:\s*completeProductionRequestPromotionSideEffects/);
+ assert.match(w6,/if\(admissionEntry\)return \{waiting:false,deferred_produce:true/);
+ assert(w6.indexOf("if(admissionEntry)return")<w6.indexOf("if (options.deferProduce)"));
 });
