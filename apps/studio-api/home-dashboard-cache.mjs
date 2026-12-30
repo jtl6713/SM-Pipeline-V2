@@ -14,6 +14,7 @@ import {dashboardRefreshNeeded,DASHBOARD_UI_FRESH_MS,readScheduledDashboardSourc
 import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
 import {homeApprovedCalendarCounts} from './home-approved-calendar-counts.mjs';
 import {readDashboardSource} from './home-dashboard-source.mjs';
+import {makeHomeIssueRows,writeHomeIssueRows} from './home-issue-counts.mjs';
 import {agentAttentionCounts} from './home-agent-hourly.mjs';
 import {buildQualityAttention} from './quality-attention.mjs';
 import {maeNormalizeTimeZone,maeTimeZoneFromTheme,maeZonedDateTimeParts,maeCivilKey,maeAddCivilDays} from './mae-schedule.mjs';
@@ -162,6 +163,7 @@ export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSou
  const previous=await readJson(bucket,key+'/head.json');
  if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
  const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate,homePastDueCount:index.homePastDueCount,agentAttention:agentAttentionCounts(index),qualityAttention:index.qualityAttention??null,visibilityFence,priorityFailedPhotoRoutes:makeFailedPhotoRouteHead(index,aggregate),...(index.priorityFailedMetadataRepairs!==undefined?{priorityFailedMetadataRepairs:makeFailedMetadataRepairHead(index,aggregate)}:{}),priorityPreDueMembership:makePreDueMembershipHead(index,aggregate),priorityPostIncidentIdeas:makePostIncidentIdeaHead(index,aggregate)}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
+ if(written)await writeHomeIssueRows(bucket,scope,makeHomeIssueRows(source.outputs,profiles,observedAt),observedAt).catch(()=>console.warn('HOME_ISSUE_COUNTS unavailable'));
  return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
 }
 

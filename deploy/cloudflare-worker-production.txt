@@ -290,3 +290,5 @@
 2026-12-30 CT — 0.10.1541-key-date-qa: Allow uncommitted planner suggestions into Key Dates Factory preflight only after six rendered review-ready outputs. Preserve exact-day scheduling, consent, holds and QA. Bounded six-row scalar projection, no new queries or renderer changes.
 
 2026-12-30 CT — 0.10.1542-exact-ttd0-drive-4874: Compare exact native TTD0 lock/attempt/source/receipt evidence atomically, without assuming the generic row clock tracks Runner locks. Admit only the exact existing rendered Drive master for native preparation when CDN video is absent; native delivery still requires CDN verification. Preserve attempt count, holds, approvals and provider evidence; one bounded candidate, no additional inventory reads or renderer change.
+
+2026-12-30 CT — 0.10.1543-self-restart-4874: A Facebook Story upload that never reached Meta's finish call restarts itself after 20 minutes, at most three times. The Home Issues table reads the existing five-minute agent-card count from one private R2 object. No new database scan; holds, approvals and schedules are unchanged.

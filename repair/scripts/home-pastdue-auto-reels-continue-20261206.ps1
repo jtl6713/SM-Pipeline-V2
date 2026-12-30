@@ -9,7 +9,7 @@ function SupaGet($path){
  $tmp=Join-Path $env:TEMP ('sb-'+[guid]::NewGuid().ToString('n')+'.json')
  $code=curl.exe -sS --max-time 60 -o $tmp -w '%{http_code}' -H ('apikey: '+$k) -H ('Authorization: Bearer '+$k) ($sb+$path)
  if([int]$code -lt 200 -or [int]$code -ge 300){throw ('sb_'+$code)}
- $txt=[string](Get-Content $tmp -Raw);Remove-Item $tmp -Force -EA SilentlyContinue
+ $txt=[IO.File]::ReadAllText($tmp);Remove-Item $tmp -Force -EA SilentlyContinue
  if(-not $txt){return @()};$d=$txt|ConvertFrom-Json;if($d -is [System.Array]){return @($d)};return @($d)
 }
 function PatchJson($id,$obj){

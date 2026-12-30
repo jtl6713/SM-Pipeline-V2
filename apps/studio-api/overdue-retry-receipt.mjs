@@ -21,6 +21,11 @@ export function overdueSkipReceiptFields({ note, retryEligible, retryAt, errorSt
   if (/container_in_progress/i.test(message)) {
     return {};
   }
+  // An unfinished Story upload is restarted by the past-due pass. A new 30-minute
+  // retry clock on every visit would keep pushing that restart away.
+  if (/story_upload_unfinished/i.test(message)) {
+    return {};
+  }
   if (!/skipped:/i.test(message) || /RATE_LIMIT|FACEBOOK_STORY_RATE_LIMIT_368/i.test(stage)
       || /^FBS[34](?:_|$)/i.test(stage)) {
     return {};

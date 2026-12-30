@@ -27,6 +27,7 @@
     refreshMessage: "",
     refreshTone: "",
     publicationHealth: null,
+    issuesAt: 0,
   };
 
   // Parked posts are shown beside the issue Total and never added to it.
@@ -34,14 +35,17 @@
   const parkedFields = ["held_past_due", "unconfirmed"];
   const parkedCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
 
-  function approvedCalendarCounts(row, now = Date.now()) {
+  function approvedCalendarCounts(row, now = Date.now(), observedAt = now) {
+    // A fresh Issues count already says which posts were late. A date that passed
+    // in the minutes since is not proof of a late post. Older copies use the clock.
+    const countedAt = observedAt > 0 ? Math.min(observedAt, now) : now;
     const byPlatform = {};
     let future = 0, pastDue = 0;
     for (const platform of platformOrder) {
       const slots = row?.approved_calendar_slots?.[platform] || [];
       byPlatform[platform] = slots.filter((due) => due > now).length;
       future += byPlatform[platform];
-      pastDue += slots.length - byPlatform[platform];
+      pastDue += slots.filter((due) => due <= countedAt).length;
     }
     const awaitingByPlatform = row?.awaiting_final_by_platform || {};
     const pipelineByPlatform = Object.fromEntries(platformOrder.map((platform) => [
@@ -306,7 +310,7 @@
   function renderSection(id, saved) {
     const previous = {...state};
     state.section = id;
-    if (saved) Object.assign(state,{rows:saved.rows,cacheAt:saved.at,ideasAt:saved.ideasAt,publicationHealth:saved.health});
+    if (saved) Object.assign(state,{rows:saved.rows,cacheAt:saved.at,ideasAt:saved.ideasAt,publicationHealth:saved.health,issuesAt:saved.issuesAt||0});
     try { render(saved?.options || lastRenderOptions); } finally { Object.assign(state,previous); }
   }
   window.StudioHomeProductionChanged = () => renderSection("pipeline",sectionSnapshots.get("pipeline"));
@@ -359,7 +363,7 @@
           <td data-label="Total scheduled"><strong>${unknown ? "—" : scheduledTotal}</strong></td></tr>`;
       }).join(""),
       issues: profiles.map((r, i) => {
-        const calendar = approvedCalendarCounts(r, now);
+        const calendar = approvedCalendarCounts(r, now, now - state.issuesAt < 20 * 60 * 1000 ? state.issuesAt : now);
         const totalRow = i === state.rows.length;
         return `<tr class="${totalRow ? "all-profiles-total" : ""}"><th scope="row">${esc(r.name)}</th>
           <td data-label="Approved past due" class="overview-tone-${tone(calendar.pastDue, "failed")}">${actionCount(totalRow ? null : r, "approved_past_due", "approved past due", calendar.pastDue)}</td>
@@ -381,7 +385,7 @@
     };
     const statusText = [state.section ? state.section + " · " + refreshStatusText({ stale, error, cooling }) : refreshStatusText({ stale, error, cooling }), unknownInventory.length ? `Inventory unverified for ${unknownInventory.map(r=>r.name).join(", ")}; — means unknown, not zero. All-profile totals unavailable.` : ""].filter(Boolean).join(" · ");
     const publicationWarning=publicationHealthText();
-    const sectionLabel = id => sectionSnapshots.get(id)?.label || (state.cacheAt ? "Saved snapshot · " + new Date(state.cacheAt).toLocaleString() + (stale ? " · cached" : "") : "Never checked · Refresh");
+    const sectionLabel = id => sectionSnapshots.get(id)?.label || (id === "issues" && state.issuesAt ? "Saved snapshot · " + new Date(state.issuesAt).toLocaleString() : state.cacheAt ? "Saved snapshot · " + new Date(state.cacheAt).toLocaleString() + (stale ? " · cached" : "") : "Never checked · Refresh");
     const sectionControl = id => `<div class="home-v2-view-buttons"><button type="button" class="secondary-button" data-refresh-section="${id}" aria-label="Refresh ${id}">Refresh</button><span role="status" class="subtle">${esc(sectionLabel(id))}</span></div>`;
     const visibleHeading = host.querySelector(".all-profiles-heading");
     const visibleBodies = [...host.querySelectorAll(".all-profiles-table-wrap tbody")];
@@ -523,6 +527,7 @@
       if(data.pending||data.section!==id||!rows||!Number.isFinite(at)||at<=0||at<(previous?.at||state.cacheAt||0))throw Error("No newer saved section");
       const checked=new Date().toLocaleTimeString();
       const saved={rows,at,ideasAt:Number(data.ideas_at)||0,health:data.publication_health||null,
+        issuesAt:id==="issues"&&!data.stale&&Date.now()-at<20*60*1000?at:0,
         options:{stale:Boolean(data.stale)},label:"Checked "+checked+" · saved snapshot "+new Date(at).toLocaleString()+(data.stale?" · cached":"")};
       if(id==="pipeline"&&saved.ideasAt)saved.label+=" · Ideas as of "+new Date(saved.ideasAt).toLocaleString();
       sectionSnapshots.set(id,saved);
@@ -577,6 +582,8 @@
     state.summaryVersion = nextVersion;
     state.rows = mapRows(rows);
     state.publicationHealth=data?.publication_health||null;
+    // The server may carry a newer five-minute Issues count than the saved overview.
+    state.issuesAt = Number(data?.issues_at || 0);
     if (snapshotAt > 0) state.cacheAt = snapshotAt;
     if (data?.snapshot_generation != null) state.snapshotGeneration = String(data.snapshot_generation || "");
     if (data?.ideas_at != null) state.ideasAt = Number(data.ideas_at || 0);
