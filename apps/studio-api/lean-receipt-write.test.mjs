@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   leanReceiptExpectedTyped,
   readSupabaseExactOutputFamily,
+  readSupabaseExactMediaFamily,
   studioSideTableRead,
   mergeScannedReceiptWrite,
   patchOutputReceipts,
@@ -374,4 +375,43 @@ test("exact family fails closed on duplicate, missing, unrelated and transport r
   status=503;result={error:"unavailable"};
   await assert.rejects(readSupabaseExactOutputFamily(env,ids),/503/);
   assert.equal(calls,6);
+});
+
+test("exact ten-image media family uses one indexed read and unchanged canonical projection",async t=>{
+ const ids=Array.from({length:10},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
+ const env={SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test",STUDIO_WRITE_SOURCE:"supabase",STUDIO_PHASE6_WRITE_SOURCE:"supabase",AIRTABLE_MEDIA_TABLE_ID:"tblMedia"};
+ const rows=ids.map((id,i)=>({airtable_record_id:id,asset_name:"Original "+i,media_class:"Image",asset_role:"Raw Photo",
+   active:true,do_not_use:i===1,asset_status:"Available",google_drive_file_id:"drive-"+i,
+   mk_content_profile_airtable_id:"rec00000000000099",mk_rights_status:i===2?"Unknown":"Owned",mk_classification_status:"Classified"}));
+ const paths=[];
+ t.mock.method(globalThis,"fetch",async url=>{
+  const u=new URL(url);paths.push(u);assert.equal(u.pathname,"/rest/v1/media_assets");
+  const filter=u.searchParams.get("airtable_record_id"),result=filter.startsWith("in.")?[...rows].reverse():rows.filter(r=>filter==="eq."+r.airtable_record_id);
+  return Response.json(result);
+ });
+ const result=await readSupabaseExactMediaFamily(env,ids);
+ assert.equal(paths.length,1);assert.equal(paths[0].searchParams.get("airtable_record_id"),"in.("+ids.join(",")+")");
+ assert.equal(paths[0].searchParams.get("limit"),"10");assert.deepEqual(result.map(a=>a.id),ids);
+ const individual=await Promise.all(ids.map(id=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id)));
+ assert.deepEqual(result,individual);assert.equal(paths.length,11);
+ assert.equal(paths[0].searchParams.get("select"),paths[1].searchParams.get("select"));
+ assert.equal(result[1].fields.Do_Not_Use,true);
+ assert.equal(result[2].fields.Rights_Status,"Unknown");
+});
+test("media batch rejects malformed or ambiguous authority, slot-maps genuine absence and never widens",async t=>{
+ const ids=["rec00000000000001","rec00000000000002"];
+ const env={SUPABASE_URL:BASE,SUPABASE_SERVICE_ROLE_KEY:"test",STUDIO_WRITE_SOURCE:"supabase",STUDIO_PHASE6_WRITE_SOURCE:"supabase"};
+ let rows=[],calls=0,status=200;
+ t.mock.method(globalThis,"fetch",async()=>{calls++;return Response.json(rows,{status});});
+ assert.deepEqual(await readSupabaseExactMediaFamily(env,[]),[]);
+ for(const bad of [[ids[0],ids[0]],["recBAD"],Array.from({length:51},(_,i)=>"rec"+String(i+1).padStart(14,"0"))])
+   await assert.rejects(readSupabaseExactMediaFamily(env,bad),/identity is invalid/);
+ await assert.rejects(readSupabaseExactMediaFamily({},ids),/unavailable/);assert.equal(calls,0);
+ rows=[{airtable_record_id:ids[1]}];const result=await readSupabaseExactMediaFamily(env,ids);
+ assert.equal(result[0],null);assert.equal(result[1].id,ids[1]);
+ for(const invalid of [[{airtable_record_id:ids[0]},{airtable_record_id:ids[0]}],[{airtable_record_id:"rec00000000000009"}],{error:"invalid"}]){
+   rows=invalid;await assert.rejects(readSupabaseExactMediaFamily(env,ids),/response invalid|identity mismatch/);
+ }
+ status=503;rows={error:"unavailable"};await assert.rejects(readSupabaseExactMediaFamily(env,ids),/503/);
+ assert.equal(calls,5);
 });

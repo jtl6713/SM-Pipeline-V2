@@ -227,6 +227,7 @@ import {
   listSupabaseAutonomousDraftRequests,
   listSupabaseReadyAutomaticLibraryDrafts,
   listSupabaseProductionRequestsByFormulaDelta,
+  readSupabaseExactMediaFamily,
   listOpenSupabaseIdeaBatches,
   listSupabaseOpenProductionRequestsForIdea,
   listSupabaseOpenProductionRequestRefsForIdea,
@@ -12335,7 +12336,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       !await verifyEmptySelectedDraftRequest(env,idea,requestRecord,{rest:supabaseRest})))
     throw new HttpError(409,"Selected native draft topology changed; preserve the existing request");
   if(selectedAdmission){
-    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,rest:supabaseRest,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
+    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,readAssetFamily:readSupabaseExactMediaFamily,rest:supabaseRest,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
     if(blocked)return blocked;
   }
   if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
@@ -12405,7 +12406,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
           if(JSON.stringify(automaticSelectedDraftAdmission(fresh,current))!==JSON.stringify(selectedResume)||
               !await verifyEmptySelectedDraftRequest(env,fresh,current,{rest:supabaseRest}))
             throw new HttpError(409,"Selected native draft or selection changed before resume");
-          const qualification=await qualifyAutomaticSelection(env,fresh,selectedResume,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason});
+          const qualification=await qualifyAutomaticSelection(env,fresh,selectedResume,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason,readAssetFamily:readSupabaseExactMediaFamily});
           if(qualification.status!=="ready"||JSON.stringify(qualification.libraryIds)!==JSON.stringify(selectedResume.ids))
             throw new HttpError(409,"Selected native draft source no longer qualified");
           await assertOwned();

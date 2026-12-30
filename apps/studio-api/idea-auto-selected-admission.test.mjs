@@ -338,3 +338,27 @@ test("#5787 a completed producer with distinct rendered, locally Published saved
  assert.equal(legacyReport.plan_check_reason,"all_planned_outputs_rendered_canonical_published");
  assert.equal(legacyReport.factory_boundary_receipt,undefined);assert.deepEqual([reads,advances],[2,0]);
 });
+
+test("native selected photo qualification batches exact catalog identities and retains all source gates",async()=>{
+ const profileId="rec00000000000099",chosen=ids.slice(0,8),idea={id:ids[8],fields:{Content_Profile:[profileId]}};
+ const admission={ids:chosen,content_type:"Photo Set",platforms:["Instagram","Facebook"]};
+ const assets=chosen.map(id=>({id,fields:{Content_Profile:[profileId],Media_Class:"Image",Asset_Role:"Raw Photo",Active:true,
+   Do_Not_Use:false,Classification_Status:"Classified",Asset_Status:"Available",Raw_Source_Eligibility:"Eligible",
+   Rights_Status:"Owned","Google Drive File ID":"drive-"+id}}));
+ let batch=0,singles=0,enabled=true,rows=assets;
+ const deps={f:(r,k)=>r.fields[k],firstLinkedRecordId:v=>v?.[0],STUDIO_IDEA_PROFILE_TABLE_ID:"profile",
+   airtableFetch:async(_env,table,id)=>{if(table!=="profile"){singles++;throw Error("unexpected legacy individual read");}
+     return {id,fields:{Active:true,Autonomous_Produce_Enabled:enabled}};},
+   ideaLibraryRejectReason:()=>null,readAssetFamily:async(_e,request)=>{batch++;assert.deepEqual(request,chosen);return rows;}};
+ assert.equal((await qualifyAutomaticSelection({},idea,admission,deps)).status,"ready");
+ assert.equal(batch,1);assert.equal(singles,0);
+ rows=assets.map((a,i)=>i===2?null:a);
+ assert.match((await qualifyAutomaticSelection({},idea,admission,deps)).reason,/could not be verified/);
+ rows=assets.map((a,i)=>i===2?{...a,fields:{...a.fields,Rights_Status:"Unknown"}}:a);
+ assert.match((await qualifyAutomaticSelection({},idea,admission,deps)).reason,/rights/);
+ rows=[...assets].reverse();
+ await assert.rejects(qualifyAutomaticSelection({},idea,admission,deps),/readback unverified/);
+ await assert.rejects(qualifyAutomaticSelection({},idea,admission,{...deps,readAssetFamily:async()=>{throw Error("transport unavailable")}}),/transport unavailable/);
+ enabled=false;assert.equal((await qualifyAutomaticSelection({},idea,admission,deps)).status,"profile_auto_produce_disabled");
+ assert.equal(batch,4);assert.equal(singles,0);
+});

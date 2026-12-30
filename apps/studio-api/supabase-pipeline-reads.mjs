@@ -9710,6 +9710,33 @@ async function readMediaRow(env, id) {
   return row?.airtable_record_id ? airtableShapedLibraryAssetFromSupabase(row) : null;
 }
 
+// Exact catalog qualification reads, not asset discovery. Preserve the
+// existing projected metadata and input order. A genuinely absent record is
+// null at its index; malformed, unknown or unrelated responses fail closed.
+export async function readSupabaseExactMediaFamily(env, ids) {
+  if (!Array.isArray(ids) || ids.length > 50 ||
+      ids.some(id => typeof id !== "string" || !/^rec[A-Za-z0-9]{14}$/.test(id)) ||
+      new Set(ids).size !== ids.length)
+    throw new Error("Exact media family identity is invalid");
+  if (ids.length === 0) return [];
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase" ||
+      studioPhase6WriteSource(env) !== "supabase")
+    throw new Error("Canonical media family read unavailable");
+  const rows = await supabaseRest(withSupabaseEgressLane(env, "media_row"),
+    `media_assets?airtable_record_id=in.(${ids.map(encodeURIComponent).join(",")})&select=${MEDIA_LIBRARY_SELECT}&limit=${ids.length}`);
+  if (!Array.isArray(rows) || rows.length > ids.length)
+    throw new Error("Exact media family response invalid");
+  const wanted = new Set(ids), byId = new Map();
+  for (const row of rows) {
+    const id = row?.airtable_record_id;
+    if (!wanted.has(id) || byId.has(id)) throw new Error("Exact media family identity mismatch");
+    const shaped = airtableShapedLibraryAssetFromSupabase(row);
+    if (shaped?.id !== id) throw new Error("Exact media family shape mismatch");
+    byId.set(id, shaped);
+  }
+  return ids.map(id => byId.get(id) ?? null);
+}
+
 /** Autonomous + prepare-to-review Draft/Ready/Submitted resume queue. */
 export async function listSupabaseAutonomousDraftRequests(env, { limit = 50 } = {}) {
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase") return null;
