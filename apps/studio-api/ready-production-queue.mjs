@@ -775,6 +775,7 @@ export function readyProductionSelectJobs(jobs, {
   preparedLibraryIdeaIds = [],
   armedHintIdeaIds = [],
   capacityRetryIdeaId = null,
+  allowArmedSameProfileSpare = false,
 } = {}) {
   const selected = [];
   const selectedIds = new Set();
@@ -945,6 +946,24 @@ export function readyProductionSelectJobs(jobs, {
     take(planning, cap);
     take(monitoring, cap);
   }
+  // With one city arming a batch, the ordinary profile cap can leave the
+  // second *sequential* Worker turn empty despite verified recent arming.
+  // Only fill an otherwise unused second slot; never displace another
+  // profile, any due monitor of this profile, or the original rank/lease.
+  if(allowArmedSameProfileSpare && cap===2 && profileCap===1 && selected.length===1){
+    const recent=job=>armedHints.has(job.idea_id) && !job.handoff_entry &&
+      ["queued","retry_wait"].includes(job.status) && job.owner===null &&
+      job.lease_expires_ms===0 && validHandoffClock(job.handoff_clock,job) &&
+      nowMs>=Date.parse(job.handoff_clock.eligible_at) &&
+      nowMs-Date.parse(job.handoff_clock.eligible_at)<5*60_000;
+    const first=selected[0];
+    if(recent(first) && !committed(first) && !capacityWindow(first) &&
+        !monitoring.some(job=>job.profile_id===first.profile_id)){
+      const spare=planning.find(job=>job.idea_id!==first.idea_id && job.profile_id===first.profile_id &&
+        recent(job) && !committed(job) && !capacityWindow(job));
+      if(spare)selected.push(spare);
+    }
+  }
   return selected;
 }
 
@@ -1095,6 +1114,11 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     const next = {
       ...value,
       ...safeOutcome,
+      ...(value.admission_turn_yield!==undefined || safeOutcome.admission_turn_yield!==undefined?{
+        admission_turn_yield:status==="retry_wait"&&(
+          outcome.stage==="waiting_variants"&&outcome.admission_turn_yield==="verified_variant_queue"||
+          outcome.stage==="awaiting_i4"&&outcome.admission_turn_yield==="submitted_i4_readback"
+        )?outcome.admission_turn_yield:null}:{}),
       // A reopened/recompleted case must not inherit a historical Factory
       // boundary receipt from a different observation or revision.
       ...(value.factory_boundary_receipt!==undefined || safeOutcome.factory_boundary_receipt!==undefined ?

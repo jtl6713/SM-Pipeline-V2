@@ -12452,11 +12452,13 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     idea,
     requestRecord,
     { media_asset_ids: plan.libraryIds, content_type: plan.contentType },
-    { awaitFinish: true, scheduled: true, deferProduce, repairPhotoReadySelection: true }
+    { awaitFinish: true, scheduled: true, deferProduce, repairPhotoReadySelection: true,
+      readyAdmissionTurn:{firstVariantTurn:lease.job.prior_stage!=="waiting_variants",shortReadback:true} }
   );
   return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
     status: finished.waiting ? "retry_wait" : "awaiting_review",
     ...(directClock?{handoff_clock:directClock}:{}),
+    admission_turn_yield:finished.admission_turn_yield||null,
     stage: finished.waiting
       ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : finished.waiting_reason === "waiting_assets" ? "waiting_assets" : "waiting_variants")
       : "production_render_qa",
@@ -12760,6 +12762,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     exactFirstClaimIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
     armedHintIdeaIds,
+    allowArmedSameProfileSpare:!exactWake,
     capacityRetryIdeaId:capacityRetryCandidate,
   });
   // Exact one-time stale receipt-only turn. No new production dispatch and no
@@ -12908,7 +12911,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           if(!["recorded","already_recorded"].includes(status))console.warn("FACTORY_BOUNDARY_ACTIVITY_5787",status);
         }).catch(()=>console.warn("FACTORY_BOUNDARY_ACTIVITY_5787","unavailable")));}catch{/* telemetry only */}
       }
-      return { idea_id: lease.job.idea_id, status: job?.status || "unknown", stage: job?.stage || null };
+      return { idea_id: lease.job.idea_id, status: job?.status || "unknown", stage: job?.stage || null,
+        ...(job?.admission_turn_yield && job.status==="retry_wait" ? {admission_turn_yield:job.admission_turn_yield}:{}),
+        claim_elapsed_ms:Math.max(0,Date.now()-Date.parse(lease.job.updated_at)) };
     } catch (error) {
       // A lost local OR global owner must never finish a durable R2 claim.
       // Leave the original lease to expire before a new owner may retry.
@@ -12971,6 +12976,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     results: outcome.results.map(row => ({
       idea_id: row.idea_id, status: row.status,
       stage: row.stage || null, error: String(row.error || "").slice(0, 180) || null,
+      ...(row.admission_turn_yield?{admission_turn_yield:row.admission_turn_yield}:{}),
+      ...(Number.isSafeInteger(row.claim_elapsed_ms)?{claim_elapsed_ms:row.claim_elapsed_ms}:{}),
     })),
   });
   return outcome;

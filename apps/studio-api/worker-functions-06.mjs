@@ -2,6 +2,7 @@ import { calendarStore, runKeyDates } from "./key-dates.mjs";
 import { commitKeyDateIdea } from "./supabase-pipeline-reads.mjs";
 import { resumeStamp, resumeHistoricalStamp } from "./historical-stamp-4874.mjs";
 import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
+import {mayYieldReadyVariantTurn,scheduledPhotoPromotionOptions} from "./ready-production-short-turn.mjs";
 import { selectedCommittedRoute, photoReadyCommittedContinuation, ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
@@ -813,6 +814,7 @@ import {
   item4VariantManifestPlanComplete,
   item4ReconcileVariants,
   prepareItem4Variants,
+  prepareItem4VariantsForScheduledHandoff,
   item4ResumePendingVariants,
   canonicalProductionPlatforms,
   cleanProductionRequestPayload,
@@ -1621,17 +1623,26 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     if (!autonomousPlanVariantsReady(current, reconciled)) {
       const queued = Array.isArray(reconciled?.queue_rows) && reconciled.queue_rows.length;
       if (!queued) {
-        const variantsCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/variants`, {});
-        await prepareItem4Variants(variantsCall.request, env, variantsCall.url, authorization, ctx);
+        if(options.readyAdmissionTurn?.firstVariantTurn===true){
+          const prepared=await prepareItem4VariantsForScheduledHandoff(env,requestId,authorization,ctx);
+          reconciled=prepared.reconciled;
+        } else {
+          const variantsCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/variants`, {});
+          await prepareItem4Variants(variantsCall.request, env, variantsCall.url, authorization, ctx);
+        }
       }
-      current = await waitAutonomousVariantsReady(
-        env,
-        requestId,
-        ctx,
-        options.scheduled ? 8000 : 80000
-      );
-      if (!autonomousPlanVariantsReady(current)) {
-        return { waiting: true, production_request_id: requestId, idea_id: idea.id };
+      if(mayYieldReadyVariantTurn(options.readyAdmissionTurn,reconciled))
+        return {waiting:true,waiting_reason:"variants_still_preparing",admission_turn_yield:"verified_variant_queue",production_request_id:requestId,idea_id:idea.id};
+      if (reconciled?.status!=="Ready") {
+        current = await waitAutonomousVariantsReady(
+          env,
+          requestId,
+          ctx,
+          options.scheduled ? 8000 : 80000
+        );
+        if (!autonomousPlanVariantsReady(current)) {
+          return { waiting: true, production_request_id: requestId, idea_id: idea.id };
+        }
       }
     }
     // Phase 6 variant reconciliation may echo only patched status fields.
@@ -1693,9 +1704,10 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
         return { waiting: true, waiting_reason: "awaiting_i4", production_request_id: requestId, idea_id: idea.id };
       }
     }
-    if (!resent) await promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx);
+    const promotionOptions=scheduledPhotoPromotionOptions(options.readyAdmissionTurn,photoReadyRoute);
+    if (!resent) await promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx,null,promotionOptions);
     let after = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-    if (String(f(after, "Request_Status") || "").trim() === "Submitted") {
+    if (String(f(after, "Request_Status") || "").trim() === "Submitted" && (!promotionOptions.deferPendingReadback || resent)) {
       let ideaNow = await waitForPromotionResult(env, idea.id, promotionReadAttempts(f(after, "Submitted_At"), 24), 1250);
       if (promotionCompleted(ideaNow)) {
         await finalizeProductionRequestPromotion(env, requestId, ideaNow);
@@ -1706,6 +1718,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       return {
         waiting: true,
         waiting_reason: "awaiting_i4",
+        ...(promotionOptions.deferPendingReadback&&!resent?{admission_turn_yield:"submitted_i4_readback"}:{}),
         production_request_id: requestId,
         idea_id: idea.id,
       };
