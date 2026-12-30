@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn,recordCommittedHandoffObservation,projectHandoffRequestProfile} from "./idea-production-handoff-sla.mjs";
+import {selectedVoReceiptDiscoveryClock,selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn,recordCommittedHandoffObservation,projectHandoffRequestProfile} from "./idea-production-handoff-sla.mjs";
 
 const id=n=>"rec"+String(n).padStart(14,"0");
 const rev="12345678-1234-4234-8234-123456789abc";
@@ -289,4 +289,16 @@ test("automatic source without exact same arming/revision/order/qualification is
  }
  const c=selectedVoHandoffClock(automaticLibraryIdea());
  assert.equal(validHandoffClock({...c,automatic_library_arming:{...c.automatic_library_arming,armed_at:new Date(at(5)).toISOString()}}),false);
+});
+
+test("accepted selected narration stays visible in canonical discovery without an extra request read",()=>{
+ const i=idea(),clock=selectedVoReceiptDiscoveryClock(i);
+ assert.equal(clock.request_id,id(3));
+ assert.equal(clock.selection_revision,rev);
+ for(const patch of [{Candidate_Status:"Promoted"},{Candidate_Status:"Generated"},{Studio_Production_Mode:"manual"},
+   {Studio_Hold_At:"2026-12-27T12:02:00Z"},{Test_Run_ID:"test"},{Promoted_Content_Record_ID:id(9)},
+   {"Content Items":[id(9)]},{Studio_Selected_VO_Pending:{status:"queued"}},
+   {Studio_Matched_Media_Assets:[id(6),id(5)]}]){
+   assert.equal(selectedVoReceiptDiscoveryClock({...i,fields:{...i.fields,...patch}}),null);
+ }
 });

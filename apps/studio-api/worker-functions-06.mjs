@@ -199,6 +199,7 @@ import {
   readSupabaseShapedOutput,
   readSupabaseShapedContentItem,
   readSupabaseContentProfile,
+  readSupabaseExactMediaFamily,
   studioUpsertSettingOnSupabase,
   syncAllProfilesPipelineToSupabase,
   syncProfilePipelineToSupabase,
@@ -1391,8 +1392,12 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     const canonical = await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
     if (!Array.isArray(canonical)||canonical.length!==1||canonical[0].id!==requestId)
       throw new HttpError(409,"Photo-ready canonical request ownership requires reconciliation");
-    idea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
-    requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
+    // Both exact readbacks follow the verified one-request topology, use
+    // independent keys, and must settle before any qualification/mutation.
+    [idea,requestRecord]=await Promise.all([
+      airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id),
+      airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId),
+    ]);
     // A Submitted request already crossed the I3 admission boundary. Never
     // validate it as a Draft or rerun plan/master attachment. The existing
     // committed branch uses only the existing fenced I4 finalizer, never I3.
@@ -1441,7 +1446,15 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     const profile=await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId);
     if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled"))
       throw new HttpError(409,"Photo-ready profile automatic production disabled");
-    const assets=await Promise.all(photoReadyRoute.ids.map(id=>airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id)));
+    // Same exact selected catalog projection as individual reads; one
+    // indexed family request in the canonical Supabase lane. Never let a
+    // missing or ambiguous selected source trigger an invented rematch.
+    const assets=studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)&&studioPhase6WriteSource(env)==="supabase"
+      ? await readSupabaseExactMediaFamily(env,photoReadyRoute.ids)
+      : await Promise.all(photoReadyRoute.ids.map(id=>airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id)));
+    if(!Array.isArray(assets)||assets.length!==photoReadyRoute.ids.length||
+        assets.some((asset,index)=>asset?.id!==photoReadyRoute.ids[index]))
+      throw new HttpError(409,"Photo-ready exact catalog readback unverified");
     // Only the durable ready-production claim can reopen this selection.
     // The existing photo listener, not a second producer, replaces wait-owned
     // masters and rebuilds the plan through ordinary provenance checks.
@@ -1452,9 +1465,11 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       });
       if (initial) {
         const owners=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
-        const latestRequest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
-        const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
-        const latestRows=await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
+        const [latestRequest,latestIdea,latestRows]=await Promise.all([
+          airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId),
+          airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id),
+          outputRowsForProductionRequest(env,requestId,{includeInactive:true}),
+        ]);
         const latest=photoReadyRematchDecision(latestIdea.fields,latestRequest.fields,item4AssetManifest(latestRequest),assets,profileId,ideaLibraryRejectReason,{
           ideaId:idea.id,requestId,rows:latestRows,job:parseStudioProductionJob(latestRequest),
         });
@@ -1511,10 +1526,12 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     (photoReadyTypeMatches(record) && photoReadyRoutePlanMatches(item4ParseJson(f(record,"Studio_Output_Plan_JSON"),null)?.items,photoReadyPlan));
   const photoReadyMismatch = Boolean(photoReadyPlan && !photoReadyMatches(current));
   if (photoReadyMismatch || (photoReadyPlan && !autonomousHasUsableItem4Plan(current))) {
-    const latest=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
-    const latestIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+    const [latest,latestIdea,rows]=await Promise.all([
+      airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId),
+      airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id),
+      outputRowsForProductionRequest(env,requestId,{includeInactive:true}),
+    ]);
     const latestRoute=photoReadyDraftEvidence(latestIdea.fields,latest.fields,item4AssetManifest(latest),{ideaId:idea.id});
-    const rows=await outputRowsForProductionRequest(env,requestId,{includeInactive:true});
     if (!latestRoute || JSON.stringify(latestRoute)!==JSON.stringify(photoReadyRoute) ||
         String(f(latest,"Request_Status")||"")!=="Draft" ||
         Object.keys(parseStudioProductionJob(latest)||{}).length ||

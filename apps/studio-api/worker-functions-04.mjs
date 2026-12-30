@@ -1,6 +1,6 @@
 import { excludeVerifiedFactoryRetirements } from "./factory-terminal-retirement-exits.mjs";
 import { calendarStore, upcomingDates } from "./key-dates.mjs";
-import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn } from "./idea-production-handoff-sla.mjs";
+import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn, selectedVoReceiptDiscoveryClock } from "./idea-production-handoff-sla.mjs";
 import { readyProductionCronJournal } from "./ready-production-cron-journal.mjs";
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
@@ -12069,7 +12069,11 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
       const eligible=[];
       let recoveryReads=0;
       for(const idea of rows){
-        if(readyProductionIdeaEligible(idea,null,env)){eligible.push(idea);continue;}
+        // The existing canonical projection already contains the accepted
+        // selected-VO receipt. Do not lose this fully prepared family merely
+        // because native selection discovery excludes accepted narration.
+        if(readyProductionIdeaEligible(idea,null,env)||
+            (productionModeRoutingEnabled(env)&&selectedVoReceiptDiscoveryClock(idea))){eligible.push(idea);continue;}
         // A machine-created empty selected-media draft is not an asset-ready
         // Draft yet. Discover only exact bounded reciprocal candidates, and
         // require canonical ownership/empty topology before enqueue.
@@ -12513,6 +12517,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const enqueued = [];
   const selectedReadyIds = new Set();
   const exactFirstClaimIds = new Set();
+  const canonicalSelectedReceiptIds = new Set();
   let correctedMatchReads=0;
   for (const idea of discovered) {
     try {
@@ -12550,6 +12555,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           console.warn("Photo-ready corrected match wake deferred",idea.id,String(error?.message||error).slice(0,150));
         }
       }
+      // Current canonical receipt can recover priority for older unbound
+      // queue records without binding them or manufacturing a new arming.
+      if(productionModeRoutingEnabled(env)&&selectedVoReceiptDiscoveryClock(idea)&&
+          result.job?.idea_id===idea.id&&["queued","retry_wait"].includes(result.job.status))
+        canonicalSelectedReceiptIds.add(idea.id);
       if(nativeCandidate && result.job?.status==="queued" && result.job.stage==="discovered")
         selectedReadyIds.add(idea.id);
       enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
@@ -12748,7 +12758,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     const agedMonitor=await observeReadyAgedMonitor(env.STUDIO_MEDIA,jobs);
     if(agedMonitor&&!jobs.some(row=>row.idea_id===agedMonitor.idea_id))jobs.push(agedMonitor);
   } catch { console.warn("Ready-production aged-monitor hint unavailable"); }
-  const armedHintIdeaIds=[];
+  const armedHintIdeaIds=[...canonicalSelectedReceiptIds];
   if(!exactWake)try{
     for(const job of await readArmedReadyHints(env.STUDIO_MEDIA,jobs,id=>readyProductionRead(env.STUDIO_MEDIA,id))){
       if(!jobs.some(row=>row.idea_id===job.idea_id))jobs.push(job);

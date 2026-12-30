@@ -57,6 +57,19 @@ export function selectedVoHandoffClock(idea) {
     ...(automaticArming?{automatic_library_arming:automaticArming}:{})};
 }
 
+// Discovery-only receipt: selected narration is already accepted and the
+// native photo admission selector (which excludes a pending/accepted VO)
+// no longer sees it. Reuse the current canonical Idea projection to recover
+// the existing queue key even when its R2 hint/page is no longer visible.
+// This is not a request authority; verifyReadyProductionDelivery still
+// requires the exact canonical reciprocal request, timeline and manifest.
+export function selectedVoReceiptDiscoveryClock(idea) {
+  const f=idea?.fields||{};
+  if(f.Candidate_Status!=="Approved"||f.Promoted_Content_Record_ID||
+      f["Content Items"]?.length)return null;
+  return selectedVoHandoffClock(idea);
+}
+
 // Each route stamps only at the canonical validation/acceptance write. These
 // are evidence, not a new permission to produce. No receipt is inferred from
 // a Ready badge, queue transition, or an old record's updated_at.

@@ -109,7 +109,7 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
  * request links, content, leases, jobs, approvals or publication. Explicit
  * selection retires the legacy acquisition wait, without admitting production.
  */
-export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, expectedRevision = null, uploaded = false, validateAsset, prepareSelection = null}, deps = {}) {
+export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, expectedRevision = null, uploaded = false, validateAsset, validateAssetFamily = null, prepareSelection = null}, deps = {}) {
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
   const openRequests = deps.openRequests || listSupabaseOpenProductionRequestRefsForIdea;
@@ -146,7 +146,14 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
   if (!Array.isArray(requests)) throw fail(503, "Could not verify active Production requests");
   if (requests.length || arr(fields["Production Requests"]).length)
     throw fail(409, "This Idea already has a Production request. Candidate media is locked while that request owns the media.");
-  for (const id of selectedIds) {
+  // An internal automatic preparation can revalidate the same exact family
+  // in one indexed catalog read, after current revision and request ownership.
+  // Keep human saves/uploads on their original per-source authorization path.
+  if (validateAssetFamily !== null) {
+    if (typeof validateAssetFamily !== "function" || !prepareSelection || uploaded || !selectedIds.length)
+      throw fail(409, "Invalid automatic media family validation");
+    await validateAssetFamily(selectedIds, fields, profileId);
+  } else for (const id of selectedIds) {
     if (current.includes(id) && !prepareSelection) continue; // revalidate retained assets for an explicit production handoff
     await validateAsset(id, fields, profileId, uploaded);
   }
