@@ -8,7 +8,7 @@ import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
 import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
 import {savedPublicReceiptMatchesProvider} from './exception-recovery-actions.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
-import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue,enrollFactoryReceiptCohort,dueFactoryDiagnostics,registerFactoryDiagnostics,nextNativeStoryCapture,settleNativeStoryCapture} from './recovery-overdue-accountability.mjs';
+import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue,enrollFactoryReceiptCohort,needsFactoryReceiptEnrollment,dueFactoryDiagnostics,registerFactoryDiagnostics,nextNativeStoryCapture,settleNativeStoryCapture} from './recovery-overdue-accountability.mjs';
 // Budget per five-minute tick: zero database reads when nothing is due, else one
 // projected primary-key read of at most 8 rows plus one per verified output.
 export const OVERDUE_RECEIPT_ROWS=8,OVERDUE_RECEIPT_PROVIDERS=3,OVERDUE_RECEIPT_BUDGET_MS=12000,OVERDUE_VERIFY_TIMEOUT_MS=10000;
@@ -117,7 +117,7 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
  try{
   const current=await readOverdueLedger(bucket,started);
   ledger=current.ledger;
-  if(factoryCohort&&live()&&(factoryCohort.version===2?ledger?.factoryReceiptSupplementVersion!==2:ledger?.factoryReceiptCohortVersion!==factoryCohort.version)){
+  if(factoryCohort&&live()&&needsFactoryReceiptEnrollment(ledger,factoryCohort.version)){
    const result=await enrollFactoryReceiptCohort(bucket,ledger,current.etag,factoryCohort.rows,factoryCohort.version,started);
    enrollment=result.status;ledger=result.ledger;
   }
@@ -195,4 +195,5 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
   resolved:applied.resolved.map(r=>r.id),
   reasons:outcomes.filter(o=>o.reason).reduce((n,o)=>({...n,[o.reason]:(n[o.reason]??0)+1}),{})};
 }
+
 

@@ -262,6 +262,25 @@ test('Factory-only cohort may settle only with independent provider receipt plus
  assert.equal(receipt.observedScheduleAt,DUE);
  assert.equal((await reconcileOverdueReceipts({bucket,verify,factoryCohort:cohort,now:()=>NOW+2000,readRows:async()=>assert.fail('already enrolled')})).status,'idle');
 });
+test('already-enrolled but missing supplemental identity reenters existing exact receipt budget once and pins only proven closure',async()=>{
+ const target={id:'recAN0KGpQ5tABO7D',number:12886,platform:'Facebook',profileId:'recF7UAn0LkMZZrWZ'};
+ const bucket=r2();await recordOverdueObservation(bucket,handoff([]),NOW);
+ const before=await readOverdueLedger(bucket,NOW);
+ await bucket.put(OVERDUE_LEDGER_KEY,JSON.stringify({...before.ledger,factoryReceiptCohortVersion:1,factoryReceiptSupplementVersion:2}),{onlyIf:{etagMatches:before.etag}});
+ const cohort={version:2,rows:[target]};
+ const [platform,type,bag]=SHAPES.fbReel;
+ const row=canonical(1,platform,type,bag,{airtable_record_id:target.id,output_number:target.number,content_profile_id:PRODUCTION_PROFILE_UUIDS[target.profileId]});
+ const p=provider(),verify=makeOverdueProviderVerifier({readProfile:async pid=>({id:pid,fields:{}}),readSettings:async()=>settings,fetcher:p.fetcher,now:()=>NOW+1000});
+ const reads=[];const result=await reconcileOverdueReceipts({bucket,verify,factoryCohort:cohort,now:()=>NOW+1000,readRows:async query=>{reads.push(query);return [row];}});
+ assert.equal(result.enrollment,'enrolled');assert.deepEqual(result.resolved,[target.id]);
+ assert.equal(reads.length,2);assert.ok(reads.every(q=>q.includes(target.id)&&q.endsWith('limit=1')));
+ const final=(await readOverdueLedger(bucket,NOW+1000)).ledger;
+ assert.equal(final.entries.length,0);assert.equal(final.factoryReceiptSupplementResolved[0].id,target.id);
+ const receipt=JSON.parse([...bucket.objects].find(([key])=>key.includes('overdue-resolutions-v1/'+target.id))[1].body);
+ assert.equal(receipt.source,'factory_publication_reconciliation_supplement');assert.equal(receipt.observedScheduleAt,DUE);
+ assert.ok(p.calls.every(x=>x.startsWith('GET ')));
+ assert.equal((await reconcileOverdueReceipts({bucket,verify,factoryCohort:cohort,now:()=>NOW+2000,readRows:async()=>assert.fail('settled supplement is idle')})).status,'idle');
+});
 test('historical publication without exact provider schedule or outcome remains owned, without any resend',async()=>{
  const [platform,type,bag]=SHAPES.carousel,cohort={version:1,rows:[{id:id(1),profileId:PROFILE,platform}]};
  const out=await run([],{factoryCohort:cohort,readRows:async()=>[canonical(1,platform,type,bag,{scheduled_post_date:null})]});
@@ -417,3 +436,4 @@ test('Facebook staged exact page proof survives expiration without another provi
   }
  }
 });
+
