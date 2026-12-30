@@ -126,6 +126,7 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   resolveProfile=undefined,readProfile=readSupabaseContentProfile,
   openRequests=listSupabaseOpenProductionRequestIdsForIdea,
   readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),
+  readAssetFamily,
 }={}){
   const result=(status,extra={})=>({status,...extra});
   if(!healthy()||!Array.isArray(authorizedProfiles)||typeof rejectReason!=="function")return result("unavailable");
@@ -147,7 +148,18 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   if(!Array.isArray(requests))return result("request_scope_unavailable");
   if(requests.length)return result("existing_request",{requestCount:requests.length});
   const qualified=[];
-  for(const id of ready.ids){
+  if(typeof readAssetFamily==="function"){
+    if(!healthy())return result("unavailable");
+    const assets=await readAssetFamily(env,ready.ids);
+    if(!Array.isArray(assets)||assets.length!==ready.ids.length||
+        assets.some((asset,index)=>asset!==null&&asset?.id!==ready.ids[index]))
+      throw Error("Automatic narrated exact media family readback unverified");
+    if(!healthy())return result("unavailable");
+    for(let i=0;i<ready.ids.length;i++){
+      const asset=assets[i];
+      if(asset?.id===ready.ids[i])qualified.push(automaticNarratedAsset(fields,asset,profileId,rejectReason));
+    }
+  }else for(const id of ready.ids){
     if(!healthy())break;
     const asset=await readAsset(env,id);
     if(asset?.id===id)qualified.push(automaticNarratedAsset(fields,asset,profileId,rejectReason));
@@ -209,7 +221,7 @@ async function saveNarratedLocalRejections(bucket,prior,observed,now){
     {httpMetadata:{contentType:"application/json",cacheControl:"private,no-store"},onlyIf:prior.etag?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"}});}catch{/* advisory only; ordinary discovery remains authoritative */}
 }
 
-export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3,observeQualification,exactIdeaIds=null}={}){
+export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),readAssetFamily,commit=commitCandidateMedia,limit=3,observeQualification,exactIdeaIds=null}={}){
   if(!healthy()||!authorization?.authorized||!authorization.permissions?.ideas_promote||
       !authorization.permissions?.production_configure||!Array.isArray(authorizedProfiles)||
       typeof rejectReason!=="function")return {examined:0,queued:0,errors:0};
@@ -235,7 +247,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
       }
       result.examined++;
       try{
-        const qualification=await qualifyAutomaticNarratedSelection(env,row,idea,{authorizedProfiles,rejectReason,healthy,now,resolveProfile,readProfile,openRequests,readAsset});
+        const qualification=await qualifyAutomaticNarratedSelection(env,row,idea,{authorizedProfiles,rejectReason,healthy,now,resolveProfile,readProfile,openRequests,readAsset,readAssetFamily});
         if(typeof observeQualification==='function')try{observeQualification({ideaId:idea.id,profileId:idea.fields?.Content_Profile?.[0],revision:row.updated_at,observedAt:now(),outcome:qualification.status});}catch{/* cannot affect existing selection CAS */}
         if(qualification.status!=="ready")return;
         const {profileId,route,chosen,originalIds:original}=qualification;

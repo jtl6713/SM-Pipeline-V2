@@ -234,3 +234,59 @@ test("sub-minute success has independent durable retention and scoped fast-targe
  assert.equal(summary.selected,1);assert.equal(summary.armed_fast_target.within_target,1);
  assert.equal(summary.fast_target.within_target,1);
 });
+
+function automaticLibraryIdea(){
+ const i=idea(),ids=i.fields.Studio_Matched_Media_Assets;
+ i.fields.Approved_At=i.fields.Studio_Selected_VO_Receipt.accepted_at;
+ i.fields.Studio_Candidate_Auto_Assigned_Ids=ids;
+ i.fields.Verified_Library_Asset_IDs=ids;
+ i.fields.Studio_Idea_Arming_Receipt={schema:"studio.idea-arming.1",source:"library_selection_ready",
+   idea_id:i.id,profile_id:id(2),request_id:null,selection_revision:"12345678-1234-4234-8234-123456789abd",
+   selected_ids:ids,armed_at:new Date(at(0)).toISOString()};
+ i.fields.Studio_Automatic_Selected_VO_Source={schema:"studio.automatic-selected-vo-source.1",intent_id:rev,
+   source_revision:new Date(at(0,1)).toISOString(),selected_ids:ids,collected_ids:ids,excluded_ids:[],required:2,
+   selection_policy:"eligible-distinct-originals-quality-first-stable-order"};
+ return i;
+}
+test("automatic library arming uses exact earlier asset receipt; internal narration acceptance cannot hide minutes of wait",()=>{
+ const i=automaticLibraryIdea(),c=selectedVoHandoffClock(i);
+ assert.ok(validHandoffClock(c));
+ assert.equal(c.automatic_library_arming.armed_at,new Date(at(0)).toISOString());
+ // Downstream exact accepted wake still uses original admission identity and freshness.
+ assert.equal(c.armed_at,new Date(at(4)).toISOString());
+ assert.equal(c.eligible_at,new Date(at(4)).toISOString());
+ const entry=buildHandoffEntry(c,request(),id(7),fanout,new Date(at(4,10)).toISOString());
+ const m=measureHandoffSla(c,entry,at(5));
+ assert.equal(m.fast_target_status,"within_target");
+ assert.equal(m.armed_fast_target_status,"late");
+ assert.equal(m.armed_to_production_ms,250000);
+ assert.equal(m.fully_armed_at,new Date(at(0)).toISOString());
+ assert.equal(measureHandoffSla(c,null,at(30)).armed_30_minute_status,"deadline_passed_entry_unverified");
+ const late=buildHandoffEntry(c,request(),id(7),fanout,new Date(at(31)).toISOString());
+ assert.equal(measureHandoffSla(c,late,at(32)).status,"within_target"); // acceptance metric unchanged
+ assert.equal(measureHandoffSla(c,late,at(32)).armed_30_minute_status,"late");
+ const j={idea_id:id(1),profile_id:id(2),production_request_id:id(3),selected_photo_revision:rev,handoff_clock:c,handoff_entry:late,status:"awaiting_review"};
+ assert.equal(summarizeSelectedHandoffTurn([j,j],at(32)).armed_30_minute_target.late,1);
+});
+test("automatic source without exact same arming/revision/order/qualification is unknown, never a false success",()=>{
+ for(const mutate of [
+  f=>delete f.Studio_Idea_Arming_Receipt,
+  f=>f.Studio_Idea_Arming_Receipt.profile_id=id(99),
+  f=>f.Studio_Idea_Arming_Receipt.armed_at=new Date(at(5)).toISOString(),
+  f=>f.Studio_Automatic_Selected_VO_Source.intent_id="12345678-1234-4234-8234-123456789abd",
+  f=>f.Studio_Automatic_Selected_VO_Source.excluded_ids=[id(99)],
+  f=>f.Studio_Automatic_Selected_VO_Source.source_revision=new Date(at(5)).toISOString(),
+  f=>f.Verified_Library_Asset_IDs=[id(6),id(5)],
+  f=>delete f.Studio_Automatic_Selected_VO_Source,
+  f=>f.Studio_Candidate_Auto_Assigned_Ids=null,
+ ]){
+  const i=automaticLibraryIdea();mutate(i.fields);
+  const c=selectedVoHandoffClock(i);
+  assert.deepEqual(c.automatic_library_arming,{status:"unverified"});
+  const e=buildHandoffEntry(c,request(),id(7),fanout,new Date(at(4,10)).toISOString());
+  assert.equal(measureHandoffSla(c,e,at(5)).armed_fast_target_status,"unknown");
+  assert.equal(measureHandoffSla(c,e,at(5)).armed_to_production_ms,null);
+ }
+ const c=selectedVoHandoffClock(automaticLibraryIdea());
+ assert.equal(validHandoffClock({...c,automatic_library_arming:{...c.automatic_library_arming,armed_at:new Date(at(5)).toISOString()}}),false);
+});

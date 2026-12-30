@@ -254,16 +254,22 @@ export async function recoverExhaustedSelectedVo(env,{rest,shape,authorize,verif
   }
   return {examined:0};
 }
-// One bounded, due candidate per minute. Never let a cooling-down row at the
+// One bounded, due candidate per attempt. Never let a cooling-down row at the
 // head prevent unrelated due work. The shared Runner lease remains the only
 // heavy-work admission authority.
-export async function runSelectedVoPending(env, {rest, shape, authorize, execute, verifyRecovery, onAccepted, now=Date.now}) {
+export async function runSelectedVoPending(env, {rest, shape, authorize, execute, verifyRecovery, onAccepted, now=Date.now,
+    excludeIdeaId=null}) {
   const nowMs=now(), dueAt=new Date(nowMs).toISOString();
   const dueFilter="&or=(payload->Studio_Selected_VO_Pending->>next_attempt_at.is.null,payload->Studio_Selected_VO_Pending->>next_attempt_at.lte."+encodeURIComponent(dueAt)+")";
-  const rows = await rest(env,"idea_candidates?payload->Studio_Selected_VO_Pending->>status=eq.queued"+dueFilter+"&select="+PENDING_SELECT+"&order=updated_at.asc&limit=1");
-  if (!Array.isArray(rows)) throw Error("selected_vo_pending_inventory_unavailable");
-  if (!rows.length) return recoverExhaustedSelectedVo(env,{rest,shape,authorize,verify:verifyRecovery,now});
+  if(excludeIdeaId!==null&&!ID.test(excludeIdeaId))throw Error("selected_vo_follow_on_identity_invalid");
+  const exclusion=excludeIdeaId?"&airtable_record_id=neq."+encodeURIComponent(excludeIdeaId):"";
+  const rows = await rest(env,"idea_candidates?payload->Studio_Selected_VO_Pending->>status=eq.queued"+dueFilter+exclusion+"&select="+PENDING_SELECT+"&order=updated_at.asc&limit=1");
+  if (!Array.isArray(rows)||rows.length>1) throw Error("selected_vo_pending_inventory_unavailable");
+  // The ordinary minute owns exhausted-recovery discovery. A follow-on never
+  // adds that read and never re-enters the accepted Idea, even on stale data.
+  if (!rows.length) return excludeIdeaId?{examined:0,status:"idle"}:recoverExhaustedSelectedVo(env,{rest,shape,authorize,verify:verifyRecovery,now});
   const row=rows[0], p=row.payload?.[SELECTED_VO_PENDING];
+  if(excludeIdeaId&&row.airtable_record_id===excludeIdeaId)return {examined:0,status:"unverified"};
   // Defensive due check even if a storage adapter returns a stale result.
   if (p?.next_attempt_at && !Number.isFinite(Date.parse(p.next_attempt_at))) return {examined:1,status:"unverified",reason:"invalid_retry_receipt"};
   if (p?.next_attempt_at && Date.parse(p.next_attempt_at)>nowMs) return {examined:0,status:"cooldown"};
@@ -297,7 +303,8 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
     if (!authorization?.authorized || !authorization.permissions?.production_configure || !authorization.permissions?.ideas_promote ||
         !selectedVoIntentMatches(p,authorization,ids,idea.id,profile[0]))
       return finish("authorization_changed",true);
-    const response=await execute(p,authorization);
+    const execution=await execute(p,authorization);
+    const response=execution?.response??execution;
     const result=await response.json();
     if (response.status===202 && result?.pending_admission===true) {
       const reason=result.admission_reason;
@@ -310,16 +317,38 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
     if (response.status===202 && result?.automatic_selected_media===true && result?.queued===true) {
       // execute has settled (including its intake lease release). The durable
       // Ready queue remains the fallback; a failed wake must never retry intake.
+      let continuationSafe=false;
       if(typeof onAccepted==="function" && ID.test(String(result.production_request_id||"")) &&
-          typeof p.selection_revision==="string") {
-        try { await onAccepted({idea_id:idea.id,request_id:result.production_request_id,
-          selection_revision:p.selection_revision},authorization); }
-        catch { console.warn("SELECTED_VO_IMMEDIATE_HANDOFF deferred"); }
+          UUID.test(String(p.selection_revision||""))) {
+        try {
+          const wake=await onAccepted({idea_id:idea.id,request_id:result.production_request_id,
+            selection_revision:p.selection_revision},authorization);
+          // A second distinct attempt only follows an independently confirmed
+          // intake release AND a settled ordinary downstream wake. No new
+          // work after an uncertain release, failed wake or capacity denial.
+          continuationSafe=execution?.releaseConfirmed===true&&wake?.continuationSafe===true;
+        } catch { console.warn("SELECTED_VO_IMMEDIATE_HANDOFF deferred"); }
       }
-      return {examined:1,status:"accepted"};
+      return {examined:1,status:"accepted",...(continuationSafe?{continuation_idea_id:idea.id}:{})};
     }
     return retry({status:response.status,...(response.status>=400&&response.status<500?{failure:{code:"request_review_unverified"}}:{})});
   } catch(error) {
     return retry({status:Number(error?.status||0),leaseLost:error?.message==="shared_workload_lease_lost",failure:error?.selectedVoFailure||((Number(error?.status)>=400&&Number(error?.status)<500)?{code:"request_review_unverified"}:null)});
   }
+}
+
+
+// #4874: consume an otherwise unused second sequential turn in the same
+// scheduled minute only after genuine accepted settlement and confirmed
+// release. No parallel heavy worker, speculative prefetch, or retry loop.
+export async function runSelectedVoPendingTurn(env,deps,{healthy=()=>true,scheduledAt,now=Date.now}={}){
+  if(!healthy())return {examined:0,status:"unavailable"};
+  const first=await runSelectedVoPending(env,deps);
+  const {continuation_idea_id:id,...summary}=first;
+  if(!ID.test(String(id||""))||first.status!=="accepted"||!healthy()||
+      !Number.isFinite(scheduledAt)||now()<scheduledAt||now()-scheduledAt>=45000)return summary;
+  const next=await runSelectedVoPending(env,{...deps,excludeIdeaId:id});
+  const {continuation_idea_id:ignored,...followOn}=next;
+  return {...summary,examined:summary.examined+followOn.examined,follow_on:followOn,
+    accepted:1+Number(followOn.status==="accepted")};
 }

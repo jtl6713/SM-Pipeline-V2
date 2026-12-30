@@ -352,3 +352,27 @@ test("ten exact post-incident Ideas are validated once in bounded concurrent bat
  assert.deepEqual(await reconcileAutomaticNarratedIdeas(env,{...opts,exactIdeaIds:[...ideaIds,ideaIds[0]]}),{status:"scope_or_health_unverified"});
 });
 
+
+test("narrated qualification uses one ordered family read with the same selection, holds and missing-source rules",async()=>{
+ const profile=rec(200),profileUuid="fixture-profile",row={airtable_record_id:ideas,content_profile_id:profileUuid,updated_at:revision};
+ const idea={id:ideas,fields:fields(profile)},all=ids.map(id=>asset(id,profile));
+ let batch=0,singles=0,rows=all,requests=[],healthy=true;
+ const base={authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>instant,resolveProfile:async()=>profileUuid,
+   readProfile:async()=>({id:profile,fields:profileFields}),openRequests:async()=>requests,healthy:()=>healthy,
+   readAsset:async(_e,id)=>{singles++;return asset(id,profile);}};
+ const serial=await qualifyAutomaticNarratedSelection(env,row,idea,base);
+ const deps={...base,readAssetFamily:async(_e,requested)=>{batch++;assert.deepEqual(requested,ids);return rows;}};
+ singles=0;
+ assert.deepEqual(await qualifyAutomaticNarratedSelection(env,row,idea,deps),serial);
+ assert.equal(batch,1);assert.equal(singles,0);
+ rows=all.map((a,i)=>i<ids.length-7?null:a);
+ assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,deps)).status,"insufficient_qualified_assets");
+ rows=all.map((a,i)=>i<ids.length-7?{...a,fields:{...a.fields,Do_Not_Use:true}}:a);
+ assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,deps)).status,"insufficient_qualified_assets");
+ rows=[...all].reverse();
+ await assert.rejects(qualifyAutomaticNarratedSelection(env,row,idea,deps),/readback unverified/);
+ await assert.rejects(qualifyAutomaticNarratedSelection(env,row,idea,{...deps,readAssetFamily:async()=>{throw Error("transport unavailable")}}),/transport unavailable/);
+ requests=[{id:rec(999)}];assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,deps)).status,"existing_request");
+ requests=[];healthy=false;assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,deps)).status,"unavailable");
+ assert.equal(batch,4);assert.equal(singles,0);
+});

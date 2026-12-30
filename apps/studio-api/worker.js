@@ -11,7 +11,7 @@ import { runPublishedReservationRecovery } from "./published-reservation-recover
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron, CANDIDATE_WATCH_MINUTE_RANK_LIMIT } from "./idea-candidate-media.mjs";
-import { runSelectedVoPending, verifiedPreparedDraft } from "./selected-voiceover-pending.mjs";
+import { runSelectedVoPendingTurn, verifiedPreparedDraft } from "./selected-voiceover-pending.mjs";
 import { automaticNarratedAsset } from "./automatic-narrated-idea-readiness.mjs";
 import {runLegacyReadiness} from "./recovery-priority-admission.mjs";
 import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction,runRecoveryPriorityFailedLegacy} from "./recovery-priority-adapters.mjs";
@@ -1634,7 +1634,7 @@ export default {
           // Previous release: 0.10.1525-gallery-review-slides
           // Previous release: 0.10.1526-fbs4-terminal-receipt-4874
           // Previous release: 0.10.1527-owner-cleared-4874
-          version: "0.10.1552-two-per-slot-4874",
+          version: "0.10.1553-idea-media-family-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5152,12 +5152,14 @@ export default {
         .then(result=>console.info("CANDIDATE_MEDIA_WATCH_3334",JSON.stringify(result)))
         .catch(()=>console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
     }
-    // #3334: durable explicitly requested selected-photo VO intake. One
-    // candidate per minute; the existing Runner lease gates all heavy work.
-    if (collectorCron==="* * * * *" && !windowsOutageState().active && !windowsOutageProductionPaused()
+    // #3334: durable selected-photo VO intake. The existing Runner lease
+    // gates heavy work. A second distinct attempt may use the remaining
+    // short minute only after confirmed intake and Ready wake release.
+    const selectedVoHealthy=()=>collectorCron==="* * * * *" && !windowsOutageState().active && !windowsOutageProductionPaused()
         && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
-        && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()) {
-      ctx.waitUntil(runSelectedVoPending(env,{
+        && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen();
+    if (selectedVoHealthy()) {
+      ctx.waitUntil(runSelectedVoPendingTurn(env,{
         rest:selectedVoPendingRest,shape:selectedVoPendingShape,
         onAccepted:async(identity,authorization)=>{
           if(windowsOutageState().active||windowsOutageProductionPaused()||recoverySupabaseCircuitOpen())return;
@@ -5165,6 +5167,10 @@ export default {
             queueOnly:true,maxConcurrency:1,authorization,exactAcceptedWake:identity,
           });
           console.info("SELECTED_VO_IMMEDIATE_HANDOFF",JSON.stringify({idea_id:identity.idea_id,outcome}));
+          return {continuationSafe:outcome?.ok===true&&outcome.release_confirmed===true&&outcome.claimed===1&&
+            outcome.claim_conflicts?.length===0&&outcome.admission_deferrals?.length===0&&
+            outcome.results?.length===1&&!outcome.results[0].error&&
+            ["awaiting_review","completed"].includes(outcome.results[0].status)};
         },
         authorize:email=>resolveAuthorization({headers:{get:name=>String(name).toLowerCase()==="cf-access-authenticated-user-email"?email:""}},env),
         verifyRecovery:async(row,idea,authorization,ids,prepared)=>{
@@ -5187,15 +5193,18 @@ export default {
           }
           return !windowsOutageState().active&&!windowsOutageProductionPaused()&&!recoverySupabaseCircuitOpen();
         },
-        execute:(intent,authorization)=>{
+        execute:async(intent,authorization)=>{
           requirePermission(authorization,"ideas_promote");
           requirePermission(authorization,"production_configure");
           const url=new URL("https://studio.internal/api/ideas/"+encodeURIComponent(intent.idea_id)+"/timed-script");
           const request=new Request(url,{method:"POST",headers:{"Content-Type":"application/json"},
             body:JSON.stringify({create_voiceover_timeline:true,automatic_selected_media:true,library_asset_ids:intent.selected_ids})});
-          return createIdeaTimedScriptRoute(request,env,url,authorization,ctx,intent.id);
+          let releaseConfirmed=false;
+          const response=await createIdeaTimedScriptRoute(request,env,url,authorization,ctx,intent.id,
+            released=>{releaseConfirmed=released===true;});
+          return {response,releaseConfirmed};
         },
-      }).then(result=>{if(result.examined)console.info("SELECTED_VO_PENDING_3334",JSON.stringify(result));})
+      },{healthy:selectedVoHealthy,scheduledAt}).then(result=>{if(result.examined)console.info("SELECTED_VO_PENDING_3334",JSON.stringify(result));})
         .catch(()=>console.warn("SELECTED_VO_PENDING_3334 unavailable")));
     }
     // #3437: classification is a bounded, nonpublishing owner independent of

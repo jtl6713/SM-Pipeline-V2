@@ -34,7 +34,7 @@ import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readine
 import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
 import {item4PulseStudioProduceJob,resolveStudioCronAuthorization,resolveAuthorizedContentProfiles,ideaLibraryRejectReason} from './worker-functions-01.mjs';
 import {studioHealPromotedMissingFanout,studioActivePipelineSettings} from './worker-functions-03.mjs';
-import {supabaseRest,studioWriteSource,studioPhase6WriteSource,studioSupabaseConfigured,supabaseCircuitOpen,listSupabaseRecoveryScopeIds,readSupabaseContentProfile,readSupabasePipelineSetting} from './supabase-pipeline-reads.mjs';
+import {supabaseRest,studioWriteSource,studioPhase6WriteSource,studioSupabaseConfigured,supabaseCircuitOpen,listSupabaseRecoveryScopeIds,readSupabaseContentProfile,readSupabasePipelineSetting,readSupabaseExactMediaFamily} from './supabase-pipeline-reads.mjs';
 import {windowsOutageState,windowsOutageProductionPaused,windowsOutageGuardedScheduler} from './windows-outage-control.mjs';
 import {productionModeReleaseEnv} from './production-mode-capture.mjs';
 import {concurrentRenderReleaseEnv} from './render-refill.mjs';
@@ -78,7 +78,7 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
   }
   const observations=[];
   const result=await reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason:ideaLibraryRejectReason,
-   healthy,exactIdeaIds,...(exactIdeaIds?{limit:exactIdeaIds.length}:{}),observeQualification:r=>{if(observations.length<64)observations.push(r);}});
+   healthy,exactIdeaIds,readAssetFamily:readSupabaseExactMediaFamily,...(exactIdeaIds?{limit:exactIdeaIds.length}:{}),observeQualification:r=>{if(observations.length<64)observations.push(r);}});
   if(observations.length)try{await recordIdeaQualificationObservations(env.STUDIO_MEDIA,'narrated',observations);}catch{/* observation is not a mutation receipt */}
   return result;
  };
