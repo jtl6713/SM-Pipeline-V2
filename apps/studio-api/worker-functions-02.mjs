@@ -13382,7 +13382,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
     // include approved/published siblings. Do not repeat parent arming,
     // narration, P3 or directive stamping after filling missing destinations.
     // The existing guarded producer owns the normal continuation.
-    const producerOwnsPreparation=shouldTransferPhotoPreparation(options.producerOwnsPreparation,
+    const producerOwnsPreparation=options.producerOwnsPreparation===true && shouldTransferPhotoPreparation(true,
       handoffClock,requestRecord,handoffEntry,parseStudioProductionJob(requestRecord));
     const continuation = (options.resumeExistingProducerOnly === true
       ? (async()=>{

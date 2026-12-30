@@ -5,6 +5,8 @@ import vm from "node:vm";
 import {selectedVoHandoffClock,ideaHandoffClock,genericHandoffRequestMatches,buildHandoffEntry,projectHandoffRequestProfile} from "./idea-production-handoff-sla.mjs";
 import {selectedVoDeliveryRequestMatches} from "./selected-voiceover-intake.mjs";
 
+import {shouldTransferPhotoPreparation} from "./ready-production-short-turn.mjs";
+
 const moduleSource = readFileSync(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
 const entrySource = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
 const start = moduleSource.indexOf("export async function finalizeProductionRequestPromotion(");
@@ -12,7 +14,8 @@ const end = moduleSource.indexOf("/*__STUDIO_WORKER_END:finalizeProductionReques
 assert.ok(start >= 0 && end > start, "production promotion finalizer should be extracted");
 const finalizeSource = moduleSource.slice(start, end).replace(/^export /, "");
 
-function harness({ writeFails = false, cleanupFails = false, selectedFixture=false, exactOwner=true, alreadyPromoted=false, missingProfile=false, wrongProfile=false } = {}) {
+function harness({ writeFails = false, cleanupFails = false, selectedFixture=false, exactOwner=true, alreadyPromoted=false, missingProfile=false, wrongProfile=false, photoFixture=false } = {}) {
+  selectedFixture=selectedFixture||photoFixture;
   const requestId = selectedFixture?"rec00000000000003":"recREQUEST00000001";
   const contentId = selectedFixture?"rec00000000000007":"recCONTENT00000001";
   const profileId="rec00000000000002",ideaId="rec00000000000001",ids=["rec00000000000005","rec00000000000006"];
@@ -22,6 +25,12 @@ function harness({ writeFails = false, cleanupFails = false, selectedFixture=fal
     Studio_Production_Source:"idea",Approved_At:armedAt,Studio_Photo_Wait_Status:"Not Needed",Studio_Matched_Media_Assets:ids,
     Studio_Selected_VO_Receipt:{schema:"studio.selected-vo.1",request_id:requestId,actor_id:"rec00000000000004",
       accepted_at:armedAt,selection_revision:revision,selected_ids:ids}}};
+  if(photoFixture){
+    delete idea.fields.Studio_Selected_VO_Receipt;
+    idea.fields.Studio_Photo_Wait_Status="Ready";
+    idea.fields.Studio_Idea_Arming_Receipt={schema:"studio.idea-arming.1",source:"photo_wait_ready",idea_id:ideaId,
+      profile_id:profileId,request_id:requestId,selection_revision:revision,selected_ids:ids,armed_at:armedAt};
+  }
   const events = [];
   const warnings = [];
   const waiters = [];
@@ -34,6 +43,9 @@ function harness({ writeFails = false, cleanupFails = false, selectedFixture=fal
   const result = { enabled_output_count: 6, routed_count: 6, blocked_count: 0, remaining: 0 };
   const context = {
     Date, Number, Boolean,
+    shouldTransferPhotoPreparation,parseStudioProductionJob:()=>null,
+    item4AssetManifest:()=>ids.map(media_asset_record_id=>({media_asset_record_id})),
+    enqueueStudioProductionJob:async(_env,id)=>{events.push(["native_enqueue",id]);return {};},
     selectedVoHandoffClock,ideaHandoffClock,genericHandoffRequestMatches,buildHandoffEntry,selectedVoDeliveryRequestMatches,projectHandoffRequestProfile,isDirectHandoffSource:()=>false,
     console: {
       info: (...args) => events.push(args),
@@ -54,11 +66,10 @@ function harness({ writeFails = false, cleanupFails = false, selectedFixture=fal
     // Ordinary production fixture: it must never enter finished-upload owner binding.
     studioFinishedOriginKind: () => "",
     bindFinishedVideoPromotionOwner: async () => assert.fail("ordinary promotion must not bind a finished-video owner"),
-    completeProductionRequestPromotionSideEffects: async (_env, _id, record, _contentId, options) => ({
-      requestRecord: record,
-      directiveBridge: {},
-      outputFanout: options.routingOnly ? result : options.outputFanout,
-    }),
+    completeProductionRequestPromotionSideEffects: async (_env, _id, record, _contentId, options) => {
+      events.push([options.routingOnly?"routing":"worker_preparation"]);
+      return {requestRecord:record,directiveBridge:{},outputFanout:options.routingOnly?result:options.outputFanout};
+    },
     assertProductionRequestFanoutComplete: data => {
       assert.equal(data?.routed_count, 6);
     },
@@ -75,7 +86,7 @@ function harness({ writeFails = false, cleanupFails = false, selectedFixture=fal
     updateProductionRequestPromotionState: async (_env, id, fields) => {
       events.push(["airtable_write", fields.Request_Status, fields]);
       if (writeFails) throw new Error("Airtable write failed");
-      return { id, fields: { ...fields, Production_Notes: "" } };
+      return { id, fields: { ...(selectedFixture?{Idea_Candidate:[ideaId],Content_Profile:[profileId]}:{}), ...fields, Production_Notes: "" } };
     },
     cancelSiblingProductionRequestsForIdea: () => cleanupFails ? Promise.reject(new Error("sibling unavailable")) : cleanup,
   };
@@ -211,5 +222,19 @@ test("SLA owner scope is derived from the four committed typed reads, not compat
     assert.equal(result.exact_owner,true);
     assert.equal(result.handoff_owner?.profile_id,mismatch?undefined:profile);
     assert.equal(result.handoff_owner?.request_id,mismatch?undefined:request);
+  }
+});
+
+
+test("automatic photo promotion commits exact full fanout before single native enqueue, not Worker preparation",async()=>{
+  for(const exactOwner of [true,false]){
+    const h=harness({photoFixture:true,exactOwner});
+    const output=await h.finalize(h.env,h.requestId,h.idea,h.ctx,{producerOwnsPreparation:true});
+    h.release();await Promise.all(h.waiters);
+    assert.equal(output.requestRecord.fields.Request_Status,"Promoted");
+    assert.equal(Boolean(output.requestRecord.fields.Studio_Production_Handoff_Receipt),exactOwner);
+    assert.equal(h.events.filter(x=>x[0]==="native_enqueue").length,exactOwner?1:0);
+    assert.equal(h.events.filter(x=>x[0]==="worker_preparation").length,exactOwner?0:1);
+    if(exactOwner)assert(h.events.findIndex(x=>x[0]==="airtable_write")<h.events.findIndex(x=>x[0]==="native_enqueue"));
   }
 });
