@@ -95,6 +95,7 @@ import { selectTargetedScheduleOverages } from "./targeted-schedule-selection.mj
 import { readStudioProfileSummary, validVerifiedStudioSummary } from "./profile-summary-controller.mjs";
 import { homeOutputContribution, homeIdeaContribution, homeApprovedUpcomingAt, combineHomeContributions } from "./profile-summary-classification.mjs";
 import { homeApprovedCalendarCounts, homeParkedCounts } from "./home-approved-calendar-counts.mjs";
+import { readHomeIssueRows, overlayHomeIssueRows } from "./home-issue-counts.mjs";
 import { instagramStoryReplyAllowsContinuation, instagramStoryRateLimitScratch } from "./instagram-story-reconcile-reply.mjs";
 import { countPendingPlatformDispatch } from "./overview-dispatch-counts.mjs";
 import {
@@ -6522,6 +6523,13 @@ export async function profilesOverview(request, env, authorization, ctx, section
         !ids.size || rows.length !== ids.size || rows.some(row=>!ids.has(row.id)) ||
         new Set(rows.map(row=>row.id)).size !== ids.size || !Number.isFinite(saved.at) || saved.at <= 0)
       return respond(request, env, {ok:true,section,records:[],pending:true,stale:true}, 200);
+    // Issues use the five-minute agent-card count when it is newer. Private R2 only.
+    const issue = section === "issues" ? await readHomeIssueRows(env?.STUDIO_MEDIA, ids).catch(() => null) : null;
+    if (issue && issue.observedAt > saved.at) return respond(request, env, {
+      ok:true,section,cached:true,stale:false,snapshot:true,snapshot_at:issue.observedAt,snapshot_generation:"issues-"+issue.observedAt,
+      sourceCurrentness:"unknown",ideas_at:saved.ideasAt||null,
+      records:overlayHomeIssueRows(rows,issue).map(row=>Object.fromEntries(["id","name","city_label",...fields].map(key=>[key,row[key]]))),
+    });
     return respond(request, env, {
       ok:true,section,cached:true,stale:Date.now()-saved.at>=studioProfilesOverviewFreshMs(saved),
       snapshot:true,snapshot_at:saved.at,snapshot_generation:saved.generation,sourceCurrentness:"unknown",

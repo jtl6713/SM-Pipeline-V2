@@ -57,6 +57,7 @@ import { acquisitionPhotoLocationMatches, exploreIdeaNeedsApproval, ideaPhotoMat
 import { persistVerifiedRecoveryInAirtable } from "./qa-recovery-ledger.mjs";
 import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
+import { fbStoryUploadAwaitingRestart } from "./past-due-guarded-finish.mjs";
 import { homeParkedKind, homeParkedReason } from "./home-approved-calendar-counts.mjs";
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
@@ -13844,6 +13845,11 @@ export async function studioPublishFacebookPageStory(env, record, {requireVerifi
   // Any pre-existing upload session is ambiguous until Meta confirms status.
   // Never launch a second Graph create after a possibly successful first.
   const previousMediaId = String(f(record, "Platform_Media_ID") || "").trim();
+  // #4874: this exact upload never reached the finish call, so nothing is live.
+  // Leave it for the past-due pass, which clears it and lets it start again.
+  if (previousMediaId && fbStoryUploadAwaitingRestart(record)) {
+    return { ok: false, skipped: "story_upload_unfinished" };
+  }
   if (previousMediaId) {
     const result = await verifyFacebookStoryByMediaId({
       pageId, token, version, mediaId: previousMediaId,
@@ -13934,7 +13940,8 @@ export async function studioPublishFacebookPageStory(env, record, {requireVerifi
   try {
     await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, record.id, {
       method: "PATCH",
-      body: JSON.stringify({ fields: { Platform_Media_ID: String(start.video_id) }, typecast: true }),
+      body: JSON.stringify({ fields: { Platform_Media_ID: String(start.video_id),
+        Studio_FB_Story_Upload_v1: `uploading|${start.video_id}|${new Date().toISOString()}` }, typecast: true }),
     });
   } catch {
     return { ok: false, skipped: "upload_identity_not_persisted" };
@@ -13957,6 +13964,18 @@ export async function studioPublishFacebookPageStory(env, record, {requireVerifi
   if (!uploadResponse.ok || upload.success === false) {
     console.warn("facebook story upload failed", uploadResponse.status, upload?.debug_info?.message || upload?.error?.message || "");
     return { ok: false, error: upload?.debug_info?.message || upload?.error?.message || `upload ${uploadResponse.status}` };
+  }
+
+  // #4874: Meta publishes only on the finish call. Until this mark is saved the
+  // upload cannot be live, so an interrupted one may safely start again.
+  try {
+    await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, record.id, {
+      method: "PATCH",
+      body: JSON.stringify({ fields: {
+        Studio_FB_Story_Upload_v1: `finishing|${start.video_id}|${new Date().toISOString()}` }, typecast: true }),
+    });
+  } catch {
+    return { ok: false, skipped: "upload_finish_mark_not_persisted" };
   }
 
   const finishParams = {

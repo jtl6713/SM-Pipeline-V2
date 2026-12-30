@@ -37,3 +37,5 @@
 2026-12-29 CT — 0.6.1244-quality-one-count: Factory Quality Agent opens on the same needs-attention list Home counts; skipped and cancelled posts move to their own filter.
 
 2026-12-30 CT — 0.6.1245-location-advice-3334: Idea photo picker shows "Location unverified · manual choice" and lets the photo be selected.
+
+2026-12-30 CT — 0.6.1246-issues-current-4874: The Home Issues table shows the newest five-minute count carried in its existing page-load answer. No extra or idle requests.

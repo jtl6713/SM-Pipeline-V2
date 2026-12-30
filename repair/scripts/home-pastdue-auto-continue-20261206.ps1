@@ -10,12 +10,12 @@ function SupaGet($path){
  $tmp=Join-Path $env:TEMP ('sb-'+[guid]::NewGuid().ToString('n')+'.json')
  $code=curl.exe -sS --max-time 30 -o $tmp -w '%{http_code}' -H ('apikey: '+$k) -H ('Authorization: Bearer '+$k) -H 'Accept: application/json' ($sb+$path)
  if([int]$code -lt 200 -or [int]$code -ge 300){throw ('sb_'+$code)}
- $txt=[string](Get-Content -LiteralPath $tmp -Raw);ri $tmp -Force -EA 0
+ $txt=[IO.File]::ReadAllText($tmp);ri $tmp -Force -EA 0
  if(-not $txt){return @()};$d=$txt|ConvertFrom-Json;if($null -eq $d){return @()};if($d -is [System.Array]){return @($d)};return @($d)
 }
 function PatchJson($id,$obj){
  $tmp=Join-Path $env:TEMP ('patch-'+[guid]::NewGuid().ToString('n')+'.json')
- [IO.File]::WriteAllText($tmp,($obj|ConvertTo-Json -Compress -Depth 8))
+ [IO.File]::WriteAllText($tmp,($obj|ConvertTo-Json -Compress -Depth 20))
  $code=curl.exe -sS --max-time 45 -o (Join-Path $env:TEMP 'patch-out.json') -w '%{http_code}' -X PATCH ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id) -H ('apikey: '+$k) -H ('Authorization: Bearer '+$k) -H 'Content-Type: application/json' -H 'Prefer: return=minimal' --data-binary ('@'+$tmp)
  ri $tmp -Force -EA 0;if([int]$code -lt 200 -or [int]$code -ge 300){throw ('patch_'+$code)}
 }

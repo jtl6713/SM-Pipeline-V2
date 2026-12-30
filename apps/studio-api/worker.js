@@ -21,6 +21,7 @@ import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseP
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request, resolveProtectedHomeProofProfiles } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
+import { currentHomeIssueRows } from "./home-issue-counts.mjs";
 import { recordDashboardWarmReceipt, warmOutcome } from "./recovery-shadow-warm-receipt.mjs";
 import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth, postHomePastDueDeskIncident } from "./publication-health-3096.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
@@ -1633,7 +1634,7 @@ export default {
           // Previous release: 0.10.1525-gallery-review-slides
           // Previous release: 0.10.1526-fbs4-terminal-receipt-4874
           // Previous release: 0.10.1527-owner-cleared-4874
-          version: "0.10.1542-exact-ttd0-drive-4874",
+          version: "0.10.1543-self-restart-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4244,8 +4245,12 @@ export default {
         if(!response.ok||section&&section!=="issues")return response;
         try{
           const body=await response.clone().json();
-          const health=await readPublicationHealth(env.STUDIO_MEDIA,(body.records||[]).map(row=>row.id));
-          return health?respond(request,env,{...body,publication_health:health},response.status):response;
+          const ids=(body.records||[]).map(row=>row.id);
+          const health=await readPublicationHealth(env.STUDIO_MEDIA,ids);
+          // #4874: the saved overview can be an hour old. Carry the newer five-minute
+          // Issues count in this same answer; one private R2 read, no scan.
+          const issue=section?null:await currentHomeIssueRows(env.STUDIO_MEDIA,body);
+          return health||issue?respond(request,env,{...body,...(issue||{}),...(health?{publication_health:health}:{})},response.status):response;
         }catch{return response;}
       }
 

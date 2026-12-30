@@ -45,6 +45,7 @@ export const GUARDED_CREATE_RECEIPT_KEYS = Object.freeze([
   "Last_Publish_Attempt_At", "TikTok_Draft_Delivered_At", "TikTok_Publish_ID", "Manual_Published_URL",
   "Final_File_ID",
   "Studio_Story_Video_Stage_v1",
+  "Studio_FB_Story_Upload_v1", "Studio_FB_Story_Upload_Restarts_v1",
 ]);
 
 export function receiptKeySelect(keys) {
@@ -218,6 +219,59 @@ export async function rearmStaleTikTokPrep(env, row, nowMs, rest = supabaseRest)
     body: { tiktok_draft_status: "Ready for Assets", updated_at: at } });
   return Array.isArray(changed) && changed.length === 1 && changed[0].airtable_record_id === row.airtable_record_id
     && changed[0].tiktok_draft_status === "Ready for Assets" && Date.parse(changed[0].updated_at) === nowMs;
+}
+
+// #4874: a Facebook Story is published only by Meta's finish call. The publisher
+// saves "uploading|<video id>|<time>" before the upload and "finishing|..." before
+// that call, so an old "uploading" mark for the saved video proves nothing went out.
+// Twenty minutes is longer than any Worker invocation can still be running.
+const METADATA_REARM_LANES = new Set(["tiktok_ttd0_rearm", "fb_story_rearm"]);
+const FB_STORY_UPLOAD_STALE_MS = 20 * 60 * 1000;
+export const FB_STORY_UPLOAD_MAX_RESTARTS = 3;
+export function staleFbStoryUploadCandidate(row, nowMs = Date.now()) {
+  if (!approvedDue(row, nowMs) || row.platform !== "Facebook" || row.platform_output_type !== "Facebook Story") return false;
+  const bag = bagOf(row), media = textValue(bag.Platform_Media_ID);
+  if (!/^\d{6,30}$/.test(media) || textValue(bag.Platform_Post_ID)) return false;
+  if (textValue(bag.Publish_Locked_By)) return false;
+  const [phase, id, at] = textValue(bag.Studio_FB_Story_Upload_v1).split("|");
+  if (phase !== "uploading" || id !== media) return false;
+  const started = Date.parse(at || "");
+  if (!Number.isFinite(started) || started > nowMs - FB_STORY_UPLOAD_STALE_MS) return false;
+  if (!(Number(bag.Studio_FB_Story_Upload_Restarts_v1 || 0) < FB_STORY_UPLOAD_MAX_RESTARTS)) return false;
+  return Boolean(cdnOf(row, bag));
+}
+
+/** Shaped record whose saved upload never finished and still has a restart left. */
+export function fbStoryUploadAwaitingRestart(record) {
+  const f = record?.fields || {}, media = textValue(f.Platform_Media_ID);
+  const [phase, id] = textValue(f.Studio_FB_Story_Upload_v1).split("|");
+  return Boolean(media) && phase === "uploading" && id === media && !textValue(f.Platform_Post_ID)
+    && Number(f.Studio_FB_Story_Upload_Restarts_v1 || 0) < FB_STORY_UPLOAD_MAX_RESTARTS;
+}
+
+/** Metadata only: the next ordinary turn sends the Story. No Meta call here. */
+export async function rearmStaleFbStoryUpload(env, row, nowMs, rest = supabaseRest) {
+  if (!staleFbStoryUploadCandidate(row, nowMs)) return false;
+  const bag = bagOf(row), record = encodeURIComponent(row.airtable_record_id);
+  // Reread the exact upload before clearing it: a finish or a newer upload wins.
+  const current = await rest(env, "platform_outputs?airtable_record_id=eq." + record
+    + "&published_at=is.null&platform_post_url=is.null&do_not_publish=eq.false"
+    + exactFilter("error_messages->>Platform_Media_ID", bag.Platform_Media_ID)
+    + exactFilter("error_messages->>Studio_FB_Story_Upload_v1", bag.Studio_FB_Story_Upload_v1)
+    + "&select=airtable_record_id&limit=2");
+  if (!Array.isArray(current) || current.length !== 1) return false;
+  await rest(env, "rpc/studio_past_due_arm_write", { method: "POST", body: {
+    p_record_id: row.airtable_record_id,
+    p_columns: { updated_at: new Date(nowMs).toISOString() },
+    p_error_set: {
+      Platform_Media_ID: "", Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: "",
+      Studio_Publish_Dispatch_Note: "past-due-arm: unfinished Story upload restarted",
+      Studio_FB_Story_Upload_v1: `restarted|${bag.Platform_Media_ID}|${new Date(nowMs).toISOString()}`,
+      Studio_FB_Story_Upload_Restarts_v1: Number(bag.Studio_FB_Story_Upload_Restarts_v1 || 0) + 1,
+    },
+    p_error_remove: [],
+  } });
+  return true;
 }
 
 /** Saved container whose upload already failed. Polling it again cannot publish. */
@@ -786,8 +840,8 @@ async function finishPastDueGuardedCreates(env, options = {}) {
   }
   // Two IG Story creates, one first-send Facebook Story, one TTD0 prep, and
   // one TTD1 send per minute. A counted Facebook Story stays out of this lane.
-  const caps = { ig_story_create: 2, ig_reel_create: 1, tiktok_ttd0: 1, tiktok_ttd1: 1, fb_story_create: 1, tiktok_ttd0_rearm: 1 };
-  const counts = { ig_story_create: 0, ig_reel_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0, fb_story_create: 0, tiktok_ttd0_rearm: 0 };
+  const caps = { ig_story_create: 2, ig_reel_create: 1, tiktok_ttd0: 1, tiktok_ttd1: 1, fb_story_create: 1, tiktok_ttd0_rearm: 1, fb_story_rearm: 1 };
+  const counts = { ig_story_create: 0, ig_reel_create: 0, tiktok_ttd0: 0, tiktok_ttd1: 0, fb_story_create: 0, tiktok_ttd0_rearm: 0, fb_story_rearm: 0 };
   const picked = [];
   const seen = new Set();
   let stageRow = null;
@@ -795,7 +849,8 @@ async function finishPastDueGuardedCreates(env, options = {}) {
   for (const row of orderHistoricalPastDueRows([...tiktokRows, ...facebookStoryRows, ...rows],historical)) {
     if (!row?.airtable_record_id || seen.has(row.airtable_record_id) ||
         (exactIds && !exactIds.has(row.airtable_record_id)) || excluded.has(row.airtable_record_id)) continue;
-    const lane = pastDueGuardedCreateLane(row, nowMs) || (staleTikTokPrepCandidate(row, nowMs) ? "tiktok_ttd0_rearm" : null);
+    const lane = pastDueGuardedCreateLane(row, nowMs) || (staleTikTokPrepCandidate(row, nowMs) ? "tiktok_ttd0_rearm"
+      : staleFbStoryUploadCandidate(row, nowMs) ? "fb_story_rearm" : null);
     if (!lane && !stageRow && pastDueStoryVideoStageCandidate(row, nowMs)) stageRow = row;
     if (!Object.hasOwn(caps, lane || "")) continue;
     if (counts[lane] >= caps[lane]) continue;
@@ -808,19 +863,20 @@ async function finishPastDueGuardedCreates(env, options = {}) {
   // Only uncertain native/provider calls go in the interruption journal. A
   // metadata-only revision CAS cannot have sent a draft; journaling it would
   // create a false provider-reconciliation hold after a dead invocation.
-  const providerPicks = picked.filter(item => item.lane !== "tiktok_ttd0_rearm");
+  const providerPicks = picked.filter(item => !METADATA_REARM_LANES.has(item.lane));
   if (options.journal && providerPicks.length && !await options.journal(providerPicks.map((item) => item.row.airtable_record_id))) {
     return { pulsed, clearedDead, alignedClocks, skipped: "create_journal_unconfirmed" };
   }
   // Reel first: Story Graph creates can burn the waitUntil budget and leave
   // past-due Reels (11095) never pulsed even when they were in the pick list.
-  const laneRank = { ig_reel_create: 0, tiktok_ttd0: 1, tiktok_ttd1: 2, ig_story_create: 3, fb_story_create: 4, tiktok_ttd0_rearm: 5 };
+  const laneRank = { ig_reel_create: 0, tiktok_ttd0: 1, tiktok_ttd1: 2, ig_story_create: 3, fb_story_create: 4, tiktok_ttd0_rearm: 5, fb_story_rearm: 6 };
   picked.sort((a, b) => (laneRank[a.lane] ?? 9) - (laneRank[b.lane] ?? 9));
   for (const item of picked) {
     const { lane, row } = item;
     try {
-      if (lane === "tiktok_ttd0_rearm") {
-        const rearmed = await rearmStaleTikTokPrep(createEnv, row, nowMs);
+      if (METADATA_REARM_LANES.has(lane)) {
+        const rearmed = lane === "fb_story_rearm"
+          ? await rearmStaleFbStoryUpload(createEnv, row, nowMs) : await rearmStaleTikTokPrep(createEnv, row, nowMs);
         pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null,
           ok: rearmed, skipped: rearmed ? null : "revision_changed_or_unconfirmed" });
         // The next normal scheduler turn claims the ready status; no provider
