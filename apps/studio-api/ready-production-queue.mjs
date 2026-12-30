@@ -166,6 +166,27 @@ export async function readyProductionEnqueue(bucket, options) {
   return result;
 }
 
+// Work only on already-discovered exact identities. Distinct R2 keys can be
+// prepared concurrently; a duplicate ID must not race its own revision. No
+// canonical source discovery, claim, governor reservation or producer call.
+export async function* readyProductionDiscoveryBatches(ideas, prepare, width=4) {
+  const cap=Math.max(1,Math.min(4,Math.trunc(Number(width)||4)));
+  let batch=[],seen=new Set();
+  const settle=rows=>Promise.allSettled(rows.map(idea=>Promise.resolve().then(()=>prepare(idea))));
+  for(const idea of ideas){
+    if(batch.length>=cap||seen.has(idea.id)){
+      const results=await settle(batch);
+      for(let i=0;i<batch.length;i++)yield {idea:batch[i],prepared:results[i]};
+      batch=[];seen=new Set();
+    }
+    batch.push(idea);seen.add(idea.id);
+  }
+  if(batch.length){
+    const results=await settle(batch);
+    for(let i=0;i<batch.length;i++)yield {idea:batch[i],prepared:results[i]};
+  }
+}
+
 async function readyProductionEnqueueState(bucket, options) {
   assertBucket(bucket);
   const job = readyProductionBuildJob(options);
@@ -611,32 +632,41 @@ export async function readReadyCapacityRetryHint(bucket,jobs,nowMs=Date.now()) {
   return null;
 }
 
-// Retain one exact oldest fully materialized monitor per profile across the
+// Retain one exact oldest monitor per profile, including its initial unobserved
+// output coverage, across the
 // existing rotating R2 scan. This is selection evidence only, not a claim,
 // capacity reservation, retry shortening, or new source query.
 const AGED_MONITOR_KEY=`${READY_PRODUCTION_PREFIX}/aged-monitor-hint.json`;
 const AGED_MONITOR_MAX_PROFILES=4,AGED_MONITOR_MAX_EXACT=2;
-function readyMaterializedMonitor(job){
+function readyMonitorIdentity(job){
   return job?.status==="awaiting_review"&&job.stage==="production_render_qa"&&job.owner===null&&job.lease_expires_ms===0&&
     capacityId(job.idea_id)&&capacityId(job.profile_id)&&capacityId(job.production_request_id)&&
-    Number.isSafeInteger(job.attempts)&&job.attempts>0&&
-    Number.isSafeInteger(job.expected_output_count)&&job.expected_output_count>0&&job.expected_output_count<=20&&
-    job.output_count===job.expected_output_count&&Array.isArray(job.missing_output_routes)&&job.missing_output_routes.length===0&&
+    Number.isSafeInteger(job.attempts)&&job.attempts>0&&!job.completed_reason&&
     !job.completion_receipt_only_4874;
 }
+function readyMaterializedMonitor(job){
+  return readyMonitorIdentity(job)&&Number.isSafeInteger(job.expected_output_count)&&job.expected_output_count>0&&job.expected_output_count<=20&&
+    job.output_count===job.expected_output_count&&Array.isArray(job.missing_output_routes)&&job.missing_output_routes.length===0;
+}
+// A first transition after promotion has no coverage read yet. Retain only
+// this exact unknown state; known partial/failed coverage gets no new priority.
+function readyMonitorObservationCandidate(job){
+  return readyMaterializedMonitor(job)||(readyMonitorIdentity(job)&&job.output_count==null&&job.expected_output_count==null&&
+    job.plan_check_reason==null&&job.missing_output_routes==null&&job.pending_output_routes==null&&!job.last_error);
+}
 const monitorHint=(job,nowMs)=>{
-  if(!readyMaterializedMonitor(job)||!Number.isSafeInteger(job.next_attempt_ms)||job.next_attempt_ms<=0||
+  if(!readyMonitorObservationCandidate(job)||!Number.isSafeInteger(job.next_attempt_ms)||job.next_attempt_ms<=0||
       job.next_attempt_ms>nowMs-15*60_000||!Number.isFinite(Date.parse(job.updated_at||""))||Date.parse(job.updated_at)>nowMs||
       !readyProductionClaimDue(job,nowMs))return null;
   return {idea_id:job.idea_id,profile_id:job.profile_id,request_id:job.production_request_id,attempts:job.attempts,
-    updated_at:job.updated_at,due_at_ms:job.next_attempt_ms,output_count:job.output_count};
+    updated_at:job.updated_at,due_at_ms:job.next_attempt_ms,output_count:job.output_count??null};
 };
 const agedMonitorOrder=(a,b)=>a.due_at_ms-b.due_at_ms||a.idea_id.localeCompare(b.idea_id);
 function validAgedMonitorHint(h,nowMs){
   return h&&capacityId(h.idea_id)&&capacityId(h.profile_id)&&capacityId(h.request_id)&&Number.isSafeInteger(h.attempts)&&h.attempts>0&&
     Number.isFinite(Date.parse(h.updated_at||""))&&Date.parse(h.updated_at)<=nowMs&&
     Number.isSafeInteger(h.due_at_ms)&&h.due_at_ms>0&&h.due_at_ms<=nowMs-15*60_000&&
-    Number.isSafeInteger(h.output_count)&&h.output_count>0&&h.output_count<=20;
+    (h.output_count===null||(Number.isSafeInteger(h.output_count)&&h.output_count>0&&h.output_count<=20));
 }
 export async function observeReadyAgedMonitor(bucket,jobs,nowMs=Date.now()){
   const prior=await read(bucket,AGED_MONITOR_KEY);
@@ -938,13 +968,13 @@ export function readyProductionSelectJobs(jobs, {
       job.next_attempt_ms>0&&readyProductionDueSince(job)<=nowMs-15*60_000;
     // A selected second job may never start: this dispatch loop stops after
     // a failed or long first operation. Apply the existing alternating first
-    // turn across profiles for exact, fully materialized request families too.
+    // turn across profiles for exact request families with complete or not-yet-observed coverage.
     // Preserve committed I4 and approaching authoritative handoff priority,
     // exact capacity-turn ownership, and the same ordinary canonical claim.
-    const materializedMonitor=readyMaterializedMonitor;
+    const observationMonitor=readyMonitorObservationCandidate;
     const blockedMonitor=profileCap===1 && !committed(firstPlan) && !capacityWindow(firstPlan) && monitoring.find(job=>
       sameProfile(job)?(capacityWindow(job)||agedMonitor(job)):
-        (capacityWindow(job)||(!approachingHandoffSla(firstPlan)&&agedMonitor(job)&&materializedMonitor(job))));
+        (capacityWindow(job)||(!approachingHandoffSla(firstPlan)&&agedMonitor(job)&&observationMonitor(job))));
     if (blockedMonitor) {
       take([blockedMonitor],1);
       take(planning,cap-1);

@@ -156,6 +156,7 @@ import {
   observeReadyAgedMonitor,
   readyProductionRead,
   readyProductionEnqueue,
+  readyProductionDiscoveryBatches,
   readyProductionRecoverVerifiedVibeBridge,
   readyProductionFailure,
   readyProductionFinishClaim,
@@ -12519,10 +12520,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const exactFirstClaimIds = new Set();
   const canonicalArmedReceiptIds = new Set();
   let correctedMatchReads=0;
-  for (const idea of discovered) {
-    try {
+  // Only exact R2 preparation is parallel. Preserve serial native rematch
+  // reads and the authoritative Runner claim below.
+  const prepareDiscovered = async idea => {
       const nativeCandidate=automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields);
-      let result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
+      const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
@@ -12531,6 +12533,12 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         nativeSelectionIdentity:nativeSelectionIdentity(nativeCandidate),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
       });
+      return {nativeCandidate,result};
+  };
+  for await (const {idea,prepared} of readyProductionDiscoveryBatches(discovered,prepareDiscovered)) {
+    try {
+      if(prepared.status==="rejected")throw prepared.reason;
+      let {nativeCandidate,result}=prepared.value;
       // A verified newer match should not sit on the obsolete error's
       // remaining retry window. Bound extra canonical reads; never interfere
       // with an active owner, unchanged failure, or ordinary retry.
@@ -12752,7 +12760,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if(!jobs.some(row=>row.idea_id===retry.idea_id))jobs.push(retry);
     }
   }catch{console.warn("Ready-production capacity retry hint unavailable");}
-  // Preserve one ordinary overdue complete-materialized monitor when the
+  // Preserve one ordinary overdue exact monitor when the
   // rotating page moves away. R2 selection hint only; claim/governor unchanged.
   if(!exactWake)try {
     const agedMonitor=await observeReadyAgedMonitor(env.STUDIO_MEDIA,jobs);
