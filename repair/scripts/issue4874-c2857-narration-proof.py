@@ -19,7 +19,8 @@ PIN_PARENT = "be7e0f6e-75b0-4bbc-a8ab-0ef61e7ba8c1"
 PIN_PROFILE = "aa4b857d-e588-46aa-97ba-77cdd3c25dff"
 PIN_REQUEST = "552ec6c8-1f1c-4010-b279-b8daa26bcc11"
 PIN_IDEA = "4a5443a5-36fa-427f-b2b8-b2c84fa5b01b"
-PIN_VOICE = "hv8WzBOrsvuSUeIQGOCM"
+PIN_LEGACY_VOICE = "hv8WzBOrsvuSUeIQGOCM"
+PROFILE_FIELDS = "id,voice:platform_setup->>Default_Narration_Voice_ID"
 PARENT_FIELDS = "id,airtable_record_id,content_number,production_request_id,content_profile_id,updated_at,voiceover_status,lease:extras->>Voiceover_Normalization_Details,script:extras->>Voiceover_Script,voice:extras->>Voice_ID,voice_url:extras->>Voiceover_URL,drive_id:extras->>Voiceover_Google_Drive_File_ID,test_run:extras->>Test_Run_ID"
 REQUEST_FIELDS = "id,airtable_record_id,promoted_content_item_id,idea_candidate_id,request_status,updated_at,production_notes,job_id:production_job->>job_id,step:production_job->>step,error:production_job->>error"
 IDEA_FIELDS = "id,status,content_profile_id,hold:payload->>Studio_Hold_At"
@@ -112,7 +113,7 @@ def main():
         return bytes(data) if audio else json.loads(data)
 
     def rows(table,field,ids,projection):
-        need(table in ("content_items","production_requests","idea_candidates") and field in ("id","airtable_record_id"),"canonical_scope")
+        need(table in ("content_items","production_requests","idea_candidates","content_profiles") and field in ("id","airtable_record_id"),"canonical_scope")
         need(len(ids)==1 and len(set(ids))==len(ids),"canonical_scope_limit")
         need(all(re.fullmatch(r"[A-Za-z0-9-]{15,36}",v) for v in ids),"canonical_id_invalid")
         print("NARRATION2857_STAGE=canonical_"+table,flush=True)
@@ -128,6 +129,7 @@ def main():
     parents,requests_=load_scope()
     idea_ids=list(dict.fromkeys(r.get("idea_candidate_id") for r in requests_.values() if isinstance(r.get("idea_candidate_id"),str)))
     ideas=rows("idea_candidates","id",idea_ids,IDEA_FIELDS) if idea_ids else {}
+    profile=rows("content_profiles","id",[PIN_PROFILE],PROFILE_FIELDS)
     results=[]
     for number,(parent,request,job) in TARGETS.items():
         row={"content":number,"state":"unverified"}
@@ -146,9 +148,10 @@ def main():
                  and p.get("voiceover_status")=="Ready" and not p.get("voice_url")
                  and not p.get("drive_id") and not p.get("test_run"),"scope_changed")
             script=p.get("script")
-            voice=p.get("voice")
-            need(isinstance(script,str) and script.strip() and isinstance(voice,str)
-                 and voice==PIN_VOICE and re.fullmatch(r"[A-Za-z0-9_-]{8,128}",voice),"voice_script_invalid")
+            voice=str(profile[PIN_PROFILE].get("voice") or "").strip()
+            need(isinstance(script,str) and script.strip() and p.get("voice")==PIN_LEGACY_VOICE
+                 and re.fullmatch(r"[A-Za-z0-9_-]{8,128}",voice),"voice_script_invalid")
+            row["profile_voice_differs"]=voice!=p.get("voice")
             need(digest(p.get("lease") or "")==EXPECTED_LEASE_SHA and digest(script)==EXPECTED_SCRIPT_SHA,"claim_revision_changed")
             start,end=lease_window(p.get("lease"),voice,script,time.time())
             texts,timeline_hash=planned_texts(r.get("production_notes"),script)
@@ -169,9 +172,6 @@ def main():
             else: raise RuntimeError("history_incomplete")
             counts,matched=find_matches(items,texts,voice,start,end)
             row["matches"]=counts
-            # Retain unique original receipt identities for each independently
-            # verified scene, even when another scene is absent or ambiguous.
-            # No media download for a partial or ambiguous family.
             candidates=[]
             for index_,(text,count) in enumerate(zip(texts,counts),1):
                 if count!=1: continue
@@ -201,14 +201,14 @@ def main():
             reason=str(exc)
             row.update(state="unverified",reason=reason if re.fullmatch(r"[a-z_]+",reason) else type(exc).__name__)
         results.append(row)
-    # A single repeat of the exact narrow projections detects intervening changes.
     current_p,current_r=load_scope()
     now_ideas=rows("idea_candidates","id",idea_ids,IDEA_FIELDS) if idea_ids else {}
+    now_profile=rows("content_profiles","id",[PIN_PROFILE],PROFILE_FIELDS)
     for row in results:
         parent,request,_=TARGETS[row["content"]]
         idea_id=requests_.get(request,{}).get("idea_candidate_id")
         if (parents.get(parent)!=current_p.get(parent) or requests_.get(request)!=current_r.get(request)
-                or ideas.get(idea_id)!=now_ideas.get(idea_id)):
+                or ideas.get(idea_id)!=now_ideas.get(idea_id) or profile!=now_profile):
             row={"content":row["content"],"state":"unverified","reason":"source_revision_changed"}
         emit(row)
     print("NARRATION2857_CALLS="+json.dumps(calls,separators=(",",":")),flush=True)
@@ -228,7 +228,8 @@ def selftest():
     assert find_matches([item,item],[text],voice,1797500000,1797501200)==([1],[item])
     assert find_matches([dict(item,voice_id="wrong")],[text],voice,1797500000,1797501200)==([0],[])
     assert find_matches([item,dict(item,history_item_id="history00002")],[text],voice,1797500000,1797501200)==([2],[])
-    for invalid in (lambda:lease_window(lease,voice,"changed",1797501201),
+    for invalid in (lambda:lease_window(lease,"differentvoice","exact one",1797501201),
+                    lambda:lease_window(lease,voice,"changed",1797501201),
                     lambda:lease_window(lease,voice,text,1797501000),
                     lambda:planned_texts(notes,"changed"),
                     lambda:planned_texts(notes+"\n"+notes,text),
