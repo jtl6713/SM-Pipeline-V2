@@ -35,3 +35,5 @@
 2026-12-29 CT — 0.6.1243-home-agents: Add a Pipeline agents panel under Start publishing on Home, showing each agent's bad-condition total at the end of the last hour and the hour before in parentheses.
 
 2026-12-29 CT — 0.6.1244-quality-one-count: Factory Quality Agent opens on the same needs-attention list Home counts; skipped and cancelled posts move to their own filter.
+
+2026-12-30 CT — 0.6.1245-location-advice-3334: Idea photo picker shows "Location unverified · manual choice" and lets the photo be selected.

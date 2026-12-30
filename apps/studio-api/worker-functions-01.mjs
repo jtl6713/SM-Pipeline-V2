@@ -8105,10 +8105,11 @@ async function listIdeaLibraryMediaRecords(env, {
 }
 
 function phraseOrQueryForSupabaseLibrary(query) {
-  // Quoted phrases and FIND-style Airtable packs are applied after fetch for
-  // idea browse; Supabase only gets a loose token search when unquoted.
-  const phrase = libraryQuotedPhrase(query);
-  return phrase ? "" : String(query || "").trim();
+  // Send a quoted name to Supabase as one phrase (straight quotes), so older
+  // assets are found. An empty query would read only the newest scan page.
+  // The exact name match is still applied after the fetch.
+  const phrase = libraryQuotedPhrase(query).replace(/["“”]/g, "").trim();
+  return phrase ? `"${phrase}"` : String(query || "").trim();
 }
 
 export async function getMediaLibraryStills(request, env, url, authorization) {
@@ -8329,7 +8330,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     const photoOnly=candidateRequiresNewMedia(idea.fields);
     return {...item, preselected: item.preselected && isNew, candidate_media_new:isNew, media_class:mediaClass,
       ...(mediaClass==="Graphic" ? {media_kind:"graphic"} : {}),
-      candidate_media_block_reason:row.location_confirmation_required ? "Location not confirmed — verify the photo classification or update the brief before assignment." : photoOnly && mediaClass!=="Image" ? "Authentic photos required — graphics and clips do not count." : null,
+      candidate_media_block_reason:photoOnly && mediaClass!=="Image" ? "Authentic photos required — graphics and clips do not count." : null,
       location_confirmation_required:row.location_confirmation_required===true};
   });
   return respond(request, env, {
