@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, pastDueStoryVideoStageCandidate, studioFinishPastDueGuardedCreates, staleTikTokPrepCandidate, rearmStaleTikTokPrep } from "./past-due-guarded-finish.mjs";
+import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, pastDueStoryVideoStageCandidate, studioFinishPastDueGuardedCreates, staleTikTokPrepCandidate, rearmStaleTikTokPrep, exactTikTokDriveFinal } from "./past-due-guarded-finish.mjs";
 
 const NOW = Date.parse("2026-12-13T05:50:00.000Z");
 const MP4 = "https://media.chicagoshining.com/studio/previews/jobs/job.mp4";
@@ -35,6 +35,44 @@ function stalePrep() {
     updated_at: at, error_messages: { Publish_Locked_By: "TTD0", Publish_Locked_At: at, Publish_Started_At: at,
       Last_Publish_Attempt_At: at, Publish_Attempt_Count: 1 } });
 }
+
+test("Runner lock clock can be newer than the generic revision: exact Drive TTD0 only", async () => {
+  const candidate=stalePrep();
+  const driveId="1ExactOriginalDriveFinal_A1";
+  const drive={...candidate,updated_at:new Date(Date.parse(candidate.updated_at)-11*60*1000).toISOString(),
+    publish_asset_url:null,studio_preview_url:null,render_status:"Rendered",final_file_url:`https://drive.google.com/file/d/${driveId}/view`,
+    error_messages:{...candidate.error_messages,Final_File_ID:driveId}};
+  assert.equal(exactTikTokDriveFinal(drive),true);
+  assert.equal(staleTikTokPrepCandidate(drive,NOW),true);
+  assert.equal(pastDueGuardedCreateLane(drive,NOW),null);
+  const ready={...drive,tiktok_draft_status:"Ready for Assets"};
+  assert.equal(pastDueGuardedCreateLane(ready,NOW),"tiktok_ttd0");
+  assert.equal(pastDueGuardedCreateLane({...ready,tiktok_draft_status:"Ready for Delivery"},NOW),null);
+  assert.equal(pastDueGuardedCreateLane({...ready,tiktok_draft_status:"Ready for Delivery",publish_asset_url:MP4},NOW),"tiktok_ttd1");
+  for (const changed of [{render_status:"In Production"},{final_file_url:"https://drive.google.com/file/d/differentOriginal/view"},
+    {final_file_url:`https://drive.google.com.evil.example/file/d/${driveId}/view`},{final_file_url:null},
+    {error_messages:{...drive.error_messages,Final_File_ID:null}}]) {
+    assert.equal(exactTikTokDriveFinal({...drive,...changed}),false);
+    assert.equal(staleTikTokPrepCandidate({...drive,...changed},NOW),false);
+  }
+  let query;
+  const reply=[{airtable_record_id:drive.airtable_record_id,tiktok_draft_status:"Ready for Assets",updated_at:new Date(NOW).toISOString()}];
+  assert.equal(await rearmStaleTikTokPrep({},drive,NOW,async(_,q)=>{query=new URL("https://example.invalid/"+q).searchParams;return reply;}),true);
+  for (const key of ["Publish_Locked_By","Publish_Locked_At","Publish_Started_At","Last_Publish_Attempt_At","Publish_Attempt_Count","Final_File_ID"]) {
+    assert.equal(query.get("error_messages->>"+key),"eq."+drive.error_messages[key]);
+    assert.ok(GUARDED_CREATE_RECEIPT_KEYS.includes(key));
+  }
+  for (const key of ["TikTok_Draft_Publish_ID","TikTok_Publish_ID","TikTok_Draft_Email_Sent_At","TikTok_Draft_Delivered_At","Platform_Post_ID","Platform_Media_ID","Manual_Published_URL","Studio_Publish_Dispatch_At","Studio_Publish_Dispatch_Count"]) {
+    assert.equal(query.get("error_messages->>"+key),"is.null");
+    assert.ok(GUARDED_CREATE_RECEIPT_KEYS.includes(key));
+    // A receipt can change without a generic revision change; the exact CAS
+    // refuses if the database predicate no longer matches.
+    assert.equal(await rearmStaleTikTokPrep({},drive,NOW,async(_,q)=>new URL("https://example.invalid/"+q).searchParams.get("error_messages->>"+key)==="is.null"?[]:reply),false);
+  }
+  assert.equal(query.get("final_file_url"),"eq."+drive.final_file_url);
+  assert.equal(query.get("scheduled_post_date"),"eq."+drive.scheduled_post_date);
+  assert.equal(query.get("render_status"),"eq.Rendered");
+});
 
 test("stale first TTD0 preparation is a metadata rearm, not provider delivery", async () => {
   const candidate = stalePrep();

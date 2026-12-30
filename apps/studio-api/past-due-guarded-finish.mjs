@@ -43,6 +43,7 @@ export const GUARDED_CREATE_RECEIPT_KEYS = Object.freeze([
   "Studio_Publish_Dispatch_Count", "Studio_Publish_Dispatch_At",
   "Publish_Started_At", "Publish_Locked_By", "Publish_Locked_At",
   "Last_Publish_Attempt_At", "TikTok_Draft_Delivered_At", "TikTok_Publish_ID", "Manual_Published_URL",
+  "Final_File_ID",
   "Studio_Story_Video_Stage_v1",
 ]);
 
@@ -145,6 +146,26 @@ function cdnVideo(url) {
 // provider-init operation. Re-arm only a provably old first TTD0 lock, never
 // an ambiguous dispatch or a delivery, and keep its attempt/lock evidence.
 const TTD0_STALE_MS = 60 * 60 * 1000;
+const TIKTOK_RECEIPT_KEYS = ["TikTok_Draft_Publish_ID", "TikTok_Publish_ID", "TikTok_Draft_Email_Sent_At", "TikTok_Draft_Delivered_At",
+  "Platform_Post_ID", "Platform_Media_ID", "Manual_Published_URL"];
+const TTD0_CAS_KEYS = ["Publish_Locked_By", "Publish_Locked_At", "Publish_Started_At", "Last_Publish_Attempt_At", "Publish_Attempt_Count",
+  "Publish_Error_Stage", "Studio_Publish_Dispatch_Count", "Studio_Publish_Dispatch_At", "TikTok_Draft_Status", ...TIKTOK_RECEIPT_KEYS,
+  "Final_File_ID", "Publish_Asset_URL", "Studio_Preview_URL"];
+const textValue = value => String(value ?? "").trim();
+const hasTikTokReceipt = bag => TIKTOK_RECEIPT_KEYS.some(key => textValue(bag[key]));
+
+/** TTD0 can stage an exact existing Drive final; TTD1 cannot send Drive. */
+export function exactTikTokDriveFinal(row, bag = bagOf(row)) {
+  if (row.render_status !== "Rendered") return false;
+  const id = textValue(bag.Final_File_ID);
+  if (!/^[A-Za-z0-9_-]{12,160}$/.test(id)) return false;
+  try {
+    const url = new URL(row.final_file_url);
+    return url.protocol === "https:" && url.hostname === "drive.google.com" && !url.username && !url.password && !url.port
+      && new RegExp("^/file/d/" + id + "(?:/view)?/?$").test(url.pathname);
+  } catch { return false; }
+}
+
 export function staleTikTokPrepCandidate(row, nowMs = Date.now()) {
   if (!approvedDue(row, nowMs) || row.do_not_publish !== false || row.platform !== "TikTok"
       || row.publish_status !== "Ready to Publish" || row.tiktok_draft_status !== "Preparing Assets"
@@ -161,17 +182,25 @@ export function staleTikTokPrepCandidate(row, nowMs = Date.now()) {
   const stamps = [row.updated_at, bag.Publish_Started_At, bag.Publish_Locked_At, bag.Last_Publish_Attempt_At]
     .map(value => Date.parse(text(value)));
   if (stamps.some(at => !Number.isFinite(at) || at > nowMs - TTD0_STALE_MS)) return false;
-  if (stamps[1] !== stamps[2] || stamps[1] !== stamps[3] || stamps[0] < stamps[1]) return false;
+  // Native Runner lock writes may leave the generic row clock earlier than
+  // the actual attempt (#10835). The write below compares each authoritative
+  // lock/receipt field, so do not invent a relationship between the clocks.
+  if (stamps[1] !== stamps[2] || stamps[1] !== stamps[3]) return false;
   const type = `${row.platform_output_type || ""} ${row.studio_output_type || ""}`;
   const cdn = cdnOf(row, bag);
   const photo = /Slideshow|Photo/i.test(type);
-  return photo ? CDN_STILL.test(cdn) || row.image_output_selected === true : /Video/i.test(type) && cdnVideo(cdn);
+  return photo ? CDN_STILL.test(cdn) || row.image_output_selected === true : /Video/i.test(type) && (cdnVideo(cdn) || exactTikTokDriveFinal(row, bag));
+}
+
+function exactFilter(name, value) {
+  return "&" + name + (value === null || value === undefined ? "=is.null" : "=eq." + encodeURIComponent(String(value)));
 }
 
 export async function rearmStaleTikTokPrep(env, row, nowMs, rest = supabaseRest) {
   if (!staleTikTokPrepCandidate(row, nowMs)) return false;
-  // Revision CAS: a concurrent native completion, receipt or authorized hold
-  // wins. Only the typed status and revision change; do not erase the bag,
+  // Revision AND exact lock/receipt CAS: Runner bag mutations do not always
+  // advance updated_at. A concurrent completion, claim, receipt or hold wins.
+  // Only the typed status and revision change; do not erase the bag,
   // recreate a provider object, change schedule, or reset the attempt count.
   const query = "platform_outputs?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
     + "&updated_at=eq." + encodeURIComponent(row.updated_at)
@@ -179,7 +208,11 @@ export async function rearmStaleTikTokPrep(env, row, nowMs, rest = supabaseRest)
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
     + "&publish_status=eq.Ready%20to%20Publish&do_not_publish=eq.false&auto_publish_enabled=eq.true"
     + "&test_run_id=is.null&published_at=is.null&platform_post_url=is.null"
-    + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)&select=airtable_record_id,tiktok_draft_status,updated_at";
+    + "&or=(publish_hold_reason.is.null,publish_hold_reason.eq.)"
+    + ["scheduled_post_date", "publish_next_retry_at", "platform_output_type", "studio_output_type", "render_status", "final_file_url",
+        "publish_asset_url", "studio_preview_url", "image_output_selected"].map(key => exactFilter(key, row[key])).join("")
+    + TTD0_CAS_KEYS.map(key => exactFilter("error_messages->>" + key, bagOf(row)[key])).join("")
+    + "&select=airtable_record_id,tiktok_draft_status,updated_at";
   const at = new Date(nowMs).toISOString();
   const changed = await rest(env, query, { method: "PATCH", headers: { Prefer: "return=representation" },
     body: { tiktok_draft_status: "Ready for Assets", updated_at: at } });
@@ -229,7 +262,7 @@ export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
     return cdnVideo(cdn) ? "ig_reel_create" : null;
   }
   if (row.platform === "TikTok") {
-    if (String(bag.TikTok_Draft_Email_Sent_At || "").trim()) return null;
+    if (hasTikTokReceipt(bag)) return null;
     if (String(bag.TikTok_Draft_Publish_ID || row.tiktok_draft_publish_id || "").trim()) return null;
     const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
     if (draft && !/^(Waiting for Schedule|Ready for Assets|Ready for Delivery)$/i.test(draft)) return null;
@@ -242,6 +275,9 @@ export function pastDueGuardedCreateLane(row, nowMs = Date.now()) {
       return delivery ? "tiktok_ttd1" : "tiktok_ttd0";
     }
     if (video && cdnVideo(cdn)) return delivery ? "tiktok_ttd1" : "tiktok_ttd0";
+    // Only original-media prep; native TTD0 checks source and stages the
+    // exact Drive final to R2. Delivery still requires a valid CDN video.
+    if (video && !delivery && exactTikTokDriveFinal(row, bag)) return "tiktok_ttd0";
   }
   if (row.platform === "Facebook" && /Story/i.test(type)) {
     // A counted dispatch with no media id is an ambiguous prior create. Do not replay it.
@@ -325,8 +361,7 @@ function shapedBlocked(record, lane) {
       || String(fields.Platform_Post_ID || "").trim());
   }
   if (lane === "tiktok_ttd0" || lane === "tiktok_ttd1") {
-    return Boolean(String(fields.TikTok_Draft_Email_Sent_At || "").trim()
-      || String(fields.TikTok_Draft_Publish_ID || "").trim());
+    return hasTikTokReceipt(fields);
   }
   if (lane === "fb_story_create") {
     const count = Number(fields.Studio_Publish_Dispatch_Count || 0);
@@ -706,7 +741,7 @@ async function finishPastDueGuardedCreates(env, options = {}) {
     "publish_hold_reason", "auto_publish_enabled", "scheduled_post_date",
     "publish_next_retry_at", "publish_asset_url", "studio_preview_url",
     "tiktok_draft_status", "tiktok_draft_type",
-    "image_output_selected", "image_count", "final_file_url", "render_total_frames", "updated_at",
+    "image_output_selected", "image_count", "final_file_url", "render_status", "render_total_frames", "updated_at",
     receiptKeySelect(GUARDED_CREATE_RECEIPT_KEYS),
   ].join(",");
   const createEnv = withSupabaseEgressLane(env, "past_due_guarded_create");
@@ -806,7 +841,19 @@ async function finishPastDueGuardedCreates(env, options = {}) {
         pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null, skipped: "reread" });
         continue;
       }
-      if (lane === "tiktok_ttd0") shaped = await prepareTikTokCreate(env, row, shaped);
+      if (lane === "tiktok_ttd0") {
+        // The exact source of a Drive-only video must survive the existing
+        // authoritative shaped reread before native media preparation starts.
+        if (!cdnVideo(cdnOf(row, bagOf(row))) && exactTikTokDriveFinal(row)) {
+          const f = shaped.fields || {};
+          if (f.Final_File_URL !== row.final_file_url || f.Final_File_ID !== bagOf(row).Final_File_ID
+              || f.Render_Status !== "Rendered" || !/^(Waiting for Schedule|Ready for Assets)$/i.test(textValue(f.TikTok_Draft_Status))) {
+            pulsed.push({ lane, id: row.airtable_record_id, output_number: row.output_number ?? null, skipped: "drive_source_changed" });
+            continue;
+          }
+        }
+        shaped = await prepareTikTokCreate(env, row, shaped);
+      }
       const result = await pulses[lane](env, shaped);
       const note = result?.ok === false
         ? `past-due-create:${lane}:fail:${String(result?.message || result?.skipped || "error").slice(0, 80)}`
