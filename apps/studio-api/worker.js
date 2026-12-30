@@ -1634,7 +1634,7 @@ export default {
           // Previous release: 0.10.1525-gallery-review-slides
           // Previous release: 0.10.1526-fbs4-terminal-receipt-4874
           // Previous release: 0.10.1527-owner-cleared-4874
-          version: "0.10.1549-armed-handoff-continuity-4874",
+          version: "0.10.1550-shortgoverned-handoff-turn-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -8416,6 +8416,7 @@ const AZ_SCHEDULE_LEAD_MS = 10 * 60 * 1000;
 /*__STUDIO_WORKER_EXTRACT:item4ReconcileVariants__*/
 /*__STUDIO_WORKER_EXTRACT:runItem4VariantPrepareCore__*/
 /*__STUDIO_WORKER_EXTRACT:ensureItem4VariantsReadyForPromotion__*/
+/*__STUDIO_WORKER_EXTRACT:prepareItem4VariantsForScheduledHandoff__*/
 /*__STUDIO_WORKER_EXTRACT:prepareItem4Variants__*/
 /*__STUDIO_WORKER_EXTRACT:getItem4Variants__*/
 /*__STUDIO_WORKER_EXTRACT:item4ResumePendingMasterAuthority__*/

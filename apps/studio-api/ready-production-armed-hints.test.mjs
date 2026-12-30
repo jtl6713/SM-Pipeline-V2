@@ -59,3 +59,22 @@ test("bounded exact hints preserve ten distinct pending Ideas, prioritize withou
  assert.deepEqual(readyProductionSelectJobs([oldJob,newJob],{nowMs:now+1,maxConcurrency:1,armedHintIdeaIds:[newJob.idea_id]}).map(x=>x.idea_id),[newJob.idea_id]);
  assert.deepEqual(readyProductionSelectJobs([oldJob,{...newJob,next_attempt_ms:now+90000}],{nowMs:now+1,maxConcurrency:1,armedHintIdeaIds:[newJob.idea_id]}).map(x=>x.idea_id),[oldJob.idea_id]);
 });
+
+test("an otherwise unused second sequential slot can serve the same city only for two fresh verified arming events",()=>{
+ const {job:a}=fixture(11),{job:other}=fixture(12);
+ const clock={...other.handoff_clock,profile_id:a.profile_id};
+ const b={...other,profile_id:a.profile_id,handoff_clock:clock};
+ const options={nowMs:now+100,maxConcurrency:2,armedHintIdeaIds:[a.idea_id,b.idea_id],allowArmedSameProfileSpare:true};
+ assert.equal(readyProductionSelectJobs([a,b],options).length,2);
+ assert.equal(readyProductionSelectJobs([a,b],{...options,allowArmedSameProfileSpare:false}).length,1);
+ assert.equal(readyProductionSelectJobs([a,{...b,handoff_clock:null}],options).length,1);
+ assert.equal(readyProductionSelectJobs([a,b],{...options,nowMs:now+5*60_000}).length,1);
+ assert.equal(readyProductionSelectJobs([a,{...b,next_attempt_ms:now+5000}],options).length,1);
+ const monitor={...fixture(13).job,profile_id:a.profile_id,status:"awaiting_review",handoff_clock:null};
+ assert.equal(readyProductionSelectJobs([a,b,monitor],options).length,1);
+ const third=fixture(14).job;
+ const selected=readyProductionSelectJobs([a,b,third],options);
+ assert.equal(selected.length,2);
+ assert.ok(selected.some(x=>x.idea_id===third.idea_id));
+ assert.equal(selected.filter(x=>x.profile_id===a.profile_id).length,1);
+});

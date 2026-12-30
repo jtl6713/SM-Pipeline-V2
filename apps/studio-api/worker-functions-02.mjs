@@ -2,6 +2,7 @@ import { directHandoffClock, directHandoffRequestMatches, isDirectHandoffSource 
 import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla, recordCommittedHandoffObservation, projectHandoffRequestProfile } from "./idea-production-handoff-sla.mjs";
 import { selectedVoDeliveryRequestMatches } from "./selected-voiceover-intake.mjs";
 import { promotionReadAttempts, promotionHandoffNotStarted } from "./submitted-approval-recovery.mjs";
+import { verifiedPendingVariantHandoff } from "./ready-production-short-turn.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { recoverMiamiPartialFanout20261213, MIAMI_FANOUT_TARGET_20261213 } from "./miami-partial-fanout-recovery-20261213.mjs";
@@ -2382,7 +2383,8 @@ export async function item4ReconcileVariants(env, recordId, record = null, optio
     Studio_Item4_State: status === "Error" ? "Error" : "Plan Ready",
   });
 
-  return { record: updated, status, error, manifest, queue_rows: scoped };
+  return { record: updated, status, error, manifest, queue_rows: scoped,
+    durable_pending_variant_queue:verifiedPendingVariantHandoff(recordId,item4ExpectedVariantKeys(recordId,assets,plan||{}),scoped,planRatios,status) };
 }
 /*__STUDIO_WORKER_END:item4ReconcileVariants__*/
 
@@ -2410,6 +2412,7 @@ export async function runItem4VariantPrepareCore(env, recordId, authorization, o
     syncRunCap = 8,
     allowBackground = true,
     forceRetry = false,
+    deferDurableQueue = false,
   } = options;
 
   let record = await loadAuthorizedProductionRequest(env, recordId, authorization);
@@ -2581,6 +2584,13 @@ export async function runItem4VariantPrepareCore(env, recordId, authorization, o
   let reconciled = await item4FramePrepareStage("frame manifest reconciliation",
     () => item4ReconcileVariants(env, recordId, preparingRecord));
 
+  // The scheduled Ready Production owner has already made the complete
+  // exact crop queue durable. Yield this first turn to the pre-existing
+  // native queue drain, without issuing a competing synchronous/background
+  // SMV1 pulse. Partial, failed or unverified queues retain the normal path.
+  if (deferDurableQueue && reconciled.durable_pending_variant_queue === true)
+    return { record: reconciled.record || record, reconciled, authoritativeAssets, expected };
+
   // Prefer a short sync pulse, then finish in waitUntil/cron so Prepare returns
   // while crops continue instead of holding the HTTP request for the full budget.
   const backgroundOk = allowBackground && ctx && typeof ctx.waitUntil === "function";
@@ -2673,6 +2683,15 @@ export async function ensureItem4VariantsReadyForPromotion(env, recordId, record
   return reconciled.record;
 }
 /*__STUDIO_WORKER_END:ensureItem4VariantsReadyForPromotion__*/
+
+// Internal call only: same request authorization/editability as the HTTP
+// Prepare route. The caller already holds the ordinary Ready/Runner lease.
+export async function prepareItem4VariantsForScheduledHandoff(env, recordId, authorization, ctx) {
+  const record=await loadAuthorizedProductionRequest(env,recordId,authorization);
+  assertEditableProductionRequest(record);
+  return runItem4VariantPrepareCore(env,recordId,authorization,{ctx,deferDurableQueue:true});
+}
+/*__STUDIO_WORKER_END:prepareItem4VariantsForScheduledHandoff__*/
 
 export async function prepareItem4Variants(request, env, url, authorization, ctx = null) {
   let payload = {};
@@ -13568,7 +13587,8 @@ export async function pulseStudioC2Handoff(env, contentItemId, requestRecord = n
 }
 /*__STUDIO_WORKER_END:pulseStudioC2Handoff__*/
 
-export async function promoteProductionRequestViaI3I4(request, env, url, authorization, ctx = null, reserveStamp = null) {
+export async function promoteProductionRequestViaI3I4(request, env, url, authorization, ctx = null, reserveStamp = null, internalOptions = {}) {
+  const shortReadback=internalOptions.deferPendingReadback===true && !reserveStamp;
   // Keep the write contract consistent even though the saved request itself is
   // the authoritative payload.
   let promotionPayload = {};
@@ -13690,7 +13710,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     // Manual path: wait briefly, do not resend I3. Autonomous path: I4 is not a
     // human Production Approve stop — wait long enough to attach the Content Item.
     const autonomous = skipsProductionApprove(f(requestRecord, "Production_Notes"));
-    ideaRecord = await waitForPromotionResult(env, ideaRecordId,
+    if (!shortReadback) ideaRecord = await waitForPromotionResult(env, ideaRecordId,
       promotionReadAttempts(f(requestRecord, "Submitted_At"), autonomous ? 24 : 3), autonomous ? 1250 : 750);
     if (promotionCompleted(ideaRecord)) {
       const finalized = await finalizeProductionRequestPromotion(
@@ -13826,7 +13846,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   if (!promotionCompleted(ideaRecord)) ideaRecord = await waitForPromotionResult(
     env,
     ideaRecordId,
-    autonomousSubmit ? 24 : 3,
+    shortReadback ? 1 : autonomousSubmit ? 24 : 3,
     autonomousSubmit ? 1250 : 750
   );
   if (promotionCompleted(ideaRecord)) {
