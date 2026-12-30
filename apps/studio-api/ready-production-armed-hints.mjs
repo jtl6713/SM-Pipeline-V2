@@ -4,7 +4,10 @@ import {validHandoffClock} from "./idea-production-handoff-sla.mjs";
 // claim, capacity reservation, approval, or new Supabase discovery.
 export const ARMED_HINT_KEY="studio/state/ready-production/v1/armed-handoff-hints.json";
 export const ARMED_HINT_MAX=16;
-const TTL=30*60_000, FRESH_WRITE=5*60_000;
+// A missed SLA is an unresolved obligation, not a reason to delete its
+// exact dispatch pointer. Keep overdue jobs visible during the next hour
+// without expanding the existing 16-key cap or fresh-write/wake window.
+const TTL=90*60_000, FRESH_WRITE=5*60_000;
 const id=v=>typeof v==="string"&&/^rec[A-Za-z0-9]{14}$/.test(v);
 const rev=v=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
 const sources=new Set(["selected_vo_acceptance","photo_wait_ready","native_selected_ready","library_selection_ready","storyboard_acceptance","automatic_ez_acceptance","direct_vibe_upload","direct_finished_video_upload"]);

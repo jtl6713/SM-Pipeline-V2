@@ -376,3 +376,44 @@ test("narrated qualification uses one ordered family read with the same selectio
  requests=[];healthy=false;assert.equal((await qualifyAutomaticNarratedSelection(env,row,idea,deps)).status,"unavailable");
  assert.equal(batch,4);assert.equal(singles,0);
 });
+
+test("automatic intake revalidates the exact media family after the fresh Idea/owner read before its CAS",async()=>{
+ const profile=rec(200),profileUuid="fixture-profile",chosen=ids.slice(0,8);
+ const original={airtable_record_id:ideas,content_profile_id:profileUuid,candidate_title:"Shining Beyond Downtown: Woodlawn",status:"Generated",production_mode:null,production_source:null,payload:fields(profile,chosen),updated_at:revision,created_at:"2026-12-01T00:00:00Z"};
+ for(const mode of ["success","missing","foreign","duplicate_master","rights","unhealthy","existing_request","revision_conflict"]){
+   let row=structuredClone(original),familyReads=0,writes=0,individualReads=0,ownerReads=0,healthy=true;
+   const resolveProfile=async()=>profileUuid;
+   const openRequests=async()=>{ownerReads++;return mode==="existing_request"&&ownerReads===2?[{id:rec(999)}]:[];};
+   const rest=async(_env,url,opts={})=>{
+     if(opts.method==="PATCH"){
+       assert.ok(url.includes("updated_at=eq."+encodeURIComponent(revision)));
+       writes++;row={...row,...opts.body};return [structuredClone(row)];
+     }
+     if(mode==="revision_conflict"&&url.includes("content_profile_id=eq."))return [{...structuredClone(row),updated_at:"2026-12-12T12:00:01Z"}];
+     return [structuredClone(row)];
+   };
+   const result=await reconcileAutomaticNarratedIdeas(env,{authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>instant,healthy:()=>healthy,uuid:()=>intent,
+     rest,resolveProfile,readProfile:async()=>({id:profile,fields:profileFields}),openRequests,readAsset:async()=>{individualReads++;throw Error("unexpected serial fallback");},
+     readAssetFamily:async(_env,selected)=>{
+       assert.deepEqual(selected,chosen);familyReads++;
+       if(familyReads===2){
+         assert.equal(ownerReads,2);
+         if(mode==="unhealthy")healthy=false;
+       }
+       const records=selected.map(id=>asset(id,profile));
+       if(familyReads===2){
+         if(mode==="missing")records[1]=null;
+         if(mode==="foreign")records[1]=asset(rec(999),profile);
+         if(mode==="duplicate_master")records[1].fields["Google Drive File ID"]=records[0].fields["Google Drive File ID"];
+         if(mode==="rights")records[1].fields.Rights_Status="Unknown";
+       }
+       return records;
+     },
+     commit:(_e,args)=>commitCandidateMedia(env,args,{rest,resolveProfile,openRequests})});
+   assert.equal(result.queued,mode==="success"?1:0,mode);
+   assert.equal(writes,mode==="success"?1:0,mode);
+   assert.equal(familyReads,["existing_request","revision_conflict"].includes(mode)?1:2,mode);
+   assert.equal(individualReads,0,mode);
+   if(mode!=="success")assert.deepEqual(row,original,mode);
+ }
+});

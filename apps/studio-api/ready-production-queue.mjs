@@ -337,9 +337,19 @@ async function readyProductionEnqueueState(bucket, options) {
   }
   // Attach evidence once after ordinary recovery logic. Existing retry_wait
   // jobs also retain the original clock without resetting their retry deadline.
+  // Enrich only the very same accepted clock from a canonical rediscovery.
+  // Do not change the original acceptance or retry deadline; a previously
+  // verified earlier arming receipt is immutable for this revision.
+  const earlierArmingEnrichment=(previous,next)=>previous?.source==="selected_vo_acceptance" &&
+    next?.source==="selected_vo_acceptance" && validHandoffClock(previous) &&
+    previous.automatic_library_arming?.status!=="verified" &&
+    next.automatic_library_arming?.status==="verified" &&
+    ["schema","source","idea_id","profile_id","request_id","selection_revision","approved_at",
+      "armed_at","eligible_at","deadline_at"].every(key=>previous[key]===next[key]);
   const attachable=value=>["queued","retry_wait"].includes(value.status) && !value.owner &&
     value.lease_expires_ms===0 && !value.handoff_entry && validHandoffClock(job.handoff_clock,value) &&
-    (!value.handoff_clock || (options.canonicalIdeaDiscovery===true && job.handoff_clock.source!=="selected_vo_acceptance" &&
+    (!value.handoff_clock || (options.canonicalIdeaDiscovery===true && earlierArmingEnrichment(value.handoff_clock,job.handoff_clock)) ||
+      (options.canonicalIdeaDiscovery===true && job.handoff_clock.source!=="selected_vo_acceptance" &&
       value.handoff_clock.source===job.handoff_clock.source && value.handoff_clock.selection_revision!==job.handoff_clock.selection_revision &&
       Date.parse(job.handoff_clock.armed_at)>Date.parse(value.handoff_clock.armed_at)));
   if (job.handoff_clock && attachable(prior.value)) {
@@ -861,7 +871,9 @@ export function readyProductionSelectJobs(jobs, {
         ["queued","retry_wait"].includes(job.status) && !job.owner &&
         job.lease_expires_ms===0 &&
         ["discovered","rediscovered","retry","waiting_variants","production_backpressure","selected_media_changed"].includes(job.stage)) {
-      return Date.parse(job.handoff_clock.eligible_at);
+      const clock=job.handoff_clock;
+      return Date.parse(clock.automatic_library_arming?.status==="verified"
+        ? clock.automatic_library_arming.armed_at : clock.eligible_at);
     }
     if (job.status!=="queued" || job.owner!==null ||
         !["discovered","rediscovered"].includes(job.stage) || job.attempts!==0 ||
@@ -947,20 +959,21 @@ export function readyProductionSelectJobs(jobs, {
     take(monitoring, cap);
   }
   // With one city arming a batch, the ordinary profile cap can leave the
-  // second *sequential* Worker turn empty despite verified recent arming.
+  // second *sequential* Worker turn empty despite verified recent or overdue arming.
   // Only fill an otherwise unused second slot; never displace another
   // profile, any due monitor of this profile, or the original rank/lease.
   if(allowArmedSameProfileSpare && cap===2 && profileCap===1 && selected.length===1){
-    const recent=job=>armedHints.has(job.idea_id) && !job.handoff_entry &&
+    const recentOrOverdue=job=>armedHints.has(job.idea_id) && !job.handoff_entry &&
       ["queued","retry_wait"].includes(job.status) && job.owner===null &&
       job.lease_expires_ms===0 && validHandoffClock(job.handoff_clock,job) &&
       nowMs>=Date.parse(job.handoff_clock.eligible_at) &&
-      nowMs-Date.parse(job.handoff_clock.eligible_at)<5*60_000;
+      (nowMs-Date.parse(job.handoff_clock.eligible_at)<5*60_000 ||
+        approachingHandoffSla(job));
     const first=selected[0];
-    if(recent(first) && !committed(first) && !capacityWindow(first) &&
+    if(recentOrOverdue(first) && !committed(first) && !capacityWindow(first) &&
         !monitoring.some(job=>job.profile_id===first.profile_id)){
       const spare=planning.find(job=>job.idea_id!==first.idea_id && job.profile_id===first.profile_id &&
-        recent(job) && !committed(job) && !capacityWindow(job));
+        recentOrOverdue(job) && !committed(job) && !capacityWindow(job));
       if(spare)selected.push(spare);
     }
   }

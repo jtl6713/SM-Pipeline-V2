@@ -78,3 +78,50 @@ test("an otherwise unused second sequential slot can serve the same city only fo
  assert.ok(selected.some(x=>x.idea_id===third.idea_id));
  assert.equal(selected.filter(x=>x.profile_id===a.profile_id).length,1);
 });
+
+test("an overdue exact arming remains discoverable without a new DB read or a refreshed timestamp",async()=>{
+ const b=bucket(),{job,clock,identity}=fixture();
+ assert.equal(await recordArmedReadyHint(b,job,clock,now),true);
+ for(const minutes of [31,45,89]){
+   const late=now+minutes*60_000;
+   assert.deepEqual(await readArmedReadyHints(b,[],async()=>job,late),[job]);
+   assert.equal(await readFreshArmedWakeHint(b,identity,late),null);
+   assert.deepEqual(await readArmedReadyHints(b,[],async()=>({...job,next_attempt_ms:late+1}),late),[]);
+   assert.equal(JSON.parse(b.cells.get(ARMED_HINT_KEY).raw).entries[0].armed_at,clock.armed_at);
+ }
+ assert.equal(b.writes,1);
+ assert.deepEqual(await readArmedReadyHints(b,[],async()=>job,now+90*60_000),[]);
+});
+
+test("the measured earlier automatic arming, not late narration acceptance, orders SLA recovery",()=>{
+ const {job:a}=fixture(30),{job:b}=fixture(31);
+ const earlier={...a,handoff_clock:{...a.handoff_clock,automatic_library_arming:{
+   status:"verified",source:"library_selection_ready",selection_revision:rev,armed_at:new Date(now-29*60_000).toISOString()}}};
+ const old={...b,created_at:new Date(now-120*60_000).toISOString(),updated_at:new Date(now-10*60_000).toISOString()};
+ const choose=(first,second,opts={})=>readyProductionSelectJobs([second,first],{nowMs:now+10,maxConcurrency:1,...opts}).map(j=>j.idea_id);
+ assert.deepEqual(choose(earlier,old),[earlier.idea_id]);
+ assert.deepEqual(choose({...earlier,next_attempt_ms:now+90000},old),[old.idea_id]);
+ assert.deepEqual(choose({...earlier,handoff_clock:{...earlier.handoff_clock,automatic_library_arming:{status:"unverified"}}},old),[old.idea_id]);
+});
+
+test("canonical rediscovery enriches only a matching idle accepted clock; never rewrites verified time",async()=>{
+ const b=bucket(),{job,clock}=fixture(32);
+ const opts={ideaId:job.idea_id,profileId:job.profile_id,selectedPhotoIdentity:{selection_revision:rev,production_request_id:job.production_request_id}};
+ await readyProductionEnqueue(b,{...opts,handoffClock:clock});
+ const enriched={...clock,automatic_library_arming:{status:"verified",source:"library_selection_ready",selection_revision:rev,armed_at:new Date(now-10*60_000).toISOString()}};
+ assert.deepEqual((await readyProductionEnqueue(b,{...opts,handoffClock:enriched})).job.handoff_clock,clock);
+ assert.deepEqual((await readyProductionEnqueue(b,{...opts,handoffClock:enriched,canonicalIdeaDiscovery:true})).job.handoff_clock,enriched);
+ const changed={...enriched,automatic_library_arming:{...enriched.automatic_library_arming,armed_at:new Date(now-20*60_000).toISOString()}};
+ assert.deepEqual((await readyProductionEnqueue(b,{...opts,handoffClock:changed,canonicalIdeaDiscovery:true})).job.handoff_clock,enriched);
+});
+
+test("two overdue same-profile verified hints can use an idle second sequential turn, not a monitor's spot",()=>{
+ const {job:a}=fixture(51),{job:other}=fixture(52);
+ const b={...other,profile_id:a.profile_id,handoff_clock:{...other.handoff_clock,profile_id:a.profile_id}};
+ const opts={nowMs:now+31*60_000,maxConcurrency:2,armedHintIdeaIds:[a.idea_id,b.idea_id],allowArmedSameProfileSpare:true};
+ assert.equal(readyProductionSelectJobs([a,b],opts).length,2);
+ assert.equal(readyProductionSelectJobs([a,b],{...opts,allowArmedSameProfileSpare:false}).length,1);
+ assert.equal(readyProductionSelectJobs([a,{...b,next_attempt_ms:opts.nowMs+1}],opts).length,1);
+ const monitor={...fixture(53).job,profile_id:a.profile_id,status:"awaiting_review",handoff_clock:null};
+ assert.equal(readyProductionSelectJobs([a,b,monitor],opts).length,1);
+});

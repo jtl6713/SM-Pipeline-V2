@@ -257,6 +257,19 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
             const asset=await readAsset(env,id);
             if(asset?.id!==id||!automaticNarratedAsset(current,asset,profileId,rejectReason))throw conflict("Selected photo no longer eligible");
           },
+          // Fresh read inside the canonical Idea CAS, not reuse of the earlier
+          // qualification snapshot. The exact ordered family must still pass
+          // all source gates and retain distinct masters before any save.
+          ...(typeof readAssetFamily==="function"?{validateAssetFamily:async(ids,current,canonicalProfile)=>{
+            if(!healthy()||canonicalProfile!==profileId||!equal(ids,chosen)||!automaticNarratedCandidate(current,now()))
+              throw conflict("Automatic readiness changed");
+            const assets=await readAssetFamily(env,ids);
+            if(!healthy()||!Array.isArray(assets)||assets.length!==ids.length||
+                assets.some((asset,index)=>asset?.id!==ids[index]))throw conflict("Selected photo family no longer eligible");
+            const qualified=assets.map(asset=>automaticNarratedAsset(current,asset,profileId,rejectReason));
+            if(qualified.some(asset=>!asset)||new Set(qualified.map(asset=>asset.drive)).size!==ids.length)
+              throw conflict("Selected photo family no longer eligible");
+          }}:{}),
           prepareSelection:(candidate,ids)=>{
             if(!healthy()||!selectedVoCandidate(candidate.fields)||candidate.fields.Studio_Selected_VO_Pending||
                 candidate.fields.Studio_Selected_VO_Receipt||!equal(ids,chosen))throw conflict("Automatic readiness changed");
