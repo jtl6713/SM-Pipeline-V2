@@ -12289,9 +12289,10 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   }
   if(committedPhoto){
     if(promotionCompleted(idea)){
-      const resumed=await finishAutonomousProductionRequest(env,authorization,ctx,idea,requestRecord,{media_asset_ids:[]},{awaitFinish:true,scheduled:true,deferProduce});
+      const resumed=await finishAutonomousProductionRequest(env,authorization,ctx,idea,requestRecord,{media_asset_ids:[]},{awaitFinish:true,scheduled:true,deferProduce,readyAdmissionTurn:{shortReadback:true}});
       if(!resumed.waiting)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
-        status:"awaiting_review",stage:"production_render_qa",production_request_id:requestRecord.id,last_error:null});
+        status:"awaiting_review",stage:"production_render_qa",production_request_id:requestRecord.id,last_error:null,
+        ...(resumed.admission_entry||{})});
     }
     return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
       status:"retry_wait",stage:committedPhoto.stage,retry_delay_ms:committedPhoto.retry_delay_ms,
@@ -12464,6 +12465,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
     status: finished.waiting ? "retry_wait" : "awaiting_review",
     ...(directClock?{handoff_clock:directClock}:{}),
+    ...(!finished.waiting&&finished.admission_entry?finished.admission_entry:{}),
     admission_turn_yield:finished.admission_turn_yield||null,
     stage: finished.waiting
       ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : finished.waiting_reason === "waiting_assets" ? "waiting_assets" : "waiting_variants")
