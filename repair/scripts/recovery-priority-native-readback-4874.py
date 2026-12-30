@@ -1331,6 +1331,44 @@ def cohort_publication_snapshot(ledger, cohort, now):
         else:result["conflict"].append(number)
     return result
 
+def factory_supplement_snapshot(ledger,now):
+    """Separate the one supplemental publication from the original 35.
+
+    Reuse the already-read bounded ledger. This does not prove that the
+    current canonical row still matches the receipt, or authorize a replay.
+    """
+    ident="recAN0KGpQ5tABO7D"; profile="recF7UAn0LkMZZrWZ"
+    result={"number":12886,"status":"not_observed","liveCanonicalMatchVerified":False}
+    if not isinstance(ledger,dict) or ledger.get("schema")!=1:return result
+    entries=ledger.get("entries"); recent=ledger.get("resolved"); pinned=ledger.get("factoryReceiptSupplementResolved",[])
+    if (not isinstance(entries,list) or len(entries)>256 or not isinstance(recent,list) or len(recent)>32 or
+        not isinstance(pinned,list) or len(pinned)>1 or any(not isinstance(r,dict) for r in entries+recent+pinned) or
+        any(r.get("id")!=ident or r.get("source")!="factory_publication_reconciliation_supplement" for r in pinned)):
+        return {**result,"status":"unverified"}
+    opened=[r for r in entries if r.get("id")==ident]
+    exits=[r for r in recent if r.get("id")==ident]+pinned
+    if len(opened)>1 or any(r.get("platform")!="Facebook" or r.get("profileId")!=profile for r in opened+exits):
+        return {**result,"status":"identity_conflict"}
+    def valid(r):
+        return (r.get("disposition")=="published" and r.get("evidence")=="facebook_owned_page_exact_reel_complete" and
+                isinstance(r.get("remoteId"),str) and re.fullmatch(r"[0-9]{6,35}",r["remoteId"]) and
+                all(integer(r.get(k)) for k in ("publishedAt","checkedAt","resolvedAt")) and
+                0<r["publishedAt"]<=r["checkedAt"]<=r["resolvedAt"]<=now)
+    if any(not valid(r) for r in exits):return {**result,"status":"receipt_unverified"}
+    proof=max(exits,key=lambda r:r["checkedAt"],default=None)
+    if proof and any(r["checkedAt"]==proof["checkedAt"] and any(r.get(k)!=proof.get(k) for k in ("remoteId","publishedAt","resolvedAt","source")) for r in exits):
+        return {**result,"status":"receipt_conflict"}
+    if proof:
+        result.update(providerCheckedAt=proof["checkedAt"],resolvedAt=proof["resolvedAt"],publishedAt=proof["publishedAt"],pinned=bool(pinned))
+    if opened:
+        row=opened[0]; first=row.get("firstSeen"); last=row.get("lastSeen")
+        if not integer(first) or not integer(last) or not 0<first<=last<=now:return {**result,"status":"open_clock_unverified"}
+        result.update(status="open",firstSeen=first,lastSeen=last)
+        if proof:result["status"]="open_observation_after_provider_check" if last>proof["checkedAt"] else "open_observation_predates_provider_check"
+    elif proof:result["status"]="receipt_retained_no_open"
+    else:result["status"]="not_retained"
+    return result
+
 def factory_diagnostic_snapshot(ledger,now):
     # Reuse the already-read private ledger; never query the DB or infer
     # owner authorization from a disabled flag, reason or timestamp.
@@ -2102,6 +2140,7 @@ def main():
         cohort=m.get("tracked_publication_cohort",[])
         if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
         if cohort:report["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
+        report["supplementalPublication"]=factory_supplement_snapshot(records.get("overdue"),observed)
         report["factoryDiagnosticCohort"]=factory_diagnostic_snapshot(records.get("overdue"),observed)
         # The native capture queue is not overdue membership. Read only the
         # one immutable receipt pointed to by the latest settled event.
@@ -2220,6 +2259,7 @@ def main():
         cohort=m.get("tracked_publication_cohort",[])
         if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
         if cohort:result["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
+        result["supplementalPublication"]=factory_supplement_snapshot(records.get("overdue"),observed)
         result["factoryDiagnosticCohort"]=factory_diagnostic_snapshot(records.get("overdue"),observed)
         from pathlib import Path
         source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
@@ -2607,6 +2647,25 @@ class FactoryDiagnosticReadbackTests(unittest.TestCase):
         self.assertEqual(cohort_publication_snapshot(ledger,c,now)["open"],[1807])
         self.assertEqual(cohort_publication_snapshot(ledger,c,now)["verifiedPublic"],[])
 
+    def test_supplement_readback_keeps_stale_and_fresh_reopenings_distinct(self):
+        now=1798478800000; ident="recAN0KGpQ5tABO7D"; profile="recF7UAn0LkMZZrWZ"
+        r={"id":ident,"profileId":profile,"platform":"Facebook","source":"factory_publication_reconciliation_supplement",
+           "disposition":"published","remoteId":"2128359591214487","evidence":"facebook_owned_page_exact_reel_complete",
+           "publishedAt":now-10000,"checkedAt":now-1000,"resolvedAt":now-500}
+        ledger={"schema":1,"entries":[],"resolved":[],"factoryReceiptSupplementResolved":[r]}
+        result=factory_supplement_snapshot(ledger,now)
+        self.assertEqual(result["status"],"receipt_retained_no_open")
+        self.assertFalse(result["liveCanonicalMatchVerified"])
+        self.assertTrue(result["pinned"])
+        ledger["entries"]=[{"id":ident,"profileId":profile,"platform":"Facebook","firstSeen":now-2000,"lastSeen":now-1500}]
+        self.assertEqual(factory_supplement_snapshot(ledger,now)["status"],"open_observation_predates_provider_check")
+        ledger["entries"][0]["lastSeen"]=now-100
+        self.assertEqual(factory_supplement_snapshot(ledger,now)["status"],"open_observation_after_provider_check")
+        ledger["resolved"]=[{**r,"remoteId":"123456789"}]
+        self.assertEqual(factory_supplement_snapshot(ledger,now)["status"],"receipt_conflict")
+        ledger["entries"][0]["profileId"]="recAAAAAAAAAAAAAA"
+        self.assertEqual(factory_supplement_snapshot(ledger,now)["status"],"identity_conflict")
+
 if __name__=="__main__":
     if sys.argv[1:]==["--self-test"]:
         unittest.main(argv=[sys.argv[0]])
@@ -2616,4 +2675,5 @@ if __name__=="__main__":
             msg=str(e)
             print(msg if re.fullmatch(r"[a-z][a-z0-9_]{0,79}",msg) else "native_readback_unavailable",file=sys.stderr)
             sys.exit(1)
+
 
