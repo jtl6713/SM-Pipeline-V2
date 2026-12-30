@@ -138,12 +138,17 @@ export async function runKeyDates({profiles,org,calendar,clock=new Date(),rest,c
     "&select=id,promoted_content_item_id&limit=2");
   if(requests?.length!==1||!requests[0].promoted_content_item_id)return "production";
   const outputs=await rest("platform_outputs?content_item_id=eq."+encodeURIComponent(requests[0].promoted_content_item_id)+
-    "&select=airtable_record_id,platform,studio_output_type,platform_output_type,output_title,output_caption,updated_at,output_status,review_status,do_not_publish,published_at,scheduled_post_date&limit=7");
+    "&select=airtable_record_id,platform,studio_output_type,platform_output_type,output_title,output_caption,updated_at,output_status,review_status,do_not_publish,published_at,studio_scheduled_at,render_status,publish_status,auto_publish_enabled,platform_post_url,youtube_stage,tiktok_draft_status,publish_hold_reason&limit=7");
   if(outputs?.length!==6||new Set(outputs.map(o=>o.airtable_record_id)).size!==6)return "incomplete";
   const lanes=new Set();
   for(const row of outputs){
     const type=row.studio_output_type||row.platform_output_type||"";
-    if(row.do_not_publish||row.published_at||row.scheduled_post_date||row.review_status==="Approved"
+    // The planner can suggest scheduled_post_date before review. Only Factory
+    // commits a Studio slot, after the media, copy and exact-day checks.
+    if(row.output_status!=="Ready for Review"||row.render_status!=="Rendered"
+      ||row.do_not_publish!==false||row.publish_hold_reason||row.published_at||row.studio_scheduled_at
+      ||row.publish_status||row.auto_publish_enabled||row.platform_post_url||row.youtube_stage||row.tiktok_draft_status
+      ||row.review_status
       ||!row.updated_at||!matchesTopic(row,r)||!/video|reel|short|story/i.test(type))return "review";
     lanes.add(row.platform+(/story/i.test(type)?" story":""));
   }
