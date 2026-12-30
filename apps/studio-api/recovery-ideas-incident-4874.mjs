@@ -29,11 +29,15 @@ function eligibleIdeaTuples(snapshot,index,now){
  if(new Set(candidates.map(r=>r[0])).size!==candidates.length)throw Error('restricted_ideas_inventory_unverified');
  return candidates;
 }
+export const POST_INCIDENT_IDEA_BATCH_MAX=10;
 function rotateIdeaTuples(candidates,scheduledAt,now){
- // One exact candidate per five-minute native turn; keep original sorted-ID
- // rotation and enforce the original creation cutoff at invocation time.
+ // The same sealed index and cutoff authorize only these exact IDs. Rotate
+ // the bounded batch, not the whole inventory, so one profile cannot pin it.
  const ids=candidates.filter(r=>postIncidentIdeaCreatedAt(r[2],now)).map(r=>r[0]).sort();
- return ids.length?[ids[Math.floor(scheduledAt/300000)%ids.length]]:[];
+ if(!ids.length)return [];
+ const count=Math.min(POST_INCIDENT_IDEA_BATCH_MAX,ids.length);
+ const offset=(Math.floor(scheduledAt/300000)*count)%ids.length;
+ return Array.from({length:count},(_,i)=>ids[(offset+i)%ids.length]);
 }
 export function postIncidentIdeaIds(snapshot,index,scheduledAt,now=Date.now()){
  verifyIdeaSlot(scheduledAt,now);

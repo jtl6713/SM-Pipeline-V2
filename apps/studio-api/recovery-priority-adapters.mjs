@@ -78,7 +78,7 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
   }
   const observations=[];
   const result=await reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason:ideaLibraryRejectReason,
-   healthy,exactIdeaIds,observeQualification:r=>{if(observations.length<64)observations.push(r);}});
+   healthy,exactIdeaIds,...(exactIdeaIds?{limit:exactIdeaIds.length}:{}),observeQualification:r=>{if(observations.length<64)observations.push(r);}});
   if(observations.length)try{await recordIdeaQualificationObservations(env.STUDIO_MEDIA,'narrated',observations);}catch{/* observation is not a mutation receipt */}
   return result;
  };

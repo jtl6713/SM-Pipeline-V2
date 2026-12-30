@@ -3,7 +3,7 @@ import {failedLegacyTransferReady} from './recovery-priority-failed-contract.mjs
 import {sanitizeFailedPhotoRouteReceipt} from './recovery-failed-photo-route.mjs';
 import {priorityReadinessScope} from './recovery-prevention.mjs';
 import {sanitizeProductionAgentEvaluation} from './recovery-priority-production-contract.mjs';
-import {IDEAS_CANCEL_EVENT,IDEAS_CANCEL_SLOT,IDEAS_CANCEL_STARTED} from './recovery-ideas-incident-4874.mjs';
+import {IDEAS_CANCEL_EVENT,IDEAS_CANCEL_SLOT,IDEAS_CANCEL_STARTED,POST_INCIDENT_IDEA_BATCH_MAX} from './recovery-ideas-incident-4874.mjs';
 // #4874: private control-plane ownership for two existing recovery admissions.
 // R2 conditional writes fence invocations. Supabase domain state and existing
 // per-Idea revision CAS / Runner native family claim remain authoritative.
@@ -101,7 +101,7 @@ export function nativePriorityReceipt(lane,actor,result,now=Date.now()){
  const counters=actor==='agent'?(result?.status==='returned'?result.result:null):result;
  if(actor==='agent'&&safe.includes(counters?.status))return {status:counters.status};
  if(!counters||!['examined','queued','errors'].every(k=>Number.isSafeInteger(counters[k])&&counters[k]>=0)||
-    counters.examined>500||counters.queued>3||counters.queued+counters.errors>counters.examined)return {status:'unverified'};
+    counters.examined>(actor==='agent'?POST_INCIDENT_IDEA_BATCH_MAX:500)||counters.queued>(actor==='agent'?POST_INCIDENT_IDEA_BATCH_MAX:3)||counters.queued+counters.errors>counters.examined)return {status:'unverified'};
  return {status:'returned',examined:counters.examined,queued:counters.queued,errors:counters.errors};
 }
 const minute=t=>Math.floor(t/60000);

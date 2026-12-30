@@ -209,3 +209,16 @@ test("typed reciprocal owner supplies only missing SLA profile; conflicts remain
     assert.equal(buildHandoffEntry(clock,conflict,content,proof,new Date(at(10)).toISOString()),null);
   }
 });
+
+test("strict sixty-second target does not hide elapsed arming time or replace the existing SLA",()=>{
+ const i=idea();i.fields.Approved_At=new Date(at(5)).toISOString();
+ const clock=selectedVoHandoffClock(i);
+ const entry=buildHandoffEntry(clock,request(),id(7),fanout,new Date(at(5,59)).toISOString());
+ const m=measureHandoffSla(clock,entry,at(6));
+ assert.equal(m.fast_target_status,"within_target");assert.equal(m.armed_fast_target_status,"late");
+ assert.equal(m.armed_to_production_ms,119000);assert.equal(m.status,"within_target");
+ const boundary=buildHandoffEntry(clock,request(),id(7),fanout,new Date(at(6)).toISOString());
+ assert.equal(measureHandoffSla(clock,boundary,at(6)).fast_target_status,"late");
+ assert.equal(measureHandoffSla(clock,null,at(6)).fast_target_status,"deadline_passed_entry_unverified");
+});
+

@@ -324,3 +324,31 @@ test("Balanced admission excludes holds, machine selections, mismatched lists, n
  for(const patch of [{Asset_Role:"Final Output"},{Rights_Status:"Unknown"},{Do_Not_Use:true},{Raw_Source_Eligibility:"Ineligible"},{Content_Profile:[rec(999)]}])
   assert.equal(automaticNarratedAsset(f,asset(selected[0],profile,{...good,...patch}),profile,reject),null);
 });
+
+test("ten exact post-incident Ideas are validated once in bounded concurrent batches across profiles",async()=>{
+ const at=Date.parse("2026-12-30T14:30:00Z"),profiles=Array.from({length:4},(_,i)=>rec(200+i));
+ const ideaIds=Array.from({length:10},(_,i)=>rec(700+i));
+ const rows=ideaIds.map((id,i)=>({airtable_record_id:id,content_profile_id:profiles[i%4],
+  created_at:"2026-12-29T03:27:00Z",updated_at:"2026-12-30T10:22:56Z",
+  payload:chicagoBalanced(profiles[i%4],ids.slice(0,6),null)}));
+ const commits=[],activeProfiles=new Set();let reads=0,inFlight=0,maxInFlight=0;
+ const opts={authorization:actor,authorizedProfiles:profiles.map(id=>({id})),rejectReason:reject,
+  now:()=>at,uuid:()=>intent,exactIdeaIds:ideaIds,limit:10,
+  rest:async(_e,url)=>{reads++;assert.ok(url.endsWith("airtable_record_id=in.("+ideaIds.join(",")+")&limit=10"));return rows;},
+  shape:row=>({id:row.airtable_record_id,fields:row.payload}),
+  readProfile:async(_e,id)=>({id,fields:profileFields}),resolveProfile:async(_e,id)=>id,
+  openRequests:async(_e,id)=>{inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);await new Promise(r=>setTimeout(r,1));inFlight--;return [];},
+  readAsset:async(_e,id)=>asset(id,profiles[0],{Asset_Role:"Raw Photo",Location:"Chicago",Raw_Source_Eligibility:null}),
+  commit:async(_e,args)=>{commits.push(args.ideaId);activeProfiles.add(args.profileId);return {fields:{Studio_Selected_VO_Pending:{status:"queued"}}};}};
+ // Unique per-profile source assets must never be cross-bound.
+ for(const [i,row] of rows.entries()){
+  row.payload.Studio_Matched_Media_Assets=ids.slice(0,6).map((_,j)=>rec(800+i*10+j));
+  row.payload.Production_Config_Notes="media_asset_ids="+row.payload.Studio_Matched_Media_Assets.join(",");
+ }
+ opts.readAsset=async(_e,id)=>{const i=Math.floor((Number(id.slice(3))-800)/10);return asset(id,profiles[i%4],{Asset_Role:"Raw Photo",Location:"Chicago",Raw_Source_Eligibility:null});};
+ const result=await reconcileAutomaticNarratedIdeas(env,opts);
+ assert.equal(result.queued,10);assert.equal(result.errors,0);assert.equal(reads,1);
+ assert.equal(maxInFlight,3);assert.equal(new Set(commits).size,10);assert.equal(activeProfiles.size,4);
+ assert.deepEqual(await reconcileAutomaticNarratedIdeas(env,{...opts,exactIdeaIds:[...ideaIds,ideaIds[0]]}),{status:"scope_or_health_unverified"});
+});
+

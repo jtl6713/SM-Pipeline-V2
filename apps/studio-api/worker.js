@@ -1634,7 +1634,7 @@ export default {
           // Previous release: 0.10.1525-gallery-review-slides
           // Previous release: 0.10.1526-fbs4-terminal-receipt-4874
           // Previous release: 0.10.1527-owner-cleared-4874
-          version: "0.10.1547-window-90-4874",
+          version: "0.10.1548-immediate-idea-handoff-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5159,6 +5159,13 @@ export default {
         && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()) {
       ctx.waitUntil(runSelectedVoPending(env,{
         rest:selectedVoPendingRest,shape:selectedVoPendingShape,
+        onAccepted:async(identity,authorization)=>{
+          if(windowsOutageState().active||windowsOutageProductionPaused()||recoverySupabaseCircuitOpen())return;
+          const outcome=await studioReadyProductionCronResume(env,ctx,{
+            queueOnly:true,maxConcurrency:1,authorization,exactAcceptedWake:identity,
+          });
+          console.info("SELECTED_VO_IMMEDIATE_HANDOFF",JSON.stringify({idea_id:identity.idea_id,outcome}));
+        },
         authorize:email=>resolveAuthorization({headers:{get:name=>String(name).toLowerCase()==="cf-access-authenticated-user-email"?email:""}},env),
         verifyRecovery:async(row,idea,authorization,ids,prepared)=>{
           if(windowsOutageState().active||windowsOutageProductionPaused()||recoverySupabaseCircuitOpen()||

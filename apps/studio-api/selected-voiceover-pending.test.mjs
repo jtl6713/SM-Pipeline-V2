@@ -339,3 +339,15 @@ test("one prepared 503 resume retains the original revision, script, photos and 
  assert.equal(writes,1);
  assert.deepEqual(row.payload[SELECTED_VO_PENDING].preparation,prior.preparation);
 });
+
+test("a confirmed acceptance wakes exactly that revision once without retrying intake on wake failure",async()=>{
+ const requestId=rec(555),f=fixture({execute:()=>new Response(JSON.stringify({automatic_selected_media:true,queued:true,production_request_id:requestId}),{status:202})});
+ let wake=0;
+ const result=await runSelectedVoPending({}, {...f.deps,onAccepted:async(identity,auth)=>{
+  wake++;assert.equal(f.calls(),1);assert.deepEqual(identity,{idea_id:idea.id,request_id:requestId,selection_revision:intent.selection_revision});assert.equal(auth,authorization);
+  throw Error("wake unavailable");
+ }});
+ assert.equal(wake,1);assert.equal(result.status,"accepted");assert.equal(f.calls(),1);
+ const denied=fixture();await runSelectedVoPending({}, {...denied.deps,onAccepted:async()=>{throw Error("must never wake denied intent");}});
+});
+

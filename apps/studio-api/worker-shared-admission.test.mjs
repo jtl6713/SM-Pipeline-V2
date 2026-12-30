@@ -218,12 +218,12 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
   const src=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
   const start=src.indexOf('stage = "claim";',src.indexOf("async function studioReadyProductionCronResume"));
   const block=src.slice(start,src.indexOf("const outcome =",start));
-  async function run({jobs=["a","b"],initialResult=null,slow=false,fail=false,release=true,globalRelease=true,deny=false}={}){
+  async function run({jobs=["a","b"],initialResult=null,slow=false,fail=false,release=true,globalRelease=true,deny=false,exactWake=null}={}){
     const events=[];
     let busy=false;
     const deps={
       env:{},authorization:{},ctx:{},selected:jobs.map(idea_id=>({idea_id})),exactCompletion:null,
-      capacityRetryCandidate:null,summarizeSelectedHandoffTurn,recordReadyCapacityRetryHint,
+      capacityRetryCandidate:null,exactWake,summarizeSelectedHandoffTurn,recordReadyCapacityRetryHint,
       startedAt:new Date(Date.now()-(slow?46000:0)).toISOString(),
       recordRun:async(status,detail)=>{
         assert.equal(status,"running");
@@ -275,4 +275,5 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
   for(const opts of [{slow:true},{fail:true},{release:false},{globalRelease:false}])
     assert.deepEqual(await run(opts),first);
   assert.deepEqual(await run({deny:true}),["claima","denieda","claimb","deniedb"]);
+  assert.deepEqual(await run({jobs:["a"],deny:true,exactWake:{idea_id:"a"}}),["claima"]);
 });
