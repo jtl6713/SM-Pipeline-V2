@@ -2111,7 +2111,9 @@ export const QA_CENSUS_OUTPUT_SELECT = OUTPUT_SELECT.split(",").filter((field) =
   ]).has(field)).join(",").replace(
     ",error_messages,",
     ",error_messages:studio_home_overview_error_messages,",
-  );
+  ) + ",publish_hold_actor,publish_hold_set_at,publish_hold_released_at";
+// These three scalar hold-generation fields are used only by the existing
+// QA census, to recognize exact audited owner retirements. No extra request.
 
 // Home omits hashtags and content-item joins (those blew the 26s overview
 // budget). Package-evidence scalars MUST stay: Awaiting Approval uses the same
