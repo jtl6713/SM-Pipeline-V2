@@ -234,3 +234,35 @@ test('newer observation between provider check and ledger commit is not suppress
  assert.equal((await recordOverdueObservation(b,handoff([row(10)],now+2000),now+4000)).open,1);
 });
 
+test('supplement v2 marker cannot strand the exact missing identity after ordinary exits rotate',async()=>{
+ const b=bucketFixture();await recordOverdueObservation(b,handoff([]),now);
+ const {ledger,etag}=await readOverdueLedger(b,now);
+ const seeded={...ledger,factoryReceiptCohortVersion:1,factoryReceiptSupplementVersion:2};
+ await b.put(OVERDUE_LEDGER_KEY,JSON.stringify(seeded),{onlyIf:{etagMatches:etag}});
+ const current=await readOverdueLedger(b,now);
+ const result=await enrollFactoryReceiptCohort(b,current.ledger,current.etag,FACTORY_RECEIPT_COHORT,2,now+1000);
+ assert.equal(result.status,'enrolled');assert.equal(result.ledger.entries.length,1);
+ const entry=result.ledger.entries[0];assert.equal(entry.id,'recAN0KGpQ5tABO7D');
+ assert.equal(entry.source,'factory_publication_reconciliation_supplement');assert.equal(entry.state,'verification_required');
+ assert.equal(entry.dueAt,null);assert.equal(result.ledger.factoryReceiptSupplementVersion,2);
+ assert.equal((await enrollFactoryReceiptCohort(b,result.ledger,'bogus',FACTORY_RECEIPT_COHORT,2,now+2000)).status,'already_enrolled');
+});
+
+test('supplement already owned by Home is not replaced, but its unpinned recent exit is reverified within the cohort',async()=>{
+ const b=bucketFixture(),target=FACTORY_RECEIPT_COHORT.find(r=>r.number===12886);
+ await recordOverdueObservation(b,handoff([]),now);
+ const {ledger,etag}=await readOverdueLedger(b,now);
+ const open={id:target.id,profileId:target.profileId,platform:target.platform,dueAt:now-60000,firstSeen:now,lastSeen:now,state:'overdue'};
+ const seeded={...ledger,factoryReceiptCohortVersion:1,factoryReceiptSupplementVersion:2,entries:[open]};
+ await b.put(OVERDUE_LEDGER_KEY,JSON.stringify(seeded),{onlyIf:{etagMatches:etag}});
+ let current=await readOverdueLedger(b,now);
+ assert.equal((await enrollFactoryReceiptCohort(b,current.ledger,current.etag,FACTORY_RECEIPT_COHORT,2,now+1000)).status,'already_enrolled');
+ const old={id:target.id,profileId:target.profileId,platform:target.platform,disposition:'published',remoteId:'123456789',checkedAt:now,resolvedAt:now,publishedAt:now-100,evidence:'facebook_owned_page_exact_reel_complete'};
+ await b.put(OVERDUE_LEDGER_KEY,JSON.stringify({...seeded,entries:[],resolved:[old]}),{onlyIf:{etagMatches:current.etag}});
+ current=await readOverdueLedger(b,now);
+ const result=await enrollFactoryReceiptCohort(b,current.ledger,current.etag,FACTORY_RECEIPT_COHORT,2,now+1000);
+ assert.equal(result.status,'enrolled');assert.deepEqual(result.ledger.resolved,[old]);
+ assert.equal(result.ledger.entries[0].source,'factory_publication_reconciliation_supplement');
+});
+
+
