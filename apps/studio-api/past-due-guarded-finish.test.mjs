@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, pastDueStoryVideoStageCandidate, studioFinishPastDueGuardedCreates, staleTikTokPrepCandidate, rearmStaleTikTokPrep, exactTikTokDriveFinal } from "./past-due-guarded-finish.mjs";
+import { GUARDED_CREATE_RECEIPT_KEYS, igStoryContainerIsDead, pastDueClockAlignPatch, pastDueGuardedCreateLane, pastDueStoryVideoStageCandidate, studioFinishPastDueGuardedCreates, staleTikTokPrepCandidate, rearmStaleTikTokPrep, exactTikTokDriveFinal, dueTikTokVideoPrepRetry, tikTokVideoRetryStillCurrent } from "./past-due-guarded-finish.mjs";
 
 const NOW = Date.parse("2026-12-13T05:50:00.000Z");
 const MP4 = "https://media.chicagoshining.com/studio/previews/jobs/job.mp4";
@@ -428,4 +428,38 @@ test("past-due Instagram Reel with Drive final and no CDN video stages via AP0 w
   assert.equal(pastDueStoryVideoStageCandidate({ ...driveReel, studio_preview_url: MP4 }, NOW), false);
   assert.equal(pastDueStoryVideoStageCandidate({ ...driveReel, error_messages: { Platform_Media_ID: "1791" } }, NOW), false);
   assert.equal(pastDueStoryVideoStageCandidate({ ...driveReel, final_file_url: null }, NOW), false);
+});
+
+test("due TTD0 video-only retry uses native backoff, original master and attempt ceiling", () => {
+  const id="1ExactOriginalDriveFinal_A1";
+  const tried=new Date(NOW-15*60*1000).toISOString(), due=new Date(NOW-5*60*1000).toISOString();
+  const candidate=row({platform:"TikTok",platform_output_type:"TikTok Video",render_status:"Rendered",
+    final_file_url:`https://drive.google.com/file/d/${id}/view`,tiktok_draft_status:"Retry Pending",
+    publish_retry_eligible:true,publish_next_retry_at:due,error_messages:{Final_File_ID:id,Publish_Attempt_Count:"2",
+    Publish_Error_Stage:"TTD0_VIDEO_ASSET",Last_Publish_Attempt_At:tried}});
+  assert.equal(dueTikTokVideoPrepRetry(candidate,NOW),true);
+  assert.equal(pastDueGuardedCreateLane(candidate,NOW),"tiktok_ttd0");
+  for (const change of [{publish_retry_eligible:false},{publish_next_retry_at:null},{publish_next_retry_at:"invalid"},
+    {publish_next_retry_at:new Date(NOW+1).toISOString()},{publish_next_retry_at:tried},
+    {do_not_publish:true},{publish_hold_reason:"owner"},{review_status:"Pending Review"},
+    {platform_output_type:"TikTok Slideshow"},{final_file_url:null},{render_status:"In Production"}])
+    assert.equal(pastDueGuardedCreateLane({...candidate,...change},NOW),null,JSON.stringify(change));
+  for (const change of [{Publish_Attempt_Count:5},{Publish_Attempt_Count:"invalid"},{Publish_Attempt_Count:0},
+    {Publish_Error_Stage:"TTD1_INIT"},{Publish_Error_Stage:"TTD0_VIDEO_VALIDATE"},{Publish_Locked_By:"TTD0"},
+    {Publish_Started_At:tried},{Studio_Publish_Dispatch_Count:1},{Studio_Publish_Dispatch_At:tried},
+    {TikTok_Draft_Publish_ID:"same-draft"},{TikTok_Draft_Email_Sent_At:tried},{Platform_Post_ID:"posted"},
+    {TikTok_Draft_Status:"Processing"}])
+    assert.equal(pastDueGuardedCreateLane({...candidate,error_messages:{...candidate.error_messages,...change}},NOW),null,JSON.stringify(change));
+  const shaped={id:candidate.airtable_record_id,fields:{Platform:"TikTok",Output_Status:candidate.output_status,
+    Review_Status:candidate.review_status,Publish_Status:candidate.publish_status,Auto_Publish_Enabled:true,Do_Not_Publish:false,
+    TikTok_Draft_Status:"Retry Pending",Publish_Error_Stage:"TTD0_VIDEO_ASSET",Publish_Retry_Eligible:true,Render_Status:"Rendered",
+    Publish_Attempt_Count:2,Last_Publish_Attempt_At:tried,Publish_Next_Retry_At:due,Scheduled_Post_Date:candidate.scheduled_post_date,
+    Final_File_URL:candidate.final_file_url,Final_File_ID:id,Publish_Asset_URL:candidate.publish_asset_url,Studio_Preview_URL:candidate.studio_preview_url}};
+  assert.equal(tikTokVideoRetryStillCurrent(candidate,shaped,NOW),true);
+  for (const change of [{Do_Not_Publish:true},{Publish_Retry_Eligible:false},{Publish_Attempt_Count:3},
+    {Publish_Next_Retry_At:new Date(NOW+1000).toISOString()},{TikTok_Draft_Status:"Ready for Delivery"},
+    {Publish_Locked_At:tried},{TikTok_Draft_Publish_ID:"new-id"},{TikTok_Draft_Delivered_At:tried},
+    {Final_File_ID:"different"},{Publish_Asset_URL:"https://example.org/new.mp4"},{Scheduled_Post_Date:tried}])
+    assert.equal(tikTokVideoRetryStillCurrent(candidate,{...shaped,fields:{...shaped.fields,...change}},NOW),false,JSON.stringify(change));
+  assert.equal(tikTokVideoRetryStillCurrent(candidate,{...shaped,id:"other"},NOW),false);
 });
