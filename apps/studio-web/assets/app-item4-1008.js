@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1246-issues-current-4874";
+  const BUILD_ID = "item4-0.6.1247-window-90-4874";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -24956,7 +24956,7 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   let pipelineScheduleRegenPollTimer = null;
-  let pipelineScheduleHorizonDays = 30;
+  let pipelineScheduleHorizonDays = 90;
 
   async function loadPipelineScheduleHorizonDays() {
     try {
@@ -24964,7 +24964,7 @@ function timedScriptAssetLabel(asset, index) {
       const days = Number(data?.scheduling_horizon_days);
       if (Number.isFinite(days) && days > 0) pipelineScheduleHorizonDays = Math.floor(days);
     } catch {
-      pipelineScheduleHorizonDays = Number(window.ChicagoShiningEzPlan?.EZ_SUGGEST_HORIZON_DAYS) || 30;
+      pipelineScheduleHorizonDays = Number(window.ChicagoShiningEzPlan?.EZ_SUGGEST_HORIZON_DAYS) || 90;
     }
     return pipelineScheduleHorizonDays;
   }
@@ -29959,7 +29959,7 @@ function timedScriptAssetLabel(asset, index) {
       if (!options.skipLoad && operationsControlTab === "desk") refreshOperationsQualityAgent({silent:false}).catch(()=>{});
       else stopOperationsQueuePoll();
       if (operationsControlTab === "profiles") loadOperationsProfilesPanel().catch(() => {});
-      if (operationsControlTab === "global") loadAdminMediaEligibility().catch(() => {});
+      if (operationsControlTab === "global") { loadAdminMediaEligibility().catch(() => {}); void loadOperationsScheduleSettings(); }
       if (!options.skipLoad && !["queue","intake","profiles","global"].includes(operationsControlTab)) void loadOperations();
     }
     if (!options.skipHash) {
@@ -31835,7 +31835,7 @@ function timedScriptAssetLabel(asset, index) {
       const data = await api("/api/operations/schedule-settings");
       const days = Number(data?.scheduling_horizon_days);
       if (input && Number.isFinite(days) && days > 0) input.value = String(Math.floor(days));
-      pipelineScheduleHorizonDays = Number.isFinite(days) && days > 0 ? Math.floor(days) : 30;
+      pipelineScheduleHorizonDays = Number.isFinite(days) && days > 0 ? Math.floor(days) : 90;
       if (meta) {
         meta.textContent = `Horizon ${pipelineScheduleHorizonDays} days. Morning 5:00–7:00, Afternoon 10:30–12:30, Evening 4:00–6:00. Blackout 10:30 PM–3:30 AM profile-local.`;
       }
@@ -31847,7 +31847,7 @@ function timedScriptAssetLabel(asset, index) {
   async function saveOperationsScheduleSettings() {
     const input = $("operationsScheduleHorizonDays");
     const meta = $("operationsScheduleSettingsMeta");
-    const days = Math.max(1, Math.min(90, Math.floor(Number(input?.value) || 30)));
+    const days = Math.max(1, Math.min(90, Math.floor(Number(input?.value) || 90)));
     if (input) input.value = String(days);
     const data = await api("/api/operations/schedule-settings", {
       method: "PUT",

@@ -1,7 +1,7 @@
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 /** Durable Pipeline calendar schedule-regeneration job helpers. */
 
-import { maeSortRegenCombinations } from "./mae-schedule.mjs";
+import { maeSortRegenCombinations, MAE_SUGGEST_HORIZON_DAYS } from "./mae-schedule.mjs";
 
 export const SCHEDULE_REGEN_JOBS_SETTING = "SCHEDULE_REGEN_JOBS_V1";
 /** One-shot overnight enqueue: `{ "enabled": true, "day": "YYYY-MM-DD" }`. */
@@ -305,7 +305,7 @@ export function buildScheduleRegenCombinations({
 
 export function scheduleRegenCandidateFilterFormula({
   nowMs = Date.now(),
-  horizonDays = 30,
+  horizonDays = MAE_SUGGEST_HORIZON_DAYS,
   profileFormula = "",
   platform = "",
   outputType = "",
@@ -542,7 +542,7 @@ export function createScheduleRegenJob({
   profiles = [],
   platforms = [],
   outputTypes = [],
-  horizonDays = 30,
+  horizonDays = MAE_SUGGEST_HORIZON_DAYS,
   eligibleCount = 0,
 } = {}) {
   const now = new Date().toISOString();

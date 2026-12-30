@@ -89,10 +89,10 @@ test("scheduler fills Day 1 MAE before moving to Day 2", () => {
   assert.deepEqual(localParts(fourth, zone), { hour: 5, minute: 0 });
 });
 
-test("once the 30-day MAE horizon is covered, the extra is day 1's largest gap", () => {
+test("once the 90-day MAE horizon is covered, the extra is day 1's largest gap", () => {
   const zone = "America/Chicago";
   const now = new Date("2026-10-03T08:00:00Z");
-  const occupied = fillMaeHorizon(zone, 2026, 10, 3, 30);
+  const occupied = fillMaeHorizon(zone, 2026, 10, 3, 90);
   const iso = plan.ezPickBalancedSuggestedIso([], now, { timeZone: zone, platformOccupiedMs: occupied });
   assert.equal(dayOf(iso, zone), "2026-10-03");
   const local = localParts(iso, zone);
@@ -139,5 +139,5 @@ test("Facebook Reel and Story use independent lanes", () => {
   assert.match(app, /Independent lane per platform/);
   assert.match(app, /Will be scheduled on approval/);
   assert.match(html, /Scheduling Horizon \(Days\)/);
-  assert.equal(plan.EZ_SUGGEST_HORIZON_DAYS, 30);
+  assert.equal(plan.EZ_SUGGEST_HORIZON_DAYS, 90);
 });

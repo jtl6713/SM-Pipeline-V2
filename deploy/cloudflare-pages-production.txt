@@ -39,3 +39,5 @@
 2026-12-30 CT — 0.6.1245-location-advice-3334: Idea photo picker shows "Location unverified · manual choice" and lets the photo be selected.
 
 2026-12-30 CT — 0.6.1246-issues-current-4874: The Home Issues table shows the newest five-minute count carried in its existing page-load answer. No extra or idle requests.
+
+2026-12-30 CT — 0.6.1247-window-90-4874: Operations, Global loads the saved scheduling window when opened instead of always showing 30.

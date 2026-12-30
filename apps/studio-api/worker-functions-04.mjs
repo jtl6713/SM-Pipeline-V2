@@ -5161,7 +5161,7 @@ export async function studioEnqueueOvernightScheduleRegenJobs(env) {
   );
   const horizonDays = maeNormalizeHorizonDays(
     cfg.horizon_days,
-    await studioScheduleHorizonDays(env).catch(() => 30),
+    await studioScheduleHorizonDays(env).catch(() => MAE_SUGGEST_HORIZON_DAYS),
   );
   let created = 0;
   for (const profile of profiles || []) {

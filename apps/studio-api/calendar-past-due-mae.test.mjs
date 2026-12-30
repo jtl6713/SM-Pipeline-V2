@@ -132,7 +132,7 @@ test("calendar query covers the Home Past Due lookback window", () => {
   assert.equal(CALENDAR_PAST_DUE_LEAD_MS, 2 * 3600000);
   // Home Past Due has no age cap; lookback must reach Oct/Nov tips (5378/2485/8926).
   assert.ok(CALENDAR_PAST_DUE_LOOKBACK_MS >= 90 * 24 * 3600000);
-  assert.ok(CALENDAR_PAST_DUE_HORIZON_DAYS > MAE_SUGGEST_HORIZON_DAYS);
+  assert.ok(CALENDAR_PAST_DUE_HORIZON_DAYS >= MAE_SUGGEST_HORIZON_DAYS);
   assert.ok(CALENDAR_PAST_DUE_LEAD_MS > MAE_SUGGEST_LEAD_MS);
 });
 
