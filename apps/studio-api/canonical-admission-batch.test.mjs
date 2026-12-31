@@ -76,3 +76,15 @@ test("ten unique actual-receipt-shaped observations survive empty cron turns and
   ]}});
   assert.equal(repeated.length,10);
 });
+test("only explicit canonical Runner pre-handler denials permit independent no-write readback",async()=>{
+  const {canonicalAdmissionNotStarted}=await import("./canonical-admission-batch.mjs");
+  const token=randomUUID();
+  for(const [error,status] of [["canonical_admission_unavailable",503],["canonical_admission_shape_invalid",422],
+    ["canonical_admission_lease_unverified",409],["canonical_admission_preflight_failed",409]]){
+    assert.equal(canonicalAdmissionNotStarted({error},status,token),true);
+    assert.equal(canonicalAdmissionNotStarted({error},status+1,token),false);
+    assert.equal(canonicalAdmissionNotStarted({error},status,null),false);
+  }
+  for(const payload of [null,{}, {error:"HTTP 503"},{error:"canonical_admission_submission_requires_readback"}])
+    assert.equal(canonicalAdmissionNotStarted(payload,503,token),false);
+});
