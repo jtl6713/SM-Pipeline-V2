@@ -84,3 +84,13 @@ export async function runCanonicalAdmissionBatch(jobs,{claim,work,release,now=Da
   await Promise.all(Array.from({length:Math.min(concurrency,selected.length)},lane));
   return {selected:selected.length,results,stopped:stop};
 }
+
+// Only explicit authenticated pre-handler rejection codes from the canonical
+// Runner endpoint attest no I3 mutation. Generic 409/503/transport failures
+// never authorize reopening a Submitted request.
+export function canonicalAdmissionNotStarted(payload,status,token){
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(token||""))return false;
+  const codes={canonical_admission_unavailable:503,canonical_admission_shape_invalid:422,
+    canonical_admission_lease_unverified:409,canonical_admission_preflight_failed:409};
+  return typeof payload?.error==="string"&&Object.hasOwn(codes,payload.error)&&codes[payload.error]===status;
+}
