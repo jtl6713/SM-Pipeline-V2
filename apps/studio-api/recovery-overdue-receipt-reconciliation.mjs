@@ -7,6 +7,7 @@ import {newHistoricalStoryProof,hasHistoricalStoryProof,historicalStoryReceipt} 
 import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
 import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
 import {savedPublicReceiptMatchesProvider} from './exception-recovery-actions.mjs';
+import {auditedFacebookStoryRetirement,verifyFacebookStoryOwnerRetirement} from './factory-facebook-story-retirement-proof.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
 import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue,enrollFactoryReceiptCohort,needsFactoryReceiptEnrollment,dueFactoryDiagnostics,registerFactoryDiagnostics,nextNativeStoryCapture,settleNativeStoryCapture} from './recovery-overdue-accountability.mjs';
 // Budget per five-minute tick: zero database reads when nothing is due, else one
@@ -31,13 +32,17 @@ export const overdueReceiptQuery=ids=>'platform_outputs?airtable_record_id=in.('
 // Keep the original exact record-ID query for ordinary verification. Only
 // a diagnostic mapping tick reserves two positions within the same initial
 // eight-row read, using numeric identities from the protected census.
-export const overdueMixedReceiptQuery=(ids,diagnostics)=>{
- if(!diagnostics.length)return overdueReceiptQuery(ids);
+const RETIREMENT_KEYS=['Platform_Post_URL','Published_At','Publish_Locked_By','Publish_Locked_At','Publish_Started_At','Publish_Error_Stage','Studio_Publish_Dispatch_Note','Studio_Publish_Dispatch_Count','Studio_Publish_Dispatch_At','Studio_FB_Story_Owner_Resend_20261224','Studio_Render_Review_Hold_Active','Factory_Review_Handoff_Safety_Hold_At'];
+const retirementCandidate=e=>e?.source==='factory_diagnostic_story_no_media'&&e.state==='verification_required'&&Boolean(auditedFacebookStoryRetirement(e.id));
+export const overdueMixedReceiptQuery=(ids,diagnostics,retirement=false)=>{
+ const base=overdueReceiptQuery(ids);
+ const project=q=>retirement?q.replace('&select=', '&select=id,review_status,auto_publish_enabled,publish_retry_eligible,publish_hold_source,publish_hold_actor,'+(!diagnostics.length?'output_number,publish_hold_set_at,publish_hold_released_at,':'')).replace(/&limit=/,','+receiptKeySelect(RETIREMENT_KEYS)+'&limit='):q;
+ if(!diagnostics.length)return project(base);
  const numbers=diagnostics.map(r=>r.number);
  const filter=ids.length?'or=(airtable_record_id.in.('+ids.join(',')+'),output_number.in.('+numbers.join(',')+'))':'output_number=in.('+numbers.join(',')+')';
- return overdueReceiptQuery(ids).replace('airtable_record_id=in.('+ids.join(',')+')',filter)
+ return project(base.replace('airtable_record_id=in.('+ids.join(',')+')',filter)
   .replace('&select=', '&select=output_number,publish_hold_set_at,publish_hold_released_at,')
-  .replace(/&limit=\d+$/, '&limit='+(ids.length+numbers.length));
+  .replace(/&limit=\d+$/, '&limit='+(ids.length+numbers.length)));
 };
 const text=v=>String(v??'').trim();
 const one=values=>{const ids=[...new Set(values.map(text).filter(Boolean))];return ids.length===1?ids[0]:ids.length?false:null;};
@@ -130,12 +135,14 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
  // expired-provider backoff; all other cases retain the normal rotation.
  const historicalDue=(ledger?.entries??[]).filter(e=>e.id!==capture?.id&&newHistoricalStoryProof(e)).slice(0,Math.min(2,normalBudget));
  const historicalIds=new Set(historicalDue.map(e=>e.id));
- const regular=[...historicalDue,...overdueEntriesDue(ledger,started,rowBudget).filter(e=>e.id!==capture?.id&&!historicalIds.has(e.id))].slice(0,normalBudget);
+ const retirementDue=(ledger?.entries??[]).filter(e=>e.id!==capture?.id&&!historicalIds.has(e.id)&&retirementCandidate(e)&&(!(e.nextCheckAt>started)||e.reason==='owner_or_safety_hold')).slice(0,Math.min(2,Math.max(0,normalBudget-historicalDue.length)));
+ const retirementIds=new Set(retirementDue.map(e=>e.id));
+ const regular=[...historicalDue,...retirementDue,...overdueEntriesDue(ledger,started,rowBudget).filter(e=>e.id!==capture?.id&&!historicalIds.has(e.id)&&!retirementIds.has(e.id))].slice(0,normalBudget);
  const due=capture?[capture,...regular]:regular;
  if(!due.length&&!diagnosticDue.length)return {status:'idle',open:ledger?.entries.length??0,...(enrollment?{enrollment}:{})};
  if(!live()||!ledger)return {status:'deferred',open:ledger?.entries.length??0};
- const read=async (ids,diagnostics=[])=>{
-  const rows=foldReceiptKeys(await readRows(overdueMixedReceiptQuery(ids,diagnostics)),OVERDUE_RECEIPT_KEYS);
+ const read=async (ids,diagnostics=[],retirement=false)=>{
+  const rows=foldReceiptKeys(await readRows(overdueMixedReceiptQuery(ids,diagnostics,retirement)),retirement?[...OVERDUE_RECEIPT_KEYS,...RETIREMENT_KEYS]:OVERDUE_RECEIPT_KEYS);
   const numbers=diagnostics.map(r=>r.number);
   if(!Array.isArray(rows)||rows.length>ids.length+diagnostics.length||new Set(rows.map(r=>r.airtable_record_id)).size!==rows.length||
    rows.some(r=>!ids.includes(r.airtable_record_id)&&!numbers.includes(r.output_number)))throw Error('overdue_canonical_read_unverified');
@@ -145,10 +152,15 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
  let providers=0,verifications=0,diagnosticRegistration=null,captureOutcome=null;
  const add=(entry,outcome)=>{if(entry===capture)captureOutcome=outcome;else outcomes.push(outcome);};
  try{
-  const rows=await read(due.map(e=>e.id),diagnosticDue);
+  const rows=await read(due.map(e=>e.id),diagnosticDue,due.some(retirementCandidate));
   if(diagnosticDue.length&&live())diagnosticRegistration=await registerFactoryDiagnostics(bucket,diagnosticDue,[...rows.values()],PRODUCTION_PROFILE_UUIDS,factoryDiagnostics.observedAt,now());
   for(const entry of due){
    const row=rows.get(entry.id),reason=overdueOpenReason(entry,row,now(),held);
+   if(retirementCandidate(entry)&&!held.includes(entry.id)&&reason==='owner_or_safety_hold'){
+    if(verifyFacebookStoryOwnerRetirement(row,now()))add(entry,{id:entry.id,ownerRetirement:{row,checkedAt:now()}});
+    else add(entry,{id:entry.id,reason:'owner_retirement_evidence_mismatch'});
+    continue;
+   }
    if(reason){add(entry,{id:entry.id,reason});continue;}
    // Out of budget: leave the entry untouched so it is first next tick.
    if(verifications>=OVERDUE_RECEIPT_PROVIDERS||!live())continue;
@@ -192,8 +204,9 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
  const applied=await applyOverdueOutcomes(bucket,outcomes,now());
  const captureResult=captureOutcome?await settleNativeStoryCapture(bucket,capture,captureOutcome,now()):null;
  return {status:applied.status,...(captureResult?{nativeStoryCapture:captureResult}:{}),...(enrollment?{enrollment}:{}),...(diagnosticRegistration?{diagnosticRegistration}:{}),checked:outcomes.length,providers,open:applied.open??diagnosticRegistration?.open??ledger.entries.length,
-  resolved:applied.resolved.map(r=>r.id),
+  resolved:applied.resolved.map(r=>r.id),retired:applied.retired??[],
   reasons:outcomes.filter(o=>o.reason).reduce((n,o)=>({...n,[o.reason]:(n[o.reason]??0)+1}),{})};
 }
+
 
 

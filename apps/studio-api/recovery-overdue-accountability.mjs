@@ -5,8 +5,11 @@
 // past_due.json: that ownership record is reread every minute, is size-capped by
 // the protected readback, and must never lose a settlement race to a receipt.
 import {NATIVE_STORY_CAPTURE_LIMIT,validNativeStoryEvent,sameStoryEvent,storyReceiptKey} from './native-story-receipt-capture.mjs';
+import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
+import {auditedFacebookStoryRetirement,verifyFacebookStoryOwnerRetirement,FACEBOOK_STORY_RETIREMENT_AUDITED_AT} from './factory-facebook-story-retirement-proof.mjs';
 import {sanitizeHistoricalPastDueHandoff} from './recovery-past-due-handoff.mjs';
 export const OVERDUE_LEDGER_KEY='studio/state/recovery-4874/overdue-accountability-v1.json';
+const OWNER_RETIREMENT_PREFIX='studio/state/recovery-4874/owner-retirement-resolutions-v1/';
 const RECEIPT_PREFIX='studio/state/recovery-4874/overdue-resolutions-v1/';
 const MAX_ENTRIES=256,MAX_RESOLVED=32,MINUTE=60000;
 const SUPPLEMENT=Object.freeze({id:'recAN0KGpQ5tABO7D',number:12886,platform:'Facebook',profileId:'recF7UAn0LkMZZrWZ'});
@@ -45,9 +48,12 @@ export function reconcileOverdueAccountability(previous, handoff, now) {
 }
 
 const diagnosticStates=new Set(['story_registered','hold_authentication_unknown','canonical_identity_unverified','capacity_deferred']);
+const validOwnerRetirement=(r,now)=>{const p=auditedFacebookStoryRetirement(r?.id),proof=r?.ownerRetirement;return Boolean(p&&r.kind==='story'&&r.status==='story_registered'&&r.number===p.number&&!r.receipt&&
+ proof?.kind==='owner_retired_facebook_story'&&proof.holdSetAt===p.holdSetAt&&proof.eventAt===p.eventAt&&proof.auditedAt===FACEBOOK_STORY_RETIREMENT_AUDITED_AT&&
+ time(proof.checkedAt)&&proof.checkedAt>=proof.auditedAt&&proof.checkedAt<=now);};
 const validDiagnostic=(r,now)=>Number.isSafeInteger(r?.number)&&r.number>0&&diagnosticStates.has(r.status)&&['story','hold'].includes(r.kind)&&
  time(r.checkedAt)&&r.checkedAt<=now&&(r.id===undefined||RECORD.test(r.id))&&
- (r.nextCheckAt===undefined||time(r.nextCheckAt))&&
+ (r.nextCheckAt===undefined||time(r.nextCheckAt))&&(r.ownerRetirement===undefined||validOwnerRetirement(r,now))&&
  (r.verificationRegistered===undefined||(r.kind==='hold'&&r.status==='hold_authentication_unknown'&&r.verificationRegistered===true&&RECORD.test(r.id)))&&
  (r.receipt===undefined||(((r.kind==='story'&&r.status==='story_registered')||(r.kind==='hold'&&r.verificationRegistered===true))&&time(r.receipt.publishedAt)&&time(r.receipt.checkedAt)&&time(r.receipt.resolvedAt)&&
   r.receipt.publishedAt<=r.receipt.checkedAt&&r.receipt.checkedAt<=r.receipt.resolvedAt&&r.receipt.resolvedAt<=now&&
@@ -93,13 +99,24 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
    if(!prior||r.checkedAt>prior.checkedAt){settled.set(r.id,r);conflicts.delete(r.id);}
    else if(r.checkedAt===prior.checkedAt&&['profileId','platform','remoteId','disposition','evidence','publishedAt','resolvedAt','source'].some(k=>r[k]!==prior[k]))conflicts.add(r.id);
   }
+  // Preserve the distinct, audited retirement disposition across a stale
+  // cached Home observation. A genuinely newer observation must be owned
+  // again, then checked against the original exact hold generation.
+  const retirements=new Map((ledger?.factoryDiagnosticObservations??[]).filter(o=>validOwnerRetirement(o,now)).map(o=>[o.id,o.ownerRetirement]));
+  const previousById=new Map(previous.map(e=>[e.id,e]));
+  const matchingRetirement=row=>{
+   const p=auditedFacebookStoryRetirement(row.id),proof=retirements.get(row.id);
+   return p&&proof&&row.platform==='Facebook'&&PRODUCTION_PROFILE_UUIDS[row.profileId]===p.profileUuid?proof:null;
+  };
   const rows=fresh.rows.filter(row=>{
-   const r=settled.get(row.id);
+   const r=settled.get(row.id),retired=matchingRetirement(row),existing=previousById.get(row.id);
+   if(retired&&retired.checkedAt>=fresh.observedAt&&(!existing||existing.lastSeen<=retired.checkedAt)&&!r&&!conflicts.has(row.id))return false;
    return !(r&&!conflicts.has(row.id)&&r.profileId===row.profileId&&r.platform===row.platform&&
      ['published','delivered_to_inbox'].includes(r.disposition)&&r.checkedAt>=fresh.observedAt);
   });
   const entries=reconcileOverdueAccountability(previous,{...fresh,rows},now);
   if(entries===null)return {status:'observation_rejected',open:previous.length};
+  for(const e of entries)if(!e.source&&matchingRetirement(e))e.source='factory_diagnostic_story_no_media';
   const shape=list=>JSON.stringify(list.map(({lastSeen,...e})=>e));
   if(ledger&&shape(entries)===shape(previous)&&handoff.observedAt-ledger.observedAt<30*MINUTE)
    return {status:'unchanged',open:entries.length};
@@ -277,17 +294,35 @@ const validResolution=(r,e,now)=>r&&r.id===e.id&&r.profileId===e.profileId&&r.pl
  * leaves the incident open, to be verified again. */
 export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
  if(!bucket?.get||!bucket?.put||!Array.isArray(outcomes))return {status:'unavailable',resolved:[]};
- if(!outcomes.length)return {status:'idle',resolved:[]};
+ if(!outcomes.length)return {status:'idle',resolved:[],retired:[]};
  const stored=new Set();
  try{
   for(let attempt=0;attempt<2;attempt++){
    const {ledger,etag}=await readOverdueLedger(bucket,now);
    if(!ledger)return {status:'unavailable',resolved:[]};
-   const byId=new Map(outcomes.map(o=>[o.id,o])),entries=[],closed=[];
+   const byId=new Map(outcomes.map(o=>[o.id,o])),entries=[],closed=[],retired=[];
    for(const entry of ledger.entries){
     const outcome=byId.get(entry.id);
     if(!outcome){entries.push(entry);continue;}
     let reason=REASON.test(outcome.reason||'')?outcome.reason:'unverified';
+    if(outcome.ownerRetirement){
+     const {row,checkedAt}=outcome.ownerRetirement,p=auditedFacebookStoryRetirement(entry.id);
+     const observation=ledger.factoryDiagnosticObservations?.find(o=>o.number===p?.number);
+     if(p&&row?.airtable_record_id===entry.id&&PRODUCTION_PROFILE_UUIDS[entry.profileId]===p.profileUuid&&entry.platform==='Facebook'&&entry.state==='verification_required'&&entry.source==='factory_diagnostic_story_no_media'&&
+       observation?.id===entry.id&&observation.kind==='story'&&observation.status==='story_registered'&&!observation.receipt&&
+       time(checkedAt)&&checkedAt>=entry.lastSeen&&checkedAt<=now&&now-checkedAt<=60000&&verifyFacebookStoryOwnerRetirement(row,checkedAt)){
+      const proof={kind:'owner_retired_facebook_story',holdSetAt:p.holdSetAt,eventAt:p.eventAt,auditedAt:FACEBOOK_STORY_RETIREMENT_AUDITED_AT,checkedAt};
+      const key=OWNER_RETIREMENT_PREFIX+entry.id+'/'+checkedAt+'.json';
+      const body=JSON.stringify({schema:1,id:entry.id,number:p.number,profileId:entry.profileId,platform:entry.platform,source:entry.source,...proof});
+      if(!stored.has(key)){
+       await bucket.put(key,body,{onlyIf:{etagDoesNotMatch:'*'},...meta});
+       const saved=await bucket.get(key);
+       if(saved&&JSON.stringify(await saved.json())===body)stored.add(key);
+      }
+      if(stored.has(key)){retired.push({id:entry.id,number:p.number,proof});continue;}
+      reason='owner_retirement_receipt_not_durable';
+     }else reason='owner_retirement_evidence_mismatch';
+    }
     if(outcome.resolution){
      const r=outcome.resolution;
      if(validResolution(r,entry,now)){
@@ -317,16 +352,20 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
    // after the shared 32-entry recent-exit ring rotates.
    for(const r of [...ledger.resolved,...closed])if(r.source==='factory_publication_reconciliation')exactCohortExits.set(r.id,r);
    const publishedExits=new Map(closed.filter(r=>['Facebook','Instagram'].includes(r.platform)&&r.disposition==='published').map(r=>[r.id,r]));
+   const retiredByNumber=new Map(retired.map(r=>[r.number,r]));
    const diagnosticObservations=ledger.factoryDiagnosticObservations?.map(o=>{
+    const retirement=retiredByNumber.get(o.number);
+    if(retirement&&retirement.id===o.id)return {...o,ownerRetirement:retirement.proof};
     const r=(o.kind==='story'&&o.status==='story_registered'||o.kind==='hold'&&o.verificationRegistered===true)?publishedExits.get(o.id):null;
-    return r?{...o,receipt:{remoteId:r.remoteId,evidence:r.evidence,publishedAt:r.publishedAt,checkedAt:r.checkedAt,resolvedAt:r.resolvedAt}}:o;
+    const {ownerRetirement,...other}=o;
+    return r?{...other,receipt:{remoteId:r.remoteId,evidence:r.evidence,publishedAt:r.publishedAt,checkedAt:r.checkedAt,resolvedAt:r.resolvedAt}}:o;
    });
    const next={...ledger,entries,resolved:[...closed,...ledger.resolved.filter(r=>!gone.has(r.id))].slice(0,MAX_RESOLVED),
     ...(diagnosticObservations?{factoryDiagnosticObservations:diagnosticObservations}:{}),
     ...(exactCohortExits.size?{factoryReceiptCohortResolved:[...exactCohortExits.values()]}:{}),
     ...(supplementExits.size?{factoryReceiptSupplementResolved:[...supplementExits.values()]}:{})};
    if(!validLedger(next,now))return {status:'unavailable',resolved:[]};
-   if(await write(bucket,next,etag))return {status:'recorded',resolved:closed,open:entries.length};
+   if(await write(bucket,next,etag))return {status:'recorded',resolved:closed,retired:retired.map(r=>r.id),open:entries.length};
   }
   return {status:'contended',resolved:[]};
  }catch{return {status:'unavailable',resolved:[]};}
@@ -407,5 +446,6 @@ export async function settleNativeStoryCapture(bucket,event,outcome,now=Date.now
   return {status:'contended'};
  }catch{return {status:'unavailable'};}
 }
+
 
 

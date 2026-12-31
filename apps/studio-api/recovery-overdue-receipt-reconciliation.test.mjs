@@ -437,3 +437,22 @@ test('Facebook staged exact page proof survives expiration without another provi
  }
 });
 
+
+
+import {FACEBOOK_STORY_RETIREMENT_SCOPE,FACEBOOK_STORY_RETIREMENT_AUDITED_AT,FACEBOOK_STORY_RETIREMENT_REASON} from './factory-facebook-story-retirement-proof.mjs';
+test('audited retirement uses one existing projected read, no provider call, and an independent ledger exit',async()=>{
+ const p=FACEBOOK_STORY_RETIREMENT_SCOPE[0],at=FACEBOOK_STORY_RETIREMENT_AUDITED_AT+60000,bucket=r2();
+ const profileId=Object.keys(PRODUCTION_PROFILE_UUIDS).find(k=>PRODUCTION_PROFILE_UUIDS[k]===p.profileUuid);
+ const e={id:p.id,profileId,platform:'Facebook',state:'verification_required',source:'factory_diagnostic_story_no_media',firstSeen:at-60000,lastSeen:at-60000,nextCheckAt:at+3600000,reason:'owner_or_safety_hold'};
+ await bucket.put(OVERDUE_LEDGER_KEY,JSON.stringify({schema:1,observedAt:at-60000,entries:[e],resolved:[],factoryDiagnosticObservations:[{id:p.id,number:p.number,kind:'story',status:'story_registered',checkedAt:at-60000}]}));
+ const row={id:p.uuid,airtable_record_id:p.id,content_profile_id:p.profileUuid,output_number:p.number,platform:'Facebook',platform_output_type:'Facebook Story',output_status:'Skipped',review_status:'Approved',publish_status:'Not Ready',do_not_publish:true,auto_publish_enabled:false,publish_retry_eligible:false,test_run_id:null,publish_hold_source:'owner_retired',publish_hold_actor:'joseph',publish_hold_reason:FACEBOOK_STORY_RETIREMENT_REASON,publish_hold_set_at:p.holdSetAt,publish_hold_released_at:null,published_at:null,platform_post_url:null};
+ const bag={Publish_Error_Stage:'FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING',Studio_Publish_Dispatch_Note:'past-due-arm: counted FB Story with no media id stays unpublished (no replay)',Studio_Publish_Dispatch_Count:p.dispatchCount,Studio_Publish_Dispatch_At:p.dispatchAt};
+ let reads=0;
+ const result=await reconcileOverdueReceipts({bucket,now:()=>at,verify:()=>assert.fail('must not contact provider'),readRows:async query=>{
+  reads++;assert.match(query,new RegExp('airtable_record_id=in.\\('+p.id+'\\)'));assert.match(query,/&limit=1$/);
+  const fields=query.split('&select=')[1].split('&limit=')[0].split(',');
+  return [Object.fromEntries(fields.map(field=>{const [k,alias]=field.split(':');return [k,alias?bag[k]??null:row[k]??null];}))];
+ }});
+ assert.equal(reads,1);assert.deepEqual(result.retired,[p.id]);assert.deepEqual(result.resolved,[]);assert.equal(result.providers,0);assert.equal(result.open,0);
+ const {ledger}=await readOverdueLedger(bucket,at);assert.equal(ledger.resolved.length,0);assert.equal(ledger.factoryDiagnosticObservations[0].ownerRetirement.kind,'owner_retired_facebook_story');
+});
