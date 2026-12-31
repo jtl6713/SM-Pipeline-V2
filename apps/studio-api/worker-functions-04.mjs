@@ -8064,7 +8064,8 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
       count: retired.rows.length, rows:retired.rows, items,
       raw_diagnostic_count:visible.rawCount,
       independently_verified_publication_exits:{status:visible.status,count:visible.verifiedOutputNumbers.length,output_numbers:visible.verifiedOutputNumbers},
-      verified_retirement_exits:{count:retired.exits.length,output_numbers:retired.exits.map(x=>x.number),dispositions:retired.exits},
+      verified_retirement_exits:{count:retired.exits.length+(visible.retiredOutputNumbers??[]).length,output_numbers:[...retired.exits.map(x=>x.number),...(visible.retiredOutputNumbers??[])],dispositions:[...retired.exits,...(visible.retiredOutputNumbers??[]).map(number=>({kind:"owner_authorized_retired_unverified",number}))]},
+      owner_authorized_unverified_retirement_exits:{count:(visible.retiredOutputNumbers??[]).length,output_numbers:visible.retiredOutputNumbers??[]},
       home_inventory_parity: homeInventoryParity,
       canonical_failed: { status: "ok", count: canonical.failed.length,
         items: canonical.failed.map((record) => {

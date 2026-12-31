@@ -193,6 +193,23 @@ def safe_status(raw):
             "nativeStatus":status if status in ("legacy_checked","checked","no_verified_repair","readiness_repaired","busy","unavailable","scope_or_health_unverified","unverified","returned","adapter_returned","adapter_evaluated","scan_unavailable","not_executed") else "unknown"}
 
 class Tests(unittest.TestCase):
+
+    def test_authorized_retirement_is_not_provider_publication(self):
+        now=1798694000000
+        ident="rec0tpRfm4wjlCRBo"
+        cohort=[{"id":ident,"number":976,"platform":"Instagram"}]
+        r={"id":ident,"number":976,"platform":"Instagram","source":"factory_publication_reconciliation","disposition":"retired_unverified","evidence":"owner_authorized_retired_unverified","authorizationRecordedAt":now-2000,"checkedAt":now-1000,"resolvedAt":now-500,"providerPublicationVerified":False,"providerWrites":0,"outputWrites":0}
+        ledger={"schema":1,"observedAt":now-500,"entries":[],"resolved":[],"factoryReceiptCohortRetired":[r]}
+        result=cohort_publication_snapshot(ledger,cohort,now)
+        self.assertEqual(result["verifiedRetired"],[976])
+        self.assertEqual(result["verifiedPublic"],[])
+        self.assertEqual(result["verifiedInbox"],[])
+        self.assertEqual(result["open"],[])
+        ledger["entries"]=[{"id":ident,"platform":"Instagram","lastSeen":now,"reason":"owner_authorized_retirement_mismatch"}]
+        self.assertEqual(cohort_publication_snapshot(ledger,cohort,now)["open"],[976])
+        r["providerPublicationVerified"]=True
+        self.assertEqual(cohort_publication_snapshot(ledger,cohort,now)["conflict"],[976])
+
     def test_fb_story_release_counts_unique_ids_not_attempts_and_no_false_publication(self):
         a="recAAAAAAAAAAAAAA"; b="recBBBBBBBBBBBBBB"; p="recCCCCCCCCCCCCCC"
         now=1798443600000
@@ -1321,18 +1338,27 @@ def cohort_publication_snapshot(ledger, cohort, now):
     # membership is not a provider result or permission to replay an output.
     if not isinstance(ledger,dict) or ledger.get("schema")!=1 or not integer(ledger.get("observedAt")) or not 0<ledger["observedAt"]<=now:
         return {"status":"not_observed","tracked":len(cohort)}
-    entries=ledger.get("entries"); resolved=ledger.get("resolved"); retained=ledger.get("factoryReceiptCohortResolved",[])
-    if not isinstance(entries,list) or not isinstance(resolved,list) or not isinstance(retained,list) or len(entries)>256 or len(resolved)>32 or len(retained)>35 or any(not isinstance(r,dict) or r.get("source")!="factory_publication_reconciliation" for r in retained) or len({r.get("id") for r in retained})!=len(retained):
+    entries=ledger.get("entries"); resolved=ledger.get("resolved"); retained=ledger.get("factoryReceiptCohortResolved",[]); authorized_retired=ledger.get("factoryReceiptCohortRetired",[])
+    if not isinstance(entries,list) or not isinstance(resolved,list) or not isinstance(retained,list) or len(entries)>256 or len(resolved)>32 or len(retained)>35 or any(not isinstance(r,dict) or r.get("source")!="factory_publication_reconciliation" for r in retained) or len({r.get("id") for r in retained})!=len(retained) or not isinstance(authorized_retired,list) or len(authorized_retired)>16 or any(not isinstance(r,dict) for r in authorized_retired) or len({r.get("id") for r in authorized_retired})!=len(authorized_retired):
         return {"status":"unverified","tracked":len(cohort)}
-    result={"status":"durable_ledger_membership","tracked":len(cohort),"verifiedPublic":[],"verifiedInbox":[],"verifiedOwnerRetired":[],"open":[],"notRetained":[],"conflict":[]}
+    result={"status":"durable_ledger_membership","tracked":len(cohort),"verifiedPublic":[],"verifiedInbox":[],"verifiedOwnerRetired":[],"verifiedRetired":[],"open":[],"notRetained":[],"conflict":[]}
 
     allowed_open_reasons = ["missing_exact_media_id","missing_meta_page_configuration","repeated_meta_page_cursor","meta_read_unavailable","meta_read_rejected_or_invalid","ambiguous_remote_story","remote_story_not_confirmed_published","no_exact_match_not_proof_of_absence","invalid_meta_cursor","incomplete_meta_pagination","account_media_pagination_invalid","account_scoped_graph_media_membership_exact_id_permalink_timestamp","ambiguous_account_media_membership","ambiguous_profile","authenticated_account_media_invalid","authenticated_account_media_read_rejected","authenticated_account_media_unavailable","authenticated_channel_mismatch","canonical_changed_during_verification","canonical_identity_mismatch","canonical_row_missing","canonical_schedule_unknown","conflicting_saved_permalink","conflicting_saved_remote_ids","delivered_handoff_not_finalized","exact_published_media_id_required","expected_profile_channel_not_configured","facebook_owned_page_exact_post_published","facebook_owned_page_exact_reel_complete","facebook_owned_story_edge_exact_media_id","facebook_page_settings_missing","facebook_post_identity_or_settings_missing","facebook_post_not_published","facebook_post_owner_unverified","facebook_post_page_mismatch","facebook_post_provider_unavailable","facebook_post_publication_fields_unverified","facebook_story_post_id_conflict","facebook_story_publication_time_unverified","fbs4_ambiguous_page_membership","fbs4_authenticated_provider_unavailable","fbs4_exact_identity_or_state_changed","fbs4_exact_profile_or_settings_unverified","fbs4_exact_video_not_in_owned_page_edge","fbs4_exact_video_processing","fbs4_page_identity_mismatch","fbs4_page_reels_unverified","fbs4_profile_page_setting_conflict","fbs4_profile_settings_unavailable","fbs4_publication_phase_permalink_or_time_unverified","fbs4_verified_public_receipt_required","instagram_owned_media_edge_exact_id","instagram_story_edge_invalid","instagram_story_identity_or_settings_missing","instagram_story_membership_adapter_not_enabled","instagram_story_membership_ambiguous","instagram_story_owner_unverified","instagram_story_provider_unavailable","instagram_story_publication_fields_unverified","interrupted_create_outcome_unknown","meta_graph_unavailable","no_saved_provider_identity","owned_page_exact_reel_complete_phase_provider_permalink_time","owner_or_safety_hold","owner_retirement_evidence_mismatch","owner_retirement_receipt_not_durable","owning_profile_unverified","profile_account_setting_conflict","profile_instagram_account_not_configured","profile_instagram_token_not_configured","profile_service_auth_missing","profile_service_unavailable","profile_settings_unavailable","provider_disposition_unsupported","provider_kind_not_supported","provider_not_enabled","provider_not_supported","provider_public_permalink_invalid","provider_publication_time_invalid","provider_publication_timestamp_invalid","provider_remote_id_mismatch","provider_scheduled_release_overdue","provider_unverified","provider_verifier_timeout","provider_verifier_unavailable","publication_predates_schedule","publication_timestamp_unverified","published_canonical_not_finalized","published_media_not_in_account","published_media_not_within_bounded_account_window","published_without_provider_identity","receipt_not_durable","rescheduled_without_publication","saved_remote_id_invalid","saved_remote_id_required","scheduled_handoff_mismatch","stale_or_mismatched_receipt","story_upload_session_missing","tiktok_exact_publish_id_inbox_delivery","tiktok_exact_publish_id_public_post","tiktok_not_delivered","tiktok_provider_unavailable","tiktok_publish_id_invalid","tiktok_publish_id_mismatch","tiktok_status_read_rejected","tiktok_worker_auth_missing","tiktok_worker_url_unverified","trusted_profile_service_required","unverified","upload_not_processed","video_channel_mismatch","video_missing_deleted_or_inaccessible","youtube_owned_channel_exact_public_video","youtube_uploaded_not_public"]
+    allowed_open_reasons += ["owner_authorized_retirement_mismatch"]
     result["openReasons"]=[]
     for item in cohort:
         ident=item["id"]; platform=item["platform"]; number=item["number"]
         opens=[row for row in entries if isinstance(row,dict) and row.get("id")==ident]
         exits=[row for row in resolved if isinstance(row,dict) and row.get("id")==ident]
         if not opens and not exits:exits=[row for row in retained if row.get("id")==ident]
+        retirement=[row for row in authorized_retired if row.get("id")==ident]
+        if retirement:
+            r=retirement[0]
+            valid=(len(retirement)==1 and r.get("number")==number and r.get("platform")==platform and r.get("source")=="factory_publication_reconciliation" and r.get("disposition")=="retired_unverified" and r.get("evidence")=="owner_authorized_retired_unverified" and r.get("providerPublicationVerified") is False and r.get("providerWrites")==0 and r.get("outputWrites")==0 and all(integer(r.get(k)) for k in ("authorizationRecordedAt","checkedAt","resolvedAt")) and 0<r["authorizationRecordedAt"]<=r["checkedAt"]<=r["resolvedAt"]<=now)
+            if not valid or exits or (opens and any(not integer(row.get("lastSeen")) or row["lastSeen"]<=r["checkedAt"] for row in opens)):
+                result["conflict"].append(number);continue
+            if not opens:
+                result["verifiedRetired"].append(number);continue
         if len(opens)>1 or len(exits)>1 or (opens and exits) or any(row.get("platform")!=platform for row in opens+exits):
             result["conflict"].append(number);continue
         if opens:

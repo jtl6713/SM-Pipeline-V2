@@ -7,6 +7,7 @@
 import {NATIVE_STORY_CAPTURE_LIMIT,validNativeStoryEvent,sameStoryEvent,storyReceiptKey} from './native-story-receipt-capture.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
 import {auditedFacebookStoryRetirement,verifyFacebookStoryOwnerRetirement,FACEBOOK_STORY_RETIREMENT_AUDITED_AT,PUBLICATION_OWNER_RETIREMENT,publicationOwnerRetirementCandidate,verifyPublicationOwnerRetirement} from './factory-facebook-story-retirement-proof.mjs';
+import {authorizedRetirementProof,validAuthorizedRetirement,authorizedRetirementReceipt,AUTHORIZED_RETIREMENT_PREFIX} from './recovery-authorized-publication-retirement.mjs';
 import {sanitizeHistoricalPastDueHandoff} from './recovery-past-due-handoff.mjs';
 export const OVERDUE_LEDGER_KEY='studio/state/recovery-4874/overdue-accountability-v1.json';
 const OWNER_RETIREMENT_PREFIX='studio/state/recovery-4874/owner-retirement-resolutions-v1/';
@@ -62,7 +63,7 @@ const validDiagnostics=(rows,now)=>Array.isArray(rows)&&rows.length<=107&&rows.e
  new Set(rows.map(r=>r.number)).size===rows.length;
 const validCaptureQueue=(a,now)=>Array.isArray(a)&&a.length<=NATIVE_STORY_CAPTURE_LIMIT&&a.every(e=>validNativeStoryEvent(e,now))&&new Set(a.map(e=>e.id)).size===a.length;
 const validPublicationRetirement=(r,now)=>{const p=PUBLICATION_OWNER_RETIREMENT;return r?.kind==='owner_retired_facebook_story'&&r.id===p.id&&r.number===p.number&&r.profileId===p.profileId&&r.platform==='Facebook'&&r.source==='factory_publication_reconciliation'&&r.holdSetAt===p.holdSetAt&&r.eventAt===p.eventAt&&r.auditedAt===p.auditedAt&&time(r.checkedAt)&&r.checkedAt>=p.auditedAt&&r.checkedAt<=now;};
-const validLedger=(s,now)=>s?.schema===1&&(s.factoryPublicationOwnerRetirement===undefined||validPublicationRetirement(s.factoryPublicationOwnerRetirement,now))&&(s.nativeStoryCaptures===undefined||validCaptureQueue(s.nativeStoryCaptures,now))&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||s.factoryReceiptCohortVersion===1)&&(s.factoryDiagnosticObservations===undefined||validDiagnostics(s.factoryDiagnosticObservations,now))&&(s.factoryReceiptCohortResolved===undefined||(Array.isArray(s.factoryReceiptCohortResolved)&&s.factoryReceiptCohortResolved.length<=35&&s.factoryReceiptCohortResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))&&new Set(s.factoryReceiptCohortResolved.map(r=>r.id)).size===s.factoryReceiptCohortResolved.length))&&(s.factoryReceiptSupplementVersion===undefined||s.factoryReceiptSupplementVersion===2)&&(s.factoryReceiptSupplementResolved===undefined||(Array.isArray(s.factoryReceiptSupplementResolved)&&s.factoryReceiptSupplementResolved.length<=1&&s.factoryReceiptSupplementResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))))&&Array.isArray(s.entries)&&
+const validLedger=(s,now)=>s?.schema===1&&(s.factoryReceiptCohortRetired===undefined||(Array.isArray(s.factoryReceiptCohortRetired)&&s.factoryReceiptCohortRetired.length<=16&&s.factoryReceiptCohortRetired.every(r=>validAuthorizedRetirement(r,now))&&new Set(s.factoryReceiptCohortRetired.map(r=>r.id)).size===s.factoryReceiptCohortRetired.length))&&(s.factoryPublicationOwnerRetirement===undefined||validPublicationRetirement(s.factoryPublicationOwnerRetirement,now))&&(s.nativeStoryCaptures===undefined||validCaptureQueue(s.nativeStoryCaptures,now))&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||s.factoryReceiptCohortVersion===1)&&(s.factoryDiagnosticObservations===undefined||validDiagnostics(s.factoryDiagnosticObservations,now))&&(s.factoryReceiptCohortResolved===undefined||(Array.isArray(s.factoryReceiptCohortResolved)&&s.factoryReceiptCohortResolved.length<=35&&s.factoryReceiptCohortResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))&&new Set(s.factoryReceiptCohortResolved.map(r=>r.id)).size===s.factoryReceiptCohortResolved.length))&&(s.factoryReceiptSupplementVersion===undefined||s.factoryReceiptSupplementVersion===2)&&(s.factoryReceiptSupplementResolved===undefined||(Array.isArray(s.factoryReceiptSupplementResolved)&&s.factoryReceiptSupplementResolved.length<=1&&s.factoryReceiptSupplementResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))))&&Array.isArray(s.entries)&&
  s.entries.length<=MAX_ENTRIES&&s.entries.every(e=>validEntry(e,now)&&PLATFORMS.includes(e.platform)&&RECORD.test(e.profileId||''))&&
  new Set(s.entries.map(e=>e.id)).size===s.entries.length&&
  Array.isArray(s.resolved)&&s.resolved.length<=MAX_RESOLVED&&s.resolved.every(r=>RECORD.test(r?.id||'')&&time(r.resolvedAt));
@@ -104,6 +105,8 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
   // cached Home observation. A genuinely newer observation must be owned
   // again, then checked against the original exact hold generation.
   const retirements=new Map((ledger?.factoryDiagnosticObservations??[]).filter(o=>validOwnerRetirement(o,now)).map(o=>[o.id,o.ownerRetirement]));
+  const authorizedRetirements=new Map((ledger?.factoryReceiptCohortRetired??[]).map(r=>[r.id,r]));
+  const matchingAuthorizedRetirement=row=>{const r=authorizedRetirements.get(row.id);return r?.profileId===row.profileId&&r.platform===row.platform?r:null;};
   const previousById=new Map(previous.map(e=>[e.id,e]));
   const matchingRetirement=row=>{
    const special=ledger?.factoryPublicationOwnerRetirement;
@@ -112,14 +115,14 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
    return p&&proof&&row.platform==='Facebook'&&PRODUCTION_PROFILE_UUIDS[row.profileId]===p.profileUuid?proof:null;
   };
   const rows=fresh.rows.filter(row=>{
-   const r=settled.get(row.id),retired=matchingRetirement(row),existing=previousById.get(row.id);
+   const r=settled.get(row.id),retired=matchingRetirement(row)||matchingAuthorizedRetirement(row),existing=previousById.get(row.id);
    if(retired&&retired.checkedAt>=fresh.observedAt&&(!existing||existing.lastSeen<=retired.checkedAt)&&!r&&!conflicts.has(row.id))return false;
    return !(r&&!conflicts.has(row.id)&&r.profileId===row.profileId&&r.platform===row.platform&&
      ['published','delivered_to_inbox'].includes(r.disposition)&&r.checkedAt>=fresh.observedAt);
   });
   const entries=reconcileOverdueAccountability(previous,{...fresh,rows},now);
   if(entries===null)return {status:'observation_rejected',open:previous.length};
-  for(const e of entries)if(!e.source&&matchingRetirement(e))e.source=e.id===PUBLICATION_OWNER_RETIREMENT.id?'factory_publication_reconciliation':'factory_diagnostic_story_no_media';
+  for(const e of entries)if(!e.source){if(matchingRetirement(e))e.source=e.id===PUBLICATION_OWNER_RETIREMENT.id?'factory_publication_reconciliation':'factory_diagnostic_story_no_media';else if(matchingAuthorizedRetirement(e))e.source='factory_publication_reconciliation';}
   const shape=list=>JSON.stringify(list.map(({lastSeen,...e})=>e));
   if(ledger&&shape(entries)===shape(previous)&&handoff.observedAt-ledger.observedAt<30*MINUTE)
    return {status:'unchanged',open:entries.length};
@@ -151,7 +154,7 @@ export async function enrollFactoryReceiptCohort(bucket,ledger,etag,cohort,versi
  const supplement=version===2;
  if(supplement&&!cohort.some(row=>Object.keys(SUPPLEMENT).every(k=>row?.[k]===SUPPLEMENT[k])))return {status:'cohort_rejected',ledger};
  const entries=new Map((ledger?.entries??[]).map(e=>[e.id,e]));
- const resolved=new Map([...(ledger?.resolved??[]),...(ledger?.factoryReceiptCohortResolved??[]),...(ledger?.factoryReceiptSupplementResolved??[])].map(e=>[e.id,e]));
+ const resolved=new Map([...(ledger?.resolved??[]),...(ledger?.factoryReceiptCohortResolved??[]),...(ledger?.factoryReceiptSupplementResolved??[]),...(ledger?.factoryReceiptCohortRetired??[])].map(e=>[e.id,e]));
  for(const row of cohort){
   if(!RECORD.test(row?.id||'')||!RECORD.test(row?.profileId||'')||!PLATFORMS.includes(row.platform))
    return {status:'cohort_rejected',ledger};
@@ -303,12 +306,30 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
   for(let attempt=0;attempt<2;attempt++){
    const {ledger,etag}=await readOverdueLedger(bucket,now);
    if(!ledger)return {status:'unavailable',resolved:[]};
-   const byId=new Map(outcomes.map(o=>[o.id,o])),entries=[],closed=[],retired=[];
+   const byId=new Map(outcomes.map(o=>[o.id,o])),entries=[],closed=[],retired=[],authorizedRetired=[];
     let publicationRetirement=ledger.factoryPublicationOwnerRetirement;
    for(const entry of ledger.entries){
     const outcome=byId.get(entry.id);
     if(!outcome){entries.push(entry);continue;}
     let reason=REASON.test(outcome.reason||'')?outcome.reason:'unverified';
+    if(outcome.authorizedRetirement){
+     const {row,checkedAt}=outcome.authorizedRetirement;
+     const proof=authorizedRetirementProof(entry,row,checkedAt);
+     if(proof&&checkedAt>=entry.lastSeen&&checkedAt<=now&&now-checkedAt<=60000&&![...ledger.resolved,...(ledger.factoryReceiptCohortResolved??[])].some(r=>r.id===entry.id)){
+      const summary={...proof,resolvedAt:now};
+      if(validAuthorizedRetirement(summary,now)){
+       const key=AUTHORIZED_RETIREMENT_PREFIX+entry.id+'/'+checkedAt+'.json';
+       const body=JSON.stringify(authorizedRetirementReceipt(summary));
+       if(!stored.has(key)){
+        await bucket.put(key,body,{onlyIf:{etagDoesNotMatch:'*'},...meta});
+        const saved=await bucket.get(key);
+        if(saved&&JSON.stringify(await saved.json())===body)stored.add(key);
+       }
+       if(stored.has(key)){authorizedRetired.push(summary);continue;}
+      }
+      reason='owner_retirement_receipt_not_durable';
+     }else reason='owner_authorized_retirement_mismatch';
+    }
     if(outcome.publicationOwnerRetirement){
       const p=PUBLICATION_OWNER_RETIREMENT,{row,checkedAt}=outcome.publicationOwnerRetirement;
       if(publicationOwnerRetirementCandidate(entry)&&time(checkedAt)&&checkedAt>=entry.lastSeen&&checkedAt<=now&&now-checkedAt<=60000&&verifyPublicationOwnerRetirement(row,checkedAt)&&
@@ -362,6 +383,8 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
    const gone=new Set(closed.map(r=>r.id));
    const exactCohortExits=new Map((ledger.factoryReceiptCohortResolved??[]).map(r=>[r.id,r]));
    const supplementExits=new Map((ledger.factoryReceiptSupplementResolved??[]).map(r=>[r.id,r]));
+   const authorizedExits=new Map((ledger.factoryReceiptCohortRetired??[]).map(r=>[r.id,r]));
+   for(const r of authorizedRetired)authorizedExits.set(r.id,r);
    for(const r of [...ledger.resolved,...closed])if(r.source==='factory_publication_reconciliation_supplement')supplementExits.set(r.id,r);
    // The exact 35-record roster must remain independently auditable even
    // after the shared 32-entry recent-exit ring rotates.
@@ -379,9 +402,10 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
     ...(diagnosticObservations?{factoryDiagnosticObservations:diagnosticObservations}:{}),
      ...(publicationRetirement?{factoryPublicationOwnerRetirement:publicationRetirement}:{}),
     ...(exactCohortExits.size?{factoryReceiptCohortResolved:[...exactCohortExits.values()]}:{}),
+    ...(authorizedExits.size?{factoryReceiptCohortRetired:[...authorizedExits.values()]}:{}),
     ...(supplementExits.size?{factoryReceiptSupplementResolved:[...supplementExits.values()]}:{})};
    if(!validLedger(next,now))return {status:'unavailable',resolved:[]};
-   if(await write(bucket,next,etag))return {status:'recorded',resolved:closed,retired:retired.map(r=>r.id),open:entries.length};
+   if(await write(bucket,next,etag))return {status:'recorded',resolved:closed,retired:[...retired,...authorizedRetired].map(r=>r.id),open:entries.length};
   }
   return {status:'contended',resolved:[]};
  }catch{return {status:'unavailable',resolved:[]};}
