@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1248-idea-web-photos";
+  const BUILD_ID = "item4-0.6.1249-web-photo-commons-search";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18447,6 +18447,27 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
+  // Wikimedia limits searches from cloud servers, so this person's own search
+  // runs in their browser. Studio's server still verifies every match.
+  async function findWikimediaPhotoIds(query, page) {
+    const words = query.replace(/[^\p{L}\p{N}'’. ]+/gu, " ").replace(/\s+/g, " ").trim();
+    if (!words) return [];
+    const url = "https://commons.wikimedia.org/w/api.php?" + new URLSearchParams({
+      action: "query", format: "json", formatversion: "2", origin: "*", list: "search", srnamespace: "6", srlimit: "50",
+      sroffset: String((page - 1) * 50), srprop: "", srinfo: "",
+      srsearch: `${words} haslicense:unrestricted filetype:bitmap filew:>1079 fileh:>1919`,
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        const response = await fetch(url, { credentials: "omit", signal: abortSignalWithTimeout(10000) });
+        const body = await response.json();
+        if (Array.isArray(body?.query?.search)) return body.query.search.map((row) => String(row.pageid)).filter((id) => /^\d+$/.test(id));
+      } catch { /* the server search below is the fallback */ }
+    }
+    return null;
+  }
+
   async function searchIdeaWebPhotos({ more = false } = {}) {
     if (!activeIdea?.id || ideaWebPhotos.busy) return;
     const query = more ? ideaWebPhotos.query : String($("ideaWebPhotosSearch")?.value || "").trim();
@@ -18461,7 +18482,9 @@ function timedScriptAssetLabel(asset, index) {
     renderIdeaWebPhotos();
     setIdeaWebPhotosStatus("Searching…");
     try {
-      const found = await api(`/api/ideas/${encodeURIComponent(ideaId)}/web-photos?q=${encodeURIComponent(query)}&page=${page}`, { timeoutMs: 20000, retries: 0 });
+      const wikimediaIds = await findWikimediaPhotoIds(query, page);
+      if (sequence !== ideaWebPhotos.sequence || activeIdea?.id !== ideaId) return;
+      const found = await api(`/api/ideas/${encodeURIComponent(ideaId)}/web-photos?q=${encodeURIComponent(query)}&page=${page}${wikimediaIds ? `&wikimedia_ids=${wikimediaIds.join(",")}` : ""}`, { timeoutMs: 20000, retries: 0 });
       if (sequence !== ideaWebPhotos.sequence || activeIdea?.id !== ideaId) return;
       const known = new Set(ideaWebPhotos.photos.map((photo) => photo.key));
       const fresh = (found.photos || []).filter((photo) => !known.has(photo.key));

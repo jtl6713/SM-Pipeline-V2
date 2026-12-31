@@ -208,3 +208,19 @@ test("every request uses a redirect mode Cloudflare Workers accept, and API redi
     workers(() => new Response(null, { status: 302, headers: { location: "https://evil.example/" } })));
   assert.deepEqual(moved.sources.map(s => s.status), ["error", "error", "error", "error"]);
 });
+
+test("matches found in the operator's browser are still checked by the server, in order", async () => {
+  const asked = [];
+  const fetcher = async url => {
+    if (!url.includes("wikimedia")) return json({});
+    asked.push(new URL(url).searchParams);
+    return json({ query: { pages: [{ ...commons(), pageid: 1 }, { ...commons({ License: { value: "cc-by-sa-4.0" } }), pageid: 2 }, { ...commons(), pageid: 3 }] } });
+  };
+  const found = await searchWebPhotos({}, { query: "Chicago", wikimediaIds: ["3", "2", "1", "3", "x|y", ""] }, fetcher);
+  assert.equal(asked[0].get("pageids"), "3|2|1");
+  assert.equal(asked[0].has("gsrsearch"), false);
+  assert.deepEqual(found.photos.map(p => p.id), ["3", "1"]);
+  const none = await searchWebPhotos({}, { query: "Chicago", wikimediaIds: [""] }, fetcher);
+  assert.equal(asked.length, 1);
+  assert.equal(none.sources[0].status, "ok");
+});

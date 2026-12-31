@@ -1640,7 +1640,8 @@ export default {
           // Previous release: 0.10.1527-owner-cleared-4874
           // Previous release: 0.10.1565-factory-inbox-proof-4874
           // Previous release: 0.10.1566-idea-web-photos
-          version: "0.10.1567-web-photo-redirect",
+          // Previous release: 0.10.1567-web-photo-redirect
+          version: "0.10.1568-web-photo-commons-search",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
