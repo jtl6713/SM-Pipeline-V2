@@ -79,8 +79,8 @@ test("authenticated Home shows real native Factory recovery separately from inde
  const terminal={latestAt:now-1000,fresh:true,uniqueOutputIds:3,verifiedPriorDisposition:1,retryQueued:1,unresolvedOrRouted:1,historyLimit:24};
  const report=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async()=>null,readLedger:async()=>null,readFactoryTerminal:async()=>terminal});
  const factory=report.lanes.find(l=>l.id==="factory");
- assert.equal(factory.owner,"factory_approval_recovery");assert.equal(factory.status,"native_recovery_observed");assert.equal(factory.lastSettledAt,terminal.latestAt);
- assert.equal(factory.terminalRecovery.unresolvedOrRouted,1);assert.equal(factory.heartbeatAt,undefined);
+ assert.equal(factory.owner,null);assert.equal(factory.status,"separate_responsibility_not_verified");assert.equal(factory.lastSettledAt,null);
+ assert.equal(factory.terminalRecovery.unresolvedOrRouted,1);assert.equal(factory.heartbeatAt,null);
 });
 
 test("Home distinguishes journaled positive return from unknown in-flight receipt and preserves original time after reconciliation",()=>{
@@ -91,4 +91,14 @@ test("Home distinguishes journaled positive return from unknown in-flight receip
  assert.equal(reconciled.lastSettledAt,current.lastReceipt.at);
  assert.equal(reconciled.recoveredSettlementSlot,current.lastSlot+1);
  assert.equal(reconciled.lastDeadClaimReleaseAt,now-5000);
+});
+
+test("Factory natural idle settlement is active, stale terminal history remains unverified",async()=>{
+ const terminal={latestAt:now-86400000,fresh:false,uniqueOutputIds:3,unresolvedOrRouted:1,
+ invocation:{source:"natural_factory_cron",status:"returned",settledAt:now-1000,fresh:true,dispatchedProfiles:0,terminalAttempts:0}};
+ const report=await readHomeAgentActivity({get(){}},profiles,{},now,{readOwner:async()=>null,readLedger:async()=>null,readFactoryTerminal:async()=>terminal});
+ const factory=report.lanes.find(l=>l.id==="factory");
+ assert.equal(factory.owner,"factory_approval_recovery");assert.equal(factory.status,"recent_settlement");
+ assert.equal(factory.heartbeatHealth.status,"healthy");assert.equal(factory.lastSettledAt,now-1000);
+ assert.equal(factory.terminalRecovery.unresolvedOrRouted,1);
 });
