@@ -12533,8 +12533,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     readIdea:id=>airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,id),
     report:status=>console.info("TEMPORARY_MANUAL_RELEASE_5787",status),
   });
-  const regularDiscovered = queueOnly ? [] : await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
-  const discovered=[...new Map([...temporaryReleases,...regularDiscovered].map(idea=>[idea.id,idea])).values()];
+  const discovered = queueOnly ? [] : await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
+  for(const idea of temporaryReleases)if(!discovered.some(existing=>existing.id===idea.id))discovered.unshift(idea);
   if(!queueOnly){stage = "enqueue";await recordRun("running");}
   const enqueued = [];
   const selectedReadyIds = new Set();
