@@ -3,10 +3,38 @@ import { directHandoffClock, isDirectHandoffSource, validDirectHandoffClock } fr
 // #5787: SLA evidence is observational, never authorization to promote.
 // Versioned selected-VO acceptance is the first supported canonical arming event.
 export const IDEA_HANDOFF_TARGET_MS = 30 * 60_000;
+export const IDEA_HANDOFF_FAST_TARGET_MS = 60_000;
 const rec = /^rec[A-Za-z0-9]{14}$/;
 const rev = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const sole = value => Array.isArray(value) && value.length===1 ? value[0] : null;
 const exact = (a,b) => Array.isArray(a) && Array.isArray(b) && a.length===b.length && a.every((id,i)=>id===b[i]);
+// Automatic selection already authorizes Production; its later narration
+// acceptance is an internal stage, not a new human approval. Retain the
+// existing admission/wake clock and independently measure the earlier,
+// exact committed library arming. Never infer it from Generated/Ready,
+// a timestamp on a different subset, or a historical row update.
+function automaticLibraryArming(idea,receipt,profile,accepted) {
+  const f=idea.fields,source=f.Studio_Automatic_Selected_VO_Source,a=f.Studio_Idea_Arming_Receipt;
+  const assigned=f.Studio_Candidate_Auto_Assigned_Ids;
+  if(source==null&&(!Array.isArray(assigned)||!assigned.length))return null;
+  const unknown={status:"unverified"};
+  if(source?.schema!=="studio.automatic-selected-vo-source.1"||
+      source.intent_id!==receipt.selection_revision||
+      !exact(source.collected_ids,receipt.selected_ids)||!exact(source.selected_ids,receipt.selected_ids)||
+      !Array.isArray(source.excluded_ids)||source.excluded_ids.length||
+      source.selection_policy!=="eligible-distinct-originals-quality-first-stable-order"||
+      !Number.isInteger(source.required)||source.required<2||source.required>receipt.selected_ids.length||
+      !exact(assigned,receipt.selected_ids)||!exact(f.Verified_Library_Asset_IDs,receipt.selected_ids)||
+      a?.schema!=="studio.idea-arming.1"||a.source!=="library_selection_ready"||
+      a.idea_id!==idea.id||a.profile_id!==profile||a.request_id!==null||
+      !rev.test(a.selection_revision||"")||!exact(a.selected_ids,receipt.selected_ids))return unknown;
+  const armed=timestamp(a.armed_at);
+  const qualified=timestamp(source.source_revision);
+  if(!Number.isFinite(armed)||!Number.isFinite(qualified)||armed>qualified||qualified>accepted)return unknown;
+  return {status:"verified",source:"library_selection_ready",selection_revision:a.selection_revision,
+    armed_at:iso(armed)};
+}
+
 export function selectedVoHandoffClock(idea) {
   const f=idea?.fields||{}, r=f.Studio_Selected_VO_Receipt, profile=sole(f.Content_Profile);
   if (!rec.test(idea?.id||"") || !rec.test(profile||"") ||
@@ -22,9 +50,24 @@ export function selectedVoHandoffClock(idea) {
   const approval=timestamp(f.Approved_At), armed=timestamp(r.accepted_at);
   if (!Number.isFinite(approval) || !Number.isFinite(armed)) return null;
   const eligible=Math.max(approval,armed);
+  const automaticArming=automaticLibraryArming(idea,r,profile,armed);
   return {schema:"studio.idea-handoff-clock.1",source:"selected_vo_acceptance",idea_id:idea.id,profile_id:profile,
     request_id:r.request_id,selection_revision:r.selection_revision,approved_at:iso(approval),armed_at:iso(armed),
-    eligible_at:iso(eligible),deadline_at:iso(eligible+IDEA_HANDOFF_TARGET_MS)};
+    eligible_at:iso(eligible),deadline_at:iso(eligible+IDEA_HANDOFF_TARGET_MS),
+    ...(automaticArming?{automatic_library_arming:automaticArming}:{})};
+}
+
+// Discovery-only receipt: selected narration is already accepted and the
+// native photo admission selector (which excludes a pending/accepted VO)
+// no longer sees it. Reuse the current canonical Idea projection to recover
+// the existing queue key even when its R2 hint/page is no longer visible.
+// This is not a request authority; verifyReadyProductionDelivery still
+// requires the exact canonical reciprocal request, timeline and manifest.
+export function selectedVoReceiptDiscoveryClock(idea) {
+  const f=idea?.fields||{};
+  if(f.Candidate_Status!=="Approved"||f.Promoted_Content_Record_ID||
+      f["Content Items"]?.length)return null;
+  return selectedVoHandoffClock(idea);
 }
 
 // Each route stamps only at the canonical validation/acceptance write. These
@@ -58,8 +101,13 @@ export function ideaHandoffClock(idea,request=null){
   const selected=selectedVoHandoffClock(idea);
   if(selected)return selected;
   const f=idea?.fields||{},r=f.Studio_Idea_Arming_Receipt,profile=sole(f.Content_Profile);
+  // The ordinary automatic photo listener commits a request-bound Ready
+  // receipt while the Idea is still Generated. No human approval is part of
+  // that route; do not manufacture an Approved_At or delay the clock.
+  const autonomousPhoto=r?.source==="photo_wait_ready"&&
+    !f.Studio_Selected_VO_Receipt&&!f.Studio_Selected_VO_Pending;
   if(!r||r.schema!=="studio.idea-arming.1"||!ARM_ROUTES.has(r.source)||!scopeMatches(f,r.source)||
-      !["Approved","Promoted"].includes(f.Candidate_Status)||f.Studio_Hold_At||f.Test_Run_ID||
+      !(autonomousPhoto?["Generated","Approved","Promoted"]:["Approved","Promoted"]).includes(f.Candidate_Status)||f.Studio_Hold_At||f.Test_Run_ID||
       r.idea_id!==idea.id||r.profile_id!==profile||!rec.test(profile||"")||!rec.test(idea.id||"")||
       !rev.test(r.selection_revision||"")||!idsValid(r.selected_ids)||
       (r.request_id!==null&&!rec.test(r.request_id||""))||(!unbound(r.source)&&!r.request_id))return null;
@@ -68,11 +116,21 @@ export function ideaHandoffClock(idea,request=null){
   if(unbound(r.source)&&(!exact(r.selected_ids,f.Studio_Matched_Media_Assets)||
       !exact(r.selected_ids,f.Verified_Library_Asset_IDs)))return null;
   const approval=timestamp(f.Approved_At),armed=timestamp(r.armed_at);
-  if(!Number.isFinite(approval)||!Number.isFinite(armed))return null;
-  const eligible=Math.max(approval,armed);
+  if(!Number.isFinite(armed)||(!autonomousPhoto&&!Number.isFinite(approval)))return null;
+  const eligible=autonomousPhoto?armed:Math.max(approval,armed);
   return {schema:"studio.idea-handoff-clock.1",source:r.source,idea_id:idea.id,profile_id:profile,
-    request_id:r.request_id,selection_revision:r.selection_revision,selected_ids:r.selected_ids,approved_at:iso(approval),
+    request_id:r.request_id,selection_revision:r.selection_revision,selected_ids:r.selected_ids,
+    approved_at:Number.isFinite(approval)?iso(approval):null,...(autonomousPhoto?{approval_required:false}:{}),
     armed_at:iso(armed),eligible_at:iso(eligible),deadline_at:iso(eligible+IDEA_HANDOFF_TARGET_MS)};
+}
+// Rediscover only exact currently armed automatic photo receipts from the
+// already-loaded canonical projection. Ranking is not promotion authority.
+export function automaticPhotoReceiptDiscoveryClock(idea){
+  const f=idea?.fields||{};
+  if(!["Generated","Approved"].includes(f.Candidate_Status)||f.Promoted_Content_Record_ID||
+      f["Content Items"]?.length||f.Studio_Photo_Wait_Status!=="Ready")return null;
+  const clock=ideaHandoffClock(idea);
+  return clock?.source==="photo_wait_ready"&&clock.approval_required===false?clock:null;
 }
 // Manifest equality is required for non-selected-VO arming before stamping a
 // Production entry. A new request may only bind the unbound native receipt.
@@ -109,7 +167,17 @@ export function validHandoffClock(clock, job) {
       (job && (clock.idea_id!==job.idea_id || clock.profile_id!==job.profile_id ||
         (vo ? clock.request_id!==job.production_request_id || clock.selection_revision!==job.selected_photo_revision :
           Boolean(job.selected_photo_revision||job.production_request_id&&clock.request_id&&job.production_request_id!==clock.request_id))))) return false;
-  const eligible=Math.max(timestamp(clock.approved_at),timestamp(clock.armed_at));
+  const a=clock.automatic_library_arming;
+  if(a!==undefined&&(!vo||!a||
+      !(a.status==="unverified"&&Object.keys(a).length===1||
+        a.status==="verified"&&a.source==="library_selection_ready"&&rev.test(a.selection_revision||"")&&
+        Number.isFinite(timestamp(a.armed_at))&&timestamp(a.armed_at)<=timestamp(clock.armed_at))))return false;
+  // Only the ordinary automatic photo route may omit approval. Old clocks
+  // keep their original semantics; other routes cannot opt out of approval.
+  const photoAuto=clock.approval_required===false;
+  if(photoAuto&&(clock.source!=="photo_wait_ready"||
+      (clock.approved_at!==null&&!Number.isFinite(timestamp(clock.approved_at)))))return false;
+  const eligible=photoAuto?timestamp(clock.armed_at):Math.max(timestamp(clock.approved_at),timestamp(clock.armed_at));
   return Number.isFinite(eligible) && timestamp(clock.eligible_at)===eligible &&
     timestamp(clock.deadline_at)===eligible+IDEA_HANDOFF_TARGET_MS;
 }
@@ -131,7 +199,12 @@ export function buildHandoffEntry(clock, request, contentId, committed, now=new 
 export function measureHandoffSla(clock, entry, nowMs=Date.now(), promoted=false) {
   if (!validHandoffClock(clock) || !Number.isFinite(nowMs) || timestamp(clock.eligible_at)>nowMs)
     return {status:"unknown",reason:"authoritative_approval_arming_evidence_unavailable"};
-  const result={...clock,target_minutes:30};
+  const actualArming=clock.automatic_library_arming;
+  const armedStart=actualArming?.status==="unverified"?NaN:
+    timestamp(actualArming?.armed_at??clock.armed_at);
+  const result={...clock,target_minutes:30,fast_target_ms:IDEA_HANDOFF_FAST_TARGET_MS,
+    fully_armed_at:Number.isFinite(armedStart)?iso(armedStart):null,
+    armed_deadline_at:Number.isFinite(armedStart)?iso(armedStart+IDEA_HANDOFF_TARGET_MS):null};
   if (entry) {
     const t=timestamp(entry.entered_production_at);
     if (entry.schema==="studio.idea-production-entry.1" && entry.source==="canonical_promoted_complete_fanout" &&
@@ -140,11 +213,20 @@ export function measureHandoffSla(clock, entry, nowMs=Date.now(), promoted=false
         Number.isInteger(entry.output_count) && entry.output_count>0 &&
         t>=timestamp(clock.eligible_at) && t<=nowMs) {
       const elapsed=exactHandoffElapsedMs(t,timestamp(clock.eligible_at));
-      return {...result,status:elapsed<=IDEA_HANDOFF_TARGET_MS?"within_target":"late",elapsed_ms:elapsed,entered_production_at:entry.entered_production_at,content_item_id:entry.content_item_id};
+      const armedElapsed=Number.isFinite(armedStart)?exactHandoffElapsedMs(t,armedStart):null;
+      return {...result,status:elapsed<=IDEA_HANDOFF_TARGET_MS?"within_target":"late",elapsed_ms:elapsed,
+        fast_target_status:elapsed<IDEA_HANDOFF_FAST_TARGET_MS?"within_target":"late",
+        armed_to_production_ms:armedElapsed,
+        armed_fast_target_status:armedElapsed===null?"unknown":armedElapsed<IDEA_HANDOFF_FAST_TARGET_MS?"within_target":"late",
+        armed_30_minute_status:armedElapsed===null?"unknown":armedElapsed<=IDEA_HANDOFF_TARGET_MS?"within_target":"late",
+        entered_production_at:entry.entered_production_at,content_item_id:entry.content_item_id};
     }
     return {...result,status:"unknown",reason:"production_entry_receipt_mismatch"};
   }
   return {...result,status:promoted?"unknown":nowMs>=timestamp(clock.deadline_at)?"deadline_passed_entry_unverified":"awaiting_entry_verification",
+    fast_target_status:promoted?"unknown":nowMs>=timestamp(clock.eligible_at)+IDEA_HANDOFF_FAST_TARGET_MS?"deadline_passed_entry_unverified":"awaiting_entry_verification",
+    armed_fast_target_status:promoted||!Number.isFinite(armedStart)?"unknown":nowMs>=armedStart+IDEA_HANDOFF_FAST_TARGET_MS?"deadline_passed_entry_unverified":"awaiting_entry_verification",
+    armed_30_minute_status:promoted||!Number.isFinite(armedStart)?"unknown":nowMs>=armedStart+IDEA_HANDOFF_TARGET_MS?"deadline_passed_entry_unverified":"awaiting_entry_verification",
     ...(promoted?{reason:"historical_or_missing_production_entry_receipt"}:{})};
 }
 export function jobHandoffSla(job, nowMs=Date.now()) {
@@ -209,15 +291,24 @@ export function readyJobAccountability(job,nowMs=Date.now()){
     return {status:"open_queue_case",stage:job.stage||null};
   return {status:"unverified"};
 }
+const fastCounts=()=>({within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0});
+function addFastEvidence(summary,evidence){
+  for(const [key,field] of [["fast_target","fast_target_status"],["armed_fast_target","armed_fast_target_status"],["armed_30_minute_target","armed_30_minute_status"]]){
+    const counts=summary[key],status=evidence?.[field];
+    counts[Object.hasOwn(counts,status)?status:"unknown"]++;
+  }
+}
 export function summarizeExactHandoffs(jobs){
   const unique=new Map((jobs||[]).map(job=>[job.idea_id,job]));
   const summary={scope:"requested_exact_idea_ids_only",requested:unique.size,found:0,not_found:0,unreadable:0,
     within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0,
-    verified_factory_boundaries:0,unresolved_blocked:0,completion_evidence_unavailable:0};
+    verified_factory_boundaries:0,unresolved_blocked:0,completion_evidence_unavailable:0,
+    fast_target:fastCounts(),armed_fast_target:fastCounts(),armed_30_minute_target:fastCounts()};
   for(const job of unique.values()){
     if(job.read_error){summary.unreadable++;continue;}
     if(!job.found){summary.not_found++;continue;}
     summary.found++;
+    addFastEvidence(summary,job.handoff_sla);
     const status=job.handoff_sla?.status;
     if(["within_target","late","awaiting_entry_verification","deadline_passed_entry_unverified"].includes(status))summary[status]++;
     else summary.unknown++;
@@ -236,13 +327,18 @@ export function summarizeExactHandoffs(jobs){
 // new database queries. Unknown evidence is never counted as a breach.
 export function summarizeSelectedHandoffTurn(jobs, nowMs=Date.now()){
   const summary={scope:"selected_queue_snapshots_only",observed_at:iso(nowMs),
-    selected:0,within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0,jobs:[]};
+    selected:0,within_target:0,late:0,awaiting_entry_verification:0,deadline_passed_entry_unverified:0,unknown:0,
+    fast_target:fastCounts(),armed_fast_target:fastCounts(),armed_30_minute_target:fastCounts(),jobs:[]};
   for(const job of new Map((jobs||[]).filter(job=>rec.test(job?.idea_id||"")).map(job=>[job.idea_id,job])).values()){
     const evidence=jobHandoffSla(job,nowMs);
     const status=["within_target","late","awaiting_entry_verification","deadline_passed_entry_unverified"].includes(evidence.status)?evidence.status:"unknown";
     summary.selected++;
     summary[status]++;
+    addFastEvidence(summary,evidence);
     summary.jobs.push({idea_id:job.idea_id,status,source:evidence.source??null,
+      fast_target_status:evidence.fast_target_status??"unknown",armed_fast_target_status:evidence.armed_fast_target_status??"unknown",
+      armed_30_minute_status:evidence.armed_30_minute_status??"unknown",
+      fully_armed_at:evidence.fully_armed_at??null,armed_deadline_at:evidence.armed_deadline_at??null,
       eligible_at:evidence.eligible_at??null,deadline_at:evidence.deadline_at??null,
       reason:evidence.reason??null});
   }
@@ -266,15 +362,26 @@ export async function recordCommittedHandoffObservation(bucket,clock,expected,re
     request_id:entry.request_id,selection_revision:entry.selection_revision,content_item_id:entry.content_item_id,
     ...(clock.approved_at?{approved_at:clock.approved_at}:{authorized_at:clock.authorized_at}),
     armed_at:clock.armed_at,eligible_at:clock.eligible_at,entered_production_at:entry.entered_production_at,
-    elapsed_ms:measured.elapsed_ms,output_count:entry.output_count,observed_at:iso(nowMs)};
+    elapsed_ms:measured.elapsed_ms,armed_to_production_ms:measured.armed_to_production_ms,
+    fully_armed_at:measured.fully_armed_at,armed_deadline_at:measured.armed_deadline_at,
+    armed_30_minute_status:measured.armed_30_minute_status,
+    fast_target_status:measured.fast_target_status,armed_fast_target_status:measured.armed_fast_target_status,
+    output_count:entry.output_count,observed_at:iso(nowMs)};
   for(let retry=0;retry<3;retry++){
     const prior=await bucket.get(HANDOFF_PROOF_KEY);
     const old=prior?JSON.parse(await prior.text()):{schema:1,source:"canonical_promoted_write_response",within_target:[],late:[]};
     if(old.schema!==1||old.source!=="canonical_promoted_write_response"||!Array.isArray(old.within_target)||!Array.isArray(old.late)||
-       old.within_target.length>8||old.late.length>8||(prior&&!prior.etag))return false;
+       old.within_target.length>8||old.late.length>8||
+       (old.armed_fast_successes!==undefined&&(!Array.isArray(old.armed_fast_successes)||old.armed_fast_successes.length>8))||
+       (prior&&!prior.etag))return false;
     if([...old.within_target,...old.late].some(x=>x.request_id===observation.request_id&&x.selection_revision===observation.selection_revision))return true;
     const next={...old,[observation.status]:[...old[observation.status],observation]
       .sort((a,b)=>String(b.entered_production_at).localeCompare(String(a.entered_production_at))).slice(0,8)};
+    // A genuine strict armed-to-entry success survives ordinary 30-minute
+    // sample rotation, without inventing or backfilling historical entries.
+    if(observation.armed_fast_target_status==="within_target")next.armed_fast_successes=[
+      ...(old.armed_fast_successes||[]).filter(x=>x.request_id!==observation.request_id||x.selection_revision!==observation.selection_revision),observation,
+    ].sort((a,b)=>String(b.entered_production_at).localeCompare(String(a.entered_production_at))).slice(0,8);
     const saved=await bucket.put(HANDOFF_PROOF_KEY,JSON.stringify(next),{httpMetadata:{contentType:"application/json"},
       onlyIf:prior?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"}});
     if(saved)return true;

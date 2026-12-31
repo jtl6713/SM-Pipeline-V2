@@ -99,13 +99,24 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
    if(!prior||r.checkedAt>prior.checkedAt){settled.set(r.id,r);conflicts.delete(r.id);}
    else if(r.checkedAt===prior.checkedAt&&['profileId','platform','remoteId','disposition','evidence','publishedAt','resolvedAt','source'].some(k=>r[k]!==prior[k]))conflicts.add(r.id);
   }
+  // Preserve the distinct, audited retirement disposition across a stale
+  // cached Home observation. A genuinely newer observation must be owned
+  // again, then checked against the original exact hold generation.
+  const retirements=new Map((ledger?.factoryDiagnosticObservations??[]).filter(o=>validOwnerRetirement(o,now)).map(o=>[o.id,o.ownerRetirement]));
+  const previousById=new Map(previous.map(e=>[e.id,e]));
+  const matchingRetirement=row=>{
+   const p=auditedFacebookStoryRetirement(row.id),proof=retirements.get(row.id);
+   return p&&proof&&row.platform==='Facebook'&&PRODUCTION_PROFILE_UUIDS[row.profileId]===p.profileUuid?proof:null;
+  };
   const rows=fresh.rows.filter(row=>{
-   const r=settled.get(row.id);
+   const r=settled.get(row.id),retired=matchingRetirement(row),existing=previousById.get(row.id);
+   if(retired&&retired.checkedAt>=fresh.observedAt&&(!existing||existing.lastSeen<=retired.checkedAt)&&!r&&!conflicts.has(row.id))return false;
    return !(r&&!conflicts.has(row.id)&&r.profileId===row.profileId&&r.platform===row.platform&&
      ['published','delivered_to_inbox'].includes(r.disposition)&&r.checkedAt>=fresh.observedAt);
   });
   const entries=reconcileOverdueAccountability(previous,{...fresh,rows},now);
   if(entries===null)return {status:'observation_rejected',open:previous.length};
+  for(const e of entries)if(!e.source&&matchingRetirement(e))e.source='factory_diagnostic_story_no_media';
   const shape=list=>JSON.stringify(list.map(({lastSeen,...e})=>e));
   if(ledger&&shape(entries)===shape(previous)&&handoff.observedAt-ledger.observedAt<30*MINUTE)
    return {status:'unchanged',open:entries.length};

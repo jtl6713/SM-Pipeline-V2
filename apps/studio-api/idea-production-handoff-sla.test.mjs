@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn,recordCommittedHandoffObservation,projectHandoffRequestProfile} from "./idea-production-handoff-sla.mjs";
+import {automaticPhotoReceiptDiscoveryClock,selectedVoReceiptDiscoveryClock,selectedVoHandoffClock,ideaHandoffClock,canonicalArmingReceipt,genericHandoffRequestMatches,validHandoffClock,buildHandoffEntry,measureHandoffSla,jobHandoffSla,buildFactoryBoundaryReceipt,readyJobAccountability,summarizeExactHandoffs,summarizeSelectedHandoffTurn,recordCommittedHandoffObservation,projectHandoffRequestProfile} from "./idea-production-handoff-sla.mjs";
 
 const id=n=>"rec"+String(n).padStart(14,"0");
 const rev="12345678-1234-4234-8234-123456789abc";
@@ -208,4 +208,129 @@ test("typed reciprocal owner supplies only missing SLA profile; conflicts remain
     assert.equal(projectHandoffRequestProfile(conflict,i,content,proof),conflict);
     assert.equal(buildHandoffEntry(clock,conflict,content,proof,new Date(at(10)).toISOString()),null);
   }
+});
+
+test("strict sixty-second target does not hide elapsed arming time or replace the existing SLA",()=>{
+ const i=idea();i.fields.Approved_At=new Date(at(5)).toISOString();
+ const clock=selectedVoHandoffClock(i);
+ const entry=buildHandoffEntry(clock,request(),id(7),fanout,new Date(at(5,59)).toISOString());
+ const m=measureHandoffSla(clock,entry,at(6));
+ assert.equal(m.fast_target_status,"within_target");assert.equal(m.armed_fast_target_status,"late");
+ assert.equal(m.armed_to_production_ms,119000);assert.equal(m.status,"within_target");
+ const boundary=buildHandoffEntry(clock,request(),id(7),fanout,new Date(at(6)).toISOString());
+ assert.equal(measureHandoffSla(clock,boundary,at(6)).fast_target_status,"late");
+ assert.equal(measureHandoffSla(clock,null,at(6)).fast_target_status,"deadline_passed_entry_unverified");
+});
+
+
+test("sub-minute success has independent durable retention and scoped fast-target totals",async()=>{
+ const i=idea(),clock=selectedVoHandoffClock(i),r=request(),entry=buildHandoffEntry(clock,r,id(7),fanout,new Date(at(4,20)).toISOString());
+ Object.assign(r.fields,{Request_Status:"Promoted",Promoted_Content_Item:[id(7)],Studio_Production_Handoff_Receipt:entry});
+ let raw=null;const bucket={get:async()=>raw?{etag:"etag",text:async()=>raw}:null,put:async(_key,value)=>{raw=value;return {etag:"etag"};}};
+ assert.equal(await recordCommittedHandoffObservation(bucket,clock,entry,r,at(5)),true);
+ assert.equal(JSON.parse(raw).armed_fast_successes[0].armed_to_production_ms,20000);
+ const job={idea_id:id(1),profile_id:id(2),production_request_id:id(3),selected_photo_revision:rev,handoff_clock:clock,handoff_entry:entry,status:"awaiting_review"};
+ const summary=summarizeSelectedHandoffTurn([job,job],at(5));
+ assert.equal(summary.selected,1);assert.equal(summary.armed_fast_target.within_target,1);
+ assert.equal(summary.fast_target.within_target,1);
+});
+
+function automaticLibraryIdea(){
+ const i=idea(),ids=i.fields.Studio_Matched_Media_Assets;
+ i.fields.Approved_At=i.fields.Studio_Selected_VO_Receipt.accepted_at;
+ i.fields.Studio_Candidate_Auto_Assigned_Ids=ids;
+ i.fields.Verified_Library_Asset_IDs=ids;
+ i.fields.Studio_Idea_Arming_Receipt={schema:"studio.idea-arming.1",source:"library_selection_ready",
+   idea_id:i.id,profile_id:id(2),request_id:null,selection_revision:"12345678-1234-4234-8234-123456789abd",
+   selected_ids:ids,armed_at:new Date(at(0)).toISOString()};
+ i.fields.Studio_Automatic_Selected_VO_Source={schema:"studio.automatic-selected-vo-source.1",intent_id:rev,
+   source_revision:new Date(at(0,1)).toISOString(),selected_ids:ids,collected_ids:ids,excluded_ids:[],required:2,
+   selection_policy:"eligible-distinct-originals-quality-first-stable-order"};
+ return i;
+}
+test("automatic library arming uses exact earlier asset receipt; internal narration acceptance cannot hide minutes of wait",()=>{
+ const i=automaticLibraryIdea(),c=selectedVoHandoffClock(i);
+ assert.ok(validHandoffClock(c));
+ assert.equal(c.automatic_library_arming.armed_at,new Date(at(0)).toISOString());
+ // Downstream exact accepted wake still uses original admission identity and freshness.
+ assert.equal(c.armed_at,new Date(at(4)).toISOString());
+ assert.equal(c.eligible_at,new Date(at(4)).toISOString());
+ const entry=buildHandoffEntry(c,request(),id(7),fanout,new Date(at(4,10)).toISOString());
+ const m=measureHandoffSla(c,entry,at(5));
+ assert.equal(m.fast_target_status,"within_target");
+ assert.equal(m.armed_fast_target_status,"late");
+ assert.equal(m.armed_to_production_ms,250000);
+ assert.equal(m.fully_armed_at,new Date(at(0)).toISOString());
+ assert.equal(measureHandoffSla(c,null,at(30)).armed_30_minute_status,"deadline_passed_entry_unverified");
+ const late=buildHandoffEntry(c,request(),id(7),fanout,new Date(at(31)).toISOString());
+ assert.equal(measureHandoffSla(c,late,at(32)).status,"within_target"); // acceptance metric unchanged
+ assert.equal(measureHandoffSla(c,late,at(32)).armed_30_minute_status,"late");
+ const j={idea_id:id(1),profile_id:id(2),production_request_id:id(3),selected_photo_revision:rev,handoff_clock:c,handoff_entry:late,status:"awaiting_review"};
+ assert.equal(summarizeSelectedHandoffTurn([j,j],at(32)).armed_30_minute_target.late,1);
+});
+test("automatic source without exact same arming/revision/order/qualification is unknown, never a false success",()=>{
+ for(const mutate of [
+  f=>delete f.Studio_Idea_Arming_Receipt,
+  f=>f.Studio_Idea_Arming_Receipt.profile_id=id(99),
+  f=>f.Studio_Idea_Arming_Receipt.armed_at=new Date(at(5)).toISOString(),
+  f=>f.Studio_Automatic_Selected_VO_Source.intent_id="12345678-1234-4234-8234-123456789abd",
+  f=>f.Studio_Automatic_Selected_VO_Source.excluded_ids=[id(99)],
+  f=>f.Studio_Automatic_Selected_VO_Source.source_revision=new Date(at(5)).toISOString(),
+  f=>f.Verified_Library_Asset_IDs=[id(6),id(5)],
+  f=>delete f.Studio_Automatic_Selected_VO_Source,
+  f=>f.Studio_Candidate_Auto_Assigned_Ids=null,
+ ]){
+  const i=automaticLibraryIdea();mutate(i.fields);
+  const c=selectedVoHandoffClock(i);
+  assert.deepEqual(c.automatic_library_arming,{status:"unverified"});
+  const e=buildHandoffEntry(c,request(),id(7),fanout,new Date(at(4,10)).toISOString());
+  assert.equal(measureHandoffSla(c,e,at(5)).armed_fast_target_status,"unknown");
+  assert.equal(measureHandoffSla(c,e,at(5)).armed_to_production_ms,null);
+ }
+ const c=selectedVoHandoffClock(automaticLibraryIdea());
+ assert.equal(validHandoffClock({...c,automatic_library_arming:{...c.automatic_library_arming,armed_at:new Date(at(5)).toISOString()}}),false);
+});
+
+test("accepted selected narration stays visible in canonical discovery without an extra request read",()=>{
+ const i=idea(),clock=selectedVoReceiptDiscoveryClock(i);
+ assert.equal(clock.request_id,id(3));
+ assert.equal(clock.selection_revision,rev);
+ for(const patch of [{Candidate_Status:"Promoted"},{Candidate_Status:"Generated"},{Studio_Production_Mode:"manual"},
+   {Studio_Hold_At:"2026-12-27T12:02:00Z"},{Test_Run_ID:"test"},{Promoted_Content_Record_ID:id(9)},
+   {"Content Items":[id(9)]},{Studio_Selected_VO_Pending:{status:"queued"}},
+   {Studio_Matched_Media_Assets:[id(6),id(5)]}]){
+   assert.equal(selectedVoReceiptDiscoveryClock({...i,fields:{...i.fields,...patch}}),null);
+ }
+});
+
+
+test("request-bound automatic photo Ready starts the clock at committed arming without approval",()=>{
+  const i=idea();delete i.fields.Studio_Selected_VO_Receipt;delete i.fields.Approved_At;
+  i.fields.Candidate_Status="Generated";i.fields.Studio_Photo_Wait_Status="Waiting";
+  i.fields.Studio_Idea_Arming_Receipt=canonicalArmingReceipt(i,{source:"photo_wait_ready",requestId:id(3),ids:[id(5),id(6)],revision:rev,now:new Date(at(4)).toISOString()});
+  i.fields.Studio_Photo_Wait_Status="Ready";
+  const clock=automaticPhotoReceiptDiscoveryClock(i);
+  assert.ok(clock);assert.equal(clock.approval_required,false);assert.equal(clock.approved_at,null);
+  assert.equal(clock.eligible_at,new Date(at(4)).toISOString());
+  assert.equal(clock.deadline_at,new Date(at(34)).toISOString());
+  const job={idea_id:id(1),profile_id:id(2),production_request_id:id(3),handoff_clock:clock,status:"queued"};
+  assert.equal(validHandoffClock(clock,job),true);
+  assert.equal(jobHandoffSla(job,at(35)).armed_fast_target_status,"deadline_passed_entry_unverified");
+  assert.equal(genericHandoffRequestMatches(clock,request(),[id(5),id(6)]),true);
+  assert.equal(genericHandoffRequestMatches(clock,request(),[id(6),id(5)]),false);
+  const entry=buildHandoffEntry(clock,request(),id(7),fanout,new Date(at(4,59)).toISOString());
+  assert.equal(measureHandoffSla(clock,entry,at(5)).armed_to_production_ms,59000);
+  assert.equal(measureHandoffSla(clock,entry,at(5)).armed_fast_target_status,"within_target");
+  assert.equal(buildHandoffEntry(clock,request(),id(7),{...fanout,linked:5},new Date(at(4,59)).toISOString()),null);
+  assert.equal(buildHandoffEntry(clock,{...request(),id:id(8)},id(7),fanout,new Date(at(4,59)).toISOString()),null);
+  const promoted={...i,fields:{...i.fields,Candidate_Status:"Promoted",Studio_Photo_Wait_Status:"Not Needed",Approved_At:new Date(at(5)).toISOString(),Promoted_Content_Record_ID:id(7)}};
+  assert.equal(ideaHandoffClock(promoted).eligible_at,clock.eligible_at);
+  assert.equal(automaticPhotoReceiptDiscoveryClock(promoted),null);
+  for(const patch of [{Candidate_Status:"On Hold"},{Studio_Production_Mode:"manual"},{Studio_Production_Source:"script_a_short"},{Studio_Hold_At:new Date(at(3)).toISOString()},{Test_Run_ID:"test"},{Studio_Matched_Media_Assets:[id(6),id(5)]},{Studio_Photo_Wait_Status:"Waiting"},{Studio_Idea_Arming_Receipt:null},{Studio_Selected_VO_Pending:{pending:true}},{Studio_Selected_VO_Receipt:{schema:"unverified"}}]){
+    assert.equal(automaticPhotoReceiptDiscoveryClock({...i,fields:{...i.fields,...patch}}),null,JSON.stringify(patch));
+  }
+  assert.equal(validHandoffClock({...clock,source:"native_selected_ready"}),false);
+  assert.equal(validHandoffClock({...clock,approved_at:"bad"}),false);
+  assert.equal(validHandoffClock({...clock,approval_required:undefined}),false);
+  assert.equal(validHandoffClock({...clock,request_id:null}),false);
 });

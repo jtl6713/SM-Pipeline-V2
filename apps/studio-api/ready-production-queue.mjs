@@ -1,3 +1,4 @@
+import {recordArmedReadyHint} from "./ready-production-armed-hints.mjs";
 import { validHandoffClock } from "./idea-production-handoff-sla.mjs";
 import { interruptedStampTurn, committedStampReceipt } from "./historical-stamp-4874.mjs";
 import { WORKER_CLAIM_DENIALS } from "./worker-shared-admission.mjs";
@@ -158,6 +159,35 @@ export function readyProductionBuildJob({ ideaId, profileId = null, createdAt = 
 }
 
 export async function readyProductionEnqueue(bucket, options) {
+  const result=await readyProductionEnqueueState(bucket,options);
+  // A canonical arming writer can recover a missed immediate slot without
+  // scanning the database. Logging failure cannot undo a committed enqueue.
+  if(options?.handoffClock)try{await recordArmedReadyHint(bucket,result.job,options.handoffClock);}catch{console.warn("Armed handoff hint unavailable");}
+  return result;
+}
+
+// Work only on already-discovered exact identities. Distinct R2 keys can be
+// prepared concurrently; a duplicate ID must not race its own revision. No
+// canonical source discovery, claim, governor reservation or producer call.
+export async function* readyProductionDiscoveryBatches(ideas, prepare, width=4) {
+  const cap=Math.max(1,Math.min(4,Math.trunc(Number(width)||4)));
+  let batch=[],seen=new Set();
+  const settle=rows=>Promise.allSettled(rows.map(idea=>Promise.resolve().then(()=>prepare(idea))));
+  for(const idea of ideas){
+    if(batch.length>=cap||seen.has(idea.id)){
+      const results=await settle(batch);
+      for(let i=0;i<batch.length;i++)yield {idea:batch[i],prepared:results[i]};
+      batch=[];seen=new Set();
+    }
+    batch.push(idea);seen.add(idea.id);
+  }
+  if(batch.length){
+    const results=await settle(batch);
+    for(let i=0;i<batch.length;i++)yield {idea:batch[i],prepared:results[i]};
+  }
+}
+
+async function readyProductionEnqueueState(bucket, options) {
   assertBucket(bucket);
   const job = readyProductionBuildJob(options);
   const key = readyProductionJobKey(job.idea_id);
@@ -328,9 +358,19 @@ export async function readyProductionEnqueue(bucket, options) {
   }
   // Attach evidence once after ordinary recovery logic. Existing retry_wait
   // jobs also retain the original clock without resetting their retry deadline.
+  // Enrich only the very same accepted clock from a canonical rediscovery.
+  // Do not change the original acceptance or retry deadline; a previously
+  // verified earlier arming receipt is immutable for this revision.
+  const earlierArmingEnrichment=(previous,next)=>previous?.source==="selected_vo_acceptance" &&
+    next?.source==="selected_vo_acceptance" && validHandoffClock(previous) &&
+    previous.automatic_library_arming?.status!=="verified" &&
+    next.automatic_library_arming?.status==="verified" &&
+    ["schema","source","idea_id","profile_id","request_id","selection_revision","approved_at",
+      "armed_at","eligible_at","deadline_at"].every(key=>previous[key]===next[key]);
   const attachable=value=>["queued","retry_wait"].includes(value.status) && !value.owner &&
     value.lease_expires_ms===0 && !value.handoff_entry && validHandoffClock(job.handoff_clock,value) &&
-    (!value.handoff_clock || (options.canonicalIdeaDiscovery===true && job.handoff_clock.source!=="selected_vo_acceptance" &&
+    (!value.handoff_clock || (options.canonicalIdeaDiscovery===true && earlierArmingEnrichment(value.handoff_clock,job.handoff_clock)) ||
+      (options.canonicalIdeaDiscovery===true && job.handoff_clock.source!=="selected_vo_acceptance" &&
       value.handoff_clock.source===job.handoff_clock.source && value.handoff_clock.selection_revision!==job.handoff_clock.selection_revision &&
       Date.parse(job.handoff_clock.armed_at)>Date.parse(value.handoff_clock.armed_at)));
   if (job.handoff_clock && attachable(prior.value)) {
@@ -592,32 +632,41 @@ export async function readReadyCapacityRetryHint(bucket,jobs,nowMs=Date.now()) {
   return null;
 }
 
-// Retain one exact oldest fully materialized monitor per profile across the
+// Retain one exact oldest monitor per profile, including its initial unobserved
+// output coverage, across the
 // existing rotating R2 scan. This is selection evidence only, not a claim,
 // capacity reservation, retry shortening, or new source query.
 const AGED_MONITOR_KEY=`${READY_PRODUCTION_PREFIX}/aged-monitor-hint.json`;
 const AGED_MONITOR_MAX_PROFILES=4,AGED_MONITOR_MAX_EXACT=2;
-function readyMaterializedMonitor(job){
+function readyMonitorIdentity(job){
   return job?.status==="awaiting_review"&&job.stage==="production_render_qa"&&job.owner===null&&job.lease_expires_ms===0&&
     capacityId(job.idea_id)&&capacityId(job.profile_id)&&capacityId(job.production_request_id)&&
-    Number.isSafeInteger(job.attempts)&&job.attempts>0&&
-    Number.isSafeInteger(job.expected_output_count)&&job.expected_output_count>0&&job.expected_output_count<=20&&
-    job.output_count===job.expected_output_count&&Array.isArray(job.missing_output_routes)&&job.missing_output_routes.length===0&&
+    Number.isSafeInteger(job.attempts)&&job.attempts>0&&!job.completed_reason&&
     !job.completion_receipt_only_4874;
 }
+function readyMaterializedMonitor(job){
+  return readyMonitorIdentity(job)&&Number.isSafeInteger(job.expected_output_count)&&job.expected_output_count>0&&job.expected_output_count<=20&&
+    job.output_count===job.expected_output_count&&Array.isArray(job.missing_output_routes)&&job.missing_output_routes.length===0;
+}
+// A first transition after promotion has no coverage read yet. Retain only
+// this exact unknown state; known partial/failed coverage gets no new priority.
+function readyMonitorObservationCandidate(job){
+  return readyMaterializedMonitor(job)||(readyMonitorIdentity(job)&&job.output_count==null&&job.expected_output_count==null&&
+    job.plan_check_reason==null&&job.missing_output_routes==null&&job.pending_output_routes==null&&!job.last_error);
+}
 const monitorHint=(job,nowMs)=>{
-  if(!readyMaterializedMonitor(job)||!Number.isSafeInteger(job.next_attempt_ms)||job.next_attempt_ms<=0||
+  if(!readyMonitorObservationCandidate(job)||!Number.isSafeInteger(job.next_attempt_ms)||job.next_attempt_ms<=0||
       job.next_attempt_ms>nowMs-15*60_000||!Number.isFinite(Date.parse(job.updated_at||""))||Date.parse(job.updated_at)>nowMs||
       !readyProductionClaimDue(job,nowMs))return null;
   return {idea_id:job.idea_id,profile_id:job.profile_id,request_id:job.production_request_id,attempts:job.attempts,
-    updated_at:job.updated_at,due_at_ms:job.next_attempt_ms,output_count:job.output_count};
+    updated_at:job.updated_at,due_at_ms:job.next_attempt_ms,output_count:job.output_count??null};
 };
 const agedMonitorOrder=(a,b)=>a.due_at_ms-b.due_at_ms||a.idea_id.localeCompare(b.idea_id);
 function validAgedMonitorHint(h,nowMs){
   return h&&capacityId(h.idea_id)&&capacityId(h.profile_id)&&capacityId(h.request_id)&&Number.isSafeInteger(h.attempts)&&h.attempts>0&&
     Number.isFinite(Date.parse(h.updated_at||""))&&Date.parse(h.updated_at)<=nowMs&&
     Number.isSafeInteger(h.due_at_ms)&&h.due_at_ms>0&&h.due_at_ms<=nowMs-15*60_000&&
-    Number.isSafeInteger(h.output_count)&&h.output_count>0&&h.output_count<=20;
+    (h.output_count===null||(Number.isSafeInteger(h.output_count)&&h.output_count>0&&h.output_count<=20));
 }
 export async function observeReadyAgedMonitor(bucket,jobs,nowMs=Date.now()){
   const prior=await read(bucket,AGED_MONITOR_KEY);
@@ -764,7 +813,9 @@ export function readyProductionSelectJobs(jobs, {
   selectedReadyIds = [],
   exactFirstClaimIds = [],
   preparedLibraryIdeaIds = [],
+  armedHintIdeaIds = [],
   capacityRetryIdeaId = null,
+  allowArmedSameProfileSpare = false,
 } = {}) {
   const selected = [];
   const selectedIds = new Set();
@@ -773,6 +824,7 @@ export function readyProductionSelectJobs(jobs, {
   // older photo-ready planning claims. Priority changes scheduling order only:
   // the same lease, eligibility, media, revision and human-approval gates apply.
   const priority = new Set([...(priorityIdeaIds || []), ...(selectedReadyIds || [])]);
+  const armedHints=new Set(armedHintIdeaIds||[]);
   const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
   const exactFirst = new Set(exactFirstClaimIds || []);
   // A due I4 commitment has already consumed the intake reservation.
@@ -849,7 +901,9 @@ export function readyProductionSelectJobs(jobs, {
         ["queued","retry_wait"].includes(job.status) && !job.owner &&
         job.lease_expires_ms===0 &&
         ["discovered","rediscovered","retry","waiting_variants","production_backpressure","selected_media_changed"].includes(job.stage)) {
-      return Date.parse(job.handoff_clock.eligible_at);
+      const clock=job.handoff_clock;
+      return Date.parse(clock.automatic_library_arming?.status==="verified"
+        ? clock.automatic_library_arming.armed_at : clock.eligible_at);
     }
     if (job.status!=="queued" || job.owner!==null ||
         !["discovered","rediscovered"].includes(job.stage) || job.attempts!==0 ||
@@ -873,7 +927,7 @@ export function readyProductionSelectJobs(jobs, {
   const capacityWindow = job => job.idea_id===capacityRetryIdeaId &&
     capacityRetrySnapshot(job,Date.parse(job.last_admission_denied_at||"")) &&
     nowMs>=job.next_attempt_ms && nowMs<Date.parse(job.last_admission_denied_at)+CAPACITY_RETRY_WINDOW_MS;
-  const rank = job => committed(job) ? 4 : capacityWindow(job) ? 3.75 : approachingHandoffSla(job) ? 3.5 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
+  const rank = job => committed(job) ? 4 : capacityWindow(job) ? 3.75 : approachingHandoffSla(job) ? 3.5 : armedHints.has(job.idea_id) ? 3.25 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
     (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedFirstClaim(job) || agedRetry(job) || continuingDraft(job) || agedScheduleReconciliation(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
@@ -914,13 +968,13 @@ export function readyProductionSelectJobs(jobs, {
       job.next_attempt_ms>0&&readyProductionDueSince(job)<=nowMs-15*60_000;
     // A selected second job may never start: this dispatch loop stops after
     // a failed or long first operation. Apply the existing alternating first
-    // turn across profiles for exact, fully materialized request families too.
+    // turn across profiles for exact request families with complete or not-yet-observed coverage.
     // Preserve committed I4 and approaching authoritative handoff priority,
     // exact capacity-turn ownership, and the same ordinary canonical claim.
-    const materializedMonitor=readyMaterializedMonitor;
+    const observationMonitor=readyMonitorObservationCandidate;
     const blockedMonitor=profileCap===1 && !committed(firstPlan) && !capacityWindow(firstPlan) && monitoring.find(job=>
       sameProfile(job)?(capacityWindow(job)||agedMonitor(job)):
-        (capacityWindow(job)||(!approachingHandoffSla(firstPlan)&&agedMonitor(job)&&materializedMonitor(job))));
+        (capacityWindow(job)||(!approachingHandoffSla(firstPlan)&&agedMonitor(job)&&observationMonitor(job))));
     if (blockedMonitor) {
       take([blockedMonitor],1);
       take(planning,cap-1);
@@ -933,6 +987,37 @@ export function readyProductionSelectJobs(jobs, {
   } else {
     take(planning, cap);
     take(monitoring, cap);
+  }
+  // With one city arming a batch, the ordinary profile cap can leave the
+  // second *sequential* Worker turn empty despite verified recent or overdue arming.
+  // Only fill an otherwise unused second slot; never displace another
+  // profile, any due monitor of this profile, or the original rank/lease.
+  if(allowArmedSameProfileSpare && cap===2 && profileCap===1 && selected.length===1){
+    const recentOrOverdue=job=>armedHints.has(job.idea_id) && !job.handoff_entry &&
+      ["queued","retry_wait"].includes(job.status) && job.owner===null &&
+      job.lease_expires_ms===0 && validHandoffClock(job.handoff_clock,job) &&
+      nowMs>=Date.parse(job.handoff_clock.eligible_at) &&
+      (nowMs-Date.parse(job.handoff_clock.eligible_at)<5*60_000 ||
+        approachingHandoffSla(job));
+    const first=selected[0];
+    if(recentOrOverdue(first) && !committed(first) && !capacityWindow(first) &&
+        !monitoring.some(job=>job.profile_id===first.profile_id)){
+      const spare=planning.find(job=>job.idea_id!==first.idea_id && job.profile_id===first.profile_id &&
+        recentOrOverdue(job) && !committed(job) && !capacityWindow(job));
+      if(spare)selected.push(spare);
+    }
+  }
+  // A spare round can observe a second exact, overdue same-profile
+  // Factory family, without creating another producer turn. This never
+  // displaces a different profile or a fresh eligible second planner.
+  if(allowArmedSameProfileSpare && cap===2 && profileCap===1 && selected.length===1){
+    const first=selected[0];
+    if(!capacityWindow(first)){
+      const spare=monitoring.find(job=>job.idea_id!==first.idea_id&&job.profile_id===first.profile_id&&
+        readyMonitorObservationCandidate(job)&&Number.isSafeInteger(job.next_attempt_ms)&&job.next_attempt_ms>0&&
+        readyProductionDueSince(job)<=nowMs-15*60_000);
+      if(spare)selected.push(spare);
+    }
   }
   return selected;
 }
@@ -1084,6 +1169,11 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     const next = {
       ...value,
       ...safeOutcome,
+      ...(value.admission_turn_yield!==undefined || safeOutcome.admission_turn_yield!==undefined?{
+        admission_turn_yield:status==="retry_wait"&&(
+          outcome.stage==="waiting_variants"&&outcome.admission_turn_yield==="verified_variant_queue"||
+          outcome.stage==="awaiting_i4"&&outcome.admission_turn_yield==="submitted_i4_readback"
+        )?outcome.admission_turn_yield:null}:{}),
       // A reopened/recompleted case must not inherit a historical Factory
       // boundary receipt from a different observation or revision.
       ...(value.factory_boundary_receipt!==undefined || safeOutcome.factory_boundary_receipt!==undefined ?

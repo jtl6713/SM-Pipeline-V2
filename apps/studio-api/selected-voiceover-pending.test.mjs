@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifiedPreparedDraft,exhaustedSelectedVoRecovery,recoverExhaustedSelectedVo,buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError, selectedVoOwnerReviewedSource} from "./selected-voiceover-pending.mjs";
+import {verifiedPreparedDraft,exhaustedSelectedVoRecovery,recoverExhaustedSelectedVo,buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, runSelectedVoPendingTurn, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError, selectedVoOwnerReviewedSource} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -338,4 +338,55 @@ test("one prepared 503 resume retains the original revision, script, photos and 
  assert.equal((await recoverExhaustedSelectedVo({},deps)).examined,0);
  assert.equal(writes,1);
  assert.deepEqual(row.payload[SELECTED_VO_PENDING].preparation,prior.preparation);
+});
+
+test("a confirmed acceptance wakes exactly that revision once without retrying intake on wake failure",async()=>{
+ const requestId=rec(555),f=fixture({execute:()=>new Response(JSON.stringify({automatic_selected_media:true,queued:true,production_request_id:requestId}),{status:202})});
+ let wake=0;
+ const result=await runSelectedVoPending({}, {...f.deps,onAccepted:async(identity,auth)=>{
+  wake++;assert.equal(f.calls(),1);assert.deepEqual(identity,{idea_id:idea.id,request_id:requestId,selection_revision:intent.selection_revision});assert.equal(auth,authorization);
+  throw Error("wake unavailable");
+ }});
+ assert.equal(wake,1);assert.equal(result.status,"accepted");assert.equal(f.calls(),1);
+ const denied=fixture();await runSelectedVoPending({}, {...denied.deps,onAccepted:async()=>{throw Error("must never wake denied intent");}});
+});
+
+
+function followOnFixture({released=true,wakeSafe=true,stale=false,second=true,elapsed=1000,firstDenial=false,healthLost=false}={}){
+ const secondIdea={...idea,id:rec(11)},secondIntent={...intent,idea_id:secondIdea.id,id:"aabbccdd-1234-4abc-8abc-123456789013",selection_revision:"aabbccdd-1234-4abc-8abc-123456789013"};
+ const mk=(i,p)=>({airtable_record_id:i.id,content_profile_id:"profile-uuid",status:"Generated",payload:{[SELECTED_VO_PENDING]:p},updated_at:p.queued_at,production_mode:null,production_source:null});
+ let rows=[mk(idea,intent),mk(secondIdea,secondIntent)],nowMs=Date.parse(intent.queued_at),reads=[],executed=[],wake=[];
+ const rest=async(_,path,opts)=>{
+  if(opts?.method==="PATCH"){rows[0]={...rows[0],...opts.body};return [rows[0]];}
+  reads.push(path);
+  if(path.includes("airtable_record_id=neq."))return stale?[rows[0]]:second?[rows[1]]:[];
+  return [rows[0]];
+ };
+ const deps={rest,shape:r=>r.airtable_record_id===idea.id?idea:secondIdea,authorize:async()=>authorization,now:()=>nowMs,
+  execute:async p=>{
+    executed.push(p.idea_id);nowMs+=elapsed;
+    if(firstDenial)return {response:new Response(JSON.stringify({pending_admission:true,admission_reason:"capacity_or_circuit"}),{status:202}),releaseConfirmed:false};
+    return {response:new Response(JSON.stringify({automatic_selected_media:true,queued:true,production_request_id:rec(77)}),{status:202}),releaseConfirmed:released};
+  },
+  onAccepted:async identity=>{wake.push(identity.idea_id);return {continuationSafe:wakeSafe};}};
+ return {deps,reads,executed,wake,options:{scheduledAt:Date.parse(intent.queued_at),now:()=>nowMs,healthy:()=>!healthLost||executed.length===0}};
+}
+test("a settled released intake and Ready wake can use one remaining sequential minute turn, never replaying the same Idea",async()=>{
+ const f=followOnFixture(),r=await runSelectedVoPendingTurn({},f.deps,f.options);
+ assert.equal(r.accepted,2);
+ assert.equal(r.examined,2);
+ assert.deepEqual(f.executed,[idea.id,rec(11)]);
+ assert.deepEqual(f.wake,f.executed);
+ assert.equal(f.reads.length,2);
+ assert.match(f.reads[1],new RegExp("airtable_record_id=neq."+idea.id));
+});
+test("follow-on stops on uncertain release/wake, expired slot, health loss, capacity denial; idle gets no recovery scan",async()=>{
+ for(const options of [{released:false},{wakeSafe:false},{elapsed:45000},{healthLost:true},{firstDenial:true}]){
+  const f=followOnFixture(options);await runSelectedVoPendingTurn({},f.deps,f.options);
+  assert.deepEqual(f.executed,[idea.id]);assert.ok(f.reads.every(x=>!x.includes("airtable_record_id=neq.")));
+ }
+ for(const options of [{stale:true},{second:false}]){
+  const f=followOnFixture(options);const r=await runSelectedVoPendingTurn({},f.deps,f.options);
+  assert.equal(r.accepted,1);assert.deepEqual(f.executed,[idea.id]);assert.equal(f.reads.length,2);
+ }
 });

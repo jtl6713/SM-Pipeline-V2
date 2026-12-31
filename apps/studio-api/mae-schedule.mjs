@@ -1,7 +1,7 @@
 /** Strict MAE-first, balanced-overflow scheduling in profile-local time.
  *
  * Primary pass (MAE first): fill Morning → Afternoon → Evening on Day 1,
- * then Day 2, and so on through the configured horizon (default 30 days).
+ * then Day 2, and so on through the configured horizon (default 90 days).
  * Skip occupied or past windows; never overwrite existing reservations.
  *
  * Secondary pass (balanced overflow): once every available MAE slot in the
@@ -21,7 +21,9 @@
  * 90 minutes leaves room for overflow midpoints between MAE windows under the
  * 10:30 PM blackout (5:00 / 10:30 / 16:00 remain 5.5h apart with evening room). */
 export const MAE_SCHEDULE_GAP_MS = 90 * 60 * 1000;
-export const MAE_SUGGEST_HORIZON_DAYS = 30;
+// Owner decision 2026-12-30: the publication window is 90 days. The saved setting
+// still wins; this is only what a failed or missing read falls back to.
+export const MAE_SUGGEST_HORIZON_DAYS = 90;
 export const MAE_PRIORITY_SCHEDULE_WINDOWS = Object.freeze([
   "05:30-07:00",
   "11:30-13:00",
@@ -167,8 +169,9 @@ export function maeIsPriorityLocalTime(ms, timeZone = MAE_DEFAULT_TIME_ZONE) {
   return maeAllowedMinutes().includes(parts.hour * 60 + parts.minute);
 }
 
-function maeStandardSlotMs(civil, window, timeZone) {
-  const [start] = String(window).split("-");
+/** `edge` 0 is the window's opening time; 1 is its closing time, 90 minutes later. */
+function maeStandardSlotMs(civil, window, timeZone, edge = 0) {
+  const start = String(window).split("-")[edge];
   const [hh, mm] = start.split(":").map((n) => Number(n) || 0);
   return maeZonedWallToUtcMs(civil.year, civil.month, civil.day, hh, mm || 0, timeZone);
 }
@@ -301,9 +304,9 @@ export function maePlatformSpreadStartIndex(platformIndex, platformCount, horizo
   return Math.floor((index % count) * days / count);
 }
 
-function maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs = MAE_SCHEDULE_GAP_MS) {
-  for (const window of MAE_PRIORITY_SCHEDULE_WINDOWS) {
-    const ms = maeStandardSlotMs(civil, window, timeZone);
+function maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs = MAE_SCHEDULE_GAP_MS, windows = MAE_PRIORITY_SCHEDULE_WINDOWS, edge = 0) {
+  for (const window of windows) {
+    const ms = maeStandardSlotMs(civil, window, timeZone, edge);
     if (ms <= nowMs || maeIsBlackoutLocalTime(ms, timeZone) || maeScheduleConflicts(ms, blockers, gapMs)) continue;
     return new Date(ms).toISOString();
   }
@@ -334,6 +337,15 @@ function maePickFromCivils(civils, nowMs, blockers, timeZone, avoidCivilKeys, la
     if (avoid.has(civil.key)) continue;
     const mae = maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs);
     if (mae) return mae;
+  }
+
+  // Owner decision 2026-12-30: once every opening time is taken, use each window's
+  // closing time (7:00, then 13:00, then 18:00) before any time outside the windows.
+  // One window at a time across all days, so the extra posts spread evenly.
+  for (const window of MAE_PRIORITY_SCHEDULE_WINDOWS) for (const civil of civils) {
+    if (avoid.has(civil.key)) continue;
+    const second = maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs, [window], 1);
+    if (second) return second;
   }
 
   // Overflow: among days whose MAE trio is full, prefer the least-populated

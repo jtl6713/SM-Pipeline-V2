@@ -1,11 +1,14 @@
+import { canonicalAdmissionLease,canonicalRequestId,runCanonicalAdmissionBatch,selectCanonicalAdmissionBatch } from "./canonical-admission-batch.mjs";
+import { verifiedPhotoAdmissionEntry } from "./ready-production-short-turn.mjs";
 import { excludeVerifiedFactoryRetirements } from "./factory-terminal-retirement-exits.mjs";
 import { calendarStore, upcomingDates } from "./key-dates.mjs";
-import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn } from "./idea-production-handoff-sla.mjs";
+import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn, selectedVoReceiptDiscoveryClock, automaticPhotoReceiptDiscoveryClock } from "./idea-production-handoff-sla.mjs";
 import { readyProductionCronJournal } from "./ready-production-cron-journal.mjs";
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
-import {boundedFirstClaimRecovery} from "./ready-production-dispatch-budget.mjs";
+import {boundedFirstClaimRecovery,freshAcceptedWakeJob} from "./ready-production-dispatch-budget.mjs";
+import {readArmedReadyHints,readFreshArmedWakeHint} from "./ready-production-armed-hints.mjs";
 import {readHomeVisibilityFence,sealHomeVisibilityFence,checkHomeVisibilityFence,homeVisibilityFenceEnabled} from "./home-visibility-fence-5098.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
 import { ordinaryPhotoReadyDraft, photoReadyChangedMatchReceipt, photoReadyRematchWakeProof, photoReadyCommittedContinuation } from "./photo-ready-auto-route.mjs";
@@ -155,6 +158,7 @@ import {
   observeReadyAgedMonitor,
   readyProductionRead,
   readyProductionEnqueue,
+  readyProductionDiscoveryBatches,
   readyProductionRecoverVerifiedVibeBridge,
   readyProductionFailure,
   readyProductionFinishClaim,
@@ -226,6 +230,7 @@ import {
   listSupabaseAutonomousDraftRequests,
   listSupabaseReadyAutomaticLibraryDrafts,
   listSupabaseProductionRequestsByFormulaDelta,
+  readSupabaseExactMediaFamily,
   listOpenSupabaseIdeaBatches,
   listSupabaseOpenProductionRequestsForIdea,
   listSupabaseOpenProductionRequestRefsForIdea,
@@ -5161,7 +5166,7 @@ export async function studioEnqueueOvernightScheduleRegenJobs(env) {
   );
   const horizonDays = maeNormalizeHorizonDays(
     cfg.horizon_days,
-    await studioScheduleHorizonDays(env).catch(() => 30),
+    await studioScheduleHorizonDays(env).catch(() => MAE_SUGGEST_HORIZON_DAYS),
   );
   let created = 0;
   for (const profile of profiles || []) {
@@ -12067,7 +12072,11 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
       const eligible=[];
       let recoveryReads=0;
       for(const idea of rows){
-        if(readyProductionIdeaEligible(idea,null,env)){eligible.push(idea);continue;}
+        // The existing canonical projection already contains the accepted
+        // selected-VO receipt. Do not lose this fully prepared family merely
+        // because native selection discovery excludes accepted narration.
+        if(readyProductionIdeaEligible(idea,null,env)||
+            (productionModeRoutingEnabled(env)&&selectedVoReceiptDiscoveryClock(idea))){eligible.push(idea);continue;}
         // A machine-created empty selected-media draft is not an asset-ready
         // Draft yet. Discover only exact bounded reciprocal candidates, and
         // require canonical ownership/empty topology before enqueue.
@@ -12154,26 +12163,39 @@ function autonomousHasUsableItem4Plan(requestRecord) {
     && Array.isArray(plan?.items) && plan.items.length > 0;
 }
 
-async function monitorReadyProductionRequest(env,requestRecord,ownerScope){
-  return monitorReadyProductionRequestImpl(env,requestRecord,{listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope});
+async function monitorReadyProductionRequest(env,requestRecord,ownerScope,observeOnly=false){
+  return monitorReadyProductionRequestImpl(env,requestRecord,{listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope,observeOnly});
 }
 
 async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
   return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
-async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path) } = {}) {
+async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path), exactAcceptedWake=null,observeOnly=false } = {}) {
   if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
+  if(exactAcceptedWake){
+    const identity=selectedVoDeliveryIdentity(idea.fields);
+    if(!identity||identity.selection_revision!==exactAcceptedWake.selection_revision||
+        identity.production_request_id!==exactAcceptedWake.request_id||idea.id!==exactAcceptedWake.idea_id)
+      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"retry",last_error:"selected_vo_wake_revision_changed",retry_delay_ms:60000});
+  }
   const delivery = await verifyReadyProductionDelivery(env,idea,lease,{f,firstLinkedRecordId,readyProductionRequestForIdea,timedScriptFromNotes,item4AssetManifest});
   if (delivery.blocked) return delivery.result;
   let requestRecord = delivery.requestRecord;
+  // The optional spare slot may only observe its existing exact promoted
+  // family. If authority changed, the ordinary scheduled turn owns recovery.
+  if(observeOnly && (!requestRecord||requestRecord.id!==lease.job.production_request_id||
+      f(requestRecord,"Request_Status")!=="Promoted")){
+    return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"awaiting_review",stage:"production_render_qa",
+      review_poll_delay_ms:60000,last_error:"monitor_ownership_changed"});
+  }
   if (requestRecord && String(f(requestRecord, "Request_Status") || "").trim() === "Promoted") {
     const clock=ideaHandoffClock(idea,requestRecord);
     const entry=requestRecord.fields?.Studio_Production_Handoff_Receipt;
     const handoffEvidence=clock && entry ? {handoff_clock:clock,handoff_entry:entry} : {};
-    const monitored = await monitorReadyProductionRequest(env, requestRecord,{idea,profileId:lease.job.profile_id});
-    if (monitored.complete) {
+    const monitored = await monitorReadyProductionRequest(env, requestRecord,{idea,profileId:lease.job.profile_id},observeOnly);
+    if (monitored.complete && (!observeOnly||monitored.factory_boundary_receipt||monitored.downstream_publication_observation)) {
       const downstream=monitored.downstream_publication_observation;
       return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
         status: "completed",
@@ -12276,9 +12298,10 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   }
   if(committedPhoto){
     if(promotionCompleted(idea)){
-      const resumed=await finishAutonomousProductionRequest(env,authorization,ctx,idea,requestRecord,{media_asset_ids:[]},{awaitFinish:true,scheduled:true,deferProduce});
+      const resumed=await finishAutonomousProductionRequest(env,authorization,ctx,idea,requestRecord,{media_asset_ids:[]},{awaitFinish:true,scheduled:true,deferProduce,readyAdmissionTurn:{shortReadback:true}});
       if(!resumed.waiting)return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
-        status:"awaiting_review",stage:"production_render_qa",production_request_id:requestRecord.id,last_error:null});
+        status:"awaiting_review",stage:"production_render_qa",production_request_id:requestRecord.id,last_error:null,
+        ...(resumed.admission_entry||{})});
     }
     return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
       status:"retry_wait",stage:committedPhoto.stage,retry_delay_ms:committedPhoto.retry_delay_ms,
@@ -12328,7 +12351,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       !await verifyEmptySelectedDraftRequest(env,idea,requestRecord,{rest:supabaseRest})))
     throw new HttpError(409,"Selected native draft topology changed; preserve the existing request");
   if(selectedAdmission){
-    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,rest:supabaseRest,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
+    const blocked=await validateAutomaticSelection(env,idea,lease,plan,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,readyProductionFinishClaim,ideaLibraryRejectReason,readAssetFamily:readSupabaseExactMediaFamily,rest:supabaseRest,observeQualification:r=>{if(ctx?.waitUntil)try{ctx.waitUntil(recordIdeaQualificationObservations(env.STUDIO_MEDIA,"native",[r]).catch(()=>console.warn("RECOVERY_IDEA_QUALIFICATION_4874 unavailable")));}catch{/* no effect on existing claim */}}});
     if(blocked)return blocked;
   }
   if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
@@ -12398,7 +12421,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
           if(JSON.stringify(automaticSelectedDraftAdmission(fresh,current))!==JSON.stringify(selectedResume)||
               !await verifyEmptySelectedDraftRequest(env,fresh,current,{rest:supabaseRest}))
             throw new HttpError(409,"Selected native draft or selection changed before resume");
-          const qualification=await qualifyAutomaticSelection(env,fresh,selectedResume,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason});
+          const qualification=await qualifyAutomaticSelection(env,fresh,selectedResume,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason,readAssetFamily:readSupabaseExactMediaFamily});
           if(qualification.status!=="ready"||JSON.stringify(qualification.libraryIds)!==JSON.stringify(selectedResume.ids))
             throw new HttpError(409,"Selected native draft source no longer qualified");
           await assertOwned();
@@ -12445,11 +12468,14 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     idea,
     requestRecord,
     { media_asset_ids: plan.libraryIds, content_type: plan.contentType },
-    { awaitFinish: true, scheduled: true, deferProduce, repairPhotoReadySelection: true }
+    { awaitFinish: true, scheduled: true, deferProduce, repairPhotoReadySelection: true,
+      readyAdmissionTurn:{firstVariantTurn:lease.job.prior_stage!=="waiting_variants",shortReadback:true} }
   );
   return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
     status: finished.waiting ? "retry_wait" : "awaiting_review",
     ...(directClock?{handoff_clock:directClock}:{}),
+    ...(!finished.waiting&&finished.admission_entry?finished.admission_entry:{}),
+    admission_turn_yield:finished.admission_turn_yield||null,
     stage: finished.waiting
       ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : finished.waiting_reason === "waiting_assets" ? "waiting_assets" : "waiting_variants")
       : "production_render_qa",
@@ -12467,8 +12493,13 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // #907: bounded run trace on the existing Worker R2 binding.
   const startedAt = new Date().toISOString();
   const queueOnly = options.queueOnly === true;
+  const exactWake=options.exactAcceptedWake||null;
+  if(exactWake && (!queueOnly || !options.authorization?.authorized ||
+      !options.authorization.permissions?.ideas_promote || !options.authorization.permissions?.production_configure ||
+      !/^rec[A-Za-z0-9]{14}$/.test(exactWake.idea_id||""))) return {ok:false,status:"wake_scope_unverified"};
   let stage = queueOnly ? "list" : "authorization";
   const recordRun = async (status, detail = {}) => {
+    if(exactWake)return; // do not displace the scheduled agent heartbeat
     try {
       const key="studio/state/ready-production/v1/last-run.json";
       const prior=await env.STUDIO_MEDIA.get(key);
@@ -12498,11 +12529,13 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const enqueued = [];
   const selectedReadyIds = new Set();
   const exactFirstClaimIds = new Set();
+  const canonicalArmedReceiptIds = new Set();
   let correctedMatchReads=0;
-  for (const idea of discovered) {
-    try {
+  // Only exact R2 preparation is parallel. Preserve serial native rematch
+  // reads and the authoritative Runner claim below.
+  const prepareDiscovered = async idea => {
       const nativeCandidate=automaticSelectedIdeaAdmission(idea.fields)||automaticSelectedDraftCandidate(idea.fields);
-      let result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
+      const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
         ideaId: idea.id,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
         selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
@@ -12511,6 +12544,12 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         nativeSelectionIdentity:nativeSelectionIdentity(nativeCandidate),
         createdAt: f(idea, "Create_Date") || idea.createdTime || null,
       });
+      return {nativeCandidate,result};
+  };
+  for await (const {idea,prepared} of readyProductionDiscoveryBatches(discovered,prepareDiscovered)) {
+    try {
+      if(prepared.status==="rejected")throw prepared.reason;
+      let {nativeCandidate,result}=prepared.value;
       // A verified newer match should not sit on the obsolete error's
       // remaining retry window. Bound extra canonical reads; never interfere
       // with an active owner, unchanged failure, or ordinary retry.
@@ -12535,6 +12574,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           console.warn("Photo-ready corrected match wake deferred",idea.id,String(error?.message||error).slice(0,150));
         }
       }
+      // Current canonical receipt can recover priority for older unbound
+      // queue records without binding them or manufacturing a new arming.
+      if(productionModeRoutingEnabled(env)&&(selectedVoReceiptDiscoveryClock(idea)||automaticPhotoReceiptDiscoveryClock(idea))&&
+          result.job?.idea_id===idea.id&&["queued","retry_wait"].includes(result.job.status))
+        canonicalArmedReceiptIds.add(idea.id);
       if(nativeCandidate && result.job?.status==="queued" && result.job.stage==="discovered")
         selectedReadyIds.add(idea.id);
       enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
@@ -12548,6 +12592,14 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   stage = "list";
   await recordRun("running");
   // Rotate the bounded R2 scan to avoid starving later keys.
+  let page;
+  if(exactWake){
+    const snapshot=await readyProductionRead(env.STUDIO_MEDIA,exactWake.idea_id);
+    const hint=snapshot?.selected_photo_revision===undefined?await readFreshArmedWakeHint(env.STUDIO_MEDIA,exactWake):null;
+    const job=freshAcceptedWakeJob(snapshot,exactWake,Date.now(),hint);
+    if(!job)return {ok:true,status:"wake_not_due"};
+    page={jobs:[job],scanned:1,nextCursor:null};
+  }else{
   const scanKey = "studio/state/ready-production/v1/scan-cursor.json";
   let scanCursor = null;
   try {
@@ -12556,7 +12608,6 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   } catch (error) {
     console.warn("Ready-production scan cursor read failed", String(error?.message || error).slice(0, 140));
   }
-  let page;
   try {
     page = await readyProductionListPage(env.STUDIO_MEDIA, {
       maxScan: options.maxScan || 500, cursor: scanCursor,
@@ -12568,7 +12619,6 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     console.warn("Ready-production cursor invalid; restarting scan", String(error?.message || error).slice(0, 140));
     page = await readyProductionListPage(env.STUDIO_MEDIA, { maxScan: options.maxScan || 500 });
   }
-  const jobs = page.jobs;
   try {
     await env.STUDIO_MEDIA.put(scanKey, JSON.stringify({
       cursor: page.nextCursor, scanned: page.scanned, updated_at: new Date().toISOString(),
@@ -12576,6 +12626,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   } catch (error) {
     console.warn("Ready-production scan cursor write failed", String(error?.message || error).slice(0, 140));
   }
+  }
+  const jobs=page.jobs;
   // Include newly discovered jobs across scan segments; claim guards remain.
   const seenJobs = new Set(jobs.map((job) => job.idea_id));
   for (const entry of enqueued) {
@@ -12585,7 +12637,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   }
   // Exact incident-scoped first claims stay inside ordinary ranking and admission.
   // No canonical read or mutation until normal authorization and claim.
-  if(queueOnly)for(const job of await boundedFirstClaimRecovery(id=>readyProductionRead(env.STUDIO_MEDIA,id))){
+  if(queueOnly&&!exactWake)for(const job of await boundedFirstClaimRecovery(id=>readyProductionRead(env.STUDIO_MEDIA,id))){
     const index=jobs.findIndex(row=>row.idea_id===job.idea_id);
     if(index>=0)jobs[index]=job;else jobs.push(job);
     selectedReadyIds.add(job.idea_id);
@@ -12712,19 +12764,96 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // retry window even if the rotating R2 page moved on. No canonical reads,
   // new scheduler, claim override or early retry.
   let capacityRetryCandidate=null;
-  try{
+  if(!exactWake)try{
     const retry=await readReadyCapacityRetryHint(env.STUDIO_MEDIA,jobs);
     if(retry){
       capacityRetryCandidate=retry.idea_id;
       if(!jobs.some(row=>row.idea_id===retry.idea_id))jobs.push(retry);
     }
   }catch{console.warn("Ready-production capacity retry hint unavailable");}
-  // Preserve one ordinary overdue complete-materialized monitor when the
+  // Preserve one ordinary overdue exact monitor when the
   // rotating page moves away. R2 selection hint only; claim/governor unchanged.
-  try {
+  if(!exactWake)try {
     const agedMonitor=await observeReadyAgedMonitor(env.STUDIO_MEDIA,jobs);
     if(agedMonitor&&!jobs.some(row=>row.idea_id===agedMonitor.idea_id))jobs.push(agedMonitor);
   } catch { console.warn("Ready-production aged-monitor hint unavailable"); }
+  const armedHintIdeaIds=[...canonicalArmedReceiptIds];
+  if(!exactWake)try{
+    for(const job of await readArmedReadyHints(env.STUDIO_MEDIA,jobs,id=>readyProductionRead(env.STUDIO_MEDIA,id))){
+      if(!jobs.some(row=>row.idea_id===job.idea_id))jobs.push(job);
+      armedHintIdeaIds.push(job.idea_id);
+    }
+  }catch{console.warn("Armed handoff hints unavailable");}
+  // New metadata lane is an opt-in canary, independent of the heavy producer
+  // semaphore. No new discovery query. Existing exact R2 CAS still owns every
+  // claim. A candidate that cannot prove prepared authority is left to normal
+  // recovery; a submitted/ambiguous candidate is never replayed in this turn.
+  let canonicalBatch=null;
+  const canonicalTried=new Set();
+  if(["true","1","yes"].includes(String(env.STUDIO_CANONICAL_ADMISSION_ENABLED??"true").toLowerCase()) && productionModeRoutingEnabled(env) &&
+      /^https:\/\/vkwvscgisqsbuwagdvtb\.supabase\.co\/?$/.test(String(env.SUPABASE_URL||"")) && studioWriteSource(env)==="supabase" &&
+      studioSupabaseConfigured(env) && !globalWorkloadEnabled(env)){
+    const candidates=selectCanonicalAdmissionBatch(jobs.filter(job=>!completionReceiptRestricted(job)));
+    if(candidates.length){
+      if(!authorization)authorization=await resolveStudioCronAuthorization(env);
+      const laneEnv=withSupabaseEgressLane(env,"canonical_admission");
+      if(authorization?.authorized&&authorization.permissions?.ideas_promote&&authorization.permissions?.production_configure){
+        canonicalBatch=await runCanonicalAdmissionBatch(candidates,{
+          claim:(job,token)=>canonicalAdmissionLease(laneEnv,"claim",job.idea_id,token),
+          release:(job,token)=>canonicalAdmissionLease(laneEnv,"release",job.idea_id,token),
+          work:async(job,token)=>{
+            canonicalTried.add(job.idea_id);
+            const lease=await readyProductionClaim(env.STUDIO_MEDIA,job.idea_id,token,undefined,undefined,job,null);
+            if(!lease)return {verified:false};
+            const assertOwned=async()=>{
+              const current=await readyProductionRead(env.STUDIO_MEDIA,job.idea_id);
+              if(current?.status!=="running" || current?.owner!==token || current?.claim_id!==lease.job.claim_id ||
+                  current.lease_expires_ms<=Date.now() || !await canonicalAdmissionLease(laneEnv,"renew",job.idea_id,token))
+                throw new HttpError(409,"canonical_admission_lease_lost");
+            };
+            try{
+              const requestId=canonicalRequestId(job);
+              // Narrow owner projection only. The promotion boundary itself
+              // rereads and authorizes the exact Idea/request bodies.
+              const owners=await listSupabaseOpenProductionRequestRefsForIdea(laneEnv,job.idea_id);
+              if(!Array.isArray(owners)||owners.length!==1||owners[0].id!==requestId)
+                throw new HttpError(409,"canonical_admission_owner_changed");
+              const call=studioInternalJsonRequest("/api/production-requests/"+requestId+"/promote",{});
+              const response=await promoteProductionRequestViaI3I4(call.request,laneEnv,call.url,authorization,ctx,null,
+                {deferPendingReadback:true,canonicalAdmissionOnly:true,canonicalAdmission:{job,token,assertOwned}});
+              if(!response.ok)throw new HttpError(503,"canonical_admission_response_unconfirmed");
+              const saved=await airtableFetch(laneEnv,PRODUCTION_REQUEST_TABLE,requestId);
+              const evidence=verifiedPhotoAdmissionEntry(job.handoff_clock,saved);
+              if(!evidence)throw new HttpError(503,"canonical_admission_receipt_unconfirmed");
+              await assertOwned();
+              const settled=await readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"awaiting_review",stage:"production_render_qa",
+                production_request_id:requestId,last_error:null,...evidence});
+              if(settled?.status!=="awaiting_review")return {verified:false,ambiguous:true};
+              const measured=jobHandoffSla(settled);
+              return {verified:true,proof:{idea_id:job.idea_id,request_id:requestId,
+                content_item_id:evidence.handoff_entry.content_item_id,
+                fully_armed_at:measured.fully_armed_at,entered_production_at:evidence.handoff_entry.entered_production_at,
+                armed_to_production_ms:measured.armed_to_production_ms,
+                armed_fast_target_status:measured.armed_fast_target_status,output_count:evidence.output_count}};
+            }catch(error){
+              // Exact Submitted is not reset. Readback on the ordinary path
+              // reconciles I4/fanout without starting another transaction.
+              try{
+                await assertOwned();
+                await readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"retry",
+                  production_request_id:canonicalRequestId(job),retry_delay_ms:1000,
+                  last_error:"canonical_admission_requires_ordinary_readback"});
+              }catch{/* lost permit: leave existing durable R2 lease intact */}
+              return {verified:false,ambiguous:!String(error?.message||"").startsWith("canonical_admission_not_prepared")};
+            }
+          },
+        });
+      }
+    }
+  }
+  // Exclude only exact already-attempted snapshots; preserve ordinary
+  // selection ordering, fallback and completion priority for all other jobs.
+  for(let i=jobs.length-1;i>=0;i--)if(canonicalTried.has(jobs[i].idea_id))jobs.splice(i,1);
   let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)), {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
@@ -12732,12 +12861,14 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     selectedReadyIds,
     exactFirstClaimIds,
     preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
+    armedHintIdeaIds,
+    allowArmedSameProfileSpare:!exactWake,
     capacityRetryIdeaId:capacityRetryCandidate,
   });
   // Exact one-time stale receipt-only turn. No new production dispatch and no
   // new database query unless native shared admission and exact R2 claim succeed.
   let exactCompletion=null;
-  if(studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)){
+  if(!exactWake&&studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)){
     try{
       exactCompletion=await exactCompletionCandidate(id=>readyProductionRead(env.STUDIO_MEDIA,id));
       selected=prioritizeCompletionCandidate(selected,exactCompletion,Math.min(READY_PRODUCTION_MAX_CONCURRENCY,options.maxConcurrency||READY_PRODUCTION_MAX_CONCURRENCY));
@@ -12757,6 +12888,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   const deferredByGovernor = [];
   const deferAdmission = async (job, reason) => {
     deferredByGovernor.push({ idea_id: job.idea_id, reason });
+    // This extra opportunity is not a scheduled deferral. On contention,
+    // retain the original due job for the normal dispatcher without backoff.
+    if(exactWake)return;
     try {
       const generation=exactCompletion?.idea_id===job.idea_id?completionClaimGeneration(job):null;
       if(exactCompletion?.idea_id===job.idea_id&&!generation)return;
@@ -12788,6 +12922,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
     let lease = null;
     let globalClaim = null;
+    const observeOnly=job.status==="awaiting_review"&&selected.length===2&&
+      selected[1]===job&&selected[0].profile_id===job.profile_id;
     try {
       // Optional *second* cross-host fence, OFF by default. Only one RPC per
       // heavy admission (plus bounded renewals); never per row or cron scan.
@@ -12809,7 +12945,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
       const generation=exactCompletion?.idea_id===job.idea_id?completionClaimGeneration(job):null;
       if(exactCompletion?.idea_id===job.idea_id&&!generation)continue;
-      lease = await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, generation?exactCompletion:null, generation);
+      lease = observeOnly&&!generation
+        ? await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, job, null)
+        : await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, generation?exactCompletion:null, generation);
       if (lease) claims.push({ lease, owner, globalClaim });
       else claimConflicts.push(job.idea_id);
     } finally {
@@ -12835,9 +12973,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     if (!lease) continue;
     stage = "process";
     await recordRun("running",{selected:selected.map(job=>job.idea_id),claimed:claims.length,selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate});
-    settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874));
+    settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874,observeOnly));
   }
-  async function processClaim(lease, owner, globalClaim, index, completionOnly = false) {
+  async function processClaim(lease, owner, globalClaim, index, completionOnly = false,observeOnly=false) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
     try {
@@ -12866,7 +13004,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           prior.status !== "retry_wait" || !["awaiting_i4_parent","waiting_assets",
             "waiting_variants","production_backpressure"].includes(prior.stage)),
 
-        pressureRead,
+        pressureRead,exactAcceptedWake:exactWake,observeOnly,
       });
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();
@@ -12877,7 +13015,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           if(!["recorded","already_recorded"].includes(status))console.warn("FACTORY_BOUNDARY_ACTIVITY_5787",status);
         }).catch(()=>console.warn("FACTORY_BOUNDARY_ACTIVITY_5787","unavailable")));}catch{/* telemetry only */}
       }
-      return { idea_id: lease.job.idea_id, status: job?.status || "unknown", stage: job?.stage || null };
+      return { idea_id: lease.job.idea_id, status: job?.status || "unknown", stage: job?.stage || null,
+        ...(job?.admission_turn_yield && job.status==="retry_wait" ? {admission_turn_yield:job.admission_turn_yield}:{}),
+        claim_elapsed_ms:Math.max(0,Date.now()-Date.parse(lease.job.updated_at)) };
     } catch (error) {
       // A lost local OR global owner must never finish a durable R2 claim.
       // Leave the original lease to expire before a new owner may retry.
@@ -12926,7 +13066,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     deferred_global_admission: deferredByGovernor.length,
     admission_deferrals: deferredByGovernor,
     max_concurrency: READY_PRODUCTION_MAX_CONCURRENCY,
+    canonical_admission:canonicalBatch,
     results: settled,
+    ...(exactWake?{release_confirmed:releaseConfirmed}:{}),
     final_approval: "human_only",
   };
   stage = "finished";
@@ -12935,11 +13077,14 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     claimed: outcome.claimed,
     selected: outcome.selected, claim_conflicts: outcome.claim_conflicts,
     optional_draft_read_errors: draftReadErrors,
+    canonical_admission:canonicalBatch,
     admission_deferrals: outcome.admission_deferrals,
     selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate,
     results: outcome.results.map(row => ({
       idea_id: row.idea_id, status: row.status,
       stage: row.stage || null, error: String(row.error || "").slice(0, 180) || null,
+      ...(row.admission_turn_yield?{admission_turn_yield:row.admission_turn_yield}:{}),
+      ...(Number.isSafeInteger(row.claim_elapsed_ms)?{claim_elapsed_ms:row.claim_elapsed_ms}:{}),
     })),
   });
   return outcome;

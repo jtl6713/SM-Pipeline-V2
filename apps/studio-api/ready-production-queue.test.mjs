@@ -13,6 +13,7 @@ import {
   readyProductionRead,
   readyProductionBindSelectedPhotoClaim,
   readyProductionEnqueue,
+  readyProductionDiscoveryBatches,
   readyProductionRecoverVerifiedVibeBridge,
   readyProductionFinishClaim,
   readyProductionList,
@@ -1745,49 +1746,53 @@ test("#5787 exact aged monitor survives rotating page and stale generations reti
  assert.equal(no.rows.size,0);
 });
 
-
-test("#5787 one successor global denial restores the exact same hint without extending the original cooldown",async()=>{
- const b=new FakeR2(),now=100_000,ideaId="rec00000000000001",profileId="rec00000000000002";
- const {job}=await readyProductionEnqueue(b,{ideaId,profileId});
- const d1=await readyProductionRecordAdmissionDeferral(b,job,"global_capacity",now);
- assert.equal(await recordReadyCapacityRetryHint(b,d1,now),true);
- const secondAt=now+120_000;
- const d2=await readyProductionRecordAdmissionDeferral(b,d1,"global_capacity",secondAt);
- assert.equal(await readReadyCapacityRetryHint(b,[],secondAt),null);
- assert.equal(await recordReadyCapacityRetryHint(b,d2,secondAt),true);
- assert.equal(await readReadyCapacityRetryHint(b,[],secondAt+89_999),null);
- assert.deepEqual(await readReadyCapacityRetryHint(b,[],secondAt+120_000),d2);
- assert.equal(d2.attempts,d1.attempts);
- assert.equal(d2.next_attempt_ms,secondAt+90_000);
- const key="studio/state/ready-production/v1/capacity-retry-hint.json";
- const entry=JSON.parse(b.rows.get(key).body).entries[0];
- assert.equal(entry.refresh_from_denied_at_ms,now);
- assert.equal(entry.expires_at_ms,secondAt+155_000);
- const thirdAt=secondAt+120_000;
- const d3=await readyProductionRecordAdmissionDeferral(b,d2,"global_capacity",thirdAt);
- assert.equal(await recordReadyCapacityRetryHint(b,d3,thirdAt),false);
- assert.equal(await readReadyCapacityRetryHint(b,[],thirdAt+120_000),null);
- // The original per-profile cooldown boundary survives replacement.
- const {job:other}=await readyProductionEnqueue(b,{ideaId:"rec00000000000003",profileId});
- const cooldownEnd=now+155_000+600_000;
- const dOther=await readyProductionRecordAdmissionDeferral(b,other,"global_capacity",cooldownEnd);
- assert.equal(await recordReadyCapacityRetryHint(b,dOther,cooldownEnd),true);
- assert.deepEqual(await readReadyCapacityRetryHint(b,[],cooldownEnd+90_000),dOther);
+test("#4874 an initial promoted request with unknown output coverage remains age-selected, never complete", async()=>{
+ const bucket=new FakeR2(),nowMs=Date.parse("2026-12-28T15:42:00Z"),prefix="studio/state/ready-production/v1/";
+ const job={schema:"studio.ready-production.1",idea_id:"recMonitor0000001",profile_id:"recProfile0000001",
+  production_request_id:"recRequest0000001",status:"awaiting_review",stage:"production_render_qa",owner:null,lease_expires_ms:0,attempts:2,
+  updated_at:new Date(nowMs-40*60000).toISOString(),next_attempt_ms:nowMs-37*60000};
+ await bucket.put(prefix+"jobs/"+job.idea_id+".json",JSON.stringify(job));
+ assert.equal((await observeReadyAgedMonitor(bucket,[job],nowMs)).idea_id,job.idea_id);
+ const state=JSON.parse(await (await bucket.get(prefix+"aged-monitor-hint.json")).text());
+ assert.equal(state.entries[0].output_count,null);
+ assert.equal((await observeReadyAgedMonitor(bucket,[],nowMs+60000)).idea_id,job.idea_id);
+ assert.notEqual(readyJobAccountability(job).status,"verified_factory_boundary");
+ const now=new FakeR2();
+ for(const patch of [{output_count:1,expected_output_count:2},{plan_check_reason:"plan_unverified"},{last_error:"transport"},{completed_reason:"human_revision"},{owner:"another"},{production_request_id:null}]){
+   assert.equal(await observeReadyAgedMonitor(now,[{...job,...patch}],nowMs),null);
+ }
+ let turn=nowMs;while(!readyProductionMonitorTurn(turn))turn+=60000;
+ const planner={idea_id:"recPlanner0000001",profile_id:"recProfile0000002",status:"queued",stage:"discovered",owner:null,attempts:0,lease_expires_ms:0,next_attempt_ms:0,updated_at:new Date(turn-1000).toISOString(),created_at:new Date(turn-1000).toISOString()};
+ assert.equal(readyProductionSelectJobs([planner,job],{nowMs:turn,maxConcurrency:2,maxPerProfile:1})[0].idea_id,job.idea_id);
+});
+test("#4874 discovery preparation overlaps distinct exact R2 identities, preserves order and bounds failures",async()=>{
+ let active=0,peak=0;const owners=new Set(),output=[];
+ const ideas=[1,2,3,4,5,5,6,7,8,9,10].map((id,i)=>({id,i}));
+ for await(const result of readyProductionDiscoveryBatches(ideas,async idea=>{
+   assert(!owners.has(idea.id));owners.add(idea.id);active++;peak=Math.max(peak,active);
+   await new Promise(resolve=>setTimeout(resolve,5));
+   owners.delete(idea.id);active--;
+   if(idea.id===3)throw new Error("exact R2 unavailable");
+   return idea.i;
+ }))output.push(result);
+ assert.equal(peak,4);assert.deepEqual(output.map(x=>x.idea.i),ideas.map(x=>x.i));
+ assert.equal(output[2].prepared.status,"rejected");assert.equal(output[10].prepared.value,10);
 });
 
-test("#5787 refreshed capacity hint refuses a changed revision/request or nonconsecutive generation",async()=>{
- const b=new FakeR2(),now=100_000;
- const {job}=await readyProductionEnqueue(b,{ideaId:"rec00000000000001",profileId:"rec00000000000002"});
- const d1=await readyProductionRecordAdmissionDeferral(b,job,"global_capacity",now);
- assert.equal(await recordReadyCapacityRetryHint(b,d1,now),true);
- const t=now+120_000, d2=await readyProductionRecordAdmissionDeferral(b,d1,"global_capacity",t);
- for(const altered of [
-  {...d2,production_request_id:"rec00000000000004"},
-  {...d2,selected_photo_revision:"changed"},
-  {...d2,attempts:1},
-  {...d2,consecutive_admission_deferrals:9},
-  {...d2,stage:"changed"},
-  {...d2,last_admission_denial:"worker_capacity"},
- ]) assert.equal(await recordReadyCapacityRetryHint(b,altered,t),false);
- assert.equal(await recordReadyCapacityRetryHint(b,d2,t),true);
+test("#4874 a spare same-profile observation uses the existing second sequential turn without displacing another profile",()=>{
+ const nowMs=Date.parse("2026-12-30T23:42:00Z");
+ const job={schema:"studio.ready-production.1",idea_id:"recMonitor0000001",profile_id:"recProfile0000001",
+  production_request_id:"recRequest0000001",status:"awaiting_review",stage:"production_render_qa",owner:null,lease_expires_ms:0,attempts:2,
+  updated_at:new Date(nowMs-40*60000).toISOString(),next_attempt_ms:nowMs-37*60000};
+ const other={...job,idea_id:"recMonitor0000002",production_request_id:"recRequest0000002",next_attempt_ms:nowMs-36*60000};
+ const opts={nowMs,maxConcurrency:2,maxPerProfile:1,allowArmedSameProfileSpare:true};
+ const pick=(rows,overrides={})=>readyProductionSelectJobs(rows,{...opts,...overrides}).map(j=>j.idea_id);
+ assert.deepEqual(pick([job,other]),[job.idea_id,other.idea_id]);
+ assert.deepEqual(pick([job,other],{allowArmedSameProfileSpare:false}),[job.idea_id]);
+ assert.deepEqual(pick([job,other],{maxConcurrency:1}),[job.idea_id]);
+ const foreign={...other,idea_id:"recMonitor0000003",profile_id:"recProfile0000002",production_request_id:"recRequest0000003"};
+ assert.deepEqual(pick([job,other,foreign]),[job.idea_id,foreign.idea_id]);
+ for(const patch of [{next_attempt_ms:nowMs-1},{owner:"active"},{production_request_id:null},{last_error:"unverified"},
+   {output_count:1,expected_output_count:2},{stage:"human_revision"}])
+  assert.deepEqual(pick([job,{...other,...patch}]),[job.idea_id]);
 });

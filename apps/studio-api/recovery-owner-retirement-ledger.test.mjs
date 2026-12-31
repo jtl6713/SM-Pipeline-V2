@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {FACEBOOK_STORY_RETIREMENT_SCOPE,FACEBOOK_STORY_RETIREMENT_REASON,FACEBOOK_STORY_RETIREMENT_AUDITED_AT} from './factory-facebook-story-retirement-proof.mjs';
-import {OVERDUE_LEDGER_KEY,applyOverdueOutcomes,readOverdueLedger} from './recovery-overdue-accountability.mjs';
+import {OVERDUE_LEDGER_KEY,applyOverdueOutcomes,readOverdueLedger,recordOverdueObservation} from './recovery-overdue-accountability.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
 const now=FACEBOOK_STORY_RETIREMENT_AUDITED_AT+60000;
 const entries=FACEBOOK_STORY_RETIREMENT_SCOPE.map(p=>({id:p.id,platform:'Facebook',profileId:Object.keys(PRODUCTION_PROFILE_UUIDS).find(k=>PRODUCTION_PROFILE_UUIDS[k]===p.profileUuid),state:'verification_required',source:'factory_diagnostic_story_no_media',firstSeen:now-60000,lastSeen:now-60000}));
@@ -24,4 +24,23 @@ test('changed hold, wrong row, wrong profile, active overdue, missing receipt an
  for(const [options,row] of [[{},fixture(q)],[{}, {...fixture(p),publish_hold_released_at:new Date(now).toISOString()}],[{mutate:l=>l.entries[0].profileId=Object.keys(PRODUCTION_PROFILE_UUIDS).find(k=>PRODUCTION_PROFILE_UUIDS[k]!==p.profileUuid)},fixture(p)],[{mutate:l=>l.entries[0].state='overdue'},fixture(p)],[{loseCAS:true},fixture(p)],[{loseReceipt:true},fixture(p)]]){
   const b=bucketFixture(options);const r=await applyOverdueOutcomes(b,[outcome(p,row)],now);assert.equal(r.retired?.length??0,0);const {ledger}=await readOverdueLedger(b,now);assert.equal(ledger.entries.length,84);assert.equal(ledger.resolved.length,0);assert.ok(!ledger.factoryDiagnosticObservations[0].ownerRetirement);
  }
+});
+
+test('cached Home membership cannot reopen audited retirement; newer observation reacquires original verification source',async()=>{
+ const p=FACEBOOK_STORY_RETIREMENT_SCOPE[0],b=bucketFixture();
+ assert.deepEqual((await applyOverdueOutcomes(b,[outcome(p)],now)).retired,[p.id]);
+ const profileId=entries[0].profileId,profiles=Object.keys(PRODUCTION_PROFILE_UUIDS);
+ const row={id:p.id,platform:'Facebook',profileId,dueAt:now-60000};
+ const sealed=(at,rows)=>({schema:1,generation:'fixture',observedAt:at,profiles,rows});
+ await recordOverdueObservation(b,sealed(now-1000,[row]),now);
+ assert.ok(!(await readOverdueLedger(b,now)).ledger.entries.some(e=>e.id===p.id));
+ await recordOverdueObservation(b,sealed(now+1000,[row]),now+1000);
+ const reopened=(await readOverdueLedger(b,now+1000)).ledger.entries.find(e=>e.id===p.id);
+ assert.equal(reopened.state,'overdue');
+ assert.equal(reopened.source,'factory_diagnostic_story_no_media');
+ await recordOverdueObservation(b,sealed(now+2000,[]),now+2000);
+ const pending=(await readOverdueLedger(b,now+2000)).ledger.entries.find(e=>e.id===p.id);
+ assert.equal(pending.state,'verification_required');
+ assert.equal(pending.source,'factory_diagnostic_story_no_media');
+ assert.equal((await applyOverdueOutcomes(b,[{id:p.id,ownerRetirement:{row:fixture(p),checkedAt:now+2000}}],now+2000)).retired.length,1);
 });

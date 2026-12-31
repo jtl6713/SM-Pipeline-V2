@@ -16,8 +16,8 @@ const between = (text, start, end) => {
   return text.slice(i, j);
 };
 
-test("MAE occupancy scans up to the configured maximum, not the 30-day suggestion default", () => {
-  assert.equal(MAE_SUGGEST_HORIZON_DAYS, 30);
+test("MAE occupancy scans up to the configured maximum, which is also the default", () => {
+  assert.equal(MAE_SUGGEST_HORIZON_DAYS, 90);
   assert.equal(MAE_SCHEDULE_HORIZON_MAX, 90);
   assert.match(worker, /MAE_SCHEDULE_HORIZON_MAX/);
   assert.match(worker, /STUDIO_OCCUPIED_HORIZON_MS = \(MAE_SCHEDULE_HORIZON_MAX \+ 2\) \* 24/);

@@ -4,7 +4,7 @@ import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candi
 import {ideaManagePhotoPauseActive,productionPhotoWaitAutoOff,productionPhotoWaitRejectedIds,parseIdeaNotedMediaIds,existingNarratedPhotoLocationMatches} from "./idea-photo-wait.mjs";
 import {selectedVoCandidate,SELECTED_VO_MAX,SELECTED_VO_MIN} from "./selected-voiceover-intake.mjs";
 import {buildSelectedVoIntent,PENDING_SELECT} from "./selected-voiceover-pending.mjs";
-import {postIncidentIdeaCreatedAt} from "./recovery-ideas-incident-4874.mjs";
+import {postIncidentIdeaCreatedAt,POST_INCIDENT_IDEA_BATCH_MAX} from "./recovery-ideas-incident-4874.mjs";
 import {autonomousItem4Platforms} from "./autonomous-produce.mjs";
 import {supabaseRest,airtableShapedIdeaFromSupabase,readSupabaseContentProfile,listSupabaseOpenProductionRequestIdsForIdea,studioSideTableRead} from "./supabase-pipeline-reads.mjs";
 
@@ -13,6 +13,15 @@ const text=v=>String(v??"").trim();
 const identity=/^rec[A-Za-z0-9]{14}$/;
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const conflict=message=>Object.assign(new Error(message),{status:409});
+// #5787: Balanced is a search preference, not a rejection of originals
+// explicitly selected by the owner. Keep the sourcing mode unchanged.
+// Only the exact committed manual selection can enter this extension;
+// watcher-assigned Balanced candidates and Explore/new-only briefs retain
+// their existing separate qualification and acquisition rules.
+const selectedNarratedLibraryMode=fields=>fields.Asset_Sourcing_Mode==="existing"||
+  (fields.Asset_Sourcing_Mode==="balanced"&&fields.Studio_Candidate_Manual_Selection===true&&
+    fields.Studio_Candidate_Auto_Assigned_Ids==null);
+
 
 // This is a readiness adapter for the existing selected-photo intent, not a
 // new producer. Existing native/dedicated routes retain their own admission.
@@ -31,7 +40,7 @@ export function automaticNarratedCandidate(fields={},now=Date.now()){
   // acquisition brief. Use the saved count contract (exact/range) rather
   // than requiring an unrelated Required_New_Image_Count. Preserve explicit
   // profile-default VO until a canonical effective value can be verified.
-  if(!acquisition&&configured==="Vertical Short Video"&&fields.Asset_Sourcing_Mode==="existing"&&
+  if(!acquisition&&configured==="Vertical Short Video"&&selectedNarratedLibraryMode(fields)&&
       fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&
       fields.Studio_Candidate_Manual_Selection===true&&fields.Studio_Photo_Wait_Status==="Not Needed"&&
       selectedPhotoNarrationCandidate(fields.Production_Include_Voiceover)){
@@ -64,7 +73,7 @@ export function automaticNarratedCandidate(fields={},now=Date.now()){
 
 export function automaticNarratedRoute(fields,profile){
   if(profile?.fields?.Active!==true || profile.fields.Autonomous_Produce_Enabled!==true)return null;
-  if(fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&fields.Asset_Sourcing_Mode==="existing"&&
+  if(fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea"&&selectedNarratedLibraryMode(fields)&&
       fields.Production_Content_Type==="Vertical Short Video"&&!selectedPhotoNarrationEnabled(fields.Production_Include_Voiceover,profile.fields))return null;
   const explicit=list(fields.Production_Target_Platforms);
   const platforms=autonomousItem4Platforms(explicit,{fallback:!explicit.length});
@@ -85,7 +94,7 @@ export function automaticNarratedAsset(fields,asset,profileId,rejectReason){
   // Machine-assigned and new-acquisition photos retain their locality gate;
   // source ownership, rights, classification and exclusions still apply.
   const acquisition=candidateRequiresNewMedia(fields);
-  const ordinaryOwnerOriginal=!acquisition&&ownerSelected&&fields.Asset_Sourcing_Mode==="existing"&&
+  const ordinaryOwnerOriginal=!acquisition&&ownerSelected&&selectedNarratedLibraryMode(fields)&&
       fields.Studio_Production_Mode==="automatic"&&fields.Studio_Production_Source==="idea";
   if(acquisition?!candidateWatchLocationMatches(fields,asset):
       (!ordinaryOwnerOriginal&&!existingNarratedPhotoLocationMatches(fields,a)))return null;
@@ -117,6 +126,7 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   resolveProfile=undefined,readProfile=readSupabaseContentProfile,
   openRequests=listSupabaseOpenProductionRequestIdsForIdea,
   readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),
+  readAssetFamily,
 }={}){
   const result=(status,extra={})=>({status,...extra});
   if(!healthy()||!Array.isArray(authorizedProfiles)||typeof rejectReason!=="function")return result("unavailable");
@@ -138,7 +148,18 @@ export async function qualifyAutomaticNarratedSelection(env,row,idea,{
   if(!Array.isArray(requests))return result("request_scope_unavailable");
   if(requests.length)return result("existing_request",{requestCount:requests.length});
   const qualified=[];
-  for(const id of ready.ids){
+  if(typeof readAssetFamily==="function"){
+    if(!healthy())return result("unavailable");
+    const assets=await readAssetFamily(env,ready.ids);
+    if(!Array.isArray(assets)||assets.length!==ready.ids.length||
+        assets.some((asset,index)=>asset!==null&&asset?.id!==ready.ids[index]))
+      throw Error("Automatic narrated exact media family readback unverified");
+    if(!healthy())return result("unavailable");
+    for(let i=0;i<ready.ids.length;i++){
+      const asset=assets[i];
+      if(asset?.id===ready.ids[i])qualified.push(automaticNarratedAsset(fields,asset,profileId,rejectReason));
+    }
+  }else for(const id of ready.ids){
     if(!healthy())break;
     const asset=await readAsset(env,id);
     if(asset?.id===id)qualified.push(automaticNarratedAsset(fields,asset,profileId,rejectReason));
@@ -200,35 +221,20 @@ async function saveNarratedLocalRejections(bucket,prior,observed,now){
     {httpMetadata:{contentType:"application/json",cacheControl:"private,no-store"},onlyIf:prior.etag?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"}});}catch{/* advisory only; ordinary discovery remains authoritative */}
 }
 
-export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),commit=commitCandidateMedia,limit=3,observeQualification,exactIdeaIds=null}={}){
+export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),readAssetFamily,commit=commitCandidateMedia,limit=3,observeQualification,exactIdeaIds=null}={}){
   if(!healthy()||!authorization?.authorized||!authorization.permissions?.ideas_promote||
       !authorization.permissions?.production_configure||!Array.isArray(authorizedProfiles)||
       typeof rejectReason!=="function")return {examined:0,queued:0,errors:0};
   const result={examined:0,queued:0,errors:0};
   const restricted=exactIdeaIds!==null;
-  if(restricted&&(!Array.isArray(exactIdeaIds)||exactIdeaIds.length>1||exactIdeaIds.some(id=>!identity.test(id))))return {status:"scope_or_health_unverified"};
+  if(restricted&&(!Array.isArray(exactIdeaIds)||exactIdeaIds.length>POST_INCIDENT_IDEA_BATCH_MAX||new Set(exactIdeaIds).size!==exactIdeaIds.length||exactIdeaIds.some(id=>!identity.test(id))))return {status:"scope_or_health_unverified"};
   if(restricted&&!exactIdeaIds.length)return result;
   let cursor="";
   const priorLocalRejections=await readNarratedLocalRejections(env.STUDIO_MEDIA,now());
   const observedLocalRejections=[];
-  // Read the canonical candidates, including stopped/non-listening watches.
-  // Keyset pagination avoids skipping rows when successful CAS removes them.
-  for(let page=0;page<(restricted?exactIdeaIds.length:5)&&result.queued<limit&&healthy();page++){
-    let rows;
-    try{rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,payload->>Asset_Sourcing_Mode.eq.existing,payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
-      narratedLocalRejectionFilter(priorLocalRejections.rows,now())+
-      (restricted?"&airtable_record_id=eq."+encodeURIComponent(exactIdeaIds[page])+"&limit=1":
-       (cursor?"&airtable_record_id=gt."+encodeURIComponent(cursor):"")+"&order=airtable_record_id.asc&limit=100"));
-    }catch(error){if(restricted)return {status:"scope_or_health_unverified"};throw error;}
-    if(!Array.isArray(rows)){
-      if(restricted)return {status:"scope_or_health_unverified"};
-      throw Error("automatic_narrated_inventory_unavailable");
-    }
-    if(restricted&&(rows.length>1||rows.some(row=>row.airtable_record_id!==exactIdeaIds[page])))return {status:"scope_or_health_unverified"};
-    if(!rows.length)break;
-    for(const row of rows){
-      if(result.queued>=limit||!healthy())break;
-      if(restricted&&!postIncidentIdeaCreatedAt(row.created_at,now()))continue;
+  const processRow=async row=>{
+      if(!healthy())return;
+      if(restricted&&!postIncidentIdeaCreatedAt(row.created_at,now()))return;
       const idea=shape(row),fields=idea.fields,ready=automaticNarratedCandidate(fields,now());
       if(!ready||!row.updated_at||!identity.test(idea.id)){
         // Recheck at the expiry horizon: a time-only pause expiring during
@@ -237,13 +243,13 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
         const witness=narratedLocalRejectionWitness(row,fields);
         if(!ready&&witness&&identity.test(idea.id)&&row.airtable_record_id===idea.id&&revisionToken(row.updated_at)&&
             !automaticNarratedCandidate(fields,until))observedLocalRejections.push({id:idea.id,revision:row.updated_at,...witness,until});
-        continue;
+        return;
       }
       result.examined++;
       try{
-        const qualification=await qualifyAutomaticNarratedSelection(env,row,idea,{authorizedProfiles,rejectReason,healthy,now,resolveProfile,readProfile,openRequests,readAsset});
+        const qualification=await qualifyAutomaticNarratedSelection(env,row,idea,{authorizedProfiles,rejectReason,healthy,now,resolveProfile,readProfile,openRequests,readAsset,readAssetFamily});
         if(typeof observeQualification==='function')try{observeQualification({ideaId:idea.id,profileId:idea.fields?.Content_Profile?.[0],revision:row.updated_at,observedAt:now(),outcome:qualification.status});}catch{/* cannot affect existing selection CAS */}
-        if(qualification.status!=="ready")continue;
+        if(qualification.status!=="ready")return;
         const {profileId,route,chosen,originalIds:original}=qualification;
         const selected=await commit(env,{ideaId:idea.id,profileId,selected:chosen,expectedIds:original,expectedRevision:row.updated_at,
           validateAsset:async(id,current)=>{
@@ -251,6 +257,19 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
             const asset=await readAsset(env,id);
             if(asset?.id!==id||!automaticNarratedAsset(current,asset,profileId,rejectReason))throw conflict("Selected photo no longer eligible");
           },
+          // Fresh read inside the canonical Idea CAS, not reuse of the earlier
+          // qualification snapshot. The exact ordered family must still pass
+          // all source gates and retain distinct masters before any save.
+          ...(typeof readAssetFamily==="function"?{validateAssetFamily:async(ids,current,canonicalProfile)=>{
+            if(!healthy()||canonicalProfile!==profileId||!equal(ids,chosen)||!automaticNarratedCandidate(current,now()))
+              throw conflict("Automatic readiness changed");
+            const assets=await readAssetFamily(env,ids);
+            if(!healthy()||!Array.isArray(assets)||assets.length!==ids.length||
+                assets.some((asset,index)=>asset?.id!==ids[index]))throw conflict("Selected photo family no longer eligible");
+            const qualified=assets.map(asset=>automaticNarratedAsset(current,asset,profileId,rejectReason));
+            if(qualified.some(asset=>!asset)||new Set(qualified.map(asset=>asset.drive)).size!==ids.length)
+              throw conflict("Selected photo family no longer eligible");
+          }}:{}),
           prepareSelection:(candidate,ids)=>{
             if(!healthy()||!selectedVoCandidate(candidate.fields)||candidate.fields.Studio_Selected_VO_Pending||
                 candidate.fields.Studio_Selected_VO_Receipt||!equal(ids,chosen))throw conflict("Automatic readiness changed");
@@ -264,6 +283,35 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
           }});
         if(selected?.fields?.Studio_Selected_VO_Pending?.status==="queued")result.queued++;
       }catch(error){result.errors++;console.warn("AUTOMATIC_NARRATED_IDEA_4615",idea.id,Number(error?.status||0));}
+  };
+  // Read the canonical candidates, including stopped/non-listening watches.
+  // Keyset pagination avoids skipping rows when successful CAS removes them.
+  for(let page=0;page<(restricted?1:5)&&result.queued<limit&&healthy();page++){
+    let rows;
+    try{rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,or(payload->>Asset_Sourcing_Mode.eq.existing,and(payload->>Asset_Sourcing_Mode.eq.balanced,payload->>Studio_Candidate_Auto_Assigned_Ids.is.null)),payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
+      narratedLocalRejectionFilter(priorLocalRejections.rows,now())+
+      (restricted?(exactIdeaIds.length===1?"&airtable_record_id=eq."+encodeURIComponent(exactIdeaIds[0])+"&limit=1":
+        "&airtable_record_id=in.("+exactIdeaIds.map(encodeURIComponent).join(",")+")&limit="+exactIdeaIds.length):
+       (cursor?"&airtable_record_id=gt."+encodeURIComponent(cursor):"")+"&order=airtable_record_id.asc&limit=100"));
+    }catch(error){if(restricted)return {status:"scope_or_health_unverified"};throw error;}
+    if(!Array.isArray(rows)){
+      if(restricted)return {status:"scope_or_health_unverified"};
+      throw Error("automatic_narrated_inventory_unavailable");
+    }
+    if(restricted&&(rows.length>exactIdeaIds.length||new Set(rows.map(row=>row.airtable_record_id)).size!==rows.length||rows.some(row=>!exactIdeaIds.includes(row.airtable_record_id))))return {status:"scope_or_health_unverified"};
+    if(!rows.length)break;
+    if(restricted){
+      // Only disjoint canonical identities can proceed together. A batch
+      // never opens more than three simultaneous media/CAS validations.
+      const scoped=exactIdeaIds.map(id=>rows.find(row=>row.airtable_record_id===id)).filter(Boolean).slice(0,limit);
+      for(let start=0;start<scoped.length&&healthy();start+=3){
+        const outcomes=await Promise.allSettled(scoped.slice(start,start+3).map(processRow));
+        const rejected=outcomes.filter(outcome=>outcome.status==="rejected").length;
+        result.examined+=rejected;result.errors+=rejected;
+      }
+    }else for(const row of rows){
+      if(result.queued>=limit||!healthy())break;
+      await processRow(row);
     }
     cursor=rows.at(-1)?.airtable_record_id;
     if(!restricted&&(rows.length<100||!cursor))break;
@@ -271,3 +319,4 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
   await saveNarratedLocalRejections(env.STUDIO_MEDIA,priorLocalRejections,observedLocalRejections,now());
   return result;
 }
+

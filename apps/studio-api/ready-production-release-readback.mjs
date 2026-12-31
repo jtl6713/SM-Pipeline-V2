@@ -3,6 +3,7 @@
 import {getStudioReadyProductionDiagnostic} from './worker-functions-04.mjs';
 
 const GROUPS=Object.freeze({
+ armed_cohort:Object.freeze(["recV1GIQuGdS8ou8A","recJ1YcjutbVYgbrZ","recqReNgdxyOjEYVH","reczwi0lTvkBKebjZ","rectaT5EarJm5Hf26","rec7Xt7VsMcJA6IGh","reccGhTShDzQuVDTn","recpnpaMnBxoDEwaB","recgEiH7XA1cRj1im"]),
  baseline:Object.freeze(['recnviDYIh1G5o4ba','rec4k3Jevbal4GphK','recDRsvCYnlpGNPZc','recjeoGFgKv5GnUrQ']),
  multi_profile:Object.freeze(['rec0vF6sXMezZIhWQ','rec7YWfCWZEMA7sCd','recI69eD9p2wFhOLx','recjeoGFgKv5GnUrQ','recOBKABTNVnxFiny']),
  ordinary:Object.freeze(['recmdxF6NAnq3sZ5v','rec8NSGmpRxgTJxg3']),

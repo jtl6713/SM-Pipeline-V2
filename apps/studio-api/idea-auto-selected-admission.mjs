@@ -158,7 +158,7 @@ export function readyProductionIdeaPlan(idea, requestRecord, {f,canonicalProduct
 // Exact read-only qualification shared with the ordinary native route.
 // A successful plan is source/catalog evidence, not a production claim,
 // permission to mutate, proof of original-byte access, or Factory arrival.
-export async function qualifyAutomaticSelection(env,idea,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason}) {
+export async function qualifyAutomaticSelection(env,idea,selectedAdmission,{firstLinkedRecordId,f,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,ideaLibraryRejectReason,readAssetFamily}) {
     const links = f(idea,"Content_Profile");
     const profileId = firstLinkedRecordId(links);
     if (!Array.isArray(links) || links.length!==1 || !profileId) throw Error("Automatic Idea content profile identity is unverified");
@@ -168,8 +168,14 @@ export async function qualifyAutomaticSelection(env,idea,selectedAdmission,{firs
       return {status:"profile_auto_produce_disabled"};
     // Reuse the shared original-source gate. Read failures propagate as
     // technical retry errors, not a false claim that the owner needs photos.
-    const assets=[];
-    for (const id of selectedAdmission.ids) assets.push(await airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id));
+    const assets = typeof readAssetFamily==="function"
+      ? await readAssetFamily(env,selectedAdmission.ids)
+      : [];
+    if(typeof readAssetFamily!=="function")
+      for(const id of selectedAdmission.ids) assets.push(await airtableFetch(env,env.AIRTABLE_MEDIA_TABLE_ID,id));
+    if(typeof readAssetFamily==="function"&&(!Array.isArray(assets)||assets.length!==selectedAdmission.ids.length||
+        assets.some((asset,index)=>asset!==null&&asset?.id!==selectedAdmission.ids[index])))
+      throw Error("Automatic Idea exact media family readback unverified");
     const allowLowQuality = selectedAdmission.allowLowQuality===true &&
       idea.fields?.Studio_Candidate_Manual_Selection===true && idea.fields?.Studio_Candidate_Auto_Assigned_Ids===null &&
       sameSelected(idea.fields?.Studio_Matched_Media_Assets,selectedAdmission.ids);
@@ -269,7 +275,7 @@ export function observedPublishedProductionFamily(request,rows,coverage,job,now=
     factory_receipt_verified:false,provider_publication_verified:false,...(scope?.evidence?{profile_evidence:scope.evidence}:{})};
 }
 
-export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope=null}) {
+export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope=null,observeOnly=false}) {
   // Approved artifacts from a previous revision do not complete the open one.
   if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
     return {complete:false, blocked:true, reason:"factory_revision_open", plan_check_reason:"factory_revision_open",
@@ -296,7 +302,7 @@ export async function monitorReadyProductionRequest(env, requestRecord, {listStu
   // The only outstanding routes have complete packages and an explicit
   // operator-controlled hold. Keep observing the exact family; neither
   // production resubmission nor generic media repair can release this hold.
-  if (ambiguous || coverage.plan_check_reason === "planned_output_operator_hold")
+  if (observeOnly || ambiguous || coverage.plan_check_reason === "planned_output_operator_hold")
     return {...coverage, produce_step:step || null};
   if (!job || step === "blocked") {
     try { await enqueueStudioProductionJob(env, requestRecord.id, { resume: true }); } catch (error) {

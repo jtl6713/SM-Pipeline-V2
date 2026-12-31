@@ -245,19 +245,25 @@ test("automatic monitoring preserves open revisions and avoids duplicate work on
  assert.equal(ambiguous.complete,false);assert.equal(reads,1);
 });
 
-test("a failed linked output read does not look like a missing destination",async()=>{
+test("a failed linked output family read does not look like a missing destination",async()=>{
  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  const body=source.slice(source.indexOf("export async function listStudioContinuationCandidates("),
   source.indexOf("/*__STUDIO_WORKER_END:listStudioContinuationCandidates__")).replace("export ","");
  class HttpError extends Error {constructor(status,message){super(message);this.status=status;}}
- let calls=0;
- const list=Function("outputRowsForProductionRequest","arrayOrEmpty","f","airtableFetch","HttpError",
-  body+";return listStudioContinuationCandidates")(async()=>[{Platform_Output:["recA","recB","recC"]}],x=>x,
-  (r,k)=>r[k],async(_env,_table,id)=>{calls++;if(id==="recB")throw Error("unavailable");return {id};},HttpError);
- const opts={requestRecordId:"recPlan",requireCompleteRead:true};
- await assert.rejects(list({},opts),{status:503});assert.equal(calls,2);
- await assert.rejects(list({},{...opts,limit:2}),{status:409});assert.equal(calls,2);
- assert.deepEqual(await list({},{requestRecordId:"recPlan"}),[{id:"recA"},{id:"recC"}]);
+ let batchCalls=0,individualCalls=0,links=ids.slice(0,3),failed=true;
+ const list=Function("outputRowsForProductionRequest","arrayOrEmpty","f","airtableFetch","HttpError","readSupabaseExactOutputFamily",
+  body+";return listStudioContinuationCandidates")(async()=>[{Platform_Output:links}],x=>x,
+  (r,k)=>r[k],async(_env,_table,id)=>{individualCalls++;if(id===ids[1])throw Error("unavailable");return {id};},HttpError,
+  async(_env,requested)=>{batchCalls++;assert.deepEqual(requested,links);if(failed)throw Error("unavailable");return requested.map(id=>({id}));});
+ const opts={requestRecordId:ids[8],requireCompleteRead:true};
+ await assert.rejects(list({},opts),{status:503});assert.equal(batchCalls,1);assert.equal(individualCalls,0);
+ await assert.rejects(list({},{...opts,limit:2}),{status:409});assert.equal(batchCalls,1);
+ failed=false;
+ assert.deepEqual(await list({},opts),links.map(id=>({id})));assert.equal(batchCalls,2);
+ links=[ids[0],ids[0]];
+ await assert.rejects(list({},opts),{status:409});assert.equal(batchCalls,2);
+ links=ids.slice(0,3);
+ assert.deepEqual(await list({},{requestRecordId:ids[8]}),[{id:ids[0]},{id:ids[2]}]);assert.equal(individualCalls,3);
 });
 
 test("complete operator-held-only family avoids producer and continuation work but remains incomplete",async()=>{
@@ -331,4 +337,38 @@ test("#5787 a completed producer with distinct rendered, locally Published saved
  const legacyReport=await monitorReadyProductionRequest({},legacy,{...deps,ownerScope:scope});
  assert.equal(legacyReport.plan_check_reason,"all_planned_outputs_rendered_canonical_published");
  assert.equal(legacyReport.factory_boundary_receipt,undefined);assert.deepEqual([reads,advances],[2,0]);
+});
+
+test("native selected photo qualification batches exact catalog identities and retains all source gates",async()=>{
+ const profileId="rec00000000000099",chosen=ids.slice(0,8),idea={id:ids[8],fields:{Content_Profile:[profileId]}};
+ const admission={ids:chosen,content_type:"Photo Set",platforms:["Instagram","Facebook"]};
+ const assets=chosen.map(id=>({id,fields:{Content_Profile:[profileId],Media_Class:"Image",Asset_Role:"Raw Photo",Active:true,
+   Do_Not_Use:false,Classification_Status:"Classified",Asset_Status:"Available",Raw_Source_Eligibility:"Eligible",
+   Rights_Status:"Owned","Google Drive File ID":"drive-"+id}}));
+ let batch=0,singles=0,enabled=true,rows=assets;
+ const deps={f:(r,k)=>r.fields[k],firstLinkedRecordId:v=>v?.[0],STUDIO_IDEA_PROFILE_TABLE_ID:"profile",
+   airtableFetch:async(_env,table,id)=>{if(table!=="profile"){singles++;throw Error("unexpected legacy individual read");}
+     return {id,fields:{Active:true,Autonomous_Produce_Enabled:enabled}};},
+   ideaLibraryRejectReason:()=>null,readAssetFamily:async(_e,request)=>{batch++;assert.deepEqual(request,chosen);return rows;}};
+ assert.equal((await qualifyAutomaticSelection({},idea,admission,deps)).status,"ready");
+ assert.equal(batch,1);assert.equal(singles,0);
+ rows=assets.map((a,i)=>i===2?null:a);
+ assert.match((await qualifyAutomaticSelection({},idea,admission,deps)).reason,/could not be verified/);
+ rows=assets.map((a,i)=>i===2?{...a,fields:{...a.fields,Rights_Status:"Unknown"}}:a);
+ assert.match((await qualifyAutomaticSelection({},idea,admission,deps)).reason,/rights/);
+ rows=[...assets].reverse();
+ await assert.rejects(qualifyAutomaticSelection({},idea,admission,deps),/readback unverified/);
+ await assert.rejects(qualifyAutomaticSelection({},idea,admission,{...deps,readAssetFamily:async()=>{throw Error("transport unavailable")}}),/transport unavailable/);
+ enabled=false;assert.equal((await qualifyAutomaticSelection({},idea,admission,deps)).status,"profile_auto_produce_disabled");
+ assert.equal(batch,4);assert.equal(singles,0);
+});
+
+test("spare exact Factory monitor never launches another producer or advances incomplete outputs",async()=>{
+ const request={id:"recPlan",fields:{Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:JSON.stringify({schema_version:"item4.output-plan.1",production_request_record_id:"recPlan",items:[{platform:"Instagram",output_type:"Carousel"},{platform:"TikTok",output_type:"Multi-Photo"}]})}};
+ let reads=0;
+ const deps={f:(r,k)=>r.fields[k],listStudioContinuationCandidates:async()=>{reads++;return [{id:"recIg",fields:{Platform:"Instagram",Studio_Output_Type:"Carousel"}}];},
+  readyProductionOutputsAwaitingFinalApproval:()=>true,productionNotesRevisionOpen:()=>false,parseStudioProductionJob:()=>({step:"blocked"}),
+  enqueueStudioProductionJob:async()=>assert.fail("no enqueue"),advanceStudioProductionOutputs:async()=>assert.fail("no advance")};
+ const partial=await monitorReadyProductionRequest({},request,{...deps,observeOnly:true});
+ assert.equal(partial.complete,false);assert.equal(reads,1);assert.deepEqual(partial.missing_output_routes,["TikTok / Multi-Photo"]);
 });

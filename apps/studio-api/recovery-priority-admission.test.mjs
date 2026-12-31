@@ -548,3 +548,10 @@ test('active returned journal and final settlement recover lost response without
   assert.equal((await readPriorityOwnership(b,PROD)).lastReceipt.native.status,'busy');
  }
 });
+
+test("scoped Ideas agent settles up to ten exact candidates, never an inflated count or a legacy expansion",()=>{
+ const counters={examined:10,queued:10,errors:0};
+ assert.deepEqual(nativePriorityReceipt(IDEAS,'agent',{status:'returned',result:counters}),{status:'returned',...counters});
+ assert.deepEqual(nativePriorityReceipt(IDEAS,'agent',{status:'returned',result:{examined:11,queued:11,errors:0}}),{status:'unverified'});
+ assert.deepEqual(nativePriorityReceipt(IDEAS,'legacy',counters),{status:'unverified'});
+});
