@@ -34,6 +34,11 @@ class NarrationAttemptJournal:
               receipt_received_at TEXT, selected_at TEXT,
               PRIMARY KEY (generation, scene, attempt)
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS p2_preupload_recovery (
+                generation TEXT PRIMARY KEY, identity TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('failed_before_upload','claimed')),
+                recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )""")
             db.commit()
 
     def _connect(self):
@@ -89,6 +94,70 @@ class NarrationAttemptJournal:
                 WHERE generation=? AND scene=? AND attempt=?""",
                 (self.generation, scene, attempt))
             db.commit()
+
+
+    def mark_preupload_failure(self):
+        """Call only after the original owner has unwound before Drive upload."""
+        with self._connect() as db:
+            db.execute("""INSERT INTO p2_preupload_recovery(generation,identity,state)
+                VALUES (?,?,'failed_before_upload') ON CONFLICT(generation) DO NOTHING""",
+                (self.generation, self.identity))
+            db.commit()
+
+    def claim_complete_preupload(self, spoken: dict[int, str]):
+        """One exact local recovery turn, after explicit original-owner unwind.
+
+        Return all paid evidence only when every spoken scene has one selected
+        receipt and every started call has a nonambiguous receipt. Unknown,
+        changed, oversized or previously claimed generations remain untouched.
+        """
+        if not spoken or len(spoken) > 8:
+            return None
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = db.execute("""SELECT state,identity FROM p2_preupload_recovery
+                WHERE generation=?""", (self.generation,)).fetchone()
+            if state != ("failed_before_upload", self.identity):
+                return None
+            rows = db.execute("""SELECT scene,attempt,identity,text_sha256,voice_id,speed,
+                receipt,selected FROM p2_scene_attempt
+                WHERE generation=? ORDER BY scene,attempt LIMIT 33""",
+                (self.generation,)).fetchall()
+            if not rows or len(rows) > 32:
+                return None
+            selected, history_ids, evidence = set(), set(), []
+            for scene, attempt, identity, text_hash, voice, speed, encoded, chosen in rows:
+                if (scene not in spoken or identity != self.identity or
+                        text_hash != _digest(spoken[scene]) or voice != self.voice_id or
+                        speed != 1.0 or not encoded):
+                    return None
+                receipt = json.loads(encoded)
+                history_id = receipt.get("history_item_id")
+                request_id = receipt.get("request_id")
+                digest = receipt.get("audio_sha256")
+                if (receipt.get("provider") != "elevenlabs" or
+                        receipt.get("requested_voice_id") != voice or
+                        not isinstance(history_id, str) or not history_id or history_id in history_ids or
+                        not isinstance(request_id, str) or not request_id or
+                        not isinstance(digest, str) or len(digest) != 64 or
+                        any(c not in "0123456789abcdef" for c in digest)):
+                    return None
+                history_ids.add(history_id)
+                if chosen:
+                    if scene in selected:
+                        return None
+                    selected.add(scene)
+                evidence.append({**receipt, "scene_index": scene,
+                                 "scene_attempt": attempt, "selected": bool(chosen)})
+            if selected != set(spoken):
+                return None
+            count = db.execute("""UPDATE p2_preupload_recovery SET state='claimed'
+                WHERE generation=? AND identity=? AND state='failed_before_upload'""",
+                (self.generation, self.identity)).rowcount
+            if count != 1:
+                return None
+            db.commit()
+            return evidence
 
 
 def governed_timed_scene_journal(identity: dict, lease: str):

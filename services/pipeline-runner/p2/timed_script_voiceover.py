@@ -125,6 +125,7 @@ def synthesize_timed_script_voiceover(
     balance_segments: Callable[[list[bytes]], list[bytes]] | None = None,
     on_scene_attempt: Callable[[int, int], None] | None = None,
     on_scene_selected: Callable[[int, int, bytes], None] | None = None,
+    recovered_scene_audio: Callable[[int, str], bytes] | None = None,
 ) -> tuple[bytes, dict[str, Any], list[float]]:
     """Generate one file per scene, measure each, rewrite windows, concat.
 
@@ -159,17 +160,24 @@ def synthesize_timed_script_voiceover(
             parts.append(raw)
             measured.append(float(seconds))
             continue
-        raw = _synthesize_spoken_scene(
-            text,
-            voice_id=voice_id,
-            scene_index=index,
-            synthesize=synthesize,
-            is_quiet=quiet_check,
-            probe_volume=volume_probe,
-            max_attempts=quiet_tts_attempts,
-            on_scene_attempt=on_scene_attempt,
-            on_scene_selected=on_scene_selected,
-        )
+        if recovered_scene_audio is not None:
+            # The exact caller verifies immutable provider evidence and bytes.
+            # Never enter the paid/quiet retry path during recovery.
+            raw = recovered_scene_audio(index, text)
+            if not raw:
+                raise RuntimeError("Verified narration recovery returned empty audio")
+        else:
+            raw = _synthesize_spoken_scene(
+                text,
+                voice_id=voice_id,
+                scene_index=index,
+                synthesize=synthesize,
+                is_quiet=quiet_check,
+                probe_volume=volume_probe,
+                max_attempts=quiet_tts_attempts,
+                on_scene_attempt=on_scene_attempt,
+                on_scene_selected=on_scene_selected,
+            )
 
         # ElevenLabs scene calls can differ dramatically in output level even
         # when the voice and settings are identical. Normalizing only after

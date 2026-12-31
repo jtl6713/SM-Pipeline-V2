@@ -51,6 +51,11 @@ def _lease_parts(details: str) -> tuple[int, str, str] | None:
     return int(epoch_text), claim, token
 
 
+def lease_matches(details: str, fingerprint: str) -> bool:
+    parts = _lease_parts(details)
+    return bool(parts and parts[2] == fingerprint)
+
+
 def lease_is_fresh(details: str, fingerprint: str, *, now: datetime | None = None) -> bool:
     """True when this exact script is already being spoken and the lease has not expired."""
     parts = _lease_parts(details)
