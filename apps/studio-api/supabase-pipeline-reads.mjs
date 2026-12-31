@@ -1,4 +1,5 @@
 import { USABLE_PHOTO_RIGHTS } from "./web-photo-search.mjs";
+import { HISTORICAL_RETIREMENT_PROOF,historicalCurrentProof } from './recovery-historical-exception-retirement.mjs';
 import { FACTORY_TERMINAL_RETIREMENT, verifyFactoryTerminalRetirement } from "./factory-terminal-retirement-exits.mjs";
 import { FROZEN_OBSERVATION_MAX_ROWS } from "./exception-observation-limits.mjs";
 import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
@@ -5222,6 +5223,8 @@ export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 
     // Live failure census already has the canonical UUIDs, revision and receipt
     // bag. Carry proof only on a symbol, never from user-visible compatibility fields.
     if(failure){
+      const historical=historicalCurrentProof(row);
+      if(historical)Object.defineProperty(shaped,HISTORICAL_RETIREMENT_PROOF,{value:historical});
       const proof=verifyFactoryTerminalRetirement(row);
       if(proof)Object.defineProperty(shaped,FACTORY_TERMINAL_RETIREMENT,{value:proof});
     }
