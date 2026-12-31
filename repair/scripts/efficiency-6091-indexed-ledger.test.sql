@@ -12,7 +12,7 @@ INSERT INTO efficiency_6091_prototype.approved_candidate(provider,file_id,surviv
  ('google_drive','candidate_000000000001','survivor_0000000000001',repeat('d',64),repeat('e',64),10,true),
  ('google_drive','candidate_000000000002','survivor_0000000000002',repeat('d',64),repeat('e',64),10,true);
 INSERT INTO efficiency_6091_prototype.scope_coverage(scope,generation,fence_epoch,complete,writer_coverage_verified)
-SELECT x,1,17,true,true FROM unnest(ARRAY['media_assets','studio_media_transfer_queue','production_requests','content_items','platform_outputs','idea_candidates','intake','external_inflight']) x;
+SELECT x,1,17,true,true FROM unnest(ARRAY['content_items','factory_narration_render_4891','idea_batches','idea_candidates','media_assets','platform_output_hold_events','platform_outputs','production_request_outputs','production_requests','rendering_review_attempts','rendering_review_jobs','rendering_review_messages','rendering_review_plans','rendering_review_requirements','rendering_review_sessions','studio_4874_bryant_media_admissions','studio_idea_mode_audit','studio_media_transfer_queue','studio_media_transfer_targets','studio_render_claims_4403','studio_shared_render_qa_4403','studio_story_narration_claims','tiktok_handoff_claims','intake','external_inflight']) x;
 DO $test$
 BEGIN
  IF efficiency_6091_prototype.claim_retirement('candidate_000000000001','rev1','survivor_0000000000001','revS',17,'fence_0000000000000001',repeat('d',64)) THEN RAISE EXCEPTION 'missing scope cleared'; END IF;
@@ -32,7 +32,7 @@ BEGIN
  IF NOT efficiency_6091_prototype.claim_retirement('candidate_000000000001','rev1','survivor_0000000000001','revS',17,'fence_0000000000000001',repeat('d',64)) THEN RAISE EXCEPTION 'valid isolated claim refused'; END IF;
  IF efficiency_6091_prototype.claim_retirement('candidate_000000000001','rev1','survivor_0000000000001','revS',17,'fence_0000000000000002',repeat('d',64)) THEN RAISE EXCEPTION 'duplicate ownership'; END IF;
  IF efficiency_6091_prototype.claim_retirement('survivor_0000000000001','revS','survivor_0000000000002','revT',17,'fence_0000000000000003',repeat('d',64)) THEN RAISE EXCEPTION 'active survivor retirement'; END IF;
- IF (SELECT count(*) FROM efficiency_6091_prototype.read_exact_reference_counts('candidate_000000000001',17,'fence_0000000000000001') WHERE reference_count=0 AND coverage_complete)<>9 THEN RAISE EXCEPTION 'missing exact proof'; END IF;
+ IF (SELECT count(*) FROM efficiency_6091_prototype.read_exact_reference_counts('candidate_000000000001',17,'fence_0000000000000001') WHERE reference_count=0 AND coverage_complete)<>26 THEN RAISE EXCEPTION 'missing exact proof'; END IF;
  BEGIN
   PERFORM efficiency_6091_prototype.register_reference('candidate_000000000001','carousel_slides','late','revision2');
   RAISE EXCEPTION 'unexpected late acquisition';
