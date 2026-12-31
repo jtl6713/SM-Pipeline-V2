@@ -51,3 +51,5 @@
 2026-12-31 CT — 0.6.1251-manual-web-photo-names: Enable Web Photos on released manual Ideas with an existing Draft; per-photo Studio asset name; verify Worker 0.10.1572 first.
 
 2026-12-31 CT — 0.6.1252-manual-draft-media-save: Save checked media in existing Manual Production draft, held or released; reconcile removals and actual Idea/Draft count. Requires Worker 0.10.1573 first.
+
+2026-12-31 CT — 0.6.1253-held-web-photo-selection: Web photos available for held Manual Production drafts. Store exact named imports in library and stage in shared image selection; explicit Save image selection reconciles Idea and Draft using already deployed Worker 0.10.1573. No API or renderer deployment.
