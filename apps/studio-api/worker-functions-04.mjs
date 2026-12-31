@@ -13101,17 +13101,15 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // next cron minute. Only after confirmed release of the heavy lease,
   // re-read the exact durable R2 job and claim through the existing metadata
   // broker. No extra discovery, heartbeat writer, or competing I3 call.
-  if(releaseConfirmed && pendingVariantAdmissionEnabled(env,true) &&
+  const yielded=settled.filter(x=>x.status==="retry_wait" &&
+    x.admission_turn_yield==="verified_master_plan_pending_variants").slice(0,2);
+  if(yielded.length && releaseConfirmed && pendingVariantAdmissionEnabled(env,true) &&
       Date.now()-Date.parse(startedAt)<45000 && canonicalBatch?.stopped!==true){
-    const yielded=settled.filter(x=>x.status==="retry_wait" &&
-      x.admission_turn_yield==="verified_master_plan_pending_variants").slice(0,2);
-    if(yielded.length){
       const fresh=(await Promise.all(yielded.map(x=>readyProductionRead(env.STUDIO_MEDIA,x.idea_id).catch(()=>null))))
         .filter(x=>x?.status==="retry_wait" && x.admission_turn_yield==="verified_master_plan_pending_variants");
       const immediate=await runExactCanonicalAdmissions(fresh);
       if(immediate)canonicalBatch={selected:(canonicalBatch?.selected||0)+immediate.selected,
         results:[...(canonicalBatch?.results||[]),...immediate.results],stopped:immediate.stopped};
-    }
   }
   const outcome = {
     ok: true,

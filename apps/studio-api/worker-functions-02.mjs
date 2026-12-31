@@ -4933,11 +4933,13 @@ export async function item4SourceToProductionBridgePreflight(env, requestRecord,
   const variantsAlreadyReady = autonomousPlanVariantsReady(requestRecord);
   // Ready 37-still drafts already have crops. Relink + queue scans here
   // exhaust the Worker and 500 Approve.
-  if (!variantsAlreadyReady && !pendingVariantAdmission) {
-    try {
-      requestRecord = await item4RelinkVariantQueueOutputs(env, requestRecord);
-    } catch (error) {
-      console.warn("Item 4 destination relink deferred before bridge preflight", error);
+  if (!pendingVariantAdmission) {
+    if (!variantsAlreadyReady) {
+      try {
+        requestRecord = await item4RelinkVariantQueueOutputs(env, requestRecord);
+      } catch (error) {
+        console.warn("Item 4 destination relink deferred before bridge preflight", error);
+      }
     }
   }
 
