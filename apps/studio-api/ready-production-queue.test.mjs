@@ -1778,3 +1778,21 @@ test("#4874 discovery preparation overlaps distinct exact R2 identities, preserv
  assert.equal(peak,4);assert.deepEqual(output.map(x=>x.idea.i),ideas.map(x=>x.i));
  assert.equal(output[2].prepared.status,"rejected");assert.equal(output[10].prepared.value,10);
 });
+
+test("#4874 a spare same-profile observation uses the existing second sequential turn without displacing another profile",()=>{
+ const nowMs=Date.parse("2026-12-30T23:42:00Z");
+ const job={schema:"studio.ready-production.1",idea_id:"recMonitor0000001",profile_id:"recProfile0000001",
+  production_request_id:"recRequest0000001",status:"awaiting_review",stage:"production_render_qa",owner:null,lease_expires_ms:0,attempts:2,
+  updated_at:new Date(nowMs-40*60000).toISOString(),next_attempt_ms:nowMs-37*60000};
+ const other={...job,idea_id:"recMonitor0000002",production_request_id:"recRequest0000002",next_attempt_ms:nowMs-36*60000};
+ const opts={nowMs,maxConcurrency:2,maxPerProfile:1,allowArmedSameProfileSpare:true};
+ const pick=(rows,overrides={})=>readyProductionSelectJobs(rows,{...opts,...overrides}).map(j=>j.idea_id);
+ assert.deepEqual(pick([job,other]),[job.idea_id,other.idea_id]);
+ assert.deepEqual(pick([job,other],{allowArmedSameProfileSpare:false}),[job.idea_id]);
+ assert.deepEqual(pick([job,other],{maxConcurrency:1}),[job.idea_id]);
+ const foreign={...other,idea_id:"recMonitor0000003",profile_id:"recProfile0000002",production_request_id:"recRequest0000003"};
+ assert.deepEqual(pick([job,other,foreign]),[job.idea_id,foreign.idea_id]);
+ for(const patch of [{next_attempt_ms:nowMs-1},{owner:"active"},{production_request_id:null},{last_error:"unverified"},
+   {output_count:1,expected_output_count:2},{stage:"human_revision"}])
+  assert.deepEqual(pick([job,{...other,...patch}]),[job.idea_id]);
+});

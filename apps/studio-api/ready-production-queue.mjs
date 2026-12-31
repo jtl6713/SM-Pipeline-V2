@@ -1007,6 +1007,18 @@ export function readyProductionSelectJobs(jobs, {
       if(spare)selected.push(spare);
     }
   }
+  // A spare round can observe a second exact, overdue same-profile
+  // Factory family, without creating another producer turn. This never
+  // displaces a different profile or a fresh eligible second planner.
+  if(allowArmedSameProfileSpare && cap===2 && profileCap===1 && selected.length===1){
+    const first=selected[0];
+    if(!capacityWindow(first)){
+      const spare=monitoring.find(job=>job.idea_id!==first.idea_id&&job.profile_id===first.profile_id&&
+        readyMonitorObservationCandidate(job)&&Number.isSafeInteger(job.next_attempt_ms)&&job.next_attempt_ms>0&&
+        readyProductionDueSince(job)<=nowMs-15*60_000);
+      if(spare)selected.push(spare);
+    }
+  }
   return selected;
 }
 

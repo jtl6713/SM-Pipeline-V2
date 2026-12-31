@@ -275,7 +275,7 @@ export function observedPublishedProductionFamily(request,rows,coverage,job,now=
     factory_receipt_verified:false,provider_publication_verified:false,...(scope?.evidence?{profile_evidence:scope.evidence}:{})};
 }
 
-export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope=null}) {
+export async function monitorReadyProductionRequest(env, requestRecord, {listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope=null,observeOnly=false}) {
   // Approved artifacts from a previous revision do not complete the open one.
   if (productionNotesRevisionOpen(f(requestRecord, "Production_Notes"))) {
     return {complete:false, blocked:true, reason:"factory_revision_open", plan_check_reason:"factory_revision_open",
@@ -302,7 +302,7 @@ export async function monitorReadyProductionRequest(env, requestRecord, {listStu
   // The only outstanding routes have complete packages and an explicit
   // operator-controlled hold. Keep observing the exact family; neither
   // production resubmission nor generic media repair can release this hold.
-  if (ambiguous || coverage.plan_check_reason === "planned_output_operator_hold")
+  if (observeOnly || ambiguous || coverage.plan_check_reason === "planned_output_operator_hold")
     return {...coverage, produce_step:step || null};
   if (!job || step === "blocked") {
     try { await enqueueStudioProductionJob(env, requestRecord.id, { resume: true }); } catch (error) {

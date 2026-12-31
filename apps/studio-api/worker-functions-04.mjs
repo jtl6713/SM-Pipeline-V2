@@ -12161,15 +12161,15 @@ function autonomousHasUsableItem4Plan(requestRecord) {
     && Array.isArray(plan?.items) && plan.items.length > 0;
 }
 
-async function monitorReadyProductionRequest(env,requestRecord,ownerScope){
-  return monitorReadyProductionRequestImpl(env,requestRecord,{listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope});
+async function monitorReadyProductionRequest(env,requestRecord,ownerScope,observeOnly=false){
+  return monitorReadyProductionRequestImpl(env,requestRecord,{listStudioContinuationCandidates,readyProductionOutputsAwaitingFinalApproval,productionNotesRevisionOpen,f,parseStudioProductionJob,enqueueStudioProductionJob,advanceStudioProductionOutputs,ownerScope,observeOnly});
 }
 
 async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
   return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
-async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path), exactAcceptedWake=null } = {}) {
+async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path), exactAcceptedWake=null,observeOnly=false } = {}) {
   if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
   if(exactAcceptedWake){
@@ -12181,12 +12181,19 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   const delivery = await verifyReadyProductionDelivery(env,idea,lease,{f,firstLinkedRecordId,readyProductionRequestForIdea,timedScriptFromNotes,item4AssetManifest});
   if (delivery.blocked) return delivery.result;
   let requestRecord = delivery.requestRecord;
+  // The optional spare slot may only observe its existing exact promoted
+  // family. If authority changed, the ordinary scheduled turn owns recovery.
+  if(observeOnly && (!requestRecord||requestRecord.id!==lease.job.production_request_id||
+      f(requestRecord,"Request_Status")!=="Promoted")){
+    return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"awaiting_review",stage:"production_render_qa",
+      review_poll_delay_ms:60000,last_error:"monitor_ownership_changed"});
+  }
   if (requestRecord && String(f(requestRecord, "Request_Status") || "").trim() === "Promoted") {
     const clock=ideaHandoffClock(idea,requestRecord);
     const entry=requestRecord.fields?.Studio_Production_Handoff_Receipt;
     const handoffEvidence=clock && entry ? {handoff_clock:clock,handoff_entry:entry} : {};
-    const monitored = await monitorReadyProductionRequest(env, requestRecord,{idea,profileId:lease.job.profile_id});
-    if (monitored.complete) {
+    const monitored = await monitorReadyProductionRequest(env, requestRecord,{idea,profileId:lease.job.profile_id},observeOnly);
+    if (monitored.complete && (!observeOnly||monitored.factory_boundary_receipt||monitored.downstream_publication_observation)) {
       const downstream=monitored.downstream_publication_observation;
       return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
         status: "completed",
@@ -12843,6 +12850,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
     let lease = null;
     let globalClaim = null;
+    const observeOnly=job.status==="awaiting_review"&&selected.length===2&&
+      selected[1]===job&&selected[0].profile_id===job.profile_id;
     try {
       // Optional *second* cross-host fence, OFF by default. Only one RPC per
       // heavy admission (plus bounded renewals); never per row or cron scan.
@@ -12864,7 +12873,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
       const generation=exactCompletion?.idea_id===job.idea_id?completionClaimGeneration(job):null;
       if(exactCompletion?.idea_id===job.idea_id&&!generation)continue;
-      lease = await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, generation?exactCompletion:null, generation);
+      lease = observeOnly&&!generation
+        ? await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, job, null)
+        : await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, generation?exactCompletion:null, generation);
       if (lease) claims.push({ lease, owner, globalClaim });
       else claimConflicts.push(job.idea_id);
     } finally {
@@ -12890,9 +12901,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     if (!lease) continue;
     stage = "process";
     await recordRun("running",{selected:selected.map(job=>job.idea_id),claimed:claims.length,selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate});
-    settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874));
+    settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874,observeOnly));
   }
-  async function processClaim(lease, owner, globalClaim, index, completionOnly = false) {
+  async function processClaim(lease, owner, globalClaim, index, completionOnly = false,observeOnly=false) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
     try {
@@ -12921,7 +12932,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           prior.status !== "retry_wait" || !["awaiting_i4_parent","waiting_assets",
             "waiting_variants","production_backpressure"].includes(prior.stage)),
 
-        pressureRead,exactAcceptedWake:exactWake,
+        pressureRead,exactAcceptedWake:exactWake,observeOnly,
       });
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();

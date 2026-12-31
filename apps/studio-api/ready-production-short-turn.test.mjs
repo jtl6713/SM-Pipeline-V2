@@ -89,3 +89,36 @@ test("exact independent committed admission exits to native producer without Fac
  assert.match(w6,/if\(admissionEntry\)return \{waiting:false,deferred_produce:true/);
  assert(w6.indexOf("if(admissionEntry)return")<w6.indexOf("if (options.deferProduce)"));
 });
+
+test("machine-selected narration exits on original arming plus exact fanout, not manual or unknown acceptance",()=>{
+ const start=Date.parse("2026-12-30T16:00:00Z"),now=start+35000;
+ const idea=id(60),profile=id(61),request=id(62),parent=id(63);
+ const rev="11111111-1111-4111-8111-111111111111",armRev="22222222-2222-4222-8222-222222222222";
+ const clock={schema:"studio.idea-handoff-clock.1",source:"selected_vo_acceptance",idea_id:idea,profile_id:profile,
+   request_id:request,selection_revision:rev,approved_at:new Date(start+5000).toISOString(),
+   armed_at:new Date(start+10000).toISOString(),eligible_at:new Date(start+10000).toISOString(),
+   deadline_at:new Date(start+10000+1800000).toISOString(),
+   automatic_library_arming:{status:"verified",source:"library_selection_ready",selection_revision:armRev,armed_at:new Date(start).toISOString()}};
+ const entry={schema:"studio.idea-production-entry.1",source:"canonical_promoted_complete_fanout",idea_id:idea,profile_id:profile,
+   request_id:request,content_item_id:parent,selection_revision:rev,entered_production_at:new Date(start+28000).toISOString(),output_count:6};
+ const r={id:request,fields:{Request_Status:"Promoted",Idea_Candidate:[idea],Content_Profile:[profile],Promoted_Content_Item:[parent],Studio_Production_Handoff_Receipt:entry}};
+ const turn={shortReadback:true};
+ assert.deepEqual(scheduledPhotoPromotionOptions(turn,null,clock,true),{deferPendingReadback:true});
+ assert.deepEqual(scheduledPhotoPromotionOptions(turn,null,clock,false),{});
+ assert.deepEqual(scheduledPhotoPromotionOptions(null,null,clock,true),{});
+ assert.equal(verifiedPhotoAdmissionEntry(clock,r,entry,now).handoff_clock.automatic_library_arming.armed_at,new Date(start).toISOString());
+ assert.equal(verifiedPhotoAdmissionEntry(clock,r,entry,now).factory_boundary_receipt,undefined);
+ assert(shouldTransferPhotoPreparation(true,clock,r,entry,null,now));
+ assert(!shouldTransferPhotoPreparation(true,clock,r,entry,{job_id:"old",step:"audio"},now));
+ for(const a of [undefined,{status:"unverified"},{...clock.automatic_library_arming,armed_at:new Date(start+11000).toISOString()},
+   {...clock.automatic_library_arming,selection_revision:"unverified"}]){
+   const other={...clock,automatic_library_arming:a};
+   assert.deepEqual(scheduledPhotoPromotionOptions(turn,null,other,true),{});
+   assert.equal(verifiedPhotoAdmissionEntry(other,r,entry,now),null);
+   assert(!shouldTransferPhotoPreparation(true,other,r,entry,null,now));
+ }
+ const bad={...entry,selection_revision:armRev};
+ assert.equal(verifiedPhotoAdmissionEntry(clock,{...r,fields:{...r.fields,Studio_Production_Handoff_Receipt:bad}},bad,now),null);
+ const w6=readFileSync(new URL("./worker-functions-06.mjs",import.meta.url),"utf8");
+ assert.match(w6,/scheduledPhotoPromotionOptions\(options\.readyAdmissionTurn,photoReadyRoute,\s*ideaHandoffClock\(idea,current\),\s*selectedVoReady\(idea,current,timedScriptFromNotes/);
+});

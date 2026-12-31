@@ -1,4 +1,4 @@
-import { measureHandoffSla } from "./idea-production-handoff-sla.mjs";
+import { measureHandoffSla, validHandoffClock } from "./idea-production-handoff-sla.mjs";
 // #4874: only a complete, request-scoped durable variant queue can be left
 // for its existing native drain. A Partial/failed/ambiguous queue must take
 // the established repair path. A yield is not a Production entry receipt.
@@ -46,15 +46,25 @@ export function mayYieldReadyVariantTurn(turn, reconciled) {
 // Ordinary HTTP approvals and historical reserved-stamp recovery retain
 // their prior polling. Only the governed scheduled photo-ready dispatcher
 // uses one canonical I4 observation, never a second polling loop.
-export function scheduledPhotoPromotionOptions(turn, photoRoute) {
-  return turn?.shortReadback===true && Boolean(photoRoute) ? {deferPendingReadback:true} : {};
+// Machine-selected narration has its own exact committed library-arming
+// receipt. Human selected narration and legacy/ambiguous origins retain the
+// ordinary path, including when the acceptance marker alone is valid.
+export function automaticLibraryAdmissionClock(clock) {
+  return clock?.source==="selected_vo_acceptance" &&
+    clock.automatic_library_arming?.status==="verified" && validHandoffClock(clock);
+}
+export function scheduledPhotoPromotionOptions(turn, photoRoute, clock=null, selectedReady=false) {
+  return turn?.shortReadback===true &&
+    (Boolean(photoRoute) || (selectedReady===true && automaticLibraryAdmissionClock(clock)))
+    ? {deferPendingReadback:true} : {};
 }
 
 // The already-committed fanout receipt is the only authority to exit an
 // admission turn. No extra query, retrospective clock, or render assertion.
 export function verifiedPhotoAdmissionEntry(clock,request,entry=request?.fields?.Studio_Production_Handoff_Receipt,now=Date.now()){
   const f=request?.fields||{},sole=ids=>Array.isArray(ids)&&ids.length===1?ids[0]:null;
-  if(clock?.source!=="photo_wait_ready"||clock.approval_required!==false||
+  if(!((clock?.source==="photo_wait_ready"&&clock.approval_required===false)||
+      automaticLibraryAdmissionClock(clock))||
      f.Request_Status!=="Promoted"||f.Test_Run_ID||entry?.request_id!==request?.id||
      sole(f.Idea_Candidate)!==clock.idea_id||sole(f.Promoted_Content_Item)!==entry?.content_item_id||
      (f.Content_Profile!=null&&(!Array.isArray(f.Content_Profile)||f.Content_Profile.length>1||
