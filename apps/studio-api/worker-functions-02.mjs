@@ -13850,23 +13850,24 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   } catch (error) {
     // A 5xx can happen AFTER I3/I4 committed a Content Item. Never reset that
     // transaction to Draft or repeat it just because the HTTP response failed.
-    if(admission){
-      // A protected Runner rejection BEFORE the handler plus exact canonical
-      // absence of any I4 parent permits the existing original request to
-      // reopen. No replay here; ordinary admission owns the next attempt.
-      if(error?.handoffNotStarted===true && await promotionHandoffNotStarted({rest:path=>selectedVoRest(env,path),
-          requestId:requestRecordId,ideaId:ideaRecordId,submittedAt,error})){
-        await requireAdmission();
-        await updateProductionRequestPromotionState(env,requestRecordId,{Request_Status:"Draft",Submitted_At:null});
-        throw new HttpError(409,"canonical_admission_not_prepared");
-      }
-      throw new HttpError(503,"canonical_admission_submission_requires_readback");
-    }
     const persistedIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaRecordId).catch(() => null);
     if (persistedIdea && promotionCompleted(persistedIdea)) {
+      if(admission)throw new HttpError(503,"canonical_admission_submission_requires_readback");
       ideaRecord = persistedIdea;
       promotionHandoff = { recoveryHold: true, promotionReadbackRecovery: true };
     } else {
+      if(admission){
+        // A protected Runner rejection BEFORE the handler plus exact canonical
+        // absence of any I4 parent permits the existing original request to
+        // reopen. No replay here; ordinary admission owns the next attempt.
+        if(!reserveStamp && persistedIdea && error?.handoffNotStarted===true && await promotionHandoffNotStarted({rest:path=>selectedVoRest(env,path),
+            requestId:requestRecordId,ideaId:ideaRecordId,submittedAt,error})){
+          await requireAdmission();
+          await updateProductionRequestPromotionState(env,requestRecordId,{Request_Status:"Draft",Submitted_At:null});
+          throw new HttpError(409,"canonical_admission_not_prepared");
+        }
+        throw new HttpError(503,"canonical_admission_submission_requires_readback");
+      }
       const candidateStatus = String(f(persistedIdea || {}, "Candidate_Status") || "");
       // Exact explicit runner fence rejection cannot have started I3 writes.
       const neverStarted = candidateStatus === "Generated" &&
@@ -14115,7 +14116,7 @@ export async function fetchPromotionHandoff(env, webhook, requestRecordId, admis
   if (!response.ok || payload?.status === "error") {
     const failure = new HttpError(502, payload?.message || payload?.error || `Python I3 returned HTTP ${response.status}`);
     failure.handoffNotStarted = (payload?.stage === "i3" && payload?.status === "error"
-      && payload?.details?.handoff_not_started === true) || canonicalAdmissionNotStarted(payload,response.status,admissionToken);
+      && payload?.details?.handoff_not_started === true) || (Boolean(admissionToken) && canonicalAdmissionNotStarted(payload,response.status,admissionToken));
     throw failure;
   }
   const i4 = payload?.details?.run?.i4 || {};
