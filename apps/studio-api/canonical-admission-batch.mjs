@@ -1,23 +1,49 @@
 // Separate, bounded metadata lane. A queue hint selects work, but never
 // grants canonical authorization or substitutes for a committed fanout.
-import {validHandoffClock} from "./idea-production-handoff-sla.mjs";
+import {validHandoffClock,restoredIdeaReceiptDiscoveryClock,genericHandoffRequestMatches} from "./idea-production-handoff-sla.mjs";
+import {ideaManagePhotoPauseActive} from "./idea-photo-wait.mjs";
 // Queue data is only a hint. Independently check the fresh authoritative
 // Idea and request before permitting a metadata-only canonical transaction.
-// Only the exact machine-selected narrated video family can use the first
-// rollout. All other routes keep the existing complete-variant gate.
+// Only exact machine-selected narrated or owner-authorized restored photo
+// video families may enter before crops. Restoration needs its own authenticated
+// Runner capability; older Runners keep the complete-variant gate.
 export function pendingVariantAdmissionEnabled(env,runnerSupported=false) {
   return runnerSupported===true && String(env?.STUDIO_PENDING_VARIANT_ADMISSION_ENABLED??"true").toLowerCase()==="true";
 }
-export function pendingVariantAdmissionScope(job,idea,request,plan,masters){
+export function pendingVariantAdmissionScope(job,idea,request,plan,masters,{restoredSupported=false}={}){
   const i=idea?.fields||{}, r=request?.fields||{}, c=job?.handoff_clock;
   const expected=["Facebook/Reel/9:16","Facebook/Story/9:16","Instagram/Reel/9:16","Instagram/Story/9:16","TikTok/Video Draft/9:16","YouTube/Short/9:16"].sort();
   const rows=Array.isArray(plan?.items)?plan.items:[];
   const actual=rows.map(x=>[x.platform,x.output_type,x.aspect_ratio].join("/")).sort();
   const selected=c?.selected_ids;
-  return c?.source==="selected_vo_acceptance" && c.automatic_library_arming?.status==="verified" &&
+  // Legacy requests have no separate profile FK. The current authorized
+  // Idea receipt supplies that profile only for an exactly bound request;
+  // the caller and Runner independently verify the typed sole-owner FK.
+  // Never replace a nonempty or malformed request profile.
+  const hollowProfile=r.Content_Profile==null||(Array.isArray(r.Content_Profile)&&!r.Content_Profile.length);
+  const restoredRequest=hollowProfile?{...request,fields:{...r,Content_Profile:[c?.profile_id]}}:request;
+  const emptyJob=()=>{
+    const value=r.Studio_Production_Job_JSON;
+    if(value==null||value==="")return true;
+    try{const parsed=typeof value==="string"?JSON.parse(value):value;
+      return parsed!==null&&typeof parsed==="object"&&!Array.isArray(parsed)&&!Object.keys(parsed).length;
+    }catch{return false;}
+  };
+  const restored=c?.source==="temporary_manual_release" && restoredSupported===true &&
+    JSON.stringify(restoredIdeaReceiptDiscoveryClock(idea))===JSON.stringify(c) &&
+    genericHandoffRequestMatches(c,restoredRequest,Array.isArray(masters)?masters.map(a=>a?.media_asset_record_id):[]) &&
+    r.Active===true && !r.Test_Run_ID && ["Draft","Ready"].includes(r.Request_Status) &&
+    !(r.Promoted_Content_Item||[]).length && !r.Studio_Production_Handoff_Receipt &&
+    emptyJob() && r.Master_Content_Type==="Vertical Short Video" &&
+    r.Studio_Master_Asset_Status==="Ready" && r.Studio_Output_Plan_Status==="Ready" &&
+    /(?:^|\s)origin=prepare-to-review(?:\s|$)/.test(String(r.Production_Notes||"")) &&
+    !ideaManagePhotoPauseActive(i.Production_Config_Notes) &&
+    new Set((Array.isArray(masters)?masters:[]).map(a=>String(a?.google_drive_file_id||"").trim())).size===selected?.length;
+  const machineSelected=c?.source==="selected_vo_acceptance" && c.automatic_library_arming?.status==="verified";
+  return (restored||machineSelected) &&
     i.Candidate_Status==="Approved" && ["None","Preparing","Not Started",""].includes(String(r.Studio_Variant_Status||"")) &&
     actual.length===6 && actual.every((x,n)=>x===expected[n]) &&
-    Array.isArray(selected)&&selected.length>=2&&selected.length<=10&&new Set(selected).size===selected.length &&
+    Array.isArray(selected)&&selected.length>=2&&selected.length<=(restored?12:10)&&new Set(selected).size===selected.length &&
     Array.isArray(masters)&&masters.length===selected.length&&masters.every((a,n)=>
       a.media_asset_record_id===selected[n]&&String(a.google_drive_file_id||"").trim()&&
       /^image\//i.test(String(a.mime_type||""))) &&
@@ -66,7 +92,8 @@ export function candidate(job,now=Date.now()){
       // The ordinary initial claim prepares an unplanned restored Draft. Once
       // that claim has yielded to the variant drain, exact metadata admission
       // may compete independently of renderer capacity. Fresh checks still
-      // require the exact master, plan, variants and no operator holds.
+      // require the exact master, plan and no operator holds. Pending variants
+      // are permitted only when the scoped authenticated capability is present.
       (c.source==="temporary_manual_release" && ["waiting_variants","production_backpressure"].includes(job.stage)));
 }
 export function selectCanonicalAdmissionBatch(jobs,now=Date.now()){
@@ -90,7 +117,8 @@ export async function canonicalAdmissionLease(env,action,ideaId,token,{transport
       body:JSON.stringify({action,idea_id:ideaId,token}),signal:AbortSignal.timeout(7000)});
     const body=await r.json();
     const granted=r.ok&&body?.ok===true&&body.admitted===true&&body.lane==="canonical_metadata_only";
-    if(granted)onCapabilities(body.pending_variant_admission==="studio.pending-variant-admission.1");
+    if(granted)onCapabilities(body.pending_variant_admission==="studio.pending-variant-admission.1",
+      body.restored_pending_variant_admission==="studio.restored-pending-variant-admission.1");
     return granted;
   }catch{return false;}
 }

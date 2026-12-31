@@ -13671,7 +13671,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   // Server-controlled only. Never accept pending-source mode from the HTTP body.
   const pendingVariantAdmission=Boolean(admission && pendingVariantAdmissionEnabled(env,admission.pendingVariantSupported) &&
     pendingVariantAdmissionScope(admission.job,ideaRecord,requestRecord,
-      item4ParseJson(f(requestRecord,"Studio_Output_Plan_JSON"),null),item4AssetManifest(requestRecord)));
+      item4ParseJson(f(requestRecord,"Studio_Output_Plan_JSON"),null),item4AssetManifest(requestRecord),
+      {restoredSupported:admission.restoredPendingVariantSupported===true}));
   if(internalOptions.canonicalAdmissionOnly===true){
     if (!admission || reserveStamp || revisionApprove || !shortReadback ||
         !preparedCanonicalAdmission(admission.job,ideaRecord,requestRecord,ideaHandoffClock(ideaRecord,requestRecord),{
@@ -13679,7 +13680,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
             item4ParseJson(f(requestRecord,"Studio_Output_Plan_JSON"),null),item4AssetManifest(requestRecord)),
           sourceMatches:admission.job.handoff_clock.source==="selected_vo_acceptance"
             ? selectedVoReady(ideaRecord,requestRecord,timedScriptFromNotes(f(requestRecord,"Production_Notes")),item4AssetManifest(requestRecord))
-            : genericHandoffRequestMatches(admission.job.handoff_clock,requestRecord,item4AssetManifest(requestRecord).map(a=>a.media_asset_record_id)),
+            : (pendingVariantAdmission && admission.job.handoff_clock.source==="temporary_manual_release") ||
+              genericHandoffRequestMatches(admission.job.handoff_clock,requestRecord,item4AssetManifest(requestRecord).map(a=>a.media_asset_record_id)),
           pendingVariantScope:pendingVariantAdmission,revisionOpen,jobStarted:!!(parseStudioProductionJob(requestRecord)?.job_id||parseStudioProductionJob(requestRecord)?.step),
           automaticOrigin:skipsProductionApprove(f(requestRecord,"Production_Notes")),
         })) throw new HttpError(409,"canonical_admission_preflight_unstarted");

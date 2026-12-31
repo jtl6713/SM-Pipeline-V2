@@ -1648,8 +1648,10 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     if(options.readyAdmissionTurn?.firstVariantTurn===true &&
         pendingVariantAdmissionEnabled(env,options.pendingVariantSupported) && admissionJob &&
         pendingVariantAdmissionScope(admissionJob,idea,current,
-          item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null),item4AssetManifest(current)) &&
-        selectedVoReady(idea,current,timedScriptFromNotes(f(current,"Production_Notes")),item4AssetManifest(current))){
+          item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null),item4AssetManifest(current),
+          {restoredSupported:options.restoredPendingVariantSupported===true}) &&
+        (admissionJob.handoff_clock?.source==="temporary_manual_release" ||
+          selectedVoReady(idea,current,timedScriptFromNotes(f(current,"Production_Notes")),item4AssetManifest(current)))){
       return {waiting:true,waiting_reason:"canonical_metadata_admission",
         admission_turn_yield:"verified_master_plan_pending_variants",retry_delay_ms:1000,
         production_request_id:requestId,idea_id:idea.id};

@@ -438,6 +438,7 @@ def worker_shared_workload_lease():
     result = {"ok": True, "admitted": granted, "retry_after_seconds": 30, "recovery_probe": recovery_probe}
     if granted and workload_governor.canonical_admission_enabled():
         result["pending_variant_admission"] = "studio.pending-variant-admission.1"
+        result["restored_pending_variant_admission"] = "studio.restored-pending-variant-admission.1"
     if not granted and denial:
         result["denial_reason"] = denial[0]
     response = jsonify(result)
@@ -472,7 +473,8 @@ def canonical_admission_lease_route():
         return jsonify(ok=False, error=reason), 422
     response = jsonify(ok=True, admitted=accepted, denial_reason=reason,
                        lane="canonical_metadata_only",
-                       **({"pending_variant_admission":"studio.pending-variant-admission.1"} if accepted else {}))
+                       **({"pending_variant_admission":"studio.pending-variant-admission.1",
+                           "restored_pending_variant_admission":"studio.restored-pending-variant-admission.1"} if accepted else {}))
     response.headers["Cache-Control"] = "no-store"
     return response, 200 if accepted else 429
 
