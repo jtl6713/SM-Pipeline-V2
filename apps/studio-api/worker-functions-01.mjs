@@ -8661,7 +8661,9 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
       throw new HttpError(503, "Manual draft selection requires canonical Studio storage.");
     requirePermission(authorization, "ideas_edit");
   }
-  if (!scope && !ids.length) throw new HttpError(400, "Choose at least one library item");
+  if (!scope) {
+    if (!ids.length) throw new HttpError(400, "Choose at least one library item");
+  }
   const existing = item4AssetManifest(record);
   const verifyManualOwner = async (idea, parent) => {
     try { assertManualDraftOwner(idea, parent, item4AssetManifest(parent), scope); }
@@ -8777,12 +8779,14 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
   const clipNotes = item4HasVideoMasters(assets)
     ? studioRewriteClipOriginNotes(f(record, "Production_Notes"), "photos-and-clips")
     : "";
+  // Only the verified save-only scope turns off automatic photo matching.
+  // Ordinary attachment still preserves the original still/timed-script notes.
+  const manualNotes = scope ? withProductionPhotoWaitManual(clipNotes || f(record, "Production_Notes"),
+    manualDraftMediaIds(existing).filter(id => !scope.selected.includes(id))) : null;
   const updated = await item4UpdateRequestState(env, recordId, {
     Studio_Master_Assets_JSON: JSON.stringify(assets),
     Studio_Master_Asset_Count: assets.length,
-    ...(scope ? { Production_Notes: withProductionPhotoWaitManual(clipNotes || f(record, "Production_Notes"),
-      manualDraftMediaIds(existing).filter(id => !scope.selected.includes(id))) }
-      : clipNotes ? { Production_Notes: clipNotes } : {}),
+    ...(scope ? { Production_Notes: manualNotes } : clipNotes ? { Production_Notes: clipNotes } : {}),
     Studio_Master_Asset_Status: allReady ? "Ready" : (assets.length ? "Uploading" : "None"),
     Studio_Master_Media_Assets: mediaAssetIds,
     Studio_Output_Plan_Status: "Needs Plan",

@@ -4063,7 +4063,10 @@
           : !sameOrderedIdeaMedia(idea.library_asset_ids || [], ideaAssignedDraftAssets.map(asset => asset.media_asset_record_id))
             ? `<div class="subtle">${idea.library_asset_ids?.length || 0} selected on Idea · ${ideaAssignedDraftAssets.length} in Draft. Save image selection to reconcile.</div>` : "");
     }
-    if (heading && (ideaPhotoRequirement(idea) || idea?.candidate_media_requires_new === true || idea?.candidate_photo_watch_eligible === true)) heading.textContent += " · " + ideaPhotoProgressText(view);
+    if (heading && (ideaPhotoRequirement(idea) || idea?.candidate_media_requires_new === true || idea?.candidate_photo_watch_eligible === true)) {
+      if (view === idea) heading.textContent += " · " + ideaPhotoProgressText(idea);
+      else heading.textContent += " · " + ideaPhotoProgressText(view);
+    }
     if (hint) hint.textContent = items.length
       ? (manualIdeaDraftId(idea)
         ? (ideaAssignedDraftSnapshotId === manualIdeaDraftId(idea) && !sameOrderedIdeaMedia(idea.library_asset_ids || [], ideaAssignedDraftAssets.map(asset => asset.media_asset_record_id))
@@ -4529,7 +4532,7 @@
     if ($("ideaDirectUploadInput")) $("ideaDirectUploadInput").disabled = candidateMediaUiAllowed(idea) ? ideaDirectUploadBusy : ideaIsPromoted(idea) || Boolean(idea?.is_on_hold) || idea?.photo_wait_status === "Not Needed";
     $("ideaDrawerHeading").textContent = idea?.title || "Manage idea";
     const workflow = $("ideaWorkflowSummary");
-    if (workflow) workflow.innerHTML = ideaWorkflowMarkup(ideaDrawerMediaView(idea));
+    if (workflow) workflow.innerHTML = ideaWorkflowMarkup(idea);
     $("ideaDetailStatus").innerHTML = badge(ideaStatusLabel(idea));
     $("ideaDetailCandidate").textContent = idea?.candidate_id ? `#${idea.candidate_id}` : idea?.id || "—";
     const ideaCreated = $("ideaDetailCreated");
@@ -5018,7 +5021,7 @@
 
     try {
       const pickerOpen = Boolean($("ideaLibraryPicker") && !$("ideaLibraryPicker").hidden);
-      const manualDraft = Boolean(manualIdeaDraftId(activeIdea));
+      const manualDraft = !candidateMediaUiAllowed(activeIdea) && Boolean(manualIdeaDraftId(activeIdea));
       if (manualDraft && manualDraftPickerDirty()) {
         if (!await saveManualDraftMedia(activeIdea)) return;
         // The save-only action already confirmed the exact draft and Idea.
@@ -18893,13 +18896,13 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
   $("ideaLibraryContinueButton")?.addEventListener("click", async () => {
-    if (manualIdeaDraftId(activeIdea)) {
-      await saveManualDraftMedia(activeIdea);
-      return;
-    }
     if (candidateMediaUiAllowed(activeIdea)) {
       const selected=[...ideaLibrarySelected],prepare=candidatePhotoHandoffRoute(activeIdea,selected);
       await saveCandidateMediaChange(activeIdea,{candidate_media_selection:[...ideaLibrarySelected],expected_media_ids:activeIdea.library_asset_ids||[]},prepare ? "Photos and video configuration saved. Automatic Production queued for Approval Factory." : "Selection saved to Idea. Production mode and lifecycle unchanged.",prepare);
+      return;
+    }
+    if (manualIdeaDraftId(activeIdea)) {
+      await saveManualDraftMedia(activeIdea);
       return;
     }
     if (!activeIdea || ideaLibrarySelected.size < 1) return;
