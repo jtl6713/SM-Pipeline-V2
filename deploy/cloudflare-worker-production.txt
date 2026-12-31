@@ -351,3 +351,5 @@
 2026-12-31 CT — 0.10.1572-manual-web-photo-names: Explicit operator-selected web asset names through existing library upload, preserving provider and place evidence. No lifecycle, renderer or provider publication changes.
 
 2026-12-31 CT — 0.10.1573-manual-draft-media-save: Guarded exact manual Draft library selection; retain selected masters, detach unchecked and reconcile Idea media links, preserve lifecycle holds and production mode. No render/publish.
+
+2026-12-31 CT — 0.10.1574-historical-retirements-4874: Joseph-authorized exact 17 historical Factory exception dispositions via the existing eight-row durable overdue receipt lane. Separate retired-unverified receipts; preserve original output state, dates, holds and provider IDs; zero provider/output writes; no renderer restart. Same canonical scan and indexed read, five additional scalars on retirement-only read, no new recurring SQL; 101 focused tests pass.
