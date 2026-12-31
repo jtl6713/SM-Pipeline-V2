@@ -82,3 +82,67 @@ export async function releaseVerifiedR2Object(bucket,key) {
   if(await bucket.head(key)!==null)throw Error("R2 deletion readback not verified");
   return "deleted";
 }
+
+/** Guarded scheduler heartbeat: this is native producer evidence, not a Drive
+ * cleanup claim. No database reads, history scan, or deletion authority. */
+export const EFFICIENCY_RECEIPT_KEY="studio/state/efficiency-agent-6091/latest.json";
+export const EFFICIENCY_JUDY_KEY="studio/state/efficiency-agent-6091/judy.json";
+export function efficiencyTick({cron,scheduledMs,nowMs=Date.now(),offset=1}={}){
+  return cron==="* * * * *"&&Number.isSafeInteger(scheduledMs)&&scheduledMs>1e12&&
+    Number.isFinite(nowMs)&&scheduledMs<=nowMs&&nowMs-scheduledMs<60000&&
+    new Date(scheduledMs).getUTCMinutes()%5===offset;
+}
+async function readSmallReceipt(bucket,key){
+  const object=await bucket.get(key);
+  if(!object)return {object:null,value:null};
+  if(!Number.isSafeInteger(object.size)||object.size<1||object.size>4096)throw Error("invalid_receipt_size");
+  return {object,value:JSON.parse(await object.text())};
+}
+async function writeReceipt(bucket,key,prior,value){
+  const result=await bucket.put(key,JSON.stringify(value),{
+    onlyIf:prior.object?{etagMatches:prior.object.etag}:new Headers({"If-None-Match":"*"}),
+    httpMetadata:{contentType:"application/json"}});
+  return result!==null&&result!==undefined;
+}
+const counts=["examined","released","blocked","files_removed","bytes_removed"];
+function validEfficiencyReceipt(r){
+  return r?.schema===1&&r.owner===EFFICIENCY_AGENT&&r.scope==="renderer_private_temp_evidence"&&
+    Number.isSafeInteger(r.scheduled_ms)&&Number.isSafeInteger(r.finished_ms)&&
+    r.finished_ms>=r.scheduled_ms&&r.finished_ms-r.scheduled_ms<120000&&
+    typeof r.native_status==="string"&&r.native_status.length<=100&&
+    r.deletion_authority===false&&r.historical_release==="pending_protected_authority"&&
+    typeof r.observed_sweep==="boolean"&&typeof r.physical_cleanup_verified==="boolean"&&
+    counts.every(k=>Number.isSafeInteger(r[k])&&r[k]>=0)&&
+    (!r.physical_cleanup_verified||(r.observed_sweep&&r.native_status==="private_temp_sweep_verified"&&r.files_removed>0));
+}
+export async function runGuardedEfficiencyAgent({bucket,scheduledMs,observeNative,now=Date.now}={}){
+  if(!bucket?.get||!bucket?.put||typeof observeNative!=="function")return {status:"unavailable"};
+  const prior=await readSmallReceipt(bucket,EFFICIENCY_RECEIPT_KEY);
+  if(prior.object&&!validEfficiencyReceipt(prior.value))return {status:"invalid_prior_receipt"};
+  if(prior.value?.scheduled_ms>=scheduledMs)return {status:"already_observed"};
+  const native=await observeNative();
+  const result={schema:1,owner:EFFICIENCY_AGENT,scope:"renderer_private_temp_evidence",
+    scheduled_ms:scheduledMs,finished_ms:now(),native_status:native?.status,
+    deletion_authority:false,historical_release:"pending_protected_authority",
+    observed_sweep:native?.observed_sweep===true,physical_cleanup_verified:native?.physical_cleanup_verified===true};
+  for(const k of counts)result[k]=native?.[k];
+  if(!validEfficiencyReceipt(result))return {status:"invalid_native_evidence"};
+  return {status:await writeReceipt(bucket,EFFICIENCY_RECEIPT_KEY,prior,result)?"receipt_recorded":"receipt_conflict",receipt:result};
+}
+/** Judy independently checks the committed record; missing/old/idle never
+ * becomes a claim of deletion. Does not acquire housekeeping ownership. */
+export async function verifyEfficiencyAgentReceipt({bucket,scheduledMs,now=Date.now}={}){
+  if(!bucket?.get||!bucket?.put)return {status:"unavailable"};
+  const prior=await readSmallReceipt(bucket,EFFICIENCY_JUDY_KEY);
+  if(prior.object&&(prior.value?.schema!==1||prior.value?.owner!=="Judy"||!Number.isSafeInteger(prior.value?.scheduled_ms)))return {status:"invalid_prior_receipt"};
+  if(prior.value?.scheduled_ms>=scheduledMs)return {status:"already_observed"};
+  const {value:r}=await readSmallReceipt(bucket,EFFICIENCY_RECEIPT_KEY);
+  const at=now();
+  const fresh=validEfficiencyReceipt(r)&&r.finished_ms<=at&&at-r.finished_ms<7*60000;
+  const result={schema:1,owner:"Judy",subject:EFFICIENCY_AGENT,scheduled_ms:scheduledMs,checked_ms:at,
+    status:fresh?"autonomous_receipt_observed":r?"stale_or_invalid":"missing",
+    efficiency_scheduled_ms:fresh?r.scheduled_ms:null,native_status:fresh?r.native_status:null,
+    native_physical_cleanup_reported:fresh&&r.physical_cleanup_verified,
+    independent_provider_deletion_verified:false};
+  return {status:await writeReceipt(bucket,EFFICIENCY_JUDY_KEY,prior,result)?"receipt_recorded":"receipt_conflict",receipt:result};
+}
