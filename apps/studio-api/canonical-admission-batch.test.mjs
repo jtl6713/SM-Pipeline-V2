@@ -88,3 +88,22 @@ test("only explicit canonical Runner pre-handler denials permit independent no-w
   for(const payload of [null,{}, {error:"HTTP 503"},{error:"canonical_admission_submission_requires_readback"}])
     assert.equal(canonicalAdmissionNotStarted(payload,503,token),false);
 });
+test("unstarted preflight returns to preparation only after exact broker release",async()=>{
+ const j=job(1),events=[];
+ const r=await runCanonicalAdmissionBatch([j],{now,uuid:randomUUID,
+   claim:async()=>true,work:async()=>({verified:false,unstarted:true,lease:{job:j}}),
+   release:async()=>{events.push("released");return true},
+   onUnstartedRelease:async(_,outcome)=>{assert.deepEqual(events,["released"]);assert.equal(outcome.lease.job,j);events.push("requeued");return true}});
+ assert.deepEqual(events,["released","requeued"]);
+ assert.deepEqual(r.results,[{idea_id:j.idea_id,status:"returned_to_preparation"}]);
+ assert.equal(r.stopped,false);
+ const denied=await runCanonicalAdmissionBatch([j],{now,uuid:randomUUID,claim:async()=>true,
+   work:async()=>({unstarted:true}),release:async()=>false,
+   onUnstartedRelease:async()=>{throw Error("must not requeue")}});
+ assert.equal(denied.stopped,true);assert.equal(denied.results[0].status,"unverified");
+ const uncertain=await runCanonicalAdmissionBatch([j],{now,uuid:randomUUID,claim:async()=>true,
+   work:async()=>({ambiguous:true,unstarted:true}),release:async()=>true,
+   onUnstartedRelease:async()=>{throw Error("must not requeue")}});
+ assert.equal(uncertain.stopped,true);assert.equal(uncertain.results[0].status,"unverified");
+ assert.equal(selectCanonicalAdmissionBatch([{...j,canonical_preparation_required:true}],now).length,0);
+});

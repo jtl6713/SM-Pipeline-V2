@@ -13668,7 +13668,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
             : genericHandoffRequestMatches(admission.job.handoff_clock,requestRecord,item4AssetManifest(requestRecord).map(a=>a.media_asset_record_id)),
           revisionOpen,jobStarted:!!(parseStudioProductionJob(requestRecord)?.job_id||parseStudioProductionJob(requestRecord)?.step),
           automaticOrigin:skipsProductionApprove(f(requestRecord,"Production_Notes")),
-        })) throw new HttpError(409,"canonical_admission_not_prepared");
+        })) throw new HttpError(409,"canonical_admission_preflight_unstarted");
     await requireAdmission();
   }
 

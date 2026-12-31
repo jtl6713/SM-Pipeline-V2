@@ -1796,3 +1796,20 @@ test("#4874 a spare same-profile observation uses the existing second sequential
    {output_count:1,expected_output_count:2},{stage:"human_revision"}])
   assert.deepEqual(pick([job,{...other,...patch}]),[job.idea_id]);
 });
+
+test("unstarted canonical claim can return to exact ordinary preparation without retry delay",async()=>{
+  const {readyProductionReturnUnstartedCanonicalClaim}=await import("./ready-production-queue.mjs");
+  const bucket=new FakeR2(),ideaId="recReadyIdea000001",profileId="recReadyProfile001";
+  const first=await readyProductionEnqueue(bucket,{ideaId,profileId});
+  const lease=await readyProductionClaim(bucket,ideaId,"owner-a",1000,5000);
+  const returned=await readyProductionReturnUnstartedCanonicalClaim(bucket,lease,2000);
+  assert.equal(returned.status,"queued");assert.equal(returned.stage,first.job.stage);
+  assert.equal(returned.next_attempt_ms,0);assert.equal(returned.canonical_preparation_required,true);
+  assert.equal(returned.attempts,lease.job.attempts);
+  assert.equal(returned.owner,null);
+  const ordinary=await readyProductionClaim(bucket,ideaId,"owner-b",2001,5000,returned);
+  assert.equal(ordinary.job.canonical_preparation_required,false);
+  assert.equal(await readyProductionReturnUnstartedCanonicalClaim(bucket,lease,2002),null);
+  assert.equal(await readyProductionReturnUnstartedCanonicalClaim(bucket,ordinary,8000),null);
+  assert.equal((await readyProductionRead(bucket,ideaId)).owner,"owner-b");
+});
