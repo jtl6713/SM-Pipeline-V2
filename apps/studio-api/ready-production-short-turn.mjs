@@ -64,7 +64,7 @@ export function scheduledPhotoPromotionOptions(turn, photoRoute, clock=null, sel
 export function verifiedPhotoAdmissionEntry(clock,request,entry=request?.fields?.Studio_Production_Handoff_Receipt,now=Date.now()){
   const f=request?.fields||{},sole=ids=>Array.isArray(ids)&&ids.length===1?ids[0]:null;
   if(!((clock?.source==="photo_wait_ready"&&clock.approval_required===false)||
-      automaticLibraryAdmissionClock(clock))||
+      automaticLibraryAdmissionClock(clock)||(clock?.source==="temporary_manual_release"&&validHandoffClock(clock)))||
      f.Request_Status!=="Promoted"||f.Test_Run_ID||entry?.request_id!==request?.id||
      sole(f.Idea_Candidate)!==clock.idea_id||sole(f.Promoted_Content_Item)!==entry?.content_item_id||
      (f.Content_Profile!=null&&(!Array.isArray(f.Content_Profile)||f.Content_Profile.length>1||
