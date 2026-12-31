@@ -526,13 +526,43 @@ def process_request(
                 raise RuntimeError("Narration profile, script or generation claim changed; reconcile exact attempt")
 
         provider_receipts = []
+        scene_attempt = None
+        scene_journal = None
+
+        def begin_scene_attempt(scene: int, attempt: int) -> None:
+            nonlocal scene_attempt
+            scene_attempt = (scene, attempt)
+
+        def select_scene_attempt(scene: int, attempt: int, audio: bytes) -> None:
+            if scene_journal is not None:
+                scene_journal.select(scene, attempt, audio=audio)
+            for receipt in provider_receipts:
+                if (receipt.get("scene_index"), receipt.get("scene_attempt")) == (scene, attempt):
+                    receipt["selected"] = True
 
         def synthesize_current(text: str, *, voice_id: str, speed: float = 1.0) -> bytes:
             assert_current_voice_claim()
+            position = scene_attempt
+            if scene_journal is not None:
+                if position is None:
+                    raise RuntimeError("Missing timed narration attempt identity")
+                scene_journal.start(*position, text=text, voice_id=voice_id, speed=speed)
+
+            def record_provider_receipt(receipt: dict) -> None:
+                if position is not None:
+                    if scene_journal is not None:
+                        scene_journal.record(*position, receipt)
+                    receipt = {**receipt, "scene_index": position[0], "scene_attempt": position[1],
+                               "selected": False}
+                provider_receipts.append(receipt)
+
             return synthesize_voiceover_by_id(text, voice_id=voice_id, speed=speed,
-                                             on_provider_receipt=provider_receipts.append)
+                                             on_provider_receipt=record_provider_receipt)
 
         if timeline and timeline.get("segments"):
+            from p2.narration_attempt_journal import governed_timed_scene_journal
+            scene_journal = governed_timed_scene_journal(
+                narration_identity(item["id"], profile_id, voice_id, source_script, timeline), lease)
             # Per-scene TTS + measured durations. One pass per scene, then the
             # file is saved before any later thumbnail or duration work.
             scene_normalization_payloads: list[dict[str, Any]] = []
@@ -568,6 +598,8 @@ def process_request(
                 synthesize=synthesize_current,
                 normalize_segment=_normalize_timed_scene,
                 balance_segments=_balance_timed_scenes,
+                on_scene_attempt=begin_scene_attempt,
+                on_scene_selected=select_scene_attempt,
             )
             norm_payload, normalized_mp3 = normalize_voiceover(
                 raw_mp3,
