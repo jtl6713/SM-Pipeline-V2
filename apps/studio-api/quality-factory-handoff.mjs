@@ -684,11 +684,20 @@ export async function scanRecentProductionFactoryHandoffs({
     +"request_status,production_notes,output_plan,production_job,updated_at"
     +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n));
   if(!Array.isArray(requests)||requests.length>n||retainedScope&&(requests.some(r=>!retainedTargets.includes(r.airtable_record_id))||new Set(requests.map(r=>r.airtable_record_id)).size!==requests.length))throw Error("handoff request inventory unavailable");
-  const ids=[...new Set(requests.map(r=>str(r.promoted_content_item_id)).filter(x=>
+  // Exact historical targets may have been intentionally cancelled or returned
+  // to draft. Do not treat them as active production or fetch their children.
+  const activeRequests=retainedScope?requests.filter(r=>["Promoted","Submitted"].includes(r.request_status)):requests;
+  const inspect=(request,details)=>retainedScope&&!activeRequests.includes(request)?{
+    request_id:request.airtable_record_id,content_item_id:request.promoted_content_item_id??null,
+    status:"verification_required",stage:"holds",expected_count:null,actual_count:null,linked_count:null,ready_count:0,
+    findings:[incident({stage:"holds",kind:"production_factory_handoff",reason:"retained_request_not_currently_in_production",remediation:"Keep deliberate draft/cancelled or other non-production state; Judy must verify owner-authorized disposition without resuming."})],
+    terminal:"requires_owner_disposition",publishing_authorized:false,
+  }:assessProductionFactoryHandoff({request,...details});
+  const ids=[...new Set(activeRequests.map(r=>str(r.promoted_content_item_id)).filter(x=>
     /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(x)))];
   if(!ids.length) {
-    const reports=requests.map(request=>assessProductionFactoryHandoff({
-      request,outputs:[],gallerySlides:null,factoryCards:null,checkedAt,
+    const reports=requests.map(request=>inspect(request,{
+      outputs:[],gallerySlides:null,factoryCards:null,checkedAt,
     }));
     return {
       schema:FACTORY_HANDOFF_SCHEMA,signature:FACTORY_HANDOFF_SIGNATURE,
@@ -719,7 +728,7 @@ export async function scanRecentProductionFactoryHandoffs({
     throw Error("handoff output inventory truncated; status unknown, not all-clear");
   // Native FK inventory: never clear production based only on output
   // existence. This includes orphaned outputs with a missing PRO link.
-  const typedRequests=requests.filter(r=>r.output_plan?.schema_version==="item4.output-plan.1");
+  const typedRequests=activeRequests.filter(r=>r.output_plan?.schema_version==="item4.output-plan.1");
   const proRequestIds=[...new Set(typedRequests.map(r=>r.id).filter(uuid))];
   const proLimit=8*24+1;
   let requestDestinations=[];
@@ -732,8 +741,8 @@ export async function scanRecentProductionFactoryHandoffs({
   }
   const narration=await scanNewStoryNarration(read,outputs,readPreview,checkedAt);
   const narrationFindings=narration.findings;
-  const reports=requests.map(request=>assessProductionFactoryHandoff({
-    narrationFindings,checkedAt,request,
+  const reports=requests.map(request=>inspect(request,{
+    narrationFindings,checkedAt,
     requestDestinations:request.output_plan?.schema_version==="item4.output-plan.1"&&uuid(request.id)
       ?requestDestinations.filter(p=>p.production_request_id===request.id):null,
     outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
@@ -742,7 +751,7 @@ export async function scanRecentProductionFactoryHandoffs({
   // Independent Quality correlation only; no additional canonical read or
   // public log payload. Keep exact typed plan/PO/PRO identities internal.
   if(typeof onFanoutObservations==="function")onFanoutObservations(await fingerprintFanoutObservations(requests.map((request,i)=>
-    compactFanoutObservation(request,outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
+    !activeRequests.includes(request)?null:compactFanoutObservation(request,outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
       requestDestinations.filter(p=>p.production_request_id===request.id),reports[i])).filter(Boolean)));
   // Internal opt-in correlation from the existing bounded canonical rows only.
   // Do not put output UUIDs / job identities in the public report or logs.
