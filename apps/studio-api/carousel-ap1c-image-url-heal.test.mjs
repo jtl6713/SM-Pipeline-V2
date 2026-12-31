@@ -424,3 +424,26 @@ test("legacy origin must use preview bucket and separate guarded metadata and re
   assert.equal(originReads,mode==="explicit_http"?proofs.length:mode==="byte_conflict"?proofs.length+2:proofs.length*2,mode);
  }
 });
+
+
+test("existing future AP0C state with definite first AP1C rejection is recovered without early dispatch",async()=>{
+ const {row,slides}=fixture(),store=new Map(),reads=[],writes=[];
+ Object.assign(row,{ig_carousel_status:"Ready for Asset Prep",publish_status:"Ready to Schedule",scheduled_post_date:new Date(now+86400000).toISOString()});
+ const at=new Date(now-8*86400000).toISOString();
+ Object.assign(row.error_messages,{Publish_Locked_At:at,Publish_Started_At:at,Last_Publish_Attempt_At:at});
+ assert.equal(carouselAp1cImageUrlSticky(row),false); // ordinary AP1C owner unchanged
+ assert.equal(carouselAp1cMediaDecision(row,slides,now).stage,"Ready for Asset Prep");
+ assert.equal(carouselAp1cMediaDecision({...row,scheduled_post_date:new Date(now-1).toISOString()},slides,now).ok,false);
+ assert.equal(carouselAp1cMediaDecision({...row,do_not_publish:true},slides,now).ok,false);
+ assert.equal(carouselAp1cMediaDecision({...row,error_messages:{...row.error_messages,IG_Carousel_Parent_Container_ID:"123456789"}},slides,now).ok,false);
+ assert.equal(carouselAp1cImageUrlHealPatch(row,now),null);
+ const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://fixture.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"fixture",STUDIO_MEDIA:{get:async k=>store.has(k)?{text:async()=>store.get(k)}:null,put:async(k,b)=>{store.set(k,b);return {etag:"stored"};}}};
+ const result=await studioHealIgCarouselAp1cImageUrl(env,{nowMs:now,lock:async(id,fn)=>fn(),read:async path=>{
+   reads.push(path);return path.includes("output_number=gt.")?[{airtable_record_id:row.airtable_record_id,output_number:row.output_number}]:path.startsWith("carousel_slides?")?slides:[row];
+ },verifyPublic:async()=>true,write:async(...args)=>{writes.push(args);return [{airtable_record_id:row.airtable_record_id}];}});
+ assert.equal(reads.length,3);assert.match(reads[0],/and\(ig_carousel_status.eq.Ready%20for%20Asset%20Prep,publish_status.eq.Ready%20to%20Schedule,scheduled_post_date.gt./);
+ assert.equal(result.healed[0].stage,"Ready for Asset Prep");assert.equal(writes.length,1);
+ assert.match(writes[0][0],/ig_carousel_status=eq.Ready%20for%20Asset%20Prep/);
+ assert.equal(writes[0][1].body.publish_retry_eligible,undefined);assert.equal(writes[0][1].body.scheduled_post_date,undefined);
+ assert.equal(writes[0][1].body.error_messages.IG_Carousel_Error_Message,"");
+});

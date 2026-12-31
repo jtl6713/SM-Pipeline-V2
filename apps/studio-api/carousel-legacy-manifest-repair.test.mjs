@@ -4,7 +4,7 @@ import {legacyApprovedSlideSources,proposeLegacyCarouselManifest,restoreLegacyCa
 import {inspectNativeGalleryPublicationPackage} from './native-gallery-package-guard.mjs';
 const at='2026-12-29T05:00:00Z',id='rec0123456789ABCD',profile='rec1234567890ABCD',uuid=n=>`00000000-0000-0000-0000-${String(n).padStart(12,'0')}`;
 function fixture(){
-  const row={airtable_record_id:id,content_profile_id:uuid(9),output_number:100,selected_clip_count:2,selected_assets:null,render_clip_list:null,platform:'Instagram',platform_output_type:'Instagram Carousel',updated_at:at};
+  const row={airtable_record_id:id,content_profile_id:uuid(9),output_number:100,selected_clip_count:2,selected_assets:null,render_clip_list:null,platform:'Instagram',platform_output_type:'Instagram Carousel',ig_carousel_status:'Assets Ready',updated_at:at};
   const slides=[],assets=[],heads=[];
   for(let i=0;i<2;i++){
     const key=`studio/previews/lettered/${id}/${i}.jpg`,url=`https://media.chicagoshining.com/${key}`,drive=`driveFile123456789${i}`;
@@ -39,4 +39,16 @@ test('metadata-only writes under exact missing-manifest CAS; never clears sticky
 });
 test('strict existing future AP0C rejection required before any write',async()=>{
  const f=fixture();const res=await restoreLegacyCarouselManifest({...f,at,read:async path=>path.startsWith('content_profiles')?[{airtable_record_id:profile}]:f.assets,readSlides:async()=>f.slides,head:async key=>f.heads.find(x=>x.key===key),verifyDecision:()=>({ok:true,stage:'Assets Ready'}),patch:async()=>assert.fail('never write')});assert.equal(res.reason,'legacy_exact_asset_prep_fence_unverified');
+});
+
+
+test('legacy metadata-only repair also fences an existing future AP0C state exactly',async()=>{
+ const f=fixture(),writes=[];f.row.ig_carousel_status='Ready for Asset Prep';let current=structuredClone(f.slides);
+ for (const slide of current) slide.fields.Asset_4x5_File_URL+='?usp=drivesdk';
+ f.slides=structuredClone(current);
+ const r=await restoreLegacyCarouselManifest({...f,at,read:async path=>path.startsWith('content_profiles')?[{airtable_record_id:profile}]:f.assets,readSlides:async()=>current,
+  head:async key=>f.heads.find(x=>x.key===key),verifyDecision:()=>({ok:true,stage:'Ready for Asset Prep',assetPrepOnly:true,orphanedLock:{locked_at:at}}),
+  patch:async(path,opt)=>{writes.push({path,body:opt.body});if(path.startsWith('carousel_slides')){const i=writes.length-1;current[i]={...current[i],fields:opt.body.fields};return [{id:current[i].id}];}return [{airtable_record_id:id,selected_assets:opt.body.selected_assets,render_clip_list:opt.body.render_clip_list}];}});
+ assert.deepEqual(r,{ok:true,restored:2});assert.match(writes.at(-1).path,/ig_carousel_status=eq.Ready%20for%20Asset%20Prep/);
+ assert.deepEqual(Object.keys(writes.at(-1).body).sort(),['render_clip_list','selected_assets','updated_at']);
 });

@@ -69,6 +69,7 @@ export function proposeLegacyCarouselManifest(row,slides,assets,profile,heads,at
 // is absent-manifest CAS; no approval, error, retry, schedule or provider fields.
 export async function restoreLegacyCarouselManifest({row,slides,read,readSlides,patch,head,verifyDecision,at,clock=Date.now}){
   const found=legacyApprovedSlideSources(row,slides);if(!found.ok)return found;
+  if(!['Assets Ready','Ready for Asset Prep'].includes(row.ig_carousel_status))return fail('legacy_carousel_state_unverified');
   if(new TextEncoder().encode(JSON.stringify(slides)).length>128*1024)return fail('legacy_payload_budget_exceeded');
   const deadline=clock()+25000,live=()=>clock()<deadline;
   const profiles=await read('content_profiles?id=eq.'+enc(row.content_profile_id)+'&select=airtable_record_id&limit=2');
@@ -94,8 +95,9 @@ export async function restoreLegacyCarouselManifest({row,slides,read,readSlides,
   if(!live())return fail('legacy_budget_exhausted');
   const selector='platform_outputs?airtable_record_id=eq.'+enc(row.airtable_record_id)+'&updated_at=eq.'+enc(row.updated_at)
     +'&selected_assets=is.null&render_clip_list=is.null&test_run_id=is.null&published_at=is.null&platform_post_url=is.null&do_not_publish=eq.false'
-    +'&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_status=eq.Ready%20to%20Schedule&auto_publish_enabled=eq.true&ig_carousel_status=eq.Assets%20Ready&select=airtable_record_id,selected_assets,render_clip_list';
+    +'&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_status=eq.Ready%20to%20Schedule&auto_publish_enabled=eq.true&ig_carousel_status=eq.'+enc(row.ig_carousel_status)+'&select=airtable_record_id,selected_assets,render_clip_list';
   const changed=await patch(selector,{method:'PATCH',headers:{Prefer:'return=representation'},body:{selected_assets:plan.target.selected_assets,render_clip_list:plan.target.render_clip_list,updated_at:at}});
   if(!Array.isArray(changed)||changed.length!==1||changed[0].airtable_record_id!==row.airtable_record_id||!same(changed[0].selected_assets,plan.target.selected_assets)||!same(changed[0].render_clip_list,plan.target.render_clip_list))return fail('legacy_manifest_cas_unconfirmed');
   return {ok:true,restored:slides.length};
 }
+

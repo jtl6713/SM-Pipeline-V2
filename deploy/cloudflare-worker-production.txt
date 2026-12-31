@@ -345,3 +345,5 @@
 2026-12-31 CT — 0.10.1569-idea-upload-link: New photo uploads and web photos link to their Idea again; the check no longer requires an Intake_Status value that Supabase never stored.
 
 2026-12-31 CT — 0.10.1570-web-photo-place: Web photos carry their source description, are named from the source, and are flagged when the source names another state; saving a flagged photo needs confirmation.
+
+2026-12-31 CT — 0.10.1571-future-ap0c-recovery-4874: Existing bounded AP1C metadata repair now also admits future-scheduled, already-approved Ready for Asset Prep outputs after exact definitive first-child parameter rejection and proof of original media. Preserve separate AP0C stage, exact state CAS, catalog/approval/hold/provider/lock and independent CDN evidence. Same one-candidate discovery read, no early provider dispatch, no scheduling/approval/hold change or renderer/Runner restart. 42 focused tests passed; require natural exact repair/Factory evidence after deployment.
