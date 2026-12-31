@@ -36,7 +36,7 @@ def main():
     ('google_drive','race_candidate_0000000001','race_survivor_00000000001',repeat('d',64),repeat('e',64),10,true),
     ('google_drive','race_candidate_0000000002','race_survivor_00000000001',repeat('d',64),repeat('e',64),10,true);
     INSERT INTO efficiency_6091_prototype.scope_coverage
-    SELECT x,1,23,true,true FROM unnest(ARRAY['media_assets','studio_media_transfer_queue','production_requests','content_items','platform_outputs','idea_candidates','carousel_slides','intake','external_inflight']) x""")
+    SELECT x,1,23,true,true FROM unnest(ARRAY['carousel_slides','content_items','factory_narration_render_4891','idea_batches','idea_candidates','media_assets','platform_output_hold_events','platform_outputs','production_request_outputs','production_requests','rendering_review_attempts','rendering_review_jobs','rendering_review_messages','rendering_review_plans','rendering_review_requirements','rendering_review_sessions','studio_4874_bryant_media_admissions','studio_idea_mode_audit','studio_media_transfer_queue','studio_media_transfer_targets','studio_render_claims_4403','studio_shared_render_qa_4403','studio_story_narration_claims','tiktok_handoff_claims','intake','external_inflight']) x""")
     f1="race_candidate_0000000001"; f2="race_candidate_0000000002"; survivor="race_survivor_00000000001"
     p=open_tx(register(f1))
     try:
