@@ -71,7 +71,7 @@ import {inspectNextSettledRender,sharedRenderQaPreferred} from "./quality-render
 import {runPhotoPostReviewPass} from "./photo-post-hold-release-4874.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
-import { runEfficiencyAgentScheduled } from "./efficiency-agent.mjs";
+import { runEfficiencyAgentScheduled, efficiencyTick, runGuardedEfficiencyAgent, verifyEfficiencyAgentReceipt } from "./efficiency-agent.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { resumeMiamiFanout4522 } from "./miami-fanout-recovery-4522.mjs";
@@ -1648,7 +1648,7 @@ export default {
           // Previous release: 0.10.1572-manual-web-photo-names
           // Previous release: 0.10.1573-manual-draft-media-save
           // Previous release: 0.10.1577-temporary-manual-release-5787
-          version: "0.10.1582-legacy-selected-narrated-5787",
+          version: "0.10.1583-guarded-efficiency-6091",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -6026,6 +6026,28 @@ export default {
           return {listened:listen?.evaluated||0,matched:matches?.evaluated||0,ready:matches?.ready||0};
         },{healthy:capacityHealthy}).then(result=>console.info("3159_NORMAL_CAPACITY_MAINTENANCE",JSON.stringify({lane:lane.lane,...result})))
         .catch(()=>console.warn("3159_NORMAL_CAPACITY_MAINTENANCE deferred",lane.lane)));
+      }
+      // #6091: durable native housekeeping evidence on the active guarded path.
+      // No legacy name-based release, Drive access, or Supabase work here.
+      if (env.STUDIO_MEDIA && fastMaintenance && capacityHealthy() &&
+          efficiencyTick({cron:collectorCron,scheduledMs:scheduledAt})) {
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"efficiency",()=>runGuardedEfficiencyAgent({
+          bucket:env.STUDIO_MEDIA,scheduledMs:scheduledAt,
+          observeNative:()=>runRenderHousekeepingEvidence({readHealth:async()=>{
+            const response=await fetch("https://render.chicagoshining.com/health",{method:"GET",redirect:"error",signal:AbortSignal.timeout(10000)});
+            if(!response.ok)throw Error("renderer_health_unavailable");
+            return await response.json();
+          }}),
+        }),{healthy:capacityHealthy}).then(result=>console.info("EFFICIENCY_AGENT_6091_GUARDED",JSON.stringify(result)))
+          .catch(()=>console.warn("EFFICIENCY_AGENT_6091_GUARDED unavailable")));
+      }
+      if (env.STUDIO_MEDIA && fastQuality && capacityHealthy() &&
+          env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED!=="true" &&
+          efficiencyTick({cron:collectorCron,scheduledMs:scheduledAt,offset:2})) {
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"efficiency-judy",()=>verifyEfficiencyAgentReceipt({
+          bucket:env.STUDIO_MEDIA,scheduledMs:scheduledAt,
+        }),{healthy:capacityHealthy}).then(result=>console.info("EFFICIENCY_JUDY_6091",JSON.stringify(result)))
+          .catch(()=>console.warn("EFFICIENCY_JUDY_6091 unavailable")));
       }
       // Stage 4 restores only these bounded normal maintenance owners on the
       // saved five-minute/daily triggers. The legacy light/heavy publisher
