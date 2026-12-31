@@ -4,7 +4,7 @@
  * transaction. Missing coverage is not an empty index.
  */
 import {createHash} from "node:crypto";
-export const REQUIRED_SCOPES=Object.freeze(["media_assets","studio_media_transfer_queue","production_requests","content_items","platform_outputs","intake","external_inflight"]);
+export const REQUIRED_SCOPES=Object.freeze(["media_assets","studio_media_transfer_queue","production_requests","content_items","platform_outputs","idea_candidates","carousel_slides","intake","external_inflight"]);
 const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{20,200}$/.test(x);
 const digest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const positive=x=>Number.isSafeInteger(x)&&x>0;
