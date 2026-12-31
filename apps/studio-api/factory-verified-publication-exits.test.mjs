@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {excludeVerifiedFactoryPublications,factoryReceiptMatchesCanonical} from './factory-verified-publication-exits.mjs';
+import {excludeVerifiedFactoryPublications,factoryReceiptMatchesCanonical,factoryInboxReceiptMatchesCanonical} from './factory-verified-publication-exits.mjs';
 import {OVERDUE_LEDGER_KEY} from './recovery-overdue-accountability.mjs';
 import {historicalStoryReceipt} from './recovery-historical-story-proof-5787.mjs';
 const now=Date.parse('2026-12-28T18:00:00Z'),due=now-7200000,published=now-3600000,checked=now-60000;
@@ -80,5 +80,54 @@ test('Facebook video aliases require exact whole global video ID and authenticat
  }
  assert.equal(factoryReceiptMatchesCanonical(f.row,f.summary,{...f.receipt,accountId:null},now),false);
  assert.equal(factoryReceiptMatchesCanonical(f.row,f.summary,{...f.receipt,permalink:'https://www.facebook.com/reel/001'+n},now),false);
+});
+
+function inboxFixture(manual=false){
+ const f=fixture(),draft='v_inbox_url~v2.7697784306500159518';
+ f.row.fields={Output_ID:5398,Platform:'TikTok',Platform_Output_Type:'TikTok Video',Content_Profile:[profile],
+  Output_Status:manual?'Approved for Publishing':'Published',Publish_Status:manual?'Manual Publish Required':'Published',
+  Review_Status:'Approved',Render_Status:'Rendered',Publish_Retry_Eligible:false,Do_Not_Publish:false,Publish_Hold_Reason:null,
+  TikTok_Draft_Status:manual?'Draft Delivered — Manual Action Required':'Manual Completion Received',TikTok_Draft_Publish_ID:draft,
+  TikTok_Draft_Delivered_At:iso(published),TikTok_Draft_Email_Sent_At:iso(published+1000),Scheduled_Post_Date:iso(due),
+  Published_At:manual?null:iso(published),Platform_Post_URL:manual?null:'https://www.tiktok.com/t/ZTfLh151c/',
+  Platform_Post_ID:manual?null:'7697789884320304000',Publish_Locked_At:iso(now-3*86400000),Publish_Error_Stage:'FB3_FINALIZE',Publish_Error_Message:'historical Facebook finalization diagnostic'};
+ Object.assign(f.summary,{platform:'TikTok',disposition:'delivered_to_inbox',remoteId:draft,evidence:'tiktok_exact_publish_id_inbox_delivery',publishedAt:null});
+ Object.assign(f.receipt,f.summary,{kind:'tiktok_draft',session:draft,canonicalPublishedAt:f.row.fields.Published_At,permalink:null,postId:null});
+ return f;
+}
+test('verified TikTok draft inbox receipt exits only Factory diagnostic, separate from public publication',async()=>{
+ for(const manual of [true,false]){
+  const f=inboxFixture(manual),before=JSON.stringify(f.row),b=bucket(f.ledger,f.receipt);
+  assert.equal(factoryInboxReceiptMatchesCanonical(f.row,f.summary,f.receipt,now),true);
+  assert.equal(factoryReceiptMatchesCanonical(f.row,f.summary,f.receipt,now),false);
+  const r=await excludeVerifiedFactoryPublications([f.row],b,now);
+  assert.deepEqual(r.inboxOutputNumbers,[5398]);assert.deepEqual(r.verifiedOutputNumbers,[]);assert.deepEqual(r.retiredOutputNumbers,[]);
+  assert.equal(r.rows.length,0);assert.equal(r.rawCount,1);assert.equal(JSON.stringify(f.row),before);
+  assert.deepEqual(b.calls,[OVERDUE_LEDGER_KEY,key]);
+ }
+});
+for(const [name,change] of [
+ ['new hold',f=>f.row.fields.Do_Not_Publish=true],['explicit hold',f=>f.row.fields.Publish_Hold_Reason='owner'],
+ ['missing hold projection',f=>delete f.row.fields.Publish_Hold_Reason],['active lock',f=>f.row.fields.Publish_Locked_At=iso(now-1000)],
+ ['owned lock',f=>f.row.fields.Publish_Locked_By='agent'],['retry allowed',f=>f.row.fields.Publish_Retry_Eligible=true],
+ ['new draft generation',f=>f.row.fields.TikTok_Draft_Publish_ID='v_inbox_url~v2.other'],['new schedule',f=>f.row.fields.Scheduled_Post_Date=iso(due+1000)],
+ ['new publication clock',f=>f.row.fields.Published_At=iso(published+1000)],['new delivery evidence',f=>f.row.fields.TikTok_Draft_Email_Sent_At=iso(now)],
+ ['render failure',f=>f.row.fields.Render_Status='Failed'],['no confirmed draft delivery',f=>f.row.fields.TikTok_Draft_Status='Failed'],
+ ['new approval',f=>f.row.fields.Review_Status='Changes Requested'],['safety hold',f=>f.row.fields.Factory_Review_Handoff_Safety_Hold_At=iso(now)],
+ ['wrong provider receipt',f=>f.receipt.session='v_inbox_url~v2.other'],['no independent verification',f=>f.summary.evidence=f.receipt.evidence='unverified'],
+ ['public receipt not conflated with inbox',f=>f.summary.disposition=f.receipt.disposition='published'],['inbox with claimed public identity',f=>f.receipt.postId='7697789884320304000'],
+ ['receipt older than lock',f=>f.row.fields.Publish_Locked_At=iso(now-2*86400000),],
+])test('keeps unresolved inbox diagnostic: '+name,async()=>{
+ const f=inboxFixture();change(f);
+ // Exact stale-ownerless-lock receipt validation is separate from a live lock.
+ if(name==='receipt older than lock'){f.summary.checkedAt=f.receipt.checkedAt=now-4*86400000;f.summary.resolvedAt=now-3*86400000;}
+ assert.equal(factoryInboxReceiptMatchesCanonical(f.row,f.summary,f.receipt,now),false);
+ const r=await excludeVerifiedFactoryPublications([f.row],bucket(f.ledger,f.receipt),now);assert.equal(r.rows.length,1);assert.deepEqual(r.inboxOutputNumbers,[]);
+});
+test('open ledger identity, unavailable immutable inbox receipt, and idle input do not disappear',async()=>{
+ const f=inboxFixture(); assert.equal((await excludeVerifiedFactoryPublications([f.row],bucket(f.ledger,null),now)).rows.length,1);
+ f.ledger.entries=[{id,profileId:profile,platform:'TikTok',firstSeen:due,lastSeen:now-1000,state:'verification_required'}];
+ const b=bucket(f.ledger,f.receipt);assert.equal((await excludeVerifiedFactoryPublications([f.row],b,now)).rows.length,1);assert.deepEqual(b.calls,[OVERDUE_LEDGER_KEY]);
+ const idle=bucket(f.ledger,f.receipt);f.row.fields.Publish_Status='Failed';assert.equal((await excludeVerifiedFactoryPublications([f.row],idle,now)).rows.length,1);assert.deepEqual(idle.calls,[]);
 });
 
