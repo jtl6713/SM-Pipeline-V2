@@ -436,6 +436,8 @@ def worker_shared_workload_lease():
     # All errors and lack of capacity fail closed; no side effects to source
     # idea status, R2 queues, Supabase or provider publication.
     result = {"ok": True, "admitted": granted, "retry_after_seconds": 30, "recovery_probe": recovery_probe}
+    if granted and workload_governor.canonical_admission_enabled():
+        result["pending_variant_admission"] = "studio.pending-variant-admission.1"
     if not granted and denial:
         result["denial_reason"] = denial[0]
     response = jsonify(result)
@@ -469,7 +471,8 @@ def canonical_admission_lease_route():
     if reason == "invalid_lease_identity":
         return jsonify(ok=False, error=reason), 422
     response = jsonify(ok=True, admitted=accepted, denial_reason=reason,
-                       lane="canonical_metadata_only")
+                       lane="canonical_metadata_only",
+                       **({"pending_variant_admission":"studio.pending-variant-admission.1"} if accepted else {}))
     response.headers["Cache-Control"] = "no-store"
     return response, 200 if accepted else 429
 
@@ -1017,7 +1020,7 @@ def run_stage(stage_name: str):
         try:
             if trusted_production_request_id != canonical_owner[0]:
                 raise ValueError("canonical_owner_not_trusted")
-            validate_recovery_promotion_authority(*canonical_owner, automatic_only=True,pending_variants=pending_variants)
+            validate_recovery_promotion_authority(*canonical_owner, automatic_only=True,**({"pending_variants":True} if pending_variants else {}))
             permitted, _ = workload_governor.canonical_admission_lease("renew", canonical_owner[1], canonical_token)
             if not permitted:
                 raise ValueError("canonical_admission_lease_lost")

@@ -1642,9 +1642,9 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     // Transfer the initial turn directly to the exact canonical metadata
     // lane, before creating/cropping any variant. Repeated or rejected turns
     // retain the ordinary repair path instead of indefinitely yielding.
-    const admissionJob=options.readyAdmissionTurn?.canonicalJob;
+    const admissionJob=options.canonicalJob;
     if(options.readyAdmissionTurn?.firstVariantTurn===true &&
-        pendingVariantAdmissionEnabled(env) && admissionJob &&
+        pendingVariantAdmissionEnabled(env,options.pendingVariantSupported) && admissionJob &&
         pendingVariantAdmissionScope(admissionJob,idea,current,
           item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null),item4AssetManifest(current)) &&
         selectedVoReady(idea,current,timedScriptFromNotes(f(current,"Production_Notes")),item4AssetManifest(current))){

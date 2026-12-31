@@ -5,8 +5,8 @@ import {validHandoffClock} from "./idea-production-handoff-sla.mjs";
 // Idea and request before permitting a metadata-only canonical transaction.
 // Only the exact machine-selected narrated video family can use the first
 // rollout. All other routes keep the existing complete-variant gate.
-export function pendingVariantAdmissionEnabled(env) {
-  return String(env?.STUDIO_PENDING_VARIANT_ADMISSION_ENABLED||"").toLowerCase()==="true";
+export function pendingVariantAdmissionEnabled(env,runnerSupported=false) {
+  return runnerSupported===true && String(env?.STUDIO_PENDING_VARIANT_ADMISSION_ENABLED??"true").toLowerCase()==="true";
 }
 export function pendingVariantAdmissionScope(job,idea,request,plan,masters){
   const i=idea?.fields||{}, r=request?.fields||{}, c=job?.handoff_clock;
@@ -22,6 +22,18 @@ export function pendingVariantAdmissionScope(job,idea,request,plan,masters){
       a.media_asset_record_id===selected[n]&&String(a.google_drive_file_id||"").trim()&&
       /^image\//i.test(String(a.mime_type||""))) &&
     !/factory[-_ ]revision|origin=(?:finished-video|az-finished-video|vibe-cut|story-first|scripted-short)/i.test(String(r.Production_Notes||""));
+}
+// A newly created actual output has identity and directives, but no render or
+// publishing capability. Keep explicit operator holds if present; do not add one.
+export function pendingVariantOutputSeed(seed){
+  const out={...seed,Output_Status:"In Production",Render_Status:null,
+    Review_Status:"Pending Review",Publish_Status:"Not Ready",Auto_Publish_Enabled:false,
+    Asset_Need_Status:"Not Needed",Asset_Selection_Status:null,Selected_Assets_JSON:null,Render_Clip_List_JSON:null,
+    Composition_ID:null,Render_Total_Frames:0,Selected_Clip_Count:0,
+    Final_File_URL:null,Final_File_ID:null,Output_URL:null,Publish_Asset_URL:null,
+    Remotion_Job_ID:null,Remotion_Status_URL:null,Remotion_Props_JSON:null};
+  for(const key of ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"])delete out[key];
+  return out;
 }
 export function preparedCanonicalAdmission(job,idea,request,clock,{variantsReady,pendingVariantScope=false,sourceMatches,revisionOpen,jobStarted,automaticOrigin}){
   const i=idea?.fields||{},r=request?.fields||{};
@@ -66,7 +78,7 @@ export function selectCanonicalAdmissionBatch(jobs,now=Date.now()){
       seenIdeas.add(job.idea_id);seenRequests.add(canonicalRequestId(job));return true;
     }).slice(0,CANONICAL_ADMISSION_BATCH_LIMIT);
 }
-export async function canonicalAdmissionLease(env,action,ideaId,token,{transport=fetch}={}){
+export async function canonicalAdmissionLease(env,action,ideaId,token,{transport=fetch,onCapabilities=()=>{}}={}){
   if(!["claim","renew","release"].includes(action)||!ID.test(ideaId||"")||
      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(token||""))return false;
   const base=String(env?.PIPELINE_RUNNER_URL||"").replace(/\/+$/,"");
@@ -77,7 +89,9 @@ export async function canonicalAdmissionLease(env,action,ideaId,token,{transport
       method:"POST",redirect:"manual",headers:{"Content-Type":"application/json","X-Pipeline-Secret":key},
       body:JSON.stringify({action,idea_id:ideaId,token}),signal:AbortSignal.timeout(7000)});
     const body=await r.json();
-    return r.ok&&body?.ok===true&&body.admitted===true&&body.lane==="canonical_metadata_only";
+    const granted=r.ok&&body?.ok===true&&body.admitted===true&&body.lane==="canonical_metadata_only";
+    if(granted)onCapabilities(body.pending_variant_admission==="studio.pending-variant-admission.1");
+    return granted;
   }catch{return false;}
 }
 // Deliberately separate from processReadyProductionClaim: its normal call

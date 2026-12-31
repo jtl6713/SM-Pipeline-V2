@@ -1,4 +1,4 @@
-import { preparedCanonicalAdmission, canonicalAdmissionNotStarted, pendingVariantAdmissionEnabled, pendingVariantAdmissionScope } from "./canonical-admission-batch.mjs";
+import { preparedCanonicalAdmission, canonicalAdmissionNotStarted, pendingVariantAdmissionEnabled, pendingVariantAdmissionScope, pendingVariantOutputSeed } from "./canonical-admission-batch.mjs";
 import { directHandoffClock, directHandoffRequestMatches, isDirectHandoffSource } from "./direct-production-handoff-sla.mjs";
 import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla, recordCommittedHandoffObservation, projectHandoffRequestProfile } from "./idea-production-handoff-sla.mjs";
 import { selectedVoDeliveryRequestMatches, selectedVoReady } from "./selected-voiceover-intake.mjs";
@@ -11844,13 +11844,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     if(options.pendingVariantAdmission===true){
       // No user hold; these are genuine unapproved, non-renderable Production
       // identities. The normal Producer stamps a verified source package.
-      seed={...seed,Output_Status:"In Production",Render_Status:null,
-        Review_Status:"Pending Review",Publish_Status:"Not Ready",Auto_Publish_Enabled:false,
-        Asset_Selection_Status:null,Selected_Assets_JSON:null,Render_Clip_List_JSON:null,
-        Composition_ID:null,Render_Total_Frames:0,Selected_Clip_Count:0};
-      delete seed.Scheduled_Post_Date;
-      delete seed.Studio_Scheduled_At;
-      delete seed.YouTube_Scheduled_Publish_At;
+      seed=pendingVariantOutputSeed(seed);
     }
     let atomicSeedSchedule = null;
     let atomicSeedVacate = false;
@@ -13327,7 +13321,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       requestRecordId,
       requestRecord,
       contentItemId,
-      { routingOnly: true, pendingVariantAdmission:options.pendingVariantAdmission===true,recoveryHold: options.recoveryHold === true,
+      { routingOnly: true, recoveryHold: options.recoveryHold === true, pendingVariantAdmission:options.pendingVariantAdmission===true,
         recoveryReviewOnly: options.recoveryReviewOnly === true,
         promotionReadbackRecovery: options.promotionReadbackRecovery === true,
         cityIslandMissingOnly:options.cityIslandMissingOnly===true,
@@ -13673,7 +13667,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   const admission=internalOptions.canonicalAdmissionOnly===true?internalOptions.canonicalAdmission:null;
   const requireAdmission=async()=>{if(admission)await admission.assertOwned();};
   // Server-controlled only. Never accept pending-source mode from the HTTP body.
-  const pendingVariantAdmission=Boolean(admission && pendingVariantAdmissionEnabled(env) &&
+  const pendingVariantAdmission=Boolean(admission && pendingVariantAdmissionEnabled(env,admission.pendingVariantSupported) &&
     pendingVariantAdmissionScope(admission.job,ideaRecord,requestRecord,
       item4ParseJson(f(requestRecord,"Studio_Output_Plan_JSON"),null),item4AssetManifest(requestRecord)));
   if(internalOptions.canonicalAdmissionOnly===true){
@@ -13698,7 +13692,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   if (hasItem4Source) {
     // 37-still Bridge drafts already have Ready crops. Re-running plan
     // relink + variant upsert on Approve exhausts the Worker and returns 500.
-    if (!pendingVariantAdmission && !autonomousPlanVariantsReady(requestRecord)) {
+    if (!pendingVariantAdmission) {
+    if (!autonomousPlanVariantsReady(requestRecord)) {
       try {
         requestRecord = await item4ReconcileEnabledPlanOutputs(env, requestRecord);
         requestRecord = await ensureItem4VariantsReadyForPromotion(
@@ -13712,6 +13707,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
         if (error instanceof HttpError) throw error;
         throw new HttpError(409, error?.message || "Could not finish platform media before approve. Wait a moment and try again.");
       }
+    }
     }
     const bridgePreflight = await item4SourceToProductionBridgePreflight(env, requestRecord, ideaRecord,{pendingVariantAdmission});
     if (!bridgePreflight.ready) {

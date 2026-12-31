@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 
 from airtable.client import AirtableClient
 from airtable.constants import PRODUCTION_REQUESTS_TABLE, SOURCE_CANDIDATES_TABLE
@@ -127,7 +128,17 @@ def validate_recovery_promotion_authority(request_id, idea_id, *,
         source = _unpack(idea_fields.get("Studio_Automatic_Selected_VO_Source"), {})
         arming = _unpack(idea_fields.get("Studio_Idea_Arming_Receipt"), {})
         masters = _unpack(fields.get("Studio_Master_Assets_JSON"), [])
-        selected = receipt.get("selected_ids") if isinstance(receipt, dict) else None
+        if not all(isinstance(x,dict) for x in (receipt,source,arming)):
+            raise ValueError("canonical_pending_variant_authority_invalid")
+        selected = receipt.get("selected_ids")
+        try:
+            armed_at, qualified_at, accepted_at = (datetime.fromisoformat(str(v).replace("Z","+00:00")) for v in
+                (arming.get("armed_at"),source.get("source_revision"),receipt.get("accepted_at")))
+            valid_times = all(t.tzinfo is not None for t in (armed_at,qualified_at,accepted_at)) and armed_at <= qualified_at <= accepted_at
+        except (TypeError,ValueError):
+            valid_times = False
+        profile = idea_fields.get("Content_Profile")
+        revision_pattern = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
         expected = {(p, t, "9:16") for p, t in (
             ("Facebook", "Reel"), ("Facebook", "Story"), ("Instagram", "Reel"),
             ("Instagram", "Story"), ("TikTok", "Video Draft"), ("YouTube", "Short"))}
@@ -140,9 +151,14 @@ def validate_recovery_promotion_authority(request_id, idea_id, *,
                 or len(set(selected)) != len(selected)
                 or receipt.get("schema") != "studio.selected-vo.1"
                 or receipt.get("request_id") != request_id
-                or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", revision)
+                or not REC_ID.fullmatch(str(receipt.get("actor_id") or ""))
+                or not valid_times or not re.fullmatch(revision_pattern, str(revision))
+                or not re.fullmatch(revision_pattern, str(arming.get("selection_revision") or ""))
+                or not isinstance(profile,list) or len(profile)!=1 or arming.get("profile_id")!=profile[0]
+                or source.get("selection_policy")!="eligible-distinct-originals-quality-first-stable-order"
+                or type(source.get("required")) is not int or not 2<=source["required"]<=len(selected)
                 or ("[selected-vo-intake.1] " + ",".join(selected)) not in notes.splitlines()
-                or ("[selected-vo-revision.1] " + revision) not in notes.splitlines()
+                or ("[selected-vo-revision.1] " + str(revision)) not in notes.splitlines()
                 or not isinstance(source,dict) or source.get("schema") != "studio.automatic-selected-vo-source.1"
                 or source.get("intent_id") != revision or source.get("selected_ids") != selected
                 or source.get("collected_ids") != selected or source.get("excluded_ids") != []

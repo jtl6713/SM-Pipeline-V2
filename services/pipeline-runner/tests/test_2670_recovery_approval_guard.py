@@ -219,11 +219,14 @@ def test_pending_variant_admission_is_exact_automatic_six_destination_only():
     idea = {"Candidate_Status":"Approved","Studio_Production_Mode":"automatic",
             "Studio_Production_Source":"idea","Idea_Summary":"Verified idea",
             "Studio_Selected_VO_Receipt":{"schema":"studio.selected-vo.1","selected_ids":selected,
-                                          "selection_revision":revision,"request_id":REQ},
+                                          "selection_revision":revision,"request_id":REQ,"actor_id":IDEA,"accepted_at":"2026-12-31T21:00:02Z"},
             "Studio_Automatic_Selected_VO_Source":{"schema":"studio.automatic-selected-vo-source.1",
-                "intent_id":revision,"selected_ids":selected,"collected_ids":selected,"excluded_ids":[]},
+                "intent_id":revision,"selected_ids":selected,"collected_ids":selected,"excluded_ids":[],
+                "source_revision":"2026-12-31T21:00:01Z","required":2,"selection_policy":"eligible-distinct-originals-quality-first-stable-order"},
             "Studio_Idea_Arming_Receipt":{"schema":"studio.idea-arming.1","source":"library_selection_ready",
-                                         "idea_id":IDEA,"selected_ids":selected,"request_id":None},
+                                         "idea_id":IDEA,"selected_ids":selected,"request_id":None,"profile_id":IDEA,
+                                         "selection_revision":revision,"armed_at":"2026-12-31T21:00:00Z"},
+            "Content_Profile":[IDEA],
             "Studio_Candidate_Auto_Assigned_Ids":selected,"Verified_Library_Asset_IDs":selected}
     read = client.get_record
     client.get_record=lambda table, rid: {"id":IDEA,"fields":idea} if rid==IDEA else read(table,rid)
