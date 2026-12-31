@@ -645,3 +645,21 @@ test("canonical unreviewed statuses match formal Factory visibility without auto
     assert.ok(result.findings.some(f=>f.reason==="review_handoff_status_mismatch"));
   }
 });
+
+test("retained Quality lookup is exact ID indexed and bounded, with no status exclusion or broad scan",async()=>{
+ const ids=["recAAAAAAAAAAAAAA","recBBBBBBBBBBBBBB"],calls=[];
+ const r=await scanRecentProductionFactoryHandoffs({read:async path=>{calls.push(path);return [];},scope:"retained_cases",retainedTargets:ids,limit:4});
+ assert.equal(r.scope,"exact_retained_quality_cases");assert.equal(calls.length,1);
+ assert.match(calls[0],/^production_requests\?airtable_record_id=in\.\(recAAAAAAAAAAAAAA,recBBBBBBBBBBBBBB\)/);
+ assert.doesNotMatch(calls[0],/request_status=/);assert.match(calls[0],/&limit=4$/);
+ await assert.rejects(scanRecentProductionFactoryHandoffs({read:async()=>[],scope:"retained_cases",retainedTargets:[ids[0],ids[0]],limit:4}));
+ await assert.rejects(scanRecentProductionFactoryHandoffs({read:async()=>[],scope:"retained_cases",retainedTargets:["malformed"],limit:4}));
+});
+
+test("exact retained cancelled and draft requests preserve deliberate inactive dispositions without child reads",async()=>{
+ const ids=["recAAAAAAAAAAAAAA","recBBBBBBBBBBBBBB"],calls=[];
+ const requests=ids.map((airtable_record_id,i)=>({airtable_record_id,request_status:i?"Draft":"Cancelled",promoted_content_item_id:"11111111-1111-1111-1111-111111111111",output_plan:{items:[{platform:"Facebook",output_type:"Story"}]}}));
+ const r=await scanRecentProductionFactoryHandoffs({read:async path=>{calls.push(path);return requests},scope:"retained_cases",retainedTargets:ids,limit:4});
+ assert.equal(calls.length,1);assert.equal(r.reports.length,2);assert.ok(r.reports.every(x=>x.status==="verification_required"&&x.stage==="holds"));
+ assert.ok(r.findings.every(x=>x.reason==="retained_request_not_currently_in_production"));
+});

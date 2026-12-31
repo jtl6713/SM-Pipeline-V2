@@ -15,6 +15,20 @@ const count=v=>Number.isSafeInteger(v)&&v>=0&&v<=80?v:null;
 const time=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now;
 const safeAt=(value,now)=>{const at=Date.parse(value);return time(at,now)?at:null;};
 const key=r=>r.requestId+":"+String(r.contentId??"unlinked");
+const REVIEW_OWNER=new Set(["stuck_production","failed","factory_approval_recovery","quality_agent"]);
+const reviewOwner=stage=>["plan","fanout","produce"].includes(stage)?"stuck_production":stage==="publish"?"failed":["media","factory","verification","approval"].includes(stage)?"factory_approval_recovery":"quality_agent";
+const REVIEW_STATUS=new Set(["exact_identity_unverified","open_or_blocked","progress_requires_independent_proof","independent_fanout_stage_verified"]);
+// Fair oldest-first round over the durable case identities. Uninspected
+// cases come first; a later sweep revisits the oldest completed inspection.
+export function selectRetainedQualityCases(state,limit,{now=Date.now(),minReinspectionAge=0,uninspectedOnly=false}={}){
+ const n=Math.max(0,Math.min(8,Number(limit)||0)),selected=[],ids=new Set();
+ for(const c of [...(state?.cases??[])].sort((a,b)=>(a.lastReinspectionAt??0)-(b.lastReinspectionAt??0)||a.firstSeen-b.firstSeen||key(a).localeCompare(key(b)))){
+  if(selected.length>=n)break;
+  if(ids.has(c.requestId)||c.lastReinspectionAt&&(uninspectedOnly||now-c.lastReinspectionAt<minReinspectionAge))continue;
+  ids.add(c.requestId);selected.push({requestId:c.requestId,contentId:c.contentId??null});
+ }
+ return selected;
+}
 function observedCases(report) {
  if(report?.status!=="ok"||!Array.isArray(report.reports)||report.reports.length>8||report.scanned!==report.reports.length)return null;
  const result=[];
@@ -37,7 +51,7 @@ function validState(v,now) {
  return v?.schema===1&&(v.governance===undefined||validQualityGovernance(v.governance,v.lastAttempt?.settledAt))&&time(v.lastAttempt?.settledAt,now)&&time(v.lastAttempt?.startedAt,v.lastAttempt.settledAt)&&
   ["checked","unavailable"].includes(v.lastAttempt.status)&&Array.isArray(v.cases)&&v.cases.length<=CAP&&
   v.cases.every(c=>RECORD.test(c.requestId)&&(c.planIdentity===undefined||typeof c.planIdentity==="string"&&/^[a-f0-9]{64}$/.test(c.planIdentity))&&(!c.contentId||OWNER_ID.test(c.contentId))&&OPEN.has(c.firstStatus)&&
-   STATUS.has(c.lastStatus)&&time(c.firstSeen,now)&&time(c.lastSeen,now)&&c.lastSeen>=c.firstSeen&&
+   STATUS.has(c.lastStatus)&&(c.lastReinspectionAt===undefined&&c.reinspectionStatus===undefined||time(c.lastReinspectionAt,now)&&c.lastReinspectionAt>=c.firstSeen&&REVIEW_STATUS.has(c.reinspectionStatus)&&(c.reinspectionOwner===undefined||REVIEW_OWNER.has(c.reinspectionOwner)))&&time(c.firstSeen,now)&&time(c.lastSeen,now)&&c.lastSeen>=c.firstSeen&&
    (c.lastBlockingAt===undefined||(time(c.lastBlockingAt,c.lastSeen)&&c.lastBlockingAt>=c.firstSeen&&(STAGE.has(c.lastBlockingStage)||c.lastBlockingStage==="unknown"))))&&
   new Set(v.cases.map(key)).size===v.cases.length&&typeof v.coverageLimited==="boolean"&&
   (v.technicalProofs===undefined||(Array.isArray(v.technicalProofs)&&v.technicalProofs.length<=TECHNICAL_CAP&&
@@ -58,7 +72,7 @@ export async function readQualityFactoryActivity(bucket,now=Date.now()) {
  if(!validState(state,now))throw Error("invalid_quality_activity_state");
  return {state,etag:object.etag};
 }
-export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations},now=Date.now()) {
+export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations,retainedTargets},now=Date.now()) {
  if(!time(startedAt,settledAt)||!time(settledAt,now))return null;
  // A late settlement from an old tick may not overwrite a newer invocation.
  if(previous&&startedAt<=previous.lastAttempt.startedAt)return null;
@@ -84,7 +98,7 @@ export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report
    // chronological relationship to an independent saved-plan readback.
    const blocking=OPEN.has(row.status)?{lastBlockingAt:checkedAt,lastBlockingStage:row.stage}:
     OPEN.has(prior.lastStatus)?{lastBlockingAt:prior.lastSeen,lastBlockingStage:code(prior.lastStage,STAGE)}:{};
-   cases.set(id,{...prior,...blocking,...planned,lastSeen:checkedAt,lastStatus:row.status,lastStage:row.stage});
+   cases.set(id,{...prior,...blocking,...planned,...(prior.lastReinspectionAt&&OPEN.has(row.status)?{reinspectionStatus:"open_or_blocked"}:{}),lastSeen:checkedAt,lastStatus:row.status,lastStage:row.stage});
   } else if(OPEN.has(row.status)) {
    if(cases.size>=CAP){coverageLimited=true;continue;}
    cases.set(id,{requestId:row.requestId,contentId:row.contentId,firstSeen:checkedAt,lastSeen:checkedAt,
@@ -108,6 +122,24 @@ export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report
    retainGovernance(previous?.governance,governance):null;
  // An invalid/missing current governance read must never freshen prior evidence.
  const currentGovernance=proposed&&validQualityGovernance(proposed,settledAt)?proposed:previous?.governance;
+ // Exact target selection is internal to the scheduled scan. Never treat
+ // an absent row, changed content identity or mere status as a verified exit.
+ if(checked&&report.scope==="exact_retained_quality_cases"&&Array.isArray(retainedTargets)&&retainedTargets.length<=8&&new Set(retainedTargets.map(r=>r.requestId)).size===retainedTargets.length){
+  for(const target of retainedTargets){
+   const id=key(target),prior=cases.get(id),before=(previous?.cases??[]).find(c=>key(c)===id);
+   if(!prior)continue;
+   const row=rows.find(r=>key(r)===id),obs=fanoutObservations?.find(o=>o.requestId===target.requestId&&o.contentId===target.contentId);
+   const milestone=currentGovernance?.independentVerification?.factory?.milestones?.find(m=>m.requestId===target.requestId&&m.contentId===target.contentId);
+   // A previously observed exact plan and later independent saved-boundary
+   // and positive Factory evidence verify only that fanout stage, not creative
+   // clearance or the entire request. Historical identity gaps stay retained.
+   const verified=!!row&&!!obs?.complete&&before?.lastBlockingStage==="fanout"&&before.planIdentity===obs.plan&&
+    !!milestone?.fanoutResolutionVerified&&milestone.factoryVisibilityVerified&&milestone.boundaryAt>before.lastBlockingAt&&
+    milestone.verifiedAt>=startedAt;
+   const reinspectionStatus=!row?"exact_identity_unverified":verified?"independent_fanout_stage_verified":OPEN.has(row.status)?"open_or_blocked":"progress_requires_independent_proof";
+   cases.set(id,{...prior,lastReinspectionAt:checkedAt,reinspectionStatus,reinspectionOwner:row?reviewOwner(row.stage):"quality_agent"});
+  }
+ }
  const next={schema:1,lastAttempt,technicalProofs,...(currentGovernance?{governance:currentGovernance}:{}),lastScan:checked?{checkedAt,scanned:report.scanned,
   repairRequired:report.incomplete_count,verificationRequired:report.verification_required_count,
   findings:report.findings.length,priorFactoryReview:rows.filter(r=>r.status==="past_factory_review").length,
@@ -147,6 +179,10 @@ export function summarizeQualityFactoryActivity(state,now=Date.now()) {
   retainedCases:{source:"bounded_observed_request_cases",retained:state.cases.length,
    distinctRequests:new Set(state.cases.map(c=>c.requestId)).size,
    lastBlockingObservationKnown:state.cases.filter(c=>Number.isSafeInteger(c.lastBlockingAt)).length,
+   exactReinspected:state.cases.filter(c=>Number.isSafeInteger(c.lastReinspectionAt)).length,
+   exactReinspectionRemaining:state.cases.filter(c=>!Number.isSafeInteger(c.lastReinspectionAt)).length,
+   exactReinspectionDispositions:Object.fromEntries([...REVIEW_STATUS].map(s=>[s,state.cases.filter(c=>c.reinspectionStatus===s).length])),
+   exactReinspectionOwners:Object.fromEntries([...REVIEW_OWNER].map(s=>[s,state.cases.filter(c=>c.reinspectionOwner===s).length])),
    oldestSeen:state.cases.length?Math.min(...state.cases.map(c=>c.firstSeen)):null,
    cap:CAP,coverageLimited:state.coverageLimited,independentExitProofConnected:state.governance?.schema===2}};
 }

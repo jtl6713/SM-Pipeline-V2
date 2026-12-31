@@ -4,7 +4,7 @@ import {
   matchesStaleTikTokReviewSignature,
 } from "./quality-factory-handoff.mjs";
 import {retryHeartbeatReceipt} from "./recovery-heartbeat-watchdog.mjs";
-import {recordQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
+import {recordQualityFactoryActivity,readQualityFactoryActivity,selectRetainedQualityCases} from "./quality-factory-activity-5787.mjs";
 import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
 import {collectQualityGovernance,GOVERNANCE_PROFILES} from "./quality-lifecycle-governance.mjs";
 import {readHomeAgentActivity} from "./recovery-agent-activity-home.mjs";
@@ -66,14 +66,14 @@ export function qualityFactoryHandoffCronReceipt(report) {
  */
 async function runQualityFactoryHandoffCronImpl({
   read,readPreview,logger=()=>{},limit=4,
-  canaryRecordId=null,repair=null,minute=null,renderClaimQa=null,onObservation=null,onTechnicalObservation=null,onTechnicalCandidates=null,onFanoutObservations=null,
+  canaryRecordId=null,repair=null,minute=null,renderClaimQa=null,onObservation=null,onTechnicalObservation=null,onTechnicalCandidates=null,onFanoutObservations=null,retainedTargets=[],
 }={}) {
   // Preserve the bounded read/preview budget. Dedicated ticks inspect both
   // ends of the completed Becky recovery inventory, using the durable heal
   // resolution timestamp rather than the potentially stale request updated_at.
   // Sampling is not exhaustive or a creative approval. Other ticks retain
   // recent and unresolved producer coverage.
-  const scope=minute===7||minute===37?"unresolved_oldest":
+  const scope=retainedTargets.length?"retained_cases":minute===7||minute===37?"unresolved_oldest":
     minute===17||minute===47?"unresolved_newest":
     minute===22?"recovered_oldest":minute===52?"recovered_newest":
     minute===12?"fanout_recovered_oldest":minute===42?"fanout_recovered_newest":"recent";
@@ -86,8 +86,8 @@ async function runQualityFactoryHandoffCronImpl({
   // Eight bounded unresolved requests are inspected per failure tick, enough to
   // include the original Miami 2026-12-12 8-request stalled stamp cohort.
   // The ordinary recent and recovered checks keep their previous read budgets.
-  const scopedLimit=scope.startsWith("unresolved_")?Math.max(8,Number(limit)||4):limit;
-  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit:scopedLimit,scope,onTechnicalCandidates,onFanoutObservations});
+  const scopedLimit=scope.startsWith("unresolved_")||scope==="retained_cases"&&(minute===7||minute===37)?Math.max(8,Number(limit)||4):limit;
+  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit:scopedLimit,scope,retainedTargets:retainedTargets.map(t=>t.requestId),onTechnicalCandidates,onFanoutObservations});
   if(typeof onObservation==="function")onObservation(report);
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);
@@ -167,9 +167,15 @@ async function runQualityFactoryHandoffCronImpl({
 export async function runQualityFactoryHandoffCron({activityBucket,...options}={}) {
   if(!activityBucket)return runQualityFactoryHandoffCronImpl(options);
   const startedAt=Date.now();
-  let report=null,receipt=null,technicalObservation=null,technicalCandidates=null,fanoutObservations=null;
+  let report=null,receipt=null,technicalObservation=null,technicalCandidates=null,fanoutObservations=null,retainedTargets=[];
+  // Replace four existing bounded slots; do not add Supabase queries or a schedule.
+  // The small fixed R2 activity receipt provides a fair exact-ID worklist.
+  if([2,7,32,37].includes(options.minute)){
+    try{retainedTargets=selectRetainedQualityCases((await readQualityFactoryActivity(activityBucket,startedAt))?.state,options.minute===7||options.minute===37?8:4,{now:startedAt,minReinspectionAge:24*60*60_000,uninspectedOnly:options.minute===7||options.minute===37});}
+    catch{console.warn("QUALITY_RETAINED_CASE_WORKLIST unavailable");}
+  }
   try {
-    receipt=await runQualityFactoryHandoffCronImpl({...options,onObservation:value=>{report=value;},onTechnicalObservation:value=>{technicalObservation=value;},onTechnicalCandidates:value=>{technicalCandidates=value;},onFanoutObservations:value=>{fanoutObservations=value;}});
+    receipt=await runQualityFactoryHandoffCronImpl({...options,retainedTargets,onObservation:value=>{report=value;},onTechnicalObservation:value=>{technicalObservation=value;},onTechnicalCandidates:value=>{technicalCandidates=value;},onFanoutObservations:value=>{fanoutObservations=value;}});
     return receipt;
   } finally {
     try {
@@ -185,7 +191,7 @@ export async function runQualityFactoryHandoffCron({activityBucket,...options}={
           report,receipt,fanoutObservations,
         });
       } catch {console.warn("QUALITY_LIFECYCLE_GOVERNANCE unavailable");}
-      const observation={startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations};
+      const observation={startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations,retainedTargets};
       const status=await retryHeartbeatReceipt(()=>recordQualityFactoryActivity(activityBucket,observation),outcome=>console.info("QA_HEARTBEAT_RETRY_5787",JSON.stringify(outcome)));
       if(status!=="recorded")console.warn("QA_FACTORY_ACTIVITY_5787",status);
     } catch { console.warn("QA_FACTORY_ACTIVITY_5787","unavailable"); }

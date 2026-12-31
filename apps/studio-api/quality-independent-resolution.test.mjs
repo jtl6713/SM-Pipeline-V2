@@ -41,3 +41,28 @@ test("independent exact current PRO/PO plan + saved boundary + positive Factory 
  const invalid=verifyIndependentFactory({observations:[obs],boundary:{proofs:[{...boundary.proofs[0],outputIds:[id]}]},projection,qualityState,now});
  assert.equal(invalid.milestones.length,0);
 });
+
+test("one bounded pass drains 49 distinct immutable receipts, deduplicates, and never rereads on idle",async()=>{
+ const records=Array.from({length:50},(_,i)=>({...r,id:"rec"+String(i).padStart(14,"0")}));
+ const byKey=new Map(records.map(x=>["studio/state/recovery-4874/overdue-resolutions-v1/"+x.id+"/"+x.checkedAt+".json",{schema:1,...x}]));
+ const calls=[],b={get:async k=>{calls.push(k);const proof=byKey.get(k);return proof?{json:async()=>proof}:null;}};
+ const prior=await verifyIndependentPublication({ledger:{entries:[],resolved:[records[0]]},bucket:b,now});
+ const ledger={entries:[],resolved:records,factoryReceiptCohortResolved:records};
+ const next=await verifyIndependentPublication({ledger,prior,bucket:b,now:now+1});
+ assert.equal(next.attempted,49);assert.equal(next.verifiedThisCycle,49);assert.equal(next.remainingDistinctOutputs,0);
+ assert.equal(next.published,50);assert.equal(new Set(calls).size,50);assert.ok(validIndependentPublication(next,now+1));
+ const idle=await verifyIndependentPublication({ledger,prior:next,bucket:b,now:now+2});
+ assert.equal(idle.attempted,0);assert.equal(calls.length,50);
+});
+test("mixed missing receipts do not prevent other distinct verifications or bypass cooldown",async()=>{
+ const records=Array.from({length:55},(_,i)=>({...r,id:"rec"+String(i).padStart(14,"0")}));
+ const calls=[],b={get:async k=>{calls.push(k);const v=records.find(x=>k.includes(x.id));if(v===records[0])throw Error("unavailable");
+  return v===records[1]?null:{json:async()=>({schema:1,...v})};}};
+ const ledger={entries:[],resolved:records};
+ const first=await verifyIndependentPublication({ledger,bucket:b,now});
+ assert.equal(first.attempted,50);assert.equal(first.verifiedThisCycle,48);assert.equal(first.remainingDistinctOutputs,7);
+ assert.equal(first.unavailableThisCycle,1);assert.equal(first.mismatchedThisCycle,1);assert.ok(validIndependentPublication(first,now));
+ const second=await verifyIndependentPublication({ledger,prior:first,bucket:b,now:now+1});
+ assert.equal(second.attempted,5);assert.equal(second.remainingDistinctOutputs,2);assert.equal(new Set(calls).size,55);
+ assert.ok(validIndependentPublication(second,now+1));
+});

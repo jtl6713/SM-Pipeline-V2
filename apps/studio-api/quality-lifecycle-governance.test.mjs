@@ -55,3 +55,11 @@ test("only fixed exact receipts and bounded bytes; no scans or mutations",async(
  const oversized=governanceReadBucket({get:async()=>({size:8193,json:()=>{throw Error("must not decode")}})});
  await assert.rejects(oversized.get("studio/state/fbs3-saved-finish-cron-v1.json"));
 });
+
+test("bounded immutable receipt burst permits 50 exact keys, never repeats or exceeds cap",async()=>{
+ const calls=[],b=governanceReadBucket({get:async key=>{calls.push(key);return {size:1,json:async()=>({})}}});
+ const k=i=>"studio/state/recovery-4874/overdue-resolutions-v1/rec"+String(i).padStart(14,"0")+"/1798732800000.json";
+ for(let i=0;i<50;i++)await b.get(k(i));
+ await assert.rejects(b.get(k(50)));await assert.rejects(b.get(k(0)));
+ assert.equal(calls.length,50);assert.equal(b.budget().supabaseReads,0);
+});

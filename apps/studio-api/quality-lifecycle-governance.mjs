@@ -1,4 +1,4 @@
-import {verifyIndependentPublication,validIndependentPublication,verifyIndependentFactory,validIndependentFactory} from "./quality-independent-resolution.mjs";
+import {MAX_PUBLICATION_RECEIPT_READS,verifyIndependentPublication,validIndependentPublication,verifyIndependentFactory,validIndependentFactory} from "./quality-independent-resolution.mjs";
 // Independent Quality Agent governance; only existing R2 evidence. No native
 // admission, publishing, DB reads, media download, lease change or extra cron.
 export const GOVERNANCE_PROFILES=Object.freeze(["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"].sort());
@@ -42,8 +42,8 @@ export function governanceReadBucket(bucket){
  const used=new Set();let resolutionReads=0;
  return {get:async key=>{
   const exactResolution=/^studio\/state\/recovery-4874\/overdue-resolutions-v1\/rec[A-Za-z0-9]{14}\/[0-9]{13}\.json$/.test(key);
-  const cap=CAPS[key]??(exactResolution&&resolutionReads===0?8192:null)??(/^studio\/state\/home-dashboard-v3\/[a-f0-9]{64}\/head\.json$/.test(key)?524288:null);
-  if(!cap||used.has(key)||calls>=15)throw Error("quality_governance_read_budget");
+  const cap=CAPS[key]??(exactResolution&&resolutionReads<MAX_PUBLICATION_RECEIPT_READS?8192:null)??(/^studio\/state\/home-dashboard-v3\/[a-f0-9]{64}\/head\.json$/.test(key)?524288:null);
+  if(!cap||used.has(key)||calls>=14+MAX_PUBLICATION_RECEIPT_READS||!exactResolution&&calls-resolutionReads>=14)throw Error("quality_governance_read_budget");
   used.add(key);calls++;if(exactResolution)resolutionReads++;
   const object=await bucket.get(key);
   if(!object)return null;
@@ -168,15 +168,16 @@ function retainIndependentEvidence(previous,next){
   if(!prior&&verified.size>=80){publicationCapacity=true;continue;}verified.set(r.id,r);}
  const publication=[...verified.values()];
  const retries=new Map(old.publication.retry.filter(r=>r.retryAfter>next.checkedAt).map(r=>[r.id,r]));
- for(const r of p.retry)if(retries.has(r.id)||retries.size<16)retries.set(r.id,r);
+ for(const r of p.retry)if(retries.has(r.id)||retries.size<80)retries.set(r.id,r);
  for(const r of publication)if(retries.get(r.id)?.checkedAt<=r.checkedAt)retries.delete(r.id);
  const milestones=new Map(old.factory.milestones.map(r=>[r.requestId,r]));
  let factoryCapacity=old.factory.capacityLimited||f.capacityLimited;
  for(const r of f.milestones){const prior=milestones.get(r.requestId);if(prior?.verifiedAt>=r.verifiedAt)continue;
-  if(!prior&&milestones.size>=32){factoryCapacity=true;continue;}milestones.set(r.requestId,r);}
+  if(!prior&&milestones.size>=128){factoryCapacity=true;continue;}milestones.set(r.requestId,r);}
  return {publication:{...p,verified:publication,retry:[...retries.values()],capacityLimited:publicationCapacity,
   published:publication.filter(r=>r.disposition==="published").length,deliveredToInbox:publication.filter(r=>r.disposition==="delivered_to_inbox").length,
-  verifiedThisCycle:p.verifiedThisCycle&&p.verified.some(r=>!old.publication.verified.some(o=>o.id===r.id&&o.checkedAt>=r.checkedAt))?1:0},
+  // The new cycle's read counts describe that invocation, not CAS merge retries.
+  verifiedThisCycle:p.verifiedThisCycle},
   factory:{...f,milestones:[...milestones.values()],capacityLimited:factoryCapacity}};
 }
 export function retainGovernance(previous,next){
@@ -200,6 +201,6 @@ export function validQualityGovernance(g,now){
   g.savedFinish?.providerCompletionVerified===false&&Array.isArray(g.savedFinish.candidates)&&g.savedFinish.candidates.length<=2&&
   Array.isArray(g.savedFinish.pending)&&g.savedFinish.pending.length<=MAX_PENDING&&unique(g.savedFinish.pending.map(r=>r.outputNumber))&&
   g.savedFinish.pending.every(r=>count(r?.outputNumber)>0&&stamp(r.sourceCheckedAt,g.checkedAt)!==null&&stamp(r.firstSeen,r.sourceCheckedAt)!==null)&&
-  Number.isSafeInteger(g.budget?.r2Reads)&&g.budget.r2Reads>=0&&g.budget.r2Reads<=15&&count(g.budget?.r2Bytes)!==null&&g.budget.supabaseReads===0&&g.budget.providerWrites===0&&
+  Number.isSafeInteger(g.budget?.r2Reads)&&g.budget.r2Reads>=0&&g.budget.r2Reads<=14+MAX_PUBLICATION_RECEIPT_READS&&count(g.budget?.r2Bytes)!==null&&g.budget.supabaseReads===0&&g.budget.providerWrites===0&&
   (g.schema===1||(validIndependentPublication(g.independentVerification?.publication,g.checkedAt)&&validIndependentFactory(g.independentVerification?.factory,g.checkedAt)));
 }

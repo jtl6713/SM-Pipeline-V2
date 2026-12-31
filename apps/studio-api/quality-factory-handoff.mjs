@@ -665,28 +665,39 @@ export function auditFactoryCardProjection(sourceRows,needsEyesCards){
  * This sampler never runs from an untrusted public browser.
  */
 export async function scanRecentProductionFactoryHandoffs({
-  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",onTechnicalCandidates=null,onFanoutObservations=null,
+  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",retainedTargets=[],onTechnicalCandidates=null,onFanoutObservations=null,
 }={}) {
   if(typeof read!=="function") throw Error("authoritative Supabase read required");
   const n=Math.max(1,Math.min(8,Number(limit)||4));
   const failureScope=scope==="unresolved_oldest"||scope==="unresolved_newest";
   const recoveredScope=scope==="recovered_oldest"||scope==="recovered_newest";
   const fanoutScope=scope==="fanout_recovered_oldest"||scope==="fanout_recovered_newest";
-  if(scope!=="recent"&&!failureScope&&!recoveredScope&&!fanoutScope)throw Error("unknown handoff scan scope");
-  const scopeName=fanoutScope?"completed_automatic_library_fanout_recoveries":recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
-  const requests=await read("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
+  const retainedScope=scope==="retained_cases";
+  if(scope!=="recent"&&!failureScope&&!recoveredScope&&!fanoutScope&&!retainedScope)throw Error("unknown handoff scan scope");
+  if(retainedScope&&(!Array.isArray(retainedTargets)||!retainedTargets.length||retainedTargets.length>n||new Set(retainedTargets).size!==retainedTargets.length||!retainedTargets.every(id=>/^rec[A-Za-z0-9]{14}$/.test(id))))throw Error("invalid exact retained Quality targets");
+  const scopeName=retainedScope?"exact_retained_quality_cases":fanoutScope?"completed_automatic_library_fanout_recoveries":recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
+  const requests=await read(retainedScope?("production_requests?airtable_record_id=in.("+retainedTargets.join(",")+")&select=id,airtable_record_id,promoted_content_item_id,request_status,production_notes,output_plan,production_job,updated_at&limit="+n):("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
     // Every stalled I3/I4 photo-sequence handoff is a Quality candidate, not only library cited-trend jobs.
     // Miami 2026-12-12: the ordinary origin=autonomous request had 6 enabled destinations but only 3 links.
     +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
     +"&select=id,airtable_record_id,promoted_content_item_id,"
     +"request_status,production_notes,output_plan,production_job,updated_at"
-    +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
-  if(!Array.isArray(requests)||requests.length>n)throw Error("handoff request inventory unavailable");
-  const ids=[...new Set(requests.map(r=>str(r.promoted_content_item_id)).filter(x=>
+    +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n));
+  if(!Array.isArray(requests)||requests.length>n||retainedScope&&(requests.some(r=>!retainedTargets.includes(r.airtable_record_id))||new Set(requests.map(r=>r.airtable_record_id)).size!==requests.length))throw Error("handoff request inventory unavailable");
+  // Exact historical targets may have been intentionally cancelled or returned
+  // to draft. Do not treat them as active production or fetch their children.
+  const activeRequests=retainedScope?requests.filter(r=>["Promoted","Submitted"].includes(r.request_status)):requests;
+  const inspect=(request,details)=>retainedScope&&!activeRequests.includes(request)?{
+    request_id:request.airtable_record_id,content_item_id:request.promoted_content_item_id??null,
+    status:"verification_required",stage:"holds",expected_count:null,actual_count:null,linked_count:null,ready_count:0,
+    findings:[incident({stage:"holds",kind:"production_factory_handoff",reason:"retained_request_not_currently_in_production",remediation:"Keep deliberate draft/cancelled or other non-production state; Judy must verify owner-authorized disposition without resuming."})],
+    terminal:"requires_owner_disposition",publishing_authorized:false,
+  }:assessProductionFactoryHandoff({request,...details});
+  const ids=[...new Set(activeRequests.map(r=>str(r.promoted_content_item_id)).filter(x=>
     /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(x)))];
   if(!ids.length) {
-    const reports=requests.map(request=>assessProductionFactoryHandoff({
-      request,outputs:[],gallerySlides:null,factoryCards:null,checkedAt,
+    const reports=requests.map(request=>inspect(request,{
+      outputs:[],gallerySlides:null,factoryCards:null,checkedAt,
     }));
     return {
       schema:FACTORY_HANDOFF_SCHEMA,signature:FACTORY_HANDOFF_SIGNATURE,
@@ -717,7 +728,7 @@ export async function scanRecentProductionFactoryHandoffs({
     throw Error("handoff output inventory truncated; status unknown, not all-clear");
   // Native FK inventory: never clear production based only on output
   // existence. This includes orphaned outputs with a missing PRO link.
-  const typedRequests=requests.filter(r=>r.output_plan?.schema_version==="item4.output-plan.1");
+  const typedRequests=activeRequests.filter(r=>r.output_plan?.schema_version==="item4.output-plan.1");
   const proRequestIds=[...new Set(typedRequests.map(r=>r.id).filter(uuid))];
   const proLimit=8*24+1;
   let requestDestinations=[];
@@ -730,8 +741,8 @@ export async function scanRecentProductionFactoryHandoffs({
   }
   const narration=await scanNewStoryNarration(read,outputs,readPreview,checkedAt);
   const narrationFindings=narration.findings;
-  const reports=requests.map(request=>assessProductionFactoryHandoff({
-    narrationFindings,checkedAt,request,
+  const reports=requests.map(request=>inspect(request,{
+    narrationFindings,checkedAt,
     requestDestinations:request.output_plan?.schema_version==="item4.output-plan.1"&&uuid(request.id)
       ?requestDestinations.filter(p=>p.production_request_id===request.id):null,
     outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
@@ -740,7 +751,7 @@ export async function scanRecentProductionFactoryHandoffs({
   // Independent Quality correlation only; no additional canonical read or
   // public log payload. Keep exact typed plan/PO/PRO identities internal.
   if(typeof onFanoutObservations==="function")onFanoutObservations(await fingerprintFanoutObservations(requests.map((request,i)=>
-    compactFanoutObservation(request,outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
+    !activeRequests.includes(request)?null:compactFanoutObservation(request,outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
       requestDestinations.filter(p=>p.production_request_id===request.id),reports[i])).filter(Boolean)));
   // Internal opt-in correlation from the existing bounded canonical rows only.
   // Do not put output UUIDs / job identities in the public report or logs.

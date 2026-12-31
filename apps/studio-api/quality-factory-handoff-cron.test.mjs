@@ -417,3 +417,20 @@ test("scheduled observation persists actual bounded scan, manual path doesn't em
  assert.ok(unavailable.governance.checkedAt>=saved.governance.checkedAt);
 });
 
+
+test("scheduled retained-case backlog replaces the same existing SQL slot and records exact review",async()=>{
+ const {recordQualityFactoryActivity,readQualityFactoryActivity,QUALITY_ACTIVITY_KEY}=await import("./quality-factory-activity-5787.mjs");
+ let body=null,etag=null,writes=0;
+ const bucket={async get(key){return key===QUALITY_ACTIVITY_KEY&&body?{etag,size:body.length,json:async()=>JSON.parse(body)}:null},
+  async put(key,v){assert.equal(key,QUALITY_ACTIVITY_KEY);body=v;etag="etag"+(++writes);return {etag}}};
+ const id="recAAAAAAAAAAAAAA",contentId="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",at=Date.now()-10000;
+ await recordQualityFactoryActivity(bucket,{startedAt:at,settledAt:at+2,receipt:{status:"checked"},report:{status:"ok",checked_at:new Date(at+1).toISOString(),scanned:1,reports:[{request_id:id,content_item_id:contentId,status:"repair_required",stage:"fanout"}],incomplete_count:1,verification_required_count:0,findings:[]}},at+2);
+ const calls=[];await runQualityFactoryHandoffCron({minute:7,activityBucket:bucket,read:async path=>{calls.push(path);return []}});
+ assert.equal(calls.length,1);assert.match(calls[0],/^production_requests\?airtable_record_id=in\.\(recAAAAAAAAAAAAAA\)/);
+ assert.match(calls[0],/&limit=8$/);
+ const state=(await readQualityFactoryActivity(bucket)).state;
+ assert.equal(state.cases.length,1);assert.equal(state.cases[0].reinspectionStatus,"exact_identity_unverified");assert.equal(state.cases[0].reinspectionOwner,"quality_agent");
+ await new Promise(resolve=>setTimeout(resolve,5));const ordinary=[];
+ await runQualityFactoryHandoffCron({minute:7,activityBucket:bucket,read:async path=>{ordinary.push(path);return []}});
+ assert.equal(ordinary.length,1);assert.match(ordinary[0],/request_status=in\.\(Promoted,Submitted\)/);assert.match(ordinary[0],/updated_at\.asc/);
+});

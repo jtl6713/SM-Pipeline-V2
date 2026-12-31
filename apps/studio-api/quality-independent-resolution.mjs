@@ -5,7 +5,8 @@ const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const REASON=/^[a-z0-9_]{1,80}$/;
 const PREFIX="studio/state/recovery-4874/overdue-resolutions-v1/";
 const PLATFORMS=["Facebook","Instagram","TikTok","YouTube"];
-const MAX_VERIFIED=80,MAX_RETRY=16,MAX_MILESTONES=32;
+export const MAX_PUBLICATION_RECEIPT_READS=50;
+const MAX_VERIFIED=80,MAX_RETRY=80,MAX_MILESTONES=128;
 const stamp=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now;
 const positive=v=>Number.isSafeInteger(v)&&v>0;
 const unique=a=>new Set(a).size===a.length;
@@ -46,29 +47,36 @@ export async function verifyIndependentPublication({ledger,prior,bucket,now}){
  const retry=new Map((prior?.retry??[]).filter(r=>r.retryAfter>now).map(r=>[r.id,r]));
  const summaries=selectedSummaries(ledger,now);
  const outstanding=summaries.filter(r=>!confirmed.has(r.id)||confirmed.get(r.id).checkedAt<r.checkedAt);
- const target=outstanding.find(r=>(!retry.has(r.id)||retry.get(r.id).checkedAt!==r.checkedAt)&&(confirmed.has(r.id)||confirmed.size<MAX_VERIFIED));
  let status=ledger?"no_new_receipt":"source_unavailable",verifiedThisCycle=0,attempted=0;
- let capacityLimited=outstanding.some(r=>!confirmed.has(r.id)&&confirmed.size>=MAX_VERIFIED);
- if(target){
-  attempted=1;
-  let proof;
+ let capacityLimited=false,unavailable=0,mismatched=0;
+ // Drain exact, unique outstanding immutable receipts in this same invocation.
+ // No read is repeated for a confirmed revision; each failure retains cooldown.
+ for(const target of outstanding){
+  if(attempted>=MAX_PUBLICATION_RECEIPT_READS)break;
+  if(retry.get(target.id)?.checkedAt===target.checkedAt)continue;
+  if(!confirmed.has(target.id)&&confirmed.size>=MAX_VERIFIED){capacityLimited=true;continue;}
+  attempted++;
+  let proof,failed=false;
   try{const object=await bucket.get(resolutionKey(target));proof=object?await object.json():null;}
-  catch{status="receipt_unavailable";}
+  catch{unavailable++;failed=true;}
   if(sameImmutable(target,proof)){
-    // The independent consumer compares the durable canonical/provider
-    // evidence and immutable receipt, but performs no new provider lookup.
     confirmed.set(target.id,{id:target.id,profileId:target.profileId,platform:target.platform,disposition:target.disposition,
       checkedAt:target.checkedAt,firstSeen:target.firstSeen,resolvedAt:target.resolvedAt,verifiedAt:now});
-    retry.delete(target.id);verifiedThisCycle=1;status="independently_verified";
+    retry.delete(target.id);verifiedThisCycle++;
   }else{
-    if(status!=="receipt_unavailable")status="missing_or_mismatched_receipt";
+    if(!failed)mismatched++;
     if(retry.size<MAX_RETRY||retry.has(target.id))retry.set(target.id,{id:target.id,checkedAt:target.checkedAt,retryAfter:now+15*60000});
     else capacityLimited=true;
   }
- }else if(outstanding.length)status=capacityLimited?"capacity_limited":"awaiting_retry";
+ }
+ if(verifiedThisCycle)status="independently_verified";
+ else if(unavailable)status="receipt_unavailable";
+ else if(mismatched)status="missing_or_mismatched_receipt";
+ else if(outstanding.length)status=capacityLimited?"capacity_limited":"awaiting_retry";
  const verified=[...confirmed.values()];
  return {source:"independent_immutable_publication_receipt",status,attempted,verifiedThisCycle,
   distinctSourceOutputs:summaries.length,remainingDistinctOutputs:outstanding.length-verifiedThisCycle,
+  unavailableThisCycle:unavailable,mismatchedThisCycle:mismatched,
   verified,retry:[...retry.values()],capacityLimited,providerLookupPerformed:false,
   published:verified.filter(v=>v.disposition==="published").length,
   deliveredToInbox:verified.filter(v=>v.disposition==="delivered_to_inbox").length};
@@ -77,7 +85,8 @@ const validPublicationProof=(r,now)=>fullIdentity(r)&&validDisposition(r)&&valid
 export function validIndependentPublication(v,now){
  return v?.source==="independent_immutable_publication_receipt"&&v.providerLookupPerformed===false&&
   ["no_new_receipt","source_unavailable","independently_verified","receipt_unavailable","missing_or_mismatched_receipt","capacity_limited","awaiting_retry"].includes(v.status)&&
-  [0,1].includes(v.attempted)&&[0,1].includes(v.verifiedThisCycle)&&v.verifiedThisCycle<=v.attempted&&
+  Number.isSafeInteger(v.attempted)&&v.attempted>=0&&v.attempted<=MAX_PUBLICATION_RECEIPT_READS&&Number.isSafeInteger(v.verifiedThisCycle)&&v.verifiedThisCycle>=0&&v.verifiedThisCycle<=v.attempted&&
+  (v.unavailableThisCycle===undefined&&v.mismatchedThisCycle===undefined||Number.isSafeInteger(v.unavailableThisCycle)&&v.unavailableThisCycle>=0&&Number.isSafeInteger(v.mismatchedThisCycle)&&v.mismatchedThisCycle>=0&&v.unavailableThisCycle+v.mismatchedThisCycle+v.verifiedThisCycle===v.attempted)&&
   Number.isSafeInteger(v.distinctSourceOutputs)&&v.distinctSourceOutputs>=0&&Number.isSafeInteger(v.remainingDistinctOutputs)&&v.remainingDistinctOutputs>=0&&v.remainingDistinctOutputs<=v.distinctSourceOutputs&&
   Array.isArray(v.verified)&&v.verified.length<=MAX_VERIFIED&&v.verified.every(r=>validPublicationProof(r,now))&&unique(v.verified.map(r=>r.id))&&
   Array.isArray(v.retry)&&v.retry.length<=MAX_RETRY&&unique(v.retry.map(r=>r.id))&&v.retry.every(r=>REC.test(r.id)&&stamp(r.checkedAt,now)&&Number.isSafeInteger(r.retryAfter)&&r.retryAfter>r.checkedAt)&&
