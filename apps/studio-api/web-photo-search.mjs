@@ -115,6 +115,7 @@ export function normalizeWikimediaPhoto(row) {
   return {
     key: "wikimedia:" + id, provider: "wikimedia", provider_name: "Wikimedia Commons", id,
     title: text(String(row.title || "").replace(/^File:/, "").replace(/\.[a-z]{3,4}$/i, "")) || "Untitled photo",
+    description: plain(meta("ImageDescription"), 300), categories: plain(meta("Categories").replaceAll("|", ", "), 600),
     width: Number(info.width), height: Number(info.height),
     thumbnail_url: thumb.href, download_url: image.href, page_url: page.href, photographer,
     credit: `Photo by ${photographer}, ${cc0 ? "CC0" : "public domain"}, via Wikimedia Commons`,
@@ -168,7 +169,7 @@ function commonsUrl(params) {
   url.search = new URLSearchParams({
     action: "query", format: "json", formatversion: "2", ...params,
     prop: "imageinfo", iiprop: "url|size|mime|extmetadata", iiurlwidth: "330",
-    iiextmetadatafilter: "License|Artist|AttributionRequired|Restrictions",
+    iiextmetadatafilter: "License|Artist|AttributionRequired|Restrictions|ImageDescription|Categories",
   });
   return url.href;
 }
@@ -356,6 +357,8 @@ export function webPhotoReceipt(photo, now = new Date()) {
   return {
     schema_version: 1, key: photo.key, provider: photo.provider, provider_photo_id: photo.id,
     page_url: photo.page_url, photographer: photo.photographer, credit: photo.credit,
+    source_title: photo.title, ...(photo.description ? { source_description: photo.description } : {}),
+    ...(photo.place_notice ? { place_notice: photo.place_notice } : {}),
     license: photo.license, license_url: photo.license_url, rights_status: photo.rights_status,
     ...(photo.notice ? { notice: photo.notice } : {}),
     width: photo.width, height: photo.height, picked_at: now.toISOString(), picked_by: "operator",

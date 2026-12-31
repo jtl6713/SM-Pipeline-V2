@@ -5,6 +5,7 @@ import {
   readWebPhoto, searchWebPhotos, webPhotoReceipt, WEB_PHOTO_MAX_BYTES,
 } from "./web-photo-search.mjs";
 import { saveIdeaWebPhoto, searchIdeaWebPhotos } from "./web-photo-routes.mjs";
+import { placeMismatch, placesNamed, webPhotoAssetName } from "./web-photo-place.mjs";
 import { candidateUploadEligible } from "./idea-candidate-media.mjs";
 
 const OV = "6e1b1f0e-0f0e-4c1c-9d7d-0123456789ab";
@@ -153,6 +154,7 @@ const url = new URL("https://studio.example/api/ideas/recIdea1/web-photos?q=Wrig
 const post = body => new Request(url, { method: "POST", body: JSON.stringify(body) });
 const deps = (over = {}) => ({ loadIdea: async () => idea, read: async () => normalizePexelsPhoto(pexels()), rest: async () => [],
   download: async () => new File([JPEG], "web-pexels-42.jpg", { type: "image/jpeg" }),
+  profile: async () => ({ fields: { Profile_Name: "ChicagoShining - Chicago" } }),
   upload: async (request, env, auth, ctx, options) => ({ form: await request.formData(), options }), ...over });
 
 test("save passes the license and credit to the library upload", async () => {
@@ -160,7 +162,7 @@ test("save passes the license and credit to the library upload", async () => {
   assert.equal(out.options.webPhoto.rights_status, "Licensed");
   assert.equal(out.options.webPhoto.page_url, "https://www.pexels.com/photo/x-42/");
   assert.equal(out.form.get("content_profile_id"), "recProfile1");
-  assert.equal(out.form.get("batch_name"), "Wrigley Nights web photo");
+  assert.equal(out.form.get("batch_name"), "Skyline web photo");
   assert.equal(out.form.get("override_overlay_hold"), null);
   assert.equal(out.form.get("location"), null);
 });
@@ -177,7 +179,7 @@ test("save stops on duplicates, a failed duplicate check, a wrong profile, or a 
 
 test("search answers never expose the download address", async () => {
   const response = await searchIdeaWebPhotos(new Request(url), {}, url, {}, {
-    loadIdea: async () => idea, search: async () => ({ photos: [normalizePexelsPhoto(pexels())], sources: [] }) });
+    loadIdea: async () => idea, profile: async () => null, search: async () => ({ photos: [normalizePexelsPhoto(pexels())], sources: [] }) });
   const body = await response.json();
   assert.equal(body.photos.length, 1);
   assert.equal("download_url" in body.photos[0], false);
@@ -236,4 +238,52 @@ test("a new upload links even though Supabase holds no Intake_Status, but other 
   assert.equal(ok({ Studio_Transfer_ID: null }), false);
   assert.equal(ok({ Intake_Date: "2026-12-29T00:00:00Z" }), false);
   assert.equal(ok({ Intake_Date: null }), false);
+});
+
+// Descriptions copied from the six live Commons pages (31 Dec 2026).
+const HOMEWOOD = [
+  ["7809 Susquehanna Street, Homewood, 2024-11-09", "Abandoned house in the Homewood neighborhood of Pittsburgh", "CC-Zero, Homewood (Pittsburgh)"],
+  ["Homewood United Methodist Church", "Homewood United Methodist Church, located on Church Street above Buttermilk Falls in Homewood, Pennsylvania, United States.", ""],
+  ["Homewood Cemetery chapel, 2024-07-26", "Chapel at the Homewood Cemetery, Pittsburgh", ""],
+  ["529–531 North Homewood Avenue, Homewood, 2025-11-22-2", "", "529–531 North Homewood Avenue, Homewood (Pittsburgh)"],
+];
+
+test("same-name places in another state are flagged and named for where they really are", () => {
+  for (const [title, description, categories] of HOMEWOOD) {
+    const mismatch = placeMismatch([title, description, categories].join(" | "), "Homewood, Illinois (Chicago area)", "ChicagoShining - Chicago");
+    assert.match(mismatch.place, /Pennsylvania/, title);
+    assert.equal(mismatch.expected, "Illinois");
+    const name = webPhotoAssetName({ title, description, categories });
+    assert.match(name, /Pennsylvania web photo$/);
+    assert.ok(name.length <= 115);
+  }
+  assert.equal(placeMismatch("Wrigley Field, Los Angeles, 1925", "Wrigleyville, Chicago").place, "Los Angeles, California");
+});
+
+test("right, unnamed and mixed places are not flagged", () => {
+  const chicago = value => placeMismatch(value, "Homewood, Illinois", "ChicagoShining - Chicago");
+  assert.equal(chicago("Golf course in Homewood, Illinois"), null);
+  assert.equal(chicago("Red banner on a light pole"), null);
+  assert.equal(chicago("Pittsburgh Pirates at Chicago Cubs"), null);
+  assert.equal(placeMismatch("A street in Pittsburgh", "", ""), null);
+  assert.equal(placeMismatch("Dunes in Indiana", "Indiana Dunes, Indiana", "ChicagoShining - Chicago"), null);
+  assert.deepEqual(placesNamed("Charleston, West Virginia").map(p => p.state), ["West Virginia"]);
+  assert.deepEqual(placesNamed("Mainely Miamisburg"), []);
+});
+
+test("search lists flagged photos last, and saving one needs an explicit confirmation", async () => {
+  const wrong = { ...normalizeWikimediaPhoto(commons()), id: "9", key: "wikimedia:9", title: HOMEWOOD[0][0], description: HOMEWOOD[0][1] };
+  const right = normalizeWikimediaPhoto(commons());
+  const response = await searchIdeaWebPhotos(new Request(url), {}, url, {}, { ...deps(), search: async () => ({ photos: [wrong, right], sources: [] }) });
+  const { photos } = await response.json();
+  assert.deepEqual(photos.map(p => p.key), [right.key, wrong.key]);
+  assert.match(photos[1].place_notice, /Pittsburgh, Pennsylvania, not Illinois/);
+  assert.equal(photos[0].place_notice, undefined);
+  const body = { provider: "wikimedia", id: "9", content_profile_id: "recProfile1" };
+  const save = extra => saveIdeaWebPhoto(post({ ...body, ...extra }), {}, url, {}, null, deps({ read: async () => wrong }));
+  await assert.rejects(save({}), /not Illinois/);
+  const out = await save({ place_confirmed: true });
+  assert.equal(out.form.get("batch_name"), "7809 Susquehanna Street, Homewood, 2024-11-09, Pittsburgh, Pennsylvania web photo");
+  assert.match(out.options.webPhoto.place_notice, /Pittsburgh/);
+  assert.match(out.options.webPhoto.source_description, /Abandoned house/);
 });
