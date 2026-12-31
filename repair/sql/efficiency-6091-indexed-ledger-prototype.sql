@@ -164,6 +164,66 @@ BEGIN
  RETURN true;
 END; $$;
 
+-- Transaction-local capture for canonical writer adapters. The adapter must
+-- project only the approved reference-bearing fields and stable row identity.
+-- Positive hits are intentionally sticky until independently released; missing
+-- hits cannot certify historical or transitive coverage. Never run on history.
+CREATE FUNCTION efficiency_6091_prototype.capture_candidate_references(
+ p_scope text,p_consumer_id text,p_consumer_revision text,p_reference_fields jsonb
+) RETURNS integer LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE c record; n integer:=0;
+BEGIN
+ IF p_consumer_id IS NULL OR length(p_consumer_id)=0 OR p_consumer_revision IS NULL OR length(p_consumer_revision)=0
+  OR p_reference_fields IS NULL OR jsonb_typeof(p_reference_fields)<>'array'
+  OR NOT EXISTS(SELECT 1 FROM efficiency_6091_prototype.scope_coverage WHERE scope=p_scope)
+  THEN RAISE EXCEPTION 'candidate capture identity or scope unavailable'; END IF;
+ -- Fixed bounded allowlist, ordered source acquisitions. No consumer table scan
+ -- or new network request. Substring matches over projected fields fail safe.
+ FOR c IN SELECT file_id FROM efficiency_6091_prototype.approved_candidate
+  WHERE provider='google_drive' AND approved AND position(file_id in p_reference_fields::text)>0
+  ORDER BY file_id
+ LOOP
+  PERFORM efficiency_6091_prototype.register_reference(c.file_id,p_scope,p_consumer_id,p_consumer_revision);
+  n:=n+1;
+ END LOOP;
+ RETURN n;
+END; $$;
+
+-- Separate durable once-only action intent. Commit before calling a provider.
+-- An existing intent is never replayed, even if no receipt was returned.
+CREATE TABLE efficiency_6091_prototype.provider_action_intent (
+ provider text NOT NULL CHECK(provider='google_drive'),
+ file_id text NOT NULL,
+ fence_epoch bigint NOT NULL,
+ fence_id text NOT NULL,
+ attempt_digest text NOT NULL CHECK(attempt_digest ~ '^[0-9a-f]{64}$'),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(provider,file_id,fence_epoch),
+ FOREIGN KEY(provider,file_id) REFERENCES efficiency_6091_prototype.source_identity(provider,file_id)
+);
+ALTER TABLE efficiency_6091_prototype.provider_action_intent ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON efficiency_6091_prototype.provider_action_intent FROM PUBLIC,anon,authenticated;
+CREATE FUNCTION efficiency_6091_prototype.begin_provider_action(
+ p_file_id text,p_fence_epoch bigint,p_fence_id text,p_attempt_digest text
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE src efficiency_6091_prototype.source_identity%ROWTYPE; n integer;
+BEGIN
+ SELECT * INTO src FROM efficiency_6091_prototype.source_identity
+ WHERE provider='google_drive' AND file_id=p_file_id FOR UPDATE;
+ IF src.state IS DISTINCT FROM 'fenced' OR src.fence_epoch IS DISTINCT FROM p_fence_epoch
+ OR src.fence_id IS DISTINCT FROM p_fence_id OR p_attempt_digest IS NULL OR p_attempt_digest !~ '^[0-9a-f]{64}$'
+ THEN RETURN false; END IF;
+ PERFORM scope FROM efficiency_6091_prototype.scope_coverage ORDER BY scope FOR SHARE;
+ IF (SELECT count(*) FROM efficiency_6091_prototype.scope_coverage WHERE complete AND writer_coverage_verified AND fence_epoch=p_fence_epoch)<>26
+ OR EXISTS(SELECT 1 FROM efficiency_6091_prototype.consumer_reference WHERE provider='google_drive' AND file_id=p_file_id)
+ OR NOT EXISTS(SELECT 1 FROM efficiency_6091_prototype.source_identity WHERE provider='google_drive' AND file_id=src.survivor_file_id AND state='protected' AND provider_revision=src.survivor_revision)
+ THEN RETURN false; END IF;
+ INSERT INTO efficiency_6091_prototype.provider_action_intent(provider,file_id,fence_epoch,fence_id,attempt_digest)
+ VALUES('google_drive',p_file_id,p_fence_epoch,p_fence_id,p_attempt_digest) ON CONFLICT DO NOTHING;
+ GET DIAGNOSTICS n=ROW_COUNT;
+ RETURN n=1;
+END; $$;
+
 -- A completed receipt describes an independently verified provider result +
 -- surviving source and canonical reconciliation. No Drive calls here. Ambiguity
 -- permanently retains the fence until a separately authorized reconciliation.
@@ -181,6 +241,7 @@ BEGIN
  WHERE provider='google_drive' AND file_id=p_file_id AND fence_epoch=p_fence_epoch) THEN RAISE EXCEPTION 'receipt already recorded; reconcile independently'; END IF;
  PERFORM scope FROM efficiency_6091_prototype.scope_coverage ORDER BY scope FOR SHARE;
  outcome:=CASE WHEN (SELECT count(*) FROM efficiency_6091_prototype.scope_coverage WHERE complete AND writer_coverage_verified AND fence_epoch=p_fence_epoch)=26
+  AND EXISTS(SELECT 1 FROM efficiency_6091_prototype.provider_action_intent WHERE provider='google_drive' AND file_id=p_file_id AND fence_epoch=p_fence_epoch AND fence_id=p_fence_id)
   AND p_provider_trashed IS TRUE AND p_survivor_verified IS TRUE AND p_catalog_verified IS TRUE
   AND NOT EXISTS(SELECT 1 FROM efficiency_6091_prototype.consumer_reference WHERE provider='google_drive' AND file_id=p_file_id)
   AND EXISTS(SELECT 1 FROM efficiency_6091_prototype.source_identity WHERE provider='google_drive'

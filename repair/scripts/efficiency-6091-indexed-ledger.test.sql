@@ -19,11 +19,34 @@ BEGIN
  IF EXISTS(SELECT 1 FROM efficiency_6091_prototype.read_exact_reference_counts('candidate_000000000001',17,'fence_0000000000000001')) THEN RAISE EXCEPTION 'unfenced read'; END IF;
 END $test$;
 INSERT INTO efficiency_6091_prototype.scope_coverage VALUES ('carousel_slides',1,17,true,true);
-SELECT efficiency_6091_prototype.register_reference('candidate_000000000001','idea_candidates','idea1','revision1');
+-- Actual writer transaction fixture: capture lives in the same write
+-- transaction; failure rolls the canonical write back and positive evidence sticks.
+CREATE TABLE canonical_idea_fixture(id text PRIMARY KEY,revision text NOT NULL,payload jsonb NOT NULL);
+CREATE FUNCTION fixture_idea_capture() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ PERFORM efficiency_6091_prototype.capture_candidate_references('idea_candidates',NEW.id,NEW.revision,jsonb_build_array(NEW.payload));
+ RETURN NEW;
+END; $$;
+CREATE TRIGGER fixture_idea_capture AFTER INSERT OR UPDATE OF payload ON canonical_idea_fixture
+ FOR EACH ROW EXECUTE FUNCTION fixture_idea_capture();
+INSERT INTO canonical_idea_fixture VALUES ('idea1','revision1','{"media":"https://drive.google.com/file/d/candidate_000000000001/view"}');
+DO $test$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM efficiency_6091_prototype.consumer_reference WHERE file_id='candidate_000000000001' AND consumer_id='idea1') THEN RAISE EXCEPTION 'canonical writer not captured'; END IF;
+ BEGIN
+  INSERT INTO canonical_idea_fixture VALUES ('rollback','revision1','{"media":"candidate_000000000002"}');
+  RAISE EXCEPTION 'simulated writer rollback';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM<>'simulated writer rollback' THEN RAISE; END IF;
+ END;
+ IF EXISTS(SELECT 1 FROM efficiency_6091_prototype.consumer_reference WHERE consumer_id='rollback') OR EXISTS(SELECT 1 FROM canonical_idea_fixture WHERE id='rollback') THEN RAISE EXCEPTION 'capture not transactional'; END IF;
+ IF efficiency_6091_prototype.begin_provider_action('candidate_000000000002',17,'fence_0000000000000004',repeat('f',64)) THEN RAISE EXCEPTION 'unclaimed intent accepted'; END IF;
+END $test$;
 DO $test$
 BEGIN
  IF efficiency_6091_prototype.claim_retirement('candidate_000000000001','rev1','survivor_0000000000001','revS',17,'fence_0000000000000001',repeat('d',64)) THEN RAISE EXCEPTION 'live consumer cleared'; END IF;
 END $test$;
+DELETE FROM canonical_idea_fixture WHERE id='idea1';
 DELETE FROM efficiency_6091_prototype.consumer_reference WHERE provider='google_drive' AND file_id='candidate_000000000001' AND scope='idea_candidates' AND consumer_id='idea1' AND consumer_revision='revision1';
 DO $test$
 BEGIN
@@ -39,6 +62,15 @@ BEGIN
  EXCEPTION WHEN raise_exception THEN
   IF SQLERRM<>'source acquisition fenced or unknown' THEN RAISE; END IF;
  END;
+ BEGIN
+  INSERT INTO canonical_idea_fixture VALUES ('late','revision2','{"media":"candidate_000000000001"}');
+  RAISE EXCEPTION 'unexpected canonical write while fenced';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM<>'source acquisition fenced or unknown' THEN RAISE; END IF;
+ END;
+ IF EXISTS(SELECT 1 FROM canonical_idea_fixture WHERE id='late') THEN RAISE EXCEPTION 'canonical write bypassed fence'; END IF;
+ IF NOT efficiency_6091_prototype.begin_provider_action('candidate_000000000001',17,'fence_0000000000000001',repeat('f',64)) THEN RAISE EXCEPTION 'valid intent rejected'; END IF;
+ IF efficiency_6091_prototype.begin_provider_action('candidate_000000000001',17,'fence_0000000000000001',repeat('9',64)) THEN RAISE EXCEPTION 'duplicate provider intent accepted'; END IF;
  IF efficiency_6091_prototype.record_result('candidate_000000000001',17,'fence_0000000000000001',repeat('a',64),true,false,true)<>'ambiguous' THEN RAISE EXCEPTION 'ambiguous result accepted'; END IF;
  IF (SELECT state FROM efficiency_6091_prototype.source_identity WHERE file_id='candidate_000000000001')<>'fenced' THEN RAISE EXCEPTION 'ambiguous fence released'; END IF;
  BEGIN
@@ -48,6 +80,7 @@ BEGIN
   IF SQLERRM<>'receipt already recorded; reconcile independently' THEN RAISE; END IF;
  END;
  IF NOT efficiency_6091_prototype.claim_retirement('candidate_000000000002','rev2','survivor_0000000000002','revT',17,'fence_0000000000000004',repeat('d',64)) THEN RAISE EXCEPTION 'valid second claim refused'; END IF;
+ IF NOT efficiency_6091_prototype.begin_provider_action('candidate_000000000002',17,'fence_0000000000000004',repeat('f',64)) THEN RAISE EXCEPTION 'second intent absent'; END IF;
  IF efficiency_6091_prototype.record_result('candidate_000000000002',17,'fence_0000000000000004',repeat('c',64),true,true,true)<>'completed' THEN RAISE EXCEPTION 'valid isolated receipt refused'; END IF;
  IF (SELECT state FROM efficiency_6091_prototype.source_identity WHERE file_id='candidate_000000000002')<>'retired' THEN RAISE EXCEPTION 'retired state missing'; END IF;
  IF has_schema_privilege('anon','efficiency_6091_prototype','USAGE') OR has_function_privilege('authenticated','efficiency_6091_prototype.claim_retirement(text,text,text,text,bigint,text,text)','EXECUTE') THEN RAISE EXCEPTION 'unexpected access'; END IF;

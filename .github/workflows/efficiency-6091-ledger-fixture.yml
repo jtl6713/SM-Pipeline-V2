@@ -6,6 +6,7 @@ on:
       - 'repair/scripts/efficiency-6091-indexed-ledger.test.sql'
       - 'repair/scripts/efficiency-6091-ledger-concurrency.py'
       - 'repair/scripts/efficiency-6091-indexed-retirement-preflight*'
+      - 'repair/scripts/efficiency-6091-protected-retirement*'
       - 'repair/manifests/efficiency-6091-intake-candidates.json'
       - '.github/workflows/efficiency-6091-ledger-fixture.yml'
 permissions:
@@ -30,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Run manifest and receipt tests
-        run: node --test repair/scripts/efficiency-6091-indexed-retirement-preflight.test.mjs
+        run: node --test repair/scripts/efficiency-6091-indexed-retirement-preflight.test.mjs repair/scripts/efficiency-6091-protected-retirement.test.mjs
       - name: Run isolated SQL claim, fence and indexed lookup fixtures
         run: |
           set -euo pipefail
