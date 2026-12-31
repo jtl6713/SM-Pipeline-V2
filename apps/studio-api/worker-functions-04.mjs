@@ -143,7 +143,7 @@ import {
   factoryBatchQualitySignals, factoryBatchNeedsAttention, factoryBatchReconcile, factoryBatchCronScan,
   factoryBatchReadProfileClaim,
   factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates, factoryBatchFailureRouted, factoryBatchFailure,
-  factoryBatchSelectTerminalFailure, factoryBatchClaimTerminalProbe, factoryBatchFinishTerminalProbe, factoryBatchRecordTerminalActivity,
+  factoryBatchSelectTerminalFailure, factoryBatchClaimTerminalProbe, factoryBatchFinishTerminalProbe, factoryBatchRecordTerminalActivity, recordFactoryRecoveryInvocation,
   factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied, factoryBatchRecoverExactRetirement,
   factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce, factoryBatchRetryOriginalIntentOnce,
   factoryBatchRetrySupabaseOutageOnce,
@@ -16478,7 +16478,12 @@ async function factoryBatchRecoverTerminalFailureImpl(env, profileId, requestId,
  * hierarchy. No client poll is necessary. An expired R2 lease can be reclaimed.
  */
 export async function factoryBatchCronResume(env, ctx = null) {
-  if (String(env?.FACTORY_BATCH_APPROVALS_ENABLED || "").toLowerCase() !== "true" && !factoryGlobalPolicy(env).enabled) return 0;
+  const enabled=String(env?.FACTORY_BATCH_APPROVALS_ENABLED || "").toLowerCase()==="true" || factoryGlobalPolicy(env).enabled;
+  const startedAt=Date.now();
+  const activity={source:"natural_factory_cron",startedAt,settledAt:startedAt,status:"unavailable",
+    indexedJobs:0,historicalJobs:0,dispatchedProfiles:0,receiptChecks:0,terminalAttempts:0,terminalReturns:0,errors:0};
+  try {
+  if (!enabled) {activity.status="disabled";return 0;}
   if (!env?.STUDIO_MEDIA?.list) return 0;
   // Dispatch exact indexed active work before walking historical ledgers.
   // Preserve the existing cap of at most five profiles per cron event.
@@ -16487,11 +16492,11 @@ export async function factoryBatchCronResume(env, ctx = null) {
   const receiptCheckedThisTick = new Set();
   try {
     const { profileIds, complete } = await factoryBatchActiveIndexProfiles(env.STUDIO_MEDIA);
-    if (!complete) console.warn("Factory active profile index truncated; historical recovery remains enabled");
+    if (!complete) {activity.errors++;console.warn("Factory active profile index truncated; historical recovery remains enabled");}
     for (const profileId of profileIds) {
       try {
         const active = await factoryBatchActiveIndexCandidates(env.STUDIO_MEDIA, profileId);
-        if (!active.complete) console.warn("Factory active request index truncated", profileId);
+        if (!active.complete) {activity.errors++;console.warn("Factory active request index truncated", profileId);}
         indexedCandidates.push(...active.candidates);
         if (active.candidates.length) {
           const claim = await factoryBatchReadProfileClaim(env.STUDIO_MEDIA, profileId);
@@ -16500,10 +16505,11 @@ export async function factoryBatchCronResume(env, ctx = null) {
             if (signatures.length) console.warn("Factory indexed Quality Agent", candidate.requestId, JSON.stringify(signatures));
           }
         }
-      } catch (error) {
+      } catch (error) { activity.errors++;
         console.warn("Factory active profile discovery deferred", profileId, String(error?.message || error).slice(0, 140));
       }
     }
+    activity.indexedJobs=new Set(indexedCandidates.map(row=>row.profileId+"/"+row.requestId)).size;
     if (studioSupabaseConfigured(env)) {
       for (const candidate of factoryBatchCronReceiptCandidates(indexedCandidates)) {
         try {
@@ -16512,17 +16518,17 @@ export async function factoryBatchCronResume(env, ctx = null) {
             loadRecords: ids => factorySupabaseApprovalReceiptRows(env, ids),
           });
           if (repaired) candidate.job = repaired;
-          receiptCheckedThisTick.add(candidate.profileId + "/" + candidate.requestId);
-        } catch (error) {
+          receiptCheckedThisTick.add(candidate.profileId + "/" + candidate.requestId);activity.receiptChecks++;
+        } catch (error) { activity.errors++;
           console.warn("Factory active Supabase receipt reconciliation deferred", candidate.requestId, String(error?.message || error).slice(0,140));
         }
       }
     }
     for (const candidate of factoryBatchCronSelectJobs(indexedCandidates, { maxProfiles: 5 })) {
       await factoryBatchProcess(env, candidate.profileId, candidate.requestId, ctx, { scheduled: true });
-      dispatchedProfiles.add(candidate.profileId);
+      dispatchedProfiles.add(candidate.profileId);activity.dispatchedProfiles=dispatchedProfiles.size;
     }
-  } catch (error) {
+  } catch (error) { activity.errors++;
     console.warn("Factory active index recovery unavailable", String(error?.message || error).slice(0, 140));
   }
   // Parent group ledgers are a second, authoritative index for newly accepted
@@ -16561,12 +16567,12 @@ export async function factoryBatchCronResume(env, ctx = null) {
               candidates.push({ profileId, requestId, job });
             }
           }
-        } catch (error) {
+        } catch (error) { activity.errors++;
           console.warn("Factory parent recovery skipped malformed group", groupId,
             String(error?.message || error).slice(0, 140));
         }
       }
-    } catch (error) {
+    } catch (error) { activity.errors++;
       // A parent-index failure must never suppress independently durable child
       // recovery. Previous behavior aborted the entire minute here.
       console.warn("Factory parent recovery scan unavailable", String(error?.message || error).slice(0, 140));
@@ -16577,7 +16583,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
   let objects = [];
   try {
     ({ objects } = await factoryBatchCronScan(env.STUDIO_MEDIA, { maxScan: 200 }));
-  } catch (error) {
+  } catch (error) { activity.errors++;
     console.warn("Factory child recovery scan unavailable", String(error?.message || error).slice(0, 140));
   }
   for (const object of objects) {
@@ -16602,6 +16608,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
   // The same child may appear in both indexes; dispatch it only once.
   const distinct = [...new Map(candidates.map(row =>
     [row.profileId + "/" + row.requestId, row])).values()];
+  activity.historicalJobs=distinct.length;
   // Repair aged bookkeeping after verified Supabase approval commits; never repeat approval.
   if (studioSupabaseConfigured(env)) {
     const receiptCandidates = factoryBatchCronReceiptCandidates(distinct.filter(row => !dispatchedProfiles.has(row.profileId)));
@@ -16615,7 +16622,8 @@ export async function factoryBatchCronResume(env, ctx = null) {
           loadRecords: ids => factorySupabaseApprovalReceiptRows(env, ids),
         });
         if (repaired) candidate.job = repaired;
-      } catch (error) {
+        activity.receiptChecks++;
+      } catch (error) { activity.errors++;
         console.warn("Factory Supabase receipt reconciliation skipped",
           candidate.requestId, String(error?.message || error).slice(0, 140));
       }
@@ -16626,6 +16634,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
     const exact = distinct.find(row => row.profileId === candidate.profileId && row.requestId === candidate.requestId);
     if (exact?.job) await factoryBatchIndexRemember(env.STUDIO_MEDIA, exact.job, { refresh: false });
     await factoryBatchProcess(env, candidate.profileId, candidate.requestId, ctx, { scheduled: true });
+    activity.dispatchedProfiles++;
   }
   // Do not let completed-with-failures accumulate forever on the active desk.
   // Bounded at four exact failed rows per minute; each decision requires fresh
@@ -16637,15 +16646,16 @@ export async function factoryBatchCronResume(env, ctx = null) {
     const job = candidate.job;
     if (!["completed","failed"].includes(job?.status) ||
         !(job.items || []).some(item => item.status === "failed" && !factoryBatchFailureRouted(item))) continue;
-    attemptedFailures++;
+    attemptedFailures++;activity.terminalAttempts++;
     try {
       const result = await factoryBatchRecoverTerminalFailure(
         env,candidate.profileId,candidate.requestId,job);
+      activity.terminalReturns++;
       if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","verified_supabase_outage_retry_queued","verified_original_intent_retry_queued","already_authoritative_success"].includes(result)) {
         recoveredFailures++;
         console.log("Factory failed approval recovery", candidate.requestId, result);
       }
-    } catch(error) {
+    } catch(error) { activity.errors++;
       console.warn("Factory failed approval recovery safely deferred",
         candidate.requestId,String(error?.message || error).slice(0,160));
     }
@@ -16657,7 +16667,15 @@ export async function factoryBatchCronResume(env, ctx = null) {
       oldest_wait_seconds: Math.round(Math.max(0, Date.now() - selected[0].orderMs) / 1000),
     });
   }
+  activity.status=activity.errors?"degraded":"returned";
   return selected.length + dispatchedProfiles.size;
+  } finally {
+    activity.settledAt=Date.now();
+    // Only this existing scheduled owner writes its settlement; no new work,
+    // no extra database read, no provider/approval action or independent clear.
+    try {await recordFactoryRecoveryInvocation(env?.STUDIO_MEDIA,activity);}
+    catch {console.warn("Factory scheduled activity receipt unavailable");}
+  }
 }
 /*__STUDIO_WORKER_END:factoryBatchCronResume__*/
 

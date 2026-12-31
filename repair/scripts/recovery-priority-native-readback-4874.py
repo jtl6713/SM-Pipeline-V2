@@ -1727,8 +1727,9 @@ def quality_governance_snapshot(q, now, release_at):
     def rows(v, ids, allowed):
         return isinstance(v,list) and len(v)==len(ids) and all(isinstance(r,dict) and r.get("id") in ids and r.get("status") in allowed for r in v) and {r["id"] for r in v}==set(ids)
     unavailable={"status":"not_observed"}
-    if not isinstance(g,dict) or g.get("schema")!=1 or g.get("owner")!="quality_agent" or g.get("status")!="governance_observed_not_clearance" or g.get("scope")!="all_four_profiles" or g.get("coverageComplete") is not False or g.get("mutationAuthority") is not False:
+    if not isinstance(g,dict) or g.get("schema") not in (1,2) or g.get("owner")!="quality_agent" or g.get("status")!="governance_observed_not_clearance" or g.get("scope")!="all_four_profiles" or g.get("coverageComplete") is not False or g.get("mutationAuthority") is not False:
         return unavailable
+    if g["schema"]==2:owners=(*owners,"factory_approval_recovery")
     checked=at(g.get("checkedAt"));attempt=q.get("lastAttempt",{})
     settled=at(attempt.get("settledAt"))
     if checked is None or settled is None or checked>settled or not rows(g.get("stages"),stages,statuses) or not rows(g.get("agents"),owners,("observed","attention_required")):
@@ -1741,9 +1742,17 @@ def quality_governance_snapshot(q, now, release_at):
     pending=saved["pending"]
     if any(not isinstance(p,dict) or n(p.get("outputNumber")) in (None,0) for p in pending) or len({p["outputNumber"] for p in pending})!=len(pending):
         return unavailable
-    return {"status":"observed_not_clearance","checkedAt":checked,"afterRelease":checked>=release_at,
+    independent={"status":"not_connected"}
+    if g["schema"]==2:
+        iv=g.get("independentVerification");pub=iv.get("publication") if isinstance(iv,dict) else None;fac=iv.get("factory") if isinstance(iv,dict) else None
+        if not isinstance(pub,dict) or not isinstance(fac,dict) or pub.get("providerLookupPerformed") is not False or fac.get("creativeClearance") is not False:return unavailable
+        verified=pub.get("verified");milestones=fac.get("milestones")
+        if not isinstance(verified,list) or len(verified)>80 or any(not isinstance(r,dict) or not isinstance(r.get("id"),str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}",r["id"]) or r.get("disposition") not in ("published","delivered_to_inbox") or at(r.get("verifiedAt")) is None or at(r.get("checkedAt")) is None or r["verifiedAt"]<r["checkedAt"] for r in verified) or len({r["id"] for r in verified})!=len(verified):return unavailable
+        if not isinstance(milestones,list) or len(milestones)>32 or any(not isinstance(r,dict) or not isinstance(r.get("requestId"),str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}",r["requestId"]) or at(r.get("verifiedAt")) is None or at(r.get("boundaryAt")) is None or r["verifiedAt"]<r["boundaryAt"] or n(r.get("outputCount")) is None for r in milestones) or len({r["requestId"] for r in milestones})!=len(milestones):return unavailable
+        independent={"status":"connected","publicationStatus":pub.get("status") if pub.get("status") in ("no_new_receipt","source_unavailable","independently_verified","receipt_unavailable","missing_or_mismatched_receipt","capacity_limited","awaiting_retry") else "unverified","distinctVerifiedPublications":sum(r["disposition"]=="published" for r in verified),"distinctVerifiedInboxDeliveries":sum(r["disposition"]=="delivered_to_inbox" for r in verified),"remainingDistinctReceiptCandidates":n(pub.get("remainingDistinctOutputs")),"publicationVerifiedThisCycle":n(pub.get("verifiedThisCycle")),"distinctFactoryMilestones":len(milestones),"distinctFanoutResolutions":sum(r.get("fanoutResolutionVerified") is True for r in milestones),"distinctFactoryVisibilityVerified":sum(r.get("factoryVisibilityVerified") is True for r in milestones),"providerLookupPerformed":False,"creativeClearance":False}
+    return {"status":"observed_not_clearance","independentVerification":independent,"checkedAt":checked,"afterRelease":checked>=release_at,
             "fresh":now-checked<600000,"currentInvocation":at(attempt.get("startedAt")) is not None and attempt["startedAt"]<=checked<=settled,
-            "stageCount":len(stages),"stages":{r["id"]:{"status":r["status"],"count":n(r.get("count")),"evidenceAt":at(r.get("evidenceAt"))} for r in g["stages"]},
+            "stageCount":len(stages),"stages":{r["id"]:{"status":r["status"],"owner":r.get("owner") if r.get("owner") in (*owners,"quality_agent") else "unverified","count":n(r.get("count")),"evidenceAt":at(r.get("evidenceAt"))} for r in g["stages"]},
             "owners":{r["id"]:{"status":r["status"],"settledAt":at(r.get("settledAt")),"heartbeatAt":at(r.get("heartbeatAt"))} for r in g["agents"]},
             "savedFinish":{"status":saved["status"],"sourceCheckedAt":at(saved.get("sourceCheckedAt")),"sourceScheduledAt":at(saved.get("sourceScheduledAt")),"distinctPendingSignals":len(pending),"providerCompletionVerified":False},
             "r2Reads":budget["r2Reads"],"r2Bytes":budget["r2Bytes"],"supabaseReads":0,"providerWrites":0,
@@ -1796,6 +1805,7 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
                      "fresh":now-settled<600000,"lastSuccessfulScanAt":scan_time,"distinctRetainedRequestIds":len(ids),
                      "coverageLimited":q.get("coverageLimited") is True,"independentExitProofConnected":False}
             quality["governance"]=quality_governance_snapshot(q,now,release_at)
+            quality["independentExitProofConnected"]=quality["governance"].get("independentVerification",{}).get("status")=="connected"
             if attempt["status"]=="checked" and scan_time is not None and started<=scan_time<=settled:
                 quality["sampleCounts"]={k:metric(scan.get(k)) for k in ("scanned","repairRequired","verificationRequired","findings","priorFactoryReview","independentlyReadyForApproval")}
     f=records.get("factory"); factory={"status":"not_observed"}
@@ -1856,6 +1866,12 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
         queued=("one_bounded_retry_queued","verified_supabase_outage_retry_queued","verified_original_intent_retry_queued")
         if all(isinstance(e,dict) and integer(e.get("outputId")) and e["outputId"]>0 and time_value(e.get("at")) is not None and isinstance(e.get("outcome"),str) and re.fullmatch(r"[a-z_]{1,80}",e["outcome"]) for e in entries) and len({e["outputId"] for e in entries})==len(entries):
             terminal={"status":"native_recovery_observed","uniqueOutputIds":len(entries),"latestAt":max(e["at"] for e in entries),"afterRelease":any(e["at"]>=release_at for e in entries),"verifiedPriorDisposition":sum(e["outcome"] in verified for e in entries),"retryQueued":sum(e["outcome"] in queued for e in entries),"unresolvedOrRouted":sum(e["outcome"] not in verified+queued for e in entries)}
+    invocation=native.get("lastInvocation") if isinstance(native,dict) else None
+    if isinstance(invocation,dict) and invocation.get("source")=="natural_factory_cron" and invocation.get("status") in ("returned","degraded","disabled","unavailable"):
+        start=time_value(invocation.get("startedAt"));settled=time_value(invocation.get("settledAt"))
+        names=("indexedJobs","historicalJobs","dispatchedProfiles","receiptChecks","terminalAttempts","terminalReturns","errors")
+        if start and settled and start<=settled and all(integer(invocation.get(k)) and 0<=invocation[k]<=2000 for k in names) and invocation["dispatchedProfiles"]<=5 and invocation["terminalAttempts"]<=4 and invocation["terminalReturns"]<=invocation["terminalAttempts"]:
+            terminal["invocation"]={"status":invocation["status"],"settledAt":settled,"fresh":now-settled<600000,"afterRelease":settled>=release_at,**{k:invocation[k] for k in names}}
     coordinator={"status":"not_observed"}
     health=records.get("coordinator")
     if isinstance(health,dict) and health.get("schema")==1 and health.get("source")=="private_coordinator_do_get_health" and time_value(health.get("capturedAt")) is not None and isinstance(health.get("agents"),list) and len(health["agents"])==len(ACTIVITY_LANES):
@@ -1872,15 +1888,15 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
             "coordinatorHealth":coordinator,"targetDurableObjectHeartbeatVerified":coordinator.get("freshAgents")==len(ACTIVITY_LANES),"supabaseReads":0,"providerWrites":0}
 
 def heartbeat_watch_snapshot(records, now, release_at):
-    # Exactly five independent heartbeat states. A fresh reporting timestamp
+    # Exactly six independent heartbeat states; preserve old five-row receipts. A fresh reporting timestamp
     # cannot manufacture fresh source execution; no native work replay.
-    actual=activity_snapshot({"coordinator":records.get("coordinator"),"quality":records.get("quality")},now,release_at)
-    ids=set(ACTIVITY_LANES)|{"quality"}
+    actual=activity_snapshot({"coordinator":records.get("coordinator"),"quality":records.get("quality"),"factory_terminal":records.get("factory_terminal")},now,release_at)
+    ids=set(ACTIVITY_LANES)|{"quality","factory"}
     watch=records.get("watchdog")
     statuses={"healthy","missing","stale","degraded","paused","unavailable"}
     rows=watch.get("agents") if isinstance(watch,dict) and watch.get("schema")==1 else None
     def stamp(v):return integer(v) and 0<v<=now
-    valid=isinstance(rows,list) and len(rows)==5 and all(isinstance(a,dict) and a.get("id") in ids and a.get("status") in statuses and stamp(a.get("changedAt")) and all(a.get(k) is None or stamp(a[k]) and a[k]<=a["changedAt"] for k in ("detectedAt","escalatedAt","lastRecoveryAt","lastRecoveryHeartbeatAt")) for a in rows) and {a["id"] for a in rows}==ids
+    valid=isinstance(rows,list) and len(rows) in (5,6) and all(isinstance(a,dict) and a.get("id") in ids and a.get("status") in statuses and stamp(a.get("changedAt")) and all(a.get(k) is None or stamp(a[k]) and a[k]<=a["changedAt"] for k in ("detectedAt","escalatedAt","lastRecoveryAt","lastRecoveryHeartbeatAt")) for a in rows) and {a["id"] for a in rows} in (ids,ids-{"factory"})
     watch_by_id={a["id"]:a for a in rows} if valid else {}
     health=actual["coordinatorHealth"]
     raw=records.get("coordinator") or {}
@@ -1896,6 +1912,10 @@ def heartbeat_watch_snapshot(records, now, release_at):
     q=actual["quality"]; qa=q.get("settledAt")
     q_status="unavailable" if not stamp(qa) else "stale" if not q.get("fresh") else "healthy" if q.get("status")=="checked" and "sampleCounts" in q else "degraded"
     result.append({"id":"quality","status":q_status,"heartbeatAt":qa,"afterRelease":stamp(qa) and qa>=release_at})
+    fi=actual["factoryTerminalRecovery"].get("invocation",{})
+    fa=fi.get("settledAt")
+    f_status="missing" if not stamp(fa) else "paused" if fi.get("status")=="disabled" else "stale" if not fi.get("fresh") else "healthy" if fi.get("status")=="returned" else "degraded"
+    result.append({"id":"factory","status":f_status,"heartbeatAt":fa,"afterRelease":stamp(fa) and fa>=release_at})
     for a in result:
         recorded=watch_by_id.get(a["id"],{})
         a["watchdogStatus"]=recorded.get("status")
@@ -1903,7 +1923,8 @@ def heartbeat_watch_snapshot(records, now, release_at):
         a["lastRecoveryAt"]=recorded.get("lastRecoveryAt")
     return {"watchdogRecorded":bool(valid),"watchdogAfterRelease":bool(valid and all(a["changedAt"]>=release_at for a in rows)),
             "healthyAgents":sum(a["status"]=="healthy" for a in result),
-            "allFiveFreshAfterRelease":bool(len(result)==5 and all(a["status"]=="healthy" and a["afterRelease"] for a in result)),
+            "allFiveFreshAfterRelease":bool(all(a["status"]=="healthy" and a["afterRelease"] for a in result if a["id"]!="factory")),
+            "allSixFreshAfterRelease":bool(len(result)==6 and all(a["status"]=="healthy" and a["afterRelease"] for a in result)),
             "agents":result,"supabaseReads":0,"providerWrites":0}
 
 class HeartbeatWatchTests(unittest.TestCase):
@@ -2393,7 +2414,7 @@ def main():
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_heartbeat_watch_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_heartbeat_watch_marker")
         records={}
-        for name,key,cap in (("coordinator",*ACTIVITY_KEYS["coordinator"]),("quality",*ACTIVITY_KEYS["quality"]),("watchdog","studio/recovery/agent-heartbeat-watchdog.v1.json",8192)):
+        for name,key,cap in (("coordinator",*ACTIVITY_KEYS["coordinator"]),("quality",*ACTIVITY_KEYS["quality"]),("factory_terminal",*ACTIVITY_KEYS["factory_terminal"]),("watchdog","studio/recovery/agent-heartbeat-watchdog.v1.json",8192)):
             try: records[name]=get(prefix+quote(key,safe=""),cap)
             except (ValueError,KeyError,TypeError): records[name]=None
         observed=now_ms()

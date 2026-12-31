@@ -10,7 +10,7 @@ import {
   factoryBatchRetryTransientOnce, factoryBatchRetrySupabaseOutageOnce, factoryBatchMarkAlreadySatisfied, factoryBatchRetryOriginalIntentOnce,
   factoryBatchItemProgress, factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
   factoryBatchReconcileSupabaseApprovalReceipts, factoryBatchCronReceiptCandidates, factoryBatchTerminalRecoveryCandidates,
-  factoryBatchSelectTerminalFailure, factoryBatchClaimTerminalProbe, factoryBatchFinishTerminalProbe, factoryBatchRecordTerminalActivity, readFactoryTerminalActivity,
+  factoryBatchSelectTerminalFailure, factoryBatchClaimTerminalProbe, factoryBatchFinishTerminalProbe, factoryBatchRecordTerminalActivity, readFactoryTerminalActivity, recordFactoryRecoveryInvocation,
 } from "./factory-approval-queue.mjs";
 
 class FakeR2 {
@@ -1341,4 +1341,17 @@ test("native Factory terminal activity retains unique output IDs, not attempts; 
  await factoryBatchRecordTerminalActivity(bucket,{item:records[1],outcome:"verified_original_intent_retry_queued",nowMs:now-1000});
  await factoryBatchRecordTerminalActivity(bucket,{item:records[2],outcome:"supabase_failure_awaiting_system_repair",nowMs:now-500});
  assert.deepEqual(await readFactoryTerminalActivity(bucket,now),{latestAt:now-500,fresh:true,uniqueOutputIds:3,verifiedPriorDisposition:1,retryQueued:1,unresolvedOrRouted:1,historyLimit:24});
+});
+
+test("Factory natural invocation preserves terminal history and rejects stale invocation",async()=>{
+ const b=new FakeR2(),now=Date.parse("2026-12-31T18:00:00Z");
+ const invocation={source:"natural_factory_cron",startedAt:now-1000,settledAt:now,status:"returned",
+  indexedJobs:0,historicalJobs:0,dispatchedProfiles:0,receiptChecks:0,terminalAttempts:0,terminalReturns:0,errors:0};
+ assert.equal(await recordFactoryRecoveryInvocation(b,invocation,now),"recorded");
+ assert.equal(await recordFactoryRecoveryInvocation(b,invocation,now),"stale");
+ await factoryBatchRecordTerminalActivity(b,{item:records[0],outcome:"terminal_probe_unavailable",nowMs:now+1});
+ let d=await readFactoryTerminalActivity(b,now+2);
+ assert.equal(d.invocation.settledAt,now);assert.equal(d.unresolvedOrRouted,1);
+ assert.equal(await recordFactoryRecoveryInvocation(b,{...invocation,startedAt:now+2,settledAt:now+3},now+3),"recorded");
+ d=await readFactoryTerminalActivity(b,now+4);assert.equal(d.invocation.settledAt,now+3);assert.equal(d.unresolvedOrRouted,1);
 });

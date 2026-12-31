@@ -6,6 +6,7 @@
  * independently guarded recovery adapters; it does not invoke a producer,
  * release a hold, invent an image approval, schedule or publish.
  */
+import {compactFanoutObservation,fingerprintFanoutObservations} from "./quality-independent-resolution.mjs";
 import {isFactoryUnreviewedStatus} from "./review-package-readiness.mjs";
 export const FACTORY_HANDOFF_SIGNATURE = "QA-PRODUCTION-FACTORY-E2E-2846";
 export const FACTORY_HANDOFF_SCHEMA = "studio.quality.factory-handoff.1";
@@ -664,7 +665,7 @@ export function auditFactoryCardProjection(sourceRows,needsEyesCards){
  * This sampler never runs from an untrusted public browser.
  */
 export async function scanRecentProductionFactoryHandoffs({
-  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",onTechnicalCandidates=null,
+  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",onTechnicalCandidates=null,onFanoutObservations=null,
 }={}) {
   if(typeof read!=="function") throw Error("authoritative Supabase read required");
   const n=Math.max(1,Math.min(8,Number(limit)||4));
@@ -736,6 +737,11 @@ export async function scanRecentProductionFactoryHandoffs({
     outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
     gallerySlides:null,factoryCards:null,
   }));
+  // Independent Quality correlation only; no additional canonical read or
+  // public log payload. Keep exact typed plan/PO/PRO identities internal.
+  if(typeof onFanoutObservations==="function")onFanoutObservations(await fingerprintFanoutObservations(requests.map((request,i)=>
+    compactFanoutObservation(request,outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
+      requestDestinations.filter(p=>p.production_request_id===request.id),reports[i])).filter(Boolean)));
   // Internal opt-in correlation from the existing bounded canonical rows only.
   // Do not put output UUIDs / job identities in the public report or logs.
   if(typeof onTechnicalCandidates==="function")onTechnicalCandidates(outputs.flatMap(output=>{
@@ -875,3 +881,4 @@ export async function scanExactLegacyNativeDraft({read,requestId}={}) {
   return {request_id:requestId,content_item_id:contentId,results,
     approval_actions:0,schedule_actions:0,publish_actions:0};
 }
+

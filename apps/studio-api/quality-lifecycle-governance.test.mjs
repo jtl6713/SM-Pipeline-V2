@@ -6,18 +6,18 @@ const ids=["asset_ready_ideas","stuck_production","failed","past_due"];
 const saved=(output=null)=>({version:1,status:"returned",checked_at:"2026-12-31T16:01:15Z",scheduled_at:"2026-12-31T16:01:00Z",results:[{mode:"poll",scanned:1,status:output?"returned":"no_eligible_candidate",...(output?{output_id:output}:{})},{mode:"finish",scanned:0,status:"no_eligible_candidate"}]});
 const metric=(metricId,count)=>({count,drilldown:{metricId}});
 const input=({healthy=true,head=true,source=saved(),time=now}={})=>({
- activity:{lanes:[...ids.map(id=>({id,owner:"agent",epoch:2,status:"recent_settlement",lastSettledAt:time-60000,heartbeatAt:time-60000,heartbeatHealth:{status:healthy?"healthy":"missing"},lastInvocation:{examined:2,errors:0},...(id==="past_due"?{currentCaseOwnership:{observedAt:time-60000,open:8,awaitingVerification:7,recentVerifiedExits:1}}:{})})),{id:"factory",terminalRecovery:{latestAt:time-60000,unresolvedOrRouted:2}}]},
+ activity:{lanes:[...ids.map(id=>({id,owner:"agent",epoch:2,status:"recent_settlement",lastSettledAt:time-60000,heartbeatAt:time-60000,heartbeatHealth:{status:healthy?"healthy":"missing"},lastInvocation:{examined:2,errors:0},...(id==="past_due"?{currentCaseOwnership:{observedAt:time-60000,open:8,awaitingVerification:7,recentVerifiedExits:1}}:{})})),{id:"factory",owner:"factory_approval_recovery",status:"recent_settlement",lastSettledAt:time-60000,heartbeatAt:time-60000,heartbeatHealth:{status:healthy?"healthy":"missing"},lastInvocation:{},terminalRecovery:{latestAt:time-60000,unresolvedOrRouted:2}}]},
  head:head?{schema:1,scope:GOVERNANCE_PROFILES.join(","),observedAt:time-60000,agentAttention:{ideas:1,production:2},aggregate:{panels:[{segments:[metric("ideas.total",9),metric("production.total",12),metric("factory.stage.2",1),metric("factory.stage.3",2),metric("factory.stage.4",3),metric("attention.no_date",4),metric("attention.past_due",5),metric("attention.failed",6),metric("attention.manual",0)]}]}}:null,
  report:{status:"ok",scanned:4,incomplete_count:0,verification_required_count:0},receipt:{status:"checked"},saved:source,budget:{r2Reads:14,r2Bytes:200,supabaseReads:0,providerWrites:0}
 });
 test("all stage and native owner observations stay separate from global clearance",()=>{
  const g=retainGovernance(null,evaluateQualityGovernance(input(),now));
  assert.deepEqual(g.stages.map(s=>s.id),GOVERNANCE_STAGE_IDS);
- assert.equal(g.agents.length,4);assert.ok(g.agents.every(x=>x.status==="observed"));
+ assert.equal(g.agents.length,5);assert.ok(g.agents.every(x=>x.status==="observed"));
  assert.equal(g.stages.find(x=>x.id==="factory_review").count,6);
  assert.equal(g.stages.find(x=>x.id==="delivery_verification").count,7);
  assert.equal(g.stages.find(x=>x.id==="asset_arming").unit,"observed_errors");
- assert.equal(g.coverageComplete,false);assert.equal(g.mutationAuthority,false);
+ assert.equal(g.coverageComplete,false);assert.equal(g.stages.find(s=>s.id==="owner_handoff").owner,"past_due");assert.equal(g.mutationAuthority,false);
  assert.equal(g.savedFinish.status,"fresh_no_candidate_observed");
  assert.ok(validQualityGovernance(g,now));
 });

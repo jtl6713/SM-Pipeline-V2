@@ -1,10 +1,11 @@
-// Five-agent heartbeat watchdog (#5787). No database, provider, renderer or
+// Six-agent heartbeat watchdog (#5787). No database, provider, renderer or
 // native execution calls. Reads only exact existing evidence at the existing
 // source schedule; a reporting failure never authorizes a work replay.
 import {readCoordinatorHealth,coordinatorHeartbeatForLane} from "./recovery-coordinator-health-5787.mjs";
 import {readQualityFactoryActivity,summarizeQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
+import {readFactoryTerminalActivity} from "./factory-approval-queue.mjs";
 export const HEARTBEAT_WATCH_KEY="studio/recovery/agent-heartbeat-watchdog.v1.json";
-export const HEARTBEAT_AGENT_IDS=Object.freeze(["past_due","failed","asset_ready_ideas","stuck_production","quality"]);
+export const HEARTBEAT_AGENT_IDS=Object.freeze(["past_due","failed","asset_ready_ideas","stuck_production","quality","factory"]);
 const statuses=new Set(["healthy","missing","stale","degraded","paused","unavailable"]);
 const time=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now;
 const action={
@@ -31,6 +32,14 @@ export function classifyQualityHeartbeat(summary,{disabled=false,unavailable=fal
  if(!summary.fresh)return result("stale",summary.lastSettledAt);
  return result(summary.status==="recent_settlement"?"healthy":"degraded",summary.lastSettledAt);
 }
+export function classifyFactoryHeartbeat(terminal,{unavailable=false}={}){
+ if(unavailable)return result("unavailable");
+ const inv=terminal?.invocation;
+ if(!inv)return result("missing"); // historical terminal rows do not establish current runtime
+ if(inv.status==="disabled")return result("paused",inv.settledAt);
+ if(!inv.fresh)return result("stale",inv.settledAt);
+ return result(inv.status==="returned"?"healthy":"degraded",inv.settledAt);
+}
 // Reattempt only the same immutable telemetry receipt after a transient I/O
 // exception. Its existing CAS/read-back fencing makes an ambiguous PUT safe.
 // Never retry validation errors, call a native adapter or rerun a QA scan.
@@ -43,8 +52,10 @@ export async function retryHeartbeatReceipt(write,onRetry=()=>{}){
  }
 }
 function validLedger(s,now){
- return s?.schema===1&&Array.isArray(s.agents)&&s.agents.length===HEARTBEAT_AGENT_IDS.length&&
-  new Set(s.agents.map(a=>a.id)).size===HEARTBEAT_AGENT_IDS.length&&s.agents.every(a=>
+ return s?.schema===1&&Array.isArray(s.agents)&&
+  (s.agents.length===HEARTBEAT_AGENT_IDS.length||
+    (s.agents.length===HEARTBEAT_AGENT_IDS.length-1&&!s.agents.some(a=>a.id==="factory")))&&
+  new Set(s.agents.map(a=>a.id)).size===s.agents.length&&s.agents.every(a=>
    HEARTBEAT_AGENT_IDS.includes(a.id)&&statuses.has(a.status)&&time(a.changedAt,now)&&
    (a.detectedAt===null||time(a.detectedAt,a.changedAt))&&
    (a.escalatedAt===null||time(a.escalatedAt,a.changedAt)&&a.detectedAt!==null&&a.escalatedAt>=a.detectedAt)&&
@@ -88,17 +99,18 @@ async function observed(read){
  catch{return {value:null,unavailable:true};}
 }
 // Called by the existing minute cron every five minutes. One shared compact
-// ledger, two exact existing receipt reads; unchanged health does not write.
+// ledger, three exact existing source receipt reads; unchanged health does not write.
 // A CAS collision waits for the next scheduled pass (no polling storm).
-export async function observeAgentHeartbeats(bucket,{qualityDisabled=false,now=Date.now(),readCoordinator=readCoordinatorHealth,readQuality=readQualityFactoryActivity,readWatch=readHeartbeatWatch}={}){
+export async function observeAgentHeartbeats(bucket,{qualityDisabled=false,now=Date.now(),readCoordinator=readCoordinatorHealth,readQuality=readQualityFactoryActivity,readWatch=readHeartbeatWatch,readFactory=readFactoryTerminalActivity}={}){
  if(!bucket?.get||!bucket?.put)return {status:"unavailable"};
- const [coordinator,quality,watch]=await Promise.all([
-  observed(()=>readCoordinator(bucket,now)),observed(()=>readQuality(bucket,now)),observed(()=>readWatch(bucket,now))
+ const [coordinator,quality,watch,factory]=await Promise.all([
+  observed(()=>readCoordinator(bucket,now)),observed(()=>readQuality(bucket,now)),observed(()=>readWatch(bucket,now)),observed(()=>readFactory(bucket,now))
  ]);
  if(watch.unavailable)return {status:"ledger_unavailable"};
  const health=Object.fromEntries(HEARTBEAT_AGENT_IDS.slice(0,4).map(id=>[id,classifyPriorityHeartbeat(
   coordinatorHeartbeatForLane(coordinator.value?.state,id,now),coordinator)]));
  health.quality=classifyQualityHeartbeat(summarizeQualityFactoryActivity(quality.value?.state,now),{disabled:qualityDisabled,unavailable:quality.unavailable});
+ health.factory=classifyFactoryHeartbeat(factory.value,{unavailable:factory.unavailable});
  const next=mergeHeartbeatWatch(watch.value?.state,health,now);
  if(!next)return {status:"unchanged"};
  const written=await bucket.put(HEARTBEAT_WATCH_KEY,JSON.stringify(next),{onlyIf:watch.value?{etagMatches:watch.value.etag}:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json",cacheControl:"no-store"}});
