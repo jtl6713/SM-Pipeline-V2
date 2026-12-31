@@ -2403,6 +2403,23 @@ def main():
                 proof=canonical_admission_snapshot(raw_proof,now_ms(),min_at)
                 if proof.get("newlyArmedWithinTarget",0)>0 or proof.get("status")=="unverified" or time.monotonic()>=stop:break
                 if attempt<6:time.sleep(min(30,max(0,stop-time.monotonic())))
+        retirement_wait=m.get("wait_for_historical_retirement_seconds",0)
+        if type(retirement_wait) is not int or retirement_wait not in (0,360):raise ValueError("invalid_retirement_wait_budget")
+        if retirement_wait:
+            from pathlib import Path
+            scope_source=(Path(__file__).resolve().parents[2]/"apps"/"studio-api"/"recovery-historical-exception-retirement.mjs").read_text(encoding="utf-8")
+            key,cap=ACTIVITY_KEYS["overdue"]
+            stop=time.monotonic()+retirement_wait
+            # The existing 9 verified-open exact cases have two natural owner
+            # turns remaining. At most seven bounded R2 reads; no worker call,
+            # database query, retry request or provider operation.
+            for attempt in range(7):
+                pins()
+                try: raw_ledger=get(prefix+quote(key,safe=""),cap)
+                except (ValueError, KeyError, TypeError): break
+                proof=historical_exception_snapshot(raw_ledger,now_ms(),scope_source)
+                if proof.get("status")!="durable_ledger_membership" or proof.get("remaining")==0 or proof.get("conflict") or time.monotonic()>=stop:break
+                if attempt<6:time.sleep(min(60,max(0,stop-time.monotonic())))
         records={}
         for name,(key,cap) in ACTIVITY_KEYS.items():
             try: records[name]=get(prefix+quote(key,safe=""),cap)

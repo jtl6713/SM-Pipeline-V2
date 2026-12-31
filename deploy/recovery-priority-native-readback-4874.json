@@ -10,9 +10,9 @@
   "source_artifact_id": "18341771585",
   "source_artifact_digest": "sha256:e2cac844d013af9ae72412ac310bb6f4b31ef73faec7c4325f193caa3bc72db2",
   "source_min_observed_at": "2026-12-31T15:50:30Z",
-  "previous_idea_slot": 29978870,
+  "previous_idea_slot": 29978875,
   "verify_agent_activity_snapshot_only": true,
-  "wait_for_handoff_entry_seconds": 180,
+  "wait_for_handoff_entry_seconds": 0,
   "tracked_publication_cohort": [
     {
       "id": "recyrlFYgkpTmZACf",
@@ -29,5 +29,6 @@
       "number": 14272,
       "platform": "Instagram"
     }
-  ]
+  ],
+  "wait_for_historical_retirement_seconds": 360
 }
