@@ -951,6 +951,7 @@ def run_stage(stage_name: str):
     incoming_extra = incoming.get("extra") if isinstance(incoming, dict) else None
     canonical_token = None
     canonical_owner = None
+    pending_variants = False
     if isinstance(incoming_extra, dict) and "canonical_admission_token" in incoming_extra:
         from studio_produce.recovery_approval import parse_recovery_promotion
         from supabase_pipeline import supabase_configured, studio_write_source
@@ -958,8 +959,11 @@ def run_stage(stage_name: str):
         canonical_token = incoming_extra["canonical_admission_token"]
         if stage_name != "i3" or recovery_read_only() or not workload_governor.canonical_admission_enabled() or not mode_capture_enabled() or not supabase_configured(settings) or studio_write_source(settings) != "supabase":
             return jsonify(error="canonical_admission_unavailable"), 503
+        if "canonical_pending_variants" in incoming_extra and incoming_extra["canonical_pending_variants"] is not True:
+            return jsonify(error="canonical_admission_shape_invalid"), 422
+        pending_variants = incoming_extra.get("canonical_pending_variants") is True
         clean = dict(incoming)
-        clean["extra"] = {k:v for k,v in incoming_extra.items() if k != "canonical_admission_token"}
+        clean["extra"] = {k:v for k,v in incoming_extra.items() if k not in {"canonical_admission_token","canonical_pending_variants"}}
         canonical_owner = parse_recovery_promotion(clean)
         if not canonical_owner:
             return jsonify(error="canonical_admission_shape_invalid"), 422
@@ -1013,7 +1017,7 @@ def run_stage(stage_name: str):
         try:
             if trusted_production_request_id != canonical_owner[0]:
                 raise ValueError("canonical_owner_not_trusted")
-            validate_recovery_promotion_authority(*canonical_owner, automatic_only=True)
+            validate_recovery_promotion_authority(*canonical_owner, automatic_only=True,pending_variants=pending_variants)
             permitted, _ = workload_governor.canonical_admission_lease("renew", canonical_owner[1], canonical_token)
             if not permitted:
                 raise ValueError("canonical_admission_lease_lost")

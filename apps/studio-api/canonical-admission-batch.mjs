@@ -3,7 +3,27 @@
 import {validHandoffClock} from "./idea-production-handoff-sla.mjs";
 // Queue data is only a hint. Independently check the fresh authoritative
 // Idea and request before permitting a metadata-only canonical transaction.
-export function preparedCanonicalAdmission(job,idea,request,clock,{variantsReady,sourceMatches,revisionOpen,jobStarted,automaticOrigin}){
+// Only the exact machine-selected narrated video family can use the first
+// rollout. All other routes keep the existing complete-variant gate.
+export function pendingVariantAdmissionEnabled(env) {
+  return String(env?.STUDIO_PENDING_VARIANT_ADMISSION_ENABLED||"").toLowerCase()==="true";
+}
+export function pendingVariantAdmissionScope(job,idea,request,plan,masters){
+  const i=idea?.fields||{}, r=request?.fields||{}, c=job?.handoff_clock;
+  const expected=["Facebook/Reel/9:16","Facebook/Story/9:16","Instagram/Reel/9:16","Instagram/Story/9:16","TikTok/Video Draft/9:16","YouTube/Short/9:16"].sort();
+  const rows=Array.isArray(plan?.items)?plan.items:[];
+  const actual=rows.map(x=>[x.platform,x.output_type,x.aspect_ratio].join("/")).sort();
+  const selected=c?.selected_ids;
+  return c?.source==="selected_vo_acceptance" && c.automatic_library_arming?.status==="verified" &&
+    i.Candidate_Status==="Approved" && ["None","Preparing","Not Started",""].includes(String(r.Studio_Variant_Status||"")) &&
+    actual.length===6 && actual.every((x,n)=>x===expected[n]) &&
+    Array.isArray(selected)&&selected.length>=2&&selected.length<=10&&new Set(selected).size===selected.length &&
+    Array.isArray(masters)&&masters.length===selected.length&&masters.every((a,n)=>
+      a.media_asset_record_id===selected[n]&&String(a.google_drive_file_id||"").trim()&&
+      /^image\//i.test(String(a.mime_type||""))) &&
+    !/factory[-_ ]revision|origin=(?:finished-video|az-finished-video|vibe-cut|story-first|scripted-short)/i.test(String(r.Production_Notes||""));
+}
+export function preparedCanonicalAdmission(job,idea,request,clock,{variantsReady,pendingVariantScope=false,sourceMatches,revisionOpen,jobStarted,automaticOrigin}){
   const i=idea?.fields||{},r=request?.fields||{};
   return candidate(job) && idea.id===job.idea_id && request?.id===canonicalRequestId(job) &&
     JSON.stringify(clock)===JSON.stringify(job.handoff_clock) &&
@@ -15,8 +35,8 @@ export function preparedCanonicalAdmission(job,idea,request,clock,{variantsReady
     Array.isArray(r.Idea_Candidate)&&r.Idea_Candidate.length===1&&r.Idea_Candidate[0]===idea.id &&
     !(r.Promoted_Content_Item||[]).length && !r.Studio_Production_Handoff_Receipt &&
     r.Studio_Master_Asset_Status==="Ready" && r.Studio_Output_Plan_Status==="Ready" &&
-    r.Studio_Variant_Status==="Ready" && String(i.Idea_Summary||"").trim().length>0 &&
-    variantsReady===true && sourceMatches===true && revisionOpen===false && jobStarted===false && automaticOrigin===true;
+    (pendingVariantScope===true || (r.Studio_Variant_Status==="Ready" && variantsReady===true)) && String(i.Idea_Summary||"").trim().length>0 &&
+    sourceMatches===true && revisionOpen===false && jobStarted===false && automaticOrigin===true;
 }
 const ID=/^rec[A-Za-z0-9]{14}$/;
 export const CANONICAL_ADMISSION_BATCH_LIMIT=10;

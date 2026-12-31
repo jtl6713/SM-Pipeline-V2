@@ -12473,7 +12473,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     requestRecord,
     { media_asset_ids: plan.libraryIds, content_type: plan.contentType },
     { awaitFinish: true, scheduled: true, deferProduce, repairPhotoReadySelection: true,
-      readyAdmissionTurn:{firstVariantTurn:lease.job.prior_stage!=="waiting_variants",shortReadback:true} }
+      readyAdmissionTurn:{firstVariantTurn:lease.job.prior_stage!=="waiting_variants",shortReadback:true,canonicalJob:lease.job} }
   );
   return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
     status: finished.waiting ? "retry_wait" : "awaiting_review",
@@ -12483,7 +12483,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     stage: finished.waiting
       ? (finished.waiting_reason === "production_backpressure" ? "production_backpressure" : finished.waiting_reason === "awaiting_i4" ? "awaiting_i4" : finished.waiting_reason === "waiting_assets" ? "waiting_assets" : "waiting_variants")
       : "production_render_qa",
-    retry_delay_ms: finished.waiting ? (finished.retry_delay_ms===30*60*1000&&finished.waiting_reason==="awaiting_i4"?finished.retry_delay_ms:(["waiting_assets","production_backpressure"].includes(finished.waiting_reason) ? 5 * 60 * 1000 : 60 * 1000)) : 0,
+    retry_delay_ms: finished.waiting ? (finished.waiting_reason==="canonical_metadata_admission"?1000:finished.retry_delay_ms===30*60*1000&&finished.waiting_reason==="awaiting_i4"?finished.retry_delay_ms:(["waiting_assets","production_backpressure"].includes(finished.waiting_reason) ? 5 * 60 * 1000 : 60 * 1000)) : 0,
     production_request_id: finished.production_request_id || requestRecord.id,
     pressure_reason:finished.pressure_reason??null,
     pressure_global:finished.pressure_global??null,

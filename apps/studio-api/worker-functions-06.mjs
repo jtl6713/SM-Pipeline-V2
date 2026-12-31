@@ -1,3 +1,4 @@
+import {pendingVariantAdmissionEnabled,pendingVariantAdmissionScope} from "./canonical-admission-batch.mjs";
 import {ideaHandoffClock} from "./idea-production-handoff-sla.mjs";
 import { calendarStore, runKeyDates } from "./key-dates.mjs";
 import { commitKeyDateIdea } from "./supabase-pipeline-reads.mjs";
@@ -1638,6 +1639,19 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
 
   const continueAfterPlan = async () => {
     let current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
+    // Transfer the initial turn directly to the exact canonical metadata
+    // lane, before creating/cropping any variant. Repeated or rejected turns
+    // retain the ordinary repair path instead of indefinitely yielding.
+    const admissionJob=options.readyAdmissionTurn?.canonicalJob;
+    if(options.readyAdmissionTurn?.firstVariantTurn===true &&
+        pendingVariantAdmissionEnabled(env) && admissionJob &&
+        pendingVariantAdmissionScope(admissionJob,idea,current,
+          item4ParseJson(f(current,"Studio_Output_Plan_JSON"),null),item4AssetManifest(current)) &&
+        selectedVoReady(idea,current,timedScriptFromNotes(f(current,"Production_Notes")),item4AssetManifest(current))){
+      return {waiting:true,waiting_reason:"canonical_metadata_admission",
+        admission_turn_yield:"verified_master_plan_pending_variants",retry_delay_ms:1000,
+        production_request_id:requestId,idea_id:idea.id};
+    }
     let reconciled = await item4ReconcileVariants(env, requestId, current).catch(() => null);
     if (reconciled?.record) current = await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
     if (!autonomousPlanVariantsReady(current, reconciled)) {

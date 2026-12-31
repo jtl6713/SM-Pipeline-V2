@@ -200,3 +200,50 @@ def test_canonical_admission_requires_exact_automatic_and_unique_request():
         return rest(path)
     with pytest.raises(ValueError,match="canonical_automatic_request_not_unique"):
         validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=duplicate,automatic_only=True)
+
+
+def test_pending_variant_admission_is_exact_automatic_six_destination_only():
+    fields, client, base_rest = ready_fixture()
+    revision = "11111111-1111-4111-8111-111111111111"
+    selected = ["recABCDEFGHIJKLMN", "recBCDEFGHIJKLMNO"]
+    specs = [{"platform": p, "output_type": t, "aspect_ratio": "9:16"}
+             for p, t in (("Facebook","Reel"),("Facebook","Story"),("Instagram","Reel"),
+                          ("Instagram","Story"),("TikTok","Video Draft"),("YouTube","Short"))]
+    fields.update(Active=True, Studio_Variant_Status="Preparing",
+                  Studio_Output_Plan_JSON={"items": specs},
+                  Studio_Variant_Manifest_JSON=None,
+                  Studio_Master_Assets_JSON=[{"media_asset_record_id": mid,
+                    "google_drive_file_id": "drive-"+mid, "mime_type":"image/jpeg"} for mid in selected],
+                  Production_Notes="origin=autonomous\n[selected-vo-intake.1] "+",".join(selected)
+                                  +"\n[selected-vo-revision.1] "+revision)
+    idea = {"Candidate_Status":"Approved","Studio_Production_Mode":"automatic",
+            "Studio_Production_Source":"idea","Idea_Summary":"Verified idea",
+            "Studio_Selected_VO_Receipt":{"schema":"studio.selected-vo.1","selected_ids":selected,
+                                          "selection_revision":revision,"request_id":REQ},
+            "Studio_Automatic_Selected_VO_Source":{"schema":"studio.automatic-selected-vo-source.1",
+                "intent_id":revision,"selected_ids":selected,"collected_ids":selected,"excluded_ids":[]},
+            "Studio_Idea_Arming_Receipt":{"schema":"studio.idea-arming.1","source":"library_selection_ready",
+                                         "idea_id":IDEA,"selected_ids":selected,"request_id":None},
+            "Studio_Candidate_Auto_Assigned_Ids":selected,"Verified_Library_Asset_IDs":selected}
+    read = client.get_record
+    client.get_record=lambda table, rid: {"id":IDEA,"fields":idea} if rid==IDEA else read(table,rid)
+    def rest(path):
+        if path.startswith("production_request_outputs?"):
+            return [{**v,"platform_output_id":None} for v in specs]
+        return base_rest(path)
+    assert validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,
+             automatic_only=True,pending_variants=True)["enabled"]==6
+    with pytest.raises(ValueError):
+        validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,automatic_only=True)
+    with pytest.raises(ValueError):
+        validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,pending_variants=True)
+    for key, invalid in [("Studio_Hold_At","held"),("Studio_Production_Mode","manual"),
+                         ("Verified_Library_Asset_IDs",list(reversed(selected))),
+                         ("Studio_Automatic_Selected_VO_Source",{})]:
+        original=idea.get(key)
+        idea[key]=invalid
+        with pytest.raises(ValueError):
+            validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,
+                 automatic_only=True,pending_variants=True)
+        if original is None: idea.pop(key)
+        else: idea[key]=original

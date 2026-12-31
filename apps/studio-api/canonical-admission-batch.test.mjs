@@ -107,3 +107,24 @@ test("unstarted preflight returns to preparation only after exact broker release
  assert.equal(uncertain.stopped,true);assert.equal(uncertain.results[0].status,"unverified");
  assert.equal(selectCanonicalAdmissionBatch([{...j,canonical_preparation_required:true}],now).length,0);
 });
+
+test("pending-source canary is off by default and restricted to exact ordered six-video source scope",async()=>{
+  const {pendingVariantAdmissionScope,pendingVariantAdmissionEnabled}=await import("./canonical-admission-batch.mjs");
+  const j=job(1); j.handoff_clock.source="selected_vo_acceptance";
+  j.handoff_clock.automatic_library_arming={status:"verified"};
+  const idea={id:j.idea_id,fields:{Candidate_Status:"Approved"}};
+  const request={id:j.production_request_id,fields:{Studio_Variant_Status:"Preparing",Production_Notes:"origin=autonomous"}};
+  const plan={items:[["Facebook","Reel"],["Facebook","Story"],["Instagram","Reel"],["Instagram","Story"],["TikTok","Video Draft"],["YouTube","Short"]].map(([platform,output_type])=>({platform,output_type,aspect_ratio:"9:16"}))};
+  const masters=j.handoff_clock.selected_ids.map(id=>({media_asset_record_id:id,google_drive_file_id:"drive"+id,mime_type:"image/jpeg"}));
+  assert.equal(pendingVariantAdmissionEnabled({}),false);
+  assert.equal(pendingVariantAdmissionEnabled({STUDIO_PENDING_VARIANT_ADMISSION_ENABLED:"true"}),true);
+  const qualify=(a=idea,b=request,c=plan,d=masters,k=j)=>pendingVariantAdmissionScope(k,a,b,c,d);
+  assert.equal(qualify(),true);
+  assert.equal(qualify(idea,request,plan,[...masters].reverse()),false);
+  assert.equal(qualify(idea,request,{items:plan.items.slice(1)},masters),false);
+  assert.equal(qualify(idea,request,{items:[...plan.items.slice(1),plan.items[1]]},masters),false);
+  assert.equal(qualify(idea,request,plan,[{...masters[0],google_drive_file_id:""},masters[1]]),false);
+  assert.equal(qualify(idea,request,plan,[{...masters[0],mime_type:"video/mp4"},masters[1]]),false);
+  assert.equal(qualify(idea,{...request,fields:{...request.fields,Production_Notes:"factory-revision"}},plan,masters),false);
+  assert.equal(qualify(idea,request,plan,masters,{...j,handoff_clock:{...j.handoff_clock,automatic_library_arming:{status:"unverified"}}}),false);
+});

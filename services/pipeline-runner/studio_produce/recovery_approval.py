@@ -64,7 +64,7 @@ def _unpack(value, fallback):
 
 
 def validate_recovery_promotion_authority(request_id, idea_id, *,
-                                          client=None, rest=None, automatic_only=False):
+                                          client=None, rest=None, automatic_only=False, pending_variants=False):
     """Second check INSIDE the cross-process governor lease, before I3 writes."""
     client = client or AirtableClient()
     request_row = client.get_record(PRODUCTION_REQUESTS_TABLE, request_id)
@@ -82,7 +82,7 @@ def validate_recovery_promotion_authority(request_id, idea_id, *,
         raise ValueError("idea_does_not_own_request")
     if fields.get("Promoted_Content_Item"):
         raise ValueError("approval_already_has_content")
-    for column in ("Studio_Master_Asset_Status", "Studio_Output_Plan_Status", "Studio_Variant_Status"):
+    for column in ("Studio_Master_Asset_Status", "Studio_Output_Plan_Status") + (() if pending_variants else ("Studio_Variant_Status",)):
         if fields.get(column) != "Ready":
             raise ValueError("approval_media_not_ready")
 
@@ -90,19 +90,22 @@ def validate_recovery_promotion_authority(request_id, idea_id, *,
     manifest = _unpack(fields.get("Studio_Variant_Manifest_JSON"), {})
     items = plan.get("items") if isinstance(plan, dict) else None
     assets = manifest.get("assets") if isinstance(manifest, dict) else None
-    if not isinstance(items, list) or not items or not isinstance(assets, list) or not assets:
+    if not isinstance(items, list) or not items or any(not isinstance(x, dict) for x in items):
         raise ValueError("saved_media_plan_missing")
-    required = {str(item.get("aspect_ratio") or "") for item in items if isinstance(item, dict)}
-    if not required or "" in required or not manifest.get("plan_complete"):
-        raise ValueError("saved_media_plan_incomplete")
-    if int(manifest.get("plan_ready_count") or 0) != int(manifest.get("plan_target_count") or -1):
-        raise ValueError("saved_variants_not_ready")
-    if any(not isinstance(item, dict) or
-           not all((item.get("variants") or {}).get(ratio, {}).get("google_drive_file_id")
-                   and (item.get("variants") or {}).get(ratio, {}).get("media_asset_record_id")
-                   for ratio in required)
-           for item in assets):
-        raise ValueError("saved_variant_authority_incomplete")
+    if not pending_variants:
+        if not isinstance(items, list) or not items or not isinstance(assets, list) or not assets:
+            raise ValueError("saved_media_plan_missing")
+        required = {str(item.get("aspect_ratio") or "") for item in items if isinstance(item, dict)}
+        if not required or "" in required or not manifest.get("plan_complete"):
+            raise ValueError("saved_media_plan_incomplete")
+        if int(manifest.get("plan_ready_count") or 0) != int(manifest.get("plan_target_count") or -1):
+            raise ValueError("saved_variants_not_ready")
+        if any(not isinstance(item, dict) or
+               not all((item.get("variants") or {}).get(ratio, {}).get("google_drive_file_id")
+                       and (item.get("variants") or {}).get(ratio, {}).get("media_asset_record_id")
+                       for ratio in required)
+               for item in assets):
+            raise ValueError("saved_variant_authority_incomplete")
 
     idea = client.get_record(SOURCE_CANDIDATES_TABLE, idea_id)
     idea_fields = idea.get("fields") or {}
@@ -115,6 +118,46 @@ def validate_recovery_promotion_authority(request_id, idea_id, *,
         raise ValueError("idea_status_not_eligible")
     if idea_fields.get("Promoted_Content_Record_ID") or idea_fields.get("Content Items"):
         raise ValueError("idea_already_promoted")
+
+    if pending_variants:
+        # No general source bypass: exact automatic selected-media receipt,
+        # source identity and approved six-video route only. The Producer
+        # independently performs normal crop/manifest/stamp validation.
+        receipt = _unpack(idea_fields.get("Studio_Selected_VO_Receipt"), {})
+        source = _unpack(idea_fields.get("Studio_Automatic_Selected_VO_Source"), {})
+        arming = _unpack(idea_fields.get("Studio_Idea_Arming_Receipt"), {})
+        masters = _unpack(fields.get("Studio_Master_Assets_JSON"), [])
+        selected = receipt.get("selected_ids") if isinstance(receipt, dict) else None
+        expected = {(p, t, "9:16") for p, t in (
+            ("Facebook", "Reel"), ("Facebook", "Story"), ("Instagram", "Reel"),
+            ("Instagram", "Story"), ("TikTok", "Video Draft"), ("YouTube", "Short"))}
+        notes = str(fields.get("Production_Notes") or "")
+        revision = receipt.get("selection_revision") or ""
+        if (not automatic_only or idea_fields.get("Candidate_Status") != "Approved"
+                or fields.get("Studio_Variant_Status") not in (None, "", "None", "Preparing", "Not Started")
+                or not isinstance(selected, list) or not 2 <= len(selected) <= 10
+                or any(not isinstance(x,str) or not REC_ID.fullmatch(x) for x in selected)
+                or len(set(selected)) != len(selected)
+                or receipt.get("schema") != "studio.selected-vo.1"
+                or receipt.get("request_id") != request_id
+                or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", revision)
+                or ("[selected-vo-intake.1] " + ",".join(selected)) not in notes.splitlines()
+                or ("[selected-vo-revision.1] " + revision) not in notes.splitlines()
+                or not isinstance(source,dict) or source.get("schema") != "studio.automatic-selected-vo-source.1"
+                or source.get("intent_id") != revision or source.get("selected_ids") != selected
+                or source.get("collected_ids") != selected or source.get("excluded_ids") != []
+                or not isinstance(arming,dict) or arming.get("schema") != "studio.idea-arming.1"
+                or arming.get("source") != "library_selection_ready" or arming.get("idea_id") != idea_id
+                or arming.get("selected_ids") != selected or arming.get("request_id") is not None
+                or idea_fields.get("Studio_Candidate_Auto_Assigned_Ids") != selected
+                or idea_fields.get("Verified_Library_Asset_IDs") != selected
+                or len(items) != 6 or {(x.get("platform"),x.get("output_type"),x.get("aspect_ratio")) for x in items} != expected
+                or not isinstance(masters,list) or len(masters) != len(selected)
+                or any(not isinstance(x,dict) or x.get("media_asset_record_id") != mid
+                       or not str(x.get("google_drive_file_id") or "").strip()
+                       or not str(x.get("mime_type") or "").lower().startswith("image/")
+                       for x,mid in zip(masters,selected))):
+            raise ValueError("canonical_pending_variant_authority_invalid")
 
     settings = load_settings()
     query = ("production_requests?airtable_record_id=eq." + request_id +
