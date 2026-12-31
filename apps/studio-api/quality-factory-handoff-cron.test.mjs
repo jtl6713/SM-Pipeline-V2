@@ -399,6 +399,13 @@ test("scheduled observation persists actual bounded scan, manual path doesn't em
  assert.equal(writes,1);assert.equal(reads,2);
  const saved=(await readQualityFactoryActivity(activityBucket)).state;
  assert.equal(saved.lastAttempt.status,"checked");assert.equal(saved.lastScan.scanned,0);
+ assert.equal(saved.governance.owner,"quality_agent");
+ assert.equal(saved.governance.stages.length,12);
+ assert.equal(saved.governance.agents.length,4);
+ assert.equal(saved.governance.budget.supabaseReads,0);
+ assert.ok(saved.governance.budget.r2Reads<=15);
+ assert.equal(saved.governance.coverageComplete,false);
+ assert.equal(saved.governance.savedFinish.status,"unverified");
  // The real failing read remains a failure, and cannot overwrite the earlier
  // successful scan with a synthetic fresh zero or trigger a second read.
  await new Promise(resolve=>setTimeout(resolve,5));
@@ -406,4 +413,7 @@ test("scheduled observation persists actual bounded scan, manual path doesn't em
  assert.equal(reads,3);assert.equal(writes,2);
  const unavailable=(await readQualityFactoryActivity(activityBucket)).state;
  assert.equal(unavailable.lastAttempt.status,"unavailable");assert.deepEqual(unavailable.lastScan,saved.lastScan);
+ assert.equal(unavailable.governance.qualitySample.status,"unavailable");
+ assert.ok(unavailable.governance.checkedAt>=saved.governance.checkedAt);
 });
+
