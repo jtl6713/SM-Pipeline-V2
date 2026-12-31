@@ -152,7 +152,8 @@ async function getJson(fetcher, url, headers, name) {
   try {
     response = await fetcher(url, {
       headers: { Accept: "application/json", "User-Agent": USER_AGENT, ...headers },
-      redirect: "error", signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+      // Workers support only "follow" and "manual"; a redirect is refused below.
+      redirect: "manual", signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
     });
   } catch { throw fail(502, `${name} did not answer. Try again in a minute.`); }
   if (response.status === 429) throw fail(429, `${name} has reached its search limit for now.`);

@@ -191,3 +191,20 @@ test("an idea accepts licensed uploads but not photos with unknown rights", () =
   for (const rights of ["Owned", "Licensed", "Public Domain"]) assert.equal(candidateUploadEligible(fields, asset(rights), "recProfile1"), true);
   for (const rights of ["Unknown", "", undefined]) assert.equal(candidateUploadEligible(fields, asset(rights), "recProfile1"), false);
 });
+
+test("every request uses a redirect mode Cloudflare Workers accept, and API redirects are refused", async () => {
+  const modes = [];
+  const workers = answer => async (url, init) => {
+    if (!["follow", "manual"].includes(init.redirect)) throw new TypeError("Invalid redirect value");
+    modes.push(init.redirect);
+    return answer(url);
+  };
+  const env = { PEXELS_API_KEY: "k", PIXABAY_API_KEY: "k" };
+  const ok = await searchWebPhotos(env, { query: "Chicago" }, workers(() => json({})));
+  assert.deepEqual(ok.sources.map(s => s.status), ["ok", "ok", "ok", "ok"]);
+  await downloadWebPhoto(normalizePexelsPhoto(pexels()), workers(() => new Response(JPEG)));
+  assert.equal(modes.length, 5);
+  const moved = await searchWebPhotos(env, { query: "Chicago" },
+    workers(() => new Response(null, { status: 302, headers: { location: "https://evil.example/" } })));
+  assert.deepEqual(moved.sources.map(s => s.status), ["error", "error", "error", "error"]);
+});
