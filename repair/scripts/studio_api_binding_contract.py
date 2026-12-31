@@ -117,6 +117,9 @@ OPTIONAL_BINDINGS = {
     "R5_CALLBACK_SECRET": "secret_text",
     "R5_CALLBACK_SECRET_PREVIOUS": "secret_text",
     "ELEVENLABS_API_KEY": "secret_text",
+    # Read-only Pixabay photo search key for operator-picked Idea web photos.
+    # Optional; preserve on every deploy and never print its value.
+    "PIXABAY_API_KEY": "secret_text",
     # Dedicated budget-capped video key. Preserve without replacing TTS secret.
     "ELEVENLABS_VIDEO_API_KEY": "secret_text",
     # Reviewed 4s text-to-video price is still secret_text, and cannot inherit
