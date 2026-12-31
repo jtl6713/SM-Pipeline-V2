@@ -159,3 +159,10 @@ test("Manual web photo names Pages release waits for its exact Worker", () => {
   assert.ok(guard >= 0 && upload > guard);
   assert.ok(workflow.slice(guard, upload).includes(String.raw`0\.6\.1251-manual-web-photo-names`));
 });
+
+test("Manual Draft media save requires exact Worker before Pages", () => {
+  const guard = workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const upload = workflow.indexOf("Deploy staged files to existing Pages production branch");
+  assert.ok(guard >= 0 && upload > guard);
+  assert.ok(workflow.slice(guard, upload).includes(String.raw`0\.6\.1252-manual-draft-media-save`));
+});

@@ -1644,7 +1644,8 @@ export default {
           // Previous release: 0.10.1568-web-photo-commons-search
           // Previous release: 0.10.1570-web-photo-place
           // Previous release: 0.10.1571-future-ap0c-recovery-4874
-          version: "0.10.1572-manual-web-photo-names",
+          // Previous release: 0.10.1572-manual-web-photo-names
+          version: "0.10.1573-manual-draft-media-save",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
