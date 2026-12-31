@@ -287,3 +287,17 @@ test("search lists flagged photos last, and saving one needs an explicit confirm
   assert.match(out.options.webPhoto.place_notice, /Pittsburgh/);
   assert.match(out.options.webPhoto.source_description, /Abandoned house/);
 });
+
+test("web photo selection uses the exact operator asset name without dropping original source metadata", async () => {
+  const body = { provider: "pexels", id: "42", content_profile_id: "recProfile1", asset_name: "Wrigley Field Night 7" };
+  const out = await saveIdeaWebPhoto(post(body), {}, url, {}, null, deps());
+  assert.equal(out.form.get("asset_name"), "Wrigley Field Night 7");
+  assert.equal(out.form.get("batch_name"), null);
+  assert.match(out.form.get("description"), /Skyline/);
+  assert.equal(out.options.webPhoto.rights_status, "Licensed");
+  assert.equal(out.options.webPhoto.page_url, "https://www.pexels.com/photo/x-42/");
+  for (const invalid of ["", "   ", "folder/photo", 17]) {
+    await assert.rejects(saveIdeaWebPhoto(post({ ...body, asset_name: invalid }), {}, url, {}, null,
+      deps({ read: async () => { throw new Error("must not read provider"); } })), /Name is required|path characters|Asset name must be text/);
+  }
+});
