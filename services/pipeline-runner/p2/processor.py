@@ -32,7 +32,9 @@ from p2.voiceover_claim import (
     compare_and_set_content_claim,
     content_tts_lock,
     drive_voiceover_url,
+    LEASE_PREFIX,
     lease_is_fresh,
+    lease_matches,
     lease_text,
     script_fingerprint,
 )
@@ -491,17 +493,42 @@ def process_request(
             return {**preview, **_reuse_verified_voiceover(client, drive, item, existing_file)}
         expected_timeline_hash = timeline_hash(timeline)
         fingerprint = script_fingerprint(voice_id, spoken_script)
-        if lease_is_fresh(field_str(item, "Voiceover_Normalization_Details"), fingerprint):
+        original_lease = field_str(item, "Voiceover_Normalization_Details").strip()
+        recovered_receipts = None
+        if lease_is_fresh(original_lease, fingerprint):
             return {
                 **preview,
                 "processed": False,
                 "reason": "voiceover_already_in_flight",
                 "skipped_tts": True,
             }
-        lease = lease_text(fingerprint)
-        if not compare_and_set_content_claim(client, item, lease, _now_iso()):
-            return {**preview, "processed": False, "reason": "voiceover_claim_or_attempt_reconciliation_required",
-                    "skipped_tts": True}
+        if lease_matches(original_lease, fingerprint) and timeline and timeline.get("segments"):
+            # Only explicitly unwound pre-upload work is eligible. Lease age
+            # alone is never proof of nonexecution or authority to recover.
+            from p2.narration_attempt_journal import governed_timed_scene_journal
+            from studio_produce.timed_script import normalize_timeline
+            normalized = normalize_timeline(timeline)
+            spoken = {i: str(scene.get("voiceover_text") or "").strip()
+                      for i, scene in enumerate([s for s in (normalized or {}).get("segments") or []
+                                                if isinstance(s, dict)], 1)
+                      if isinstance(scene, dict) and scene.get("silent") is not True
+                      and str(scene.get("voiceover_text") or "").strip()}
+            if _voiceover_fields_ready(item):
+                recovery_journal = governed_timed_scene_journal(
+                    narration_identity(item["id"], profile_id, voice_id, spoken_script, timeline),
+                    original_lease)
+                if recovery_journal is not None:
+                    recovered_receipts = recovery_journal.claim_complete_preupload(spoken)
+        if recovered_receipts:
+            lease = original_lease
+        else:
+            if original_lease.startswith(LEASE_PREFIX):
+                return {**preview, "processed": False, "reason": "voiceover_claim_or_attempt_reconciliation_required",
+                        "skipped_tts": True}
+            lease = lease_text(fingerprint)
+            if not compare_and_set_content_claim(client, item, lease, _now_iso()):
+                return {**preview, "processed": False, "reason": "voiceover_claim_or_attempt_reconciliation_required",
+                        "skipped_tts": True}
         claimed = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
         if field_str(claimed, "Voiceover_URL") or field_str(claimed, "Voiceover_Google_Drive_File_ID"):
             return {**preview, **_reuse_verified_voiceover(client, drive, claimed,
@@ -522,10 +549,12 @@ def process_request(
                     or timeline_hash(timed_script_from_request(_narration_request(client, fresh))) != expected_timeline_hash
                     or field_str(fresh, "Voiceover_Script") != source_script
                     or field_str(fresh, "Voiceover_Normalization_Details").strip() != lease
-                    or field_str(fresh, "Voiceover_URL")):
+                    or field_str(fresh, "Voiceover_URL")
+                    or field_str(fresh, "Voiceover_Google_Drive_File_ID")
+                    or (recovered_receipts and not _voiceover_fields_ready(fresh))):
                 raise RuntimeError("Narration profile, script or generation claim changed; reconcile exact attempt")
 
-        provider_receipts = []
+        provider_receipts = list(recovered_receipts or [])
         scene_attempt = None
         scene_journal = None
 
@@ -541,6 +570,8 @@ def process_request(
                     receipt["selected"] = True
 
         def synthesize_current(text: str, *, voice_id: str, speed: float = 1.0) -> bytes:
+            if recovered_receipts:
+                raise RuntimeError("Receipt-only continuation cannot synthesize narration")
             assert_current_voice_claim()
             position = scene_attempt
             if scene_journal is not None:
@@ -558,6 +589,15 @@ def process_request(
 
             return synthesize_voiceover_by_id(text, voice_id=voice_id, speed=speed,
                                              on_provider_receipt=record_provider_receipt)
+
+        def read_recovered_scene(scene: int, text: str) -> bytes:
+            from p2.elevenlabs_client import recover_selected_history_audio
+            matches = [receipt for receipt in provider_receipts
+                       if receipt.get("scene_index") == scene and receipt.get("selected") is True]
+            if len(matches) != 1:
+                raise RuntimeError("Exact selected narration scene unavailable")
+            assert_current_voice_claim()
+            return recover_selected_history_audio(matches[0], text=text, voice_id=voice_id)
 
         if timeline and timeline.get("segments"):
             from p2.narration_attempt_journal import governed_timed_scene_journal
@@ -592,21 +632,29 @@ def process_request(
                 balanced, balanced_scene_lufs, _ = balance_original_scenes(parts)
                 return balanced
 
-            raw_mp3, measured_timeline, segment_seconds = synthesize_timed_script_voiceover(
-                timeline,
-                voice_id=voice_id,
-                synthesize=synthesize_current,
-                normalize_segment=_normalize_timed_scene,
-                balance_segments=_balance_timed_scenes,
-                on_scene_attempt=begin_scene_attempt,
-                on_scene_selected=select_scene_attempt,
-            )
-            norm_payload, normalized_mp3 = normalize_voiceover(
-                raw_mp3,
-                filename=f"{content_id}_voice.mp3",
-                normalizer_base_url=normalizer_url,
-            )
-            measured_seconds = probe_audio_duration_bytes(normalized_mp3)
+            try:
+                raw_mp3, measured_timeline, segment_seconds = synthesize_timed_script_voiceover(
+                    timeline,
+                    voice_id=voice_id,
+                    synthesize=synthesize_current,
+                    normalize_segment=_normalize_timed_scene,
+                    balance_segments=_balance_timed_scenes,
+                    on_scene_attempt=begin_scene_attempt,
+                    on_scene_selected=select_scene_attempt,
+                    recovered_scene_audio=read_recovered_scene if recovered_receipts else None,
+                )
+                norm_payload, normalized_mp3 = normalize_voiceover(
+                    raw_mp3,
+                    filename=f"{content_id}_voice.mp3",
+                    normalizer_base_url=normalizer_url,
+                )
+                measured_seconds = probe_audio_duration_bytes(normalized_mp3)
+            except Exception:
+                # Explicit owner unwind before any Drive upload. A failed
+                # receipt-only turn is never rearmed automatically.
+                if scene_journal is not None and not recovered_receipts:
+                    scene_journal.mark_preupload_failure()
+                raise
         else:
             speed = speech_speed_for_timeline(timeline)
 
