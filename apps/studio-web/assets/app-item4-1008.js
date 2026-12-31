@@ -4156,9 +4156,9 @@
   // A manual Idea with its own Draft uses the existing Production attachment
   // policy, not the candidate-only media writer. Never create a new request.
   function ideaWebPhotoMode(idea) {
-    if (!idea?.id || ideaIsPromoted(idea) || selectedVoOwnsSelection(idea)) return "";
+    if (!idea?.id || ideaIsPromoted(idea) || idea.selected_vo_pending?.status === "queued") return "";
     if (candidateMediaUiAllowed(idea)) return "candidate";
-    if (idea.is_on_hold || idea.production_mode !== "manual" || idea.production_source !== "idea") return "";
+    if (idea.is_on_hold || selectedVoOwnsSelection(idea) || idea.production_mode !== "manual" || idea.production_source !== "idea") return "";
     const links = Array.isArray(idea.production_request_links) ? idea.production_request_links : [];
     const id = links.length === 1 ? ideaLinkId(links[0]) : null;
     if (!id || (ideaLinkId(idea.production_request_id) && ideaLinkId(idea.production_request_id) !== id)) return "";
@@ -4171,7 +4171,9 @@
     return ideaWebPhotoMode(idea) === "draft" &&
       ideaLinkId(idea.production_request_links[0]) === record?.id &&
       ideaIdFromRequest(record) === idea.id && record.status === "Draft" &&
-      record.production_mode === "manual" && record.production_source === "idea";
+      record.active !== false && Array.isArray(record.idea_candidate_links) &&
+      record.idea_candidate_links.length === 1 && ideaLinkId(record.idea_candidate_links[0]) === idea.id &&
+      !(record.promoted_content_item_links || []).length;
   }
   let candidateMediaBusy = false;
   const selectedVoInFlight = new Set();
@@ -18555,8 +18557,13 @@ function timedScriptAssetLabel(asset, index) {
     let requestId = null;
     if (mode === "draft") {
       try {
-        const record = await fetchFullProductionRequest(ideaLinkId(idea.production_request_links[0]));
-        if (!current() || !verifiedManualWebPhotoDraft(activeIdea, record))
+        const fresh = await api(`${base}`, { timeoutMs: 30000, retries: 0 });
+        const currentIdea = fresh?.record;
+        if (!current() || currentIdea?.id !== ideaId || ideaWebPhotoMode(currentIdea) !== "draft" ||
+            ideaLinkId(currentIdea.production_request_links[0]) !== ideaLinkId(idea.production_request_links[0]))
+          throw new Error("The Manual Production idea changed. Reopen Manage.");
+        const record = await fetchFullProductionRequest(ideaLinkId(currentIdea.production_request_links[0]));
+        if (!current() || !verifiedManualWebPhotoDraft(currentIdea, record))
           throw new Error("The existing Manual Production request is no longer an editable Draft. Reopen Manage.");
         requestId = record.id;
       } catch (error) {
