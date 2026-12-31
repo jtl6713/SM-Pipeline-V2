@@ -10,11 +10,11 @@ export const ARMED_HINT_MAX=16;
 const TTL=90*60_000, FRESH_WRITE=5*60_000;
 const id=v=>typeof v==="string"&&/^rec[A-Za-z0-9]{14}$/.test(v);
 const rev=v=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
-const sources=new Set(["selected_vo_acceptance","photo_wait_ready","native_selected_ready","library_selection_ready","storyboard_acceptance","automatic_ez_acceptance","direct_vibe_upload","direct_finished_video_upload"]);
+const sources=new Set(["selected_vo_acceptance","photo_wait_ready","native_selected_ready","library_selection_ready","storyboard_acceptance","automatic_ez_acceptance","direct_vibe_upload","direct_finished_video_upload","temporary_manual_release"]);
 const date=v=>typeof v==="string"&&Number.isFinite(Date.parse(v));
 const valid=h=>h&&id(h.idea_id)&&id(h.profile_id)&&(h.request_id===null||id(h.request_id))&&
   sources.has(h.source)&&rev(h.selection_revision)&&date(h.armed_at)&&date(h.eligible_at)&&
-  Date.parse(h.eligible_at)>=Date.parse(h.armed_at)&&(h.source!=="selected_vo_acceptance"||id(h.request_id));
+  Date.parse(h.eligible_at)>=Date.parse(h.armed_at)&&(!["selected_vo_acceptance","temporary_manual_release"].includes(h.source)||id(h.request_id));
 const sameIdentity=(a,b)=>a.idea_id===b.idea_id&&a.profile_id===b.profile_id&&a.request_id===b.request_id&&a.selection_revision===b.selection_revision&&a.source===b.source;
 const live=(h,now)=>valid(h)&&Date.parse(h.eligible_at)<=now&&now-Date.parse(h.eligible_at)<TTL;
 function validHead(value){return value?.schema===1&&Array.isArray(value.entries)&&value.entries.length<=ARMED_HINT_MAX&&value.entries.every(valid)&&new Set(value.entries.map(h=>h.idea_id)).size===value.entries.length;}

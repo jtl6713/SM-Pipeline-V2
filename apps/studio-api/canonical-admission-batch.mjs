@@ -30,7 +30,12 @@ export function candidate(job,now=Date.now()){
     && ID.test(canonicalRequestId(job)||"") && (!c?.request_id||c.request_id===canonicalRequestId(job))
     && validHandoffClock(c,job) && Date.parse(c.eligible_at)<=now
     && ((c.source==="photo_wait_ready" && c.approval_required===false) ||
-      (c.source==="selected_vo_acceptance" && c.automatic_library_arming?.status==="verified"));
+      (c.source==="selected_vo_acceptance" && c.automatic_library_arming?.status==="verified") ||
+      // The ordinary initial claim prepares an unplanned restored Draft. Once
+      // that claim has yielded to the variant drain, exact metadata admission
+      // may compete independently of renderer capacity. Fresh checks still
+      // require the exact master, plan, variants and no operator holds.
+      (c.source==="temporary_manual_release" && ["waiting_variants","production_backpressure"].includes(job.stage)));
 }
 export function selectCanonicalAdmissionBatch(jobs,now=Date.now()){
   const seenIdeas=new Set(),seenRequests=new Set();

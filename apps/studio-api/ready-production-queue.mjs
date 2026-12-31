@@ -345,6 +345,10 @@ async function readyProductionEnqueueState(bucket, options) {
       return {
       ...value,
       profile_id: job.profile_id || value.profile_id || null,
+      // A released manual Draft often has an older blocked R2 key. Retain the
+      // new exact receipt in the *same* fenced revival, not on a later sweep.
+      ...(!value.handoff_clock&&!value.handoff_entry&&options.canonicalIdeaDiscovery===true&&
+        validHandoffClock(job.handoff_clock,{...value,profile_id:job.profile_id||value.profile_id})?{handoff_clock:job.handoff_clock}:{}),
       status: "queued",
       stage: "rediscovered",
       next_attempt_ms: 0,
@@ -913,6 +917,10 @@ export function readyProductionSelectJobs(jobs, {
     return Number.isFinite(queuedAt) ? Math.max(queuedAt,job.next_attempt_ms) : Number.POSITIVE_INFINITY;
   };
   const approachingHandoffSla = job => firstHandoffSince(job)<=nowMs-25*60_000;
+  // The 60s objective is a real recovery threshold for authoritative clocks;
+  // unclocked legacy jobs retain the original ageing rule. Never reset the
+  // retry deadline, preempt committed I4, or acquire an extra producer lease.
+  const missedFastHandoff = job => validHandoffClock(job.handoff_clock,job)&&firstHandoffSince(job)<=nowMs-60_000;
   // #4874: an independently verified, still-unclaimed incident key receives
   // one first-admission turn, on par with accepted first narration. The
   // caller supplies only the expiring exact cohort; original committed I4,
@@ -927,7 +935,7 @@ export function readyProductionSelectJobs(jobs, {
   const capacityWindow = job => job.idea_id===capacityRetryIdeaId &&
     capacityRetrySnapshot(job,Date.parse(job.last_admission_denied_at||"")) &&
     nowMs>=job.next_attempt_ms && nowMs<Date.parse(job.last_admission_denied_at)+CAPACITY_RETRY_WINDOW_MS;
-  const rank = job => committed(job) ? 4 : capacityWindow(job) ? 3.75 : approachingHandoffSla(job) ? 3.5 : armedHints.has(job.idea_id) ? 3.25 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
+  const rank = job => committed(job) ? 4 : capacityWindow(job) ? 3.75 : approachingHandoffSla(job) ? 3.5 : missedFastHandoff(job) ? 3.4 : armedHints.has(job.idea_id) ? 3.25 : (overdueVariants(job) || exactFirstTurn(job)) ? 3 : acceptedFirst(job) ?
     (job.next_attempt_ms===0 && !job.consecutive_admission_deferrals ? 3 : 2) : (priority.has(job.idea_id) || agedFirstClaim(job) || agedRetry(job) || continuingDraft(job) || agedScheduleReconciliation(job))
     ? job.status==="running" && overduePhotoReadyClaim(job,nowMs) ? 3 : 2
     : preparedLibrary.has(job.idea_id) ? 1 : 0;
@@ -940,7 +948,7 @@ export function readyProductionSelectJobs(jobs, {
   const oldestDue=(left,right)=>readyProductionDueSince(left)-readyProductionDueSince(right);
   const planning = available.filter((job) => job.status !== "awaiting_review")
     .sort((left, right) => rank(right)-rank(left) ||
-      (approachingHandoffSla(left) && approachingHandoffSla(right)
+      ((approachingHandoffSla(left) && approachingHandoffSla(right)) || (missedFastHandoff(left) && missedFastHandoff(right))
         ? firstHandoffSince(left)-firstHandoffSince(right) : oldestDue(left,right)));
   const monitoring = available.filter((job) => job.status === "awaiting_review")
     .sort((left,right)=>Number(capacityWindow(right))-Number(capacityWindow(left))||oldestDue(left,right));

@@ -74,6 +74,34 @@ export function selectedVoReceiptDiscoveryClock(idea) {
 // are evidence, not a new permission to produce. No receipt is inferred from
 // a Ready badge, queue transition, or an old record's updated_at.
 const ARM_ROUTES=new Set(["photo_wait_ready","native_selected_ready","library_selection_ready","storyboard_acceptance","automatic_ez_acceptance"]);
+// The batch release is a separate, authoritative owner authorization and
+// revalidation transaction. It is not a new ordinary arming receipt.
+const RESTORED_SOURCE="temporary_manual_release";
+export function restoredIdeaReleaseClock(idea){
+  const f=idea?.fields||{},r=f.Studio_Temporary_Manual_Release_5787,profile=sole(f.Content_Profile);
+  if(r?.schema!=="studio.temporary-manual-release.1"||
+      r.authorization!=="owner_confirmed_temporary_batch_20261231"||r.owner_record_id!=="recaKAksAFrEv21RO"||
+      !rev.test(r.audit_id||"")||!rec.test(idea?.id||"")||!rec.test(profile||"")||!rec.test(r.request_id||"")||
+      r.idea_id!==idea.id||r.profile_id!==profile||!idsValid(r.selected_ids)||
+      !exact(r.selected_ids,f.Studio_Matched_Media_Assets)||
+      f.Studio_Production_Mode!=="automatic"||f.Studio_Production_Source!=="idea"||
+      !["Approved","Promoted"].includes(f.Candidate_Status)||f.Studio_Hold_At||f.Test_Run_ID||
+      f.Studio_Selected_VO_Receipt||f.Studio_Selected_VO_Pending||
+      !["Not Needed",""].includes(String(f.Studio_Photo_Wait_Status||"")))return null;
+  const released=timestamp(r.released_at);
+  if(!Number.isFinite(released))return null;
+  // I3 later edits Approved_At. The exact committed release—not that mutable
+  // field—is the clock. This measures verified restoration to Production; the
+  // earlier moment the held/manual Idea was first armed remains unknown.
+  return {schema:"studio.idea-handoff-clock.1",source:RESTORED_SOURCE,idea_id:idea.id,profile_id:profile,
+    request_id:r.request_id,selection_revision:r.audit_id,selected_ids:[...r.selected_ids],
+    approved_at:iso(released),armed_at:iso(released),eligible_at:iso(released),deadline_at:iso(released+IDEA_HANDOFF_TARGET_MS)};
+}
+export function restoredIdeaReceiptDiscoveryClock(idea){
+  const f=idea?.fields||{};
+  return f.Candidate_Status==="Approved"&&!f.Promoted_Content_Record_ID&&!f["Content Items"]?.length
+    ?restoredIdeaReleaseClock(idea):null;
+}
 const unbound=source=>["native_selected_ready","library_selection_ready"].includes(source);
 const idsValid=ids=>Array.isArray(ids)&&ids.length>0&&ids.length<=50&&new Set(ids).size===ids.length&&ids.every(id=>rec.test(id));
 const scopeMatches=(f,source)=>f.Studio_Production_Mode==="automatic" &&
@@ -100,6 +128,8 @@ export function ideaHandoffClock(idea,request=null){
   if(request){const direct=directHandoffClock(idea,request);if(direct)return direct;}
   const selected=selectedVoHandoffClock(idea);
   if(selected)return selected;
+  const restored=restoredIdeaReleaseClock(idea);
+  if(restored)return restored;
   const f=idea?.fields||{},r=f.Studio_Idea_Arming_Receipt,profile=sole(f.Content_Profile);
   // The ordinary automatic photo listener commits a request-bound Ready
   // receipt while the Idea is still Generated. No human approval is part of
@@ -151,7 +181,7 @@ export function projectHandoffRequestProfile(request,idea,contentId,committed){
 }
 
 export function genericHandoffRequestMatches(clock,request,manifestIds){
-  return validHandoffClock(clock)&&ARM_ROUTES.has(clock.source)&&
+  return validHandoffClock(clock)&&(ARM_ROUTES.has(clock.source)||clock.source===RESTORED_SOURCE)&&
     (!clock.request_id||clock.request_id===request?.id)&&rec.test(request?.id||"")&&
     sole(request?.fields?.Idea_Candidate)===clock.idea_id&&sole(request?.fields?.Content_Profile)===clock.profile_id&&
     exact(clock.selected_ids,manifestIds);
@@ -160,13 +190,14 @@ export function genericHandoffRequestMatches(clock,request,manifestIds){
 export function validHandoffClock(clock, job) {
   if(isDirectHandoffSource(clock?.source))return validDirectHandoffClock(clock,job);
   const vo=clock?.source==="selected_vo_acceptance";
-  if (clock?.schema!=="studio.idea-handoff-clock.1" || (!vo&&!ARM_ROUTES.has(clock.source)) ||
+  if (clock?.schema!=="studio.idea-handoff-clock.1" || (!vo&&!ARM_ROUTES.has(clock.source)&&clock.source!==RESTORED_SOURCE) ||
       !rec.test(clock.idea_id||"") || !rec.test(clock.profile_id||"") || !rev.test(clock.selection_revision||"") ||
       (clock.request_id!==null&&!rec.test(clock.request_id||"")) ||
       (vo&&!clock.request_id)||(!vo&&(!idsValid(clock.selected_ids)||(!unbound(clock.source)&&!clock.request_id))) ||
       (job && (clock.idea_id!==job.idea_id || clock.profile_id!==job.profile_id ||
         (vo ? clock.request_id!==job.production_request_id || clock.selection_revision!==job.selected_photo_revision :
           Boolean(job.selected_photo_revision||job.production_request_id&&clock.request_id&&job.production_request_id!==clock.request_id))))) return false;
+  if(clock.source===RESTORED_SOURCE&&(clock.approved_at!==clock.armed_at||clock.armed_at!==clock.eligible_at||clock.approval_required!==undefined))return false;
   const a=clock.automatic_library_arming;
   if(a!==undefined&&(!vo||!a||
       !(a.status==="unverified"&&Object.keys(a).length===1||
@@ -200,9 +231,10 @@ export function measureHandoffSla(clock, entry, nowMs=Date.now(), promoted=false
   if (!validHandoffClock(clock) || !Number.isFinite(nowMs) || timestamp(clock.eligible_at)>nowMs)
     return {status:"unknown",reason:"authoritative_approval_arming_evidence_unavailable"};
   const actualArming=clock.automatic_library_arming;
-  const armedStart=actualArming?.status==="unverified"?NaN:
+  const armedStart=clock.source===RESTORED_SOURCE||actualArming?.status==="unverified"?NaN:
     timestamp(actualArming?.armed_at??clock.armed_at);
   const result={...clock,target_minutes:30,fast_target_ms:IDEA_HANDOFF_FAST_TARGET_MS,
+    ...(clock.source===RESTORED_SOURCE?{restored_eligible_at:clock.eligible_at,original_arming_status:"unknown"}:{}),
     fully_armed_at:Number.isFinite(armedStart)?iso(armedStart):null,
     armed_deadline_at:Number.isFinite(armedStart)?iso(armedStart+IDEA_HANDOFF_TARGET_MS):null};
   if (entry) {

@@ -3,7 +3,7 @@ import { canonicalAdmissionLease,canonicalRequestId,runCanonicalAdmissionBatch,s
 import { verifiedPhotoAdmissionEntry } from "./ready-production-short-turn.mjs";
 import { excludeVerifiedFactoryRetirements } from "./factory-terminal-retirement-exits.mjs";
 import { calendarStore, upcomingDates } from "./key-dates.mjs";
-import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn, selectedVoReceiptDiscoveryClock, automaticPhotoReceiptDiscoveryClock } from "./idea-production-handoff-sla.mjs";
+import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn, selectedVoReceiptDiscoveryClock, automaticPhotoReceiptDiscoveryClock, restoredIdeaReceiptDiscoveryClock } from "./idea-production-handoff-sla.mjs";
 import { readyProductionCronJournal } from "./ready-production-cron-journal.mjs";
 import {recordFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
 import {recordFactoryProjectionObservation} from "./factory-projection-observation-5787.mjs";
@@ -12586,7 +12586,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
       // Current canonical receipt can recover priority for older unbound
       // queue records without binding them or manufacturing a new arming.
-      if(productionModeRoutingEnabled(env)&&(selectedVoReceiptDiscoveryClock(idea)||automaticPhotoReceiptDiscoveryClock(idea))&&
+      if(productionModeRoutingEnabled(env)&&(selectedVoReceiptDiscoveryClock(idea)||automaticPhotoReceiptDiscoveryClock(idea)||restoredIdeaReceiptDiscoveryClock(idea))&&
           result.job?.idea_id===idea.id&&["queued","retry_wait"].includes(result.job.status))
         canonicalArmedReceiptIds.add(idea.id);
       if(nativeCandidate && result.job?.status==="queued" && result.job.stage==="discovered")
@@ -12641,7 +12641,16 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // Include newly discovered jobs across scan segments; claim guards remain.
   const seenJobs = new Set(jobs.map((job) => job.idea_id));
   for (const entry of enqueued) {
-    if (!entry.job || seenJobs.has(entry.idea_id)) continue;
+    if (!entry.job) continue;
+    // Rediscovery may have attached the exact durable release/arming clock
+    // or revived an old blocked key. Use its fresh snapshot, not a stale
+    // rotating-page copy; the existing owner/claim CAS remains authoritative.
+    if(seenJobs.has(entry.idea_id)){
+      const index=jobs.findIndex(row=>row.idea_id===entry.idea_id);
+      if(index>=0&&canonicalArmedReceiptIds.has(entry.idea_id)&&entry.job.handoff_clock&&
+          !entry.job.owner&&["queued","retry_wait"].includes(entry.job.status))jobs[index]=entry.job;
+      continue;
+    }
     jobs.push(entry.job);
     seenJobs.add(entry.idea_id);
   }
