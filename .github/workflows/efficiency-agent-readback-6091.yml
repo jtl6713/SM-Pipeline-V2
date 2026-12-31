@@ -1,0 +1,62 @@
+name: Efficiency Agent 6091 Protected Receipt Readback
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/efficiency-agent-readback-6091.yml'
+      - 'repair/scripts/efficiency-agent-readback-6091.py'
+      - 'deploy/efficiency-agent-readback-6091.json'
+  push:
+    branches: [main]
+    paths: ['deploy/efficiency-agent-readback-6091.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: efficiency-agent-6091-fixed-readback
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          set -euo pipefail
+          python3 repair/scripts/efficiency-agent-readback-6091.py --self-test
+          jq -e '.schema==1 and .operation=="native_efficiency_receipts_only" and (.release_run|test("^[0-9]+$")) and (.release_sha|test("^[0-9a-f]{40}$"))' deploy/efficiency-agent-readback-6091.json
+  readback:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify protected release and exact source contract
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          m=deploy/efficiency-agent-readback-6091.json
+          sr="$(jq -er .release_run "$m")"
+          sha="$(jq -er .release_sha "$m")"
+          for i in $(seq 1 24); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$sr" > /tmp/efficiency-release.json
+            jq -e --arg sha "$sha" '.event=="push" and .head_branch=="main" and .head_sha==$sha and .path==".github/workflows/deploy-cloudflare-worker-production.yml"' /tmp/efficiency-release.json >/dev/null
+            if jq -e '.status=="completed"' /tmp/efficiency-release.json >/dev/null; then break; fi
+            sleep 15
+          done
+          jq -e '.status=="completed" and .conclusion=="success"' /tmp/efficiency-release.json >/dev/null
+          gh run download "$sr" --name "studio-api-production-deploy-$sr" --dir /tmp/efficiency-contract
+          version="$(jq -er 'select(.core_ok==true)|.version_id|select(test("^[0-9a-f-]{36}$"))' /tmp/efficiency-contract/postdeploy-contract-sanitized.json)"
+          minimum="$(jq -er '.updated_at|fromdateiso8601*1000' /tmp/efficiency-release.json)"
+          echo "VERIFIED_SOURCE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "VERIFIED_MIN_MS=$minimum" >> "$GITHUB_ENV"
+      - name: Independently verify natural Efficiency and Judy receipts
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 repair/scripts/efficiency-agent-readback-6091.py
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: efficiency-agent-readback-6091
+          path: efficiency-agent-readback-6091-result.json
