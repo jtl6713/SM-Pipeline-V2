@@ -1,0 +1,103 @@
+name: Issue 4874 exact C2857 stale narration revision recovery
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue4874-c2857-revision-recovery.py', '.github/workflows/issue4874-c2857-revision-recovery.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue4874-c2857-revision-recovery.py', '.github/workflows/issue4874-c2857-revision-recovery.yml']
+permissions:
+  contents: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n .github/scripts/issue4615-ops-admit.sh
+          bash .github/scripts/issue4615-ops-admit.test.sh
+          python -m py_compile repair/scripts/issue4874-c2857-revision-recovery.py
+          python repair/scripts/issue4874-c2857-revision-recovery.py --self-test
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          t=ast.parse(Path('repair/scripts/issue4874-c2857-revision-recovery.py').read_text())
+          calls=[n.func.attr for n in ast.walk(t) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)]
+          assert calls.count('patch')==1 and calls.count('post')==1
+          assert not set(calls)&{'put','delete','request','popen'}
+          assert calls.count('get')>=1
+          PY
+  recover:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Protected exact prior-claim rehabilitation
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import base64,gzip,hashlib,json
+          from pathlib import Path
+          source=Path('repair/scripts/issue4874-c2857-revision-recovery.py').read_text()
+          start=source.index('        if "--self-test" in sys.argv: # SELFTEST_START')
+          end=source.index('        else:main() # SELFTEST_END',start)+len('        else:main() # SELFTEST_END')
+          source=(source[:start]+'        main()'+source[end:]).encode()
+          packed=base64.b64encode(gzip.compress(source,compresslevel=9)).decode()
+          expected=hashlib.sha256(source).hexdigest()
+          command=r"""$ErrorActionPreference='Stop';
+          $r='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service';$t=Join-Path $env:TEMP ([guid]::NewGuid().ToString()+'.py')
+          try {
+          $m=[IO.MemoryStream]::new([Convert]::FromBase64String('@@PACKED@@'));$z=[IO.Compression.GzipStream]::new($m,[IO.Compression.CompressionMode]::Decompress);$f=[IO.File]::Create($t)
+          try {$z.CopyTo($f)} finally {$f.Dispose();$z.Dispose();$m.Dispose()}
+          if ((Get-FileHash $t).Hash.ToLowerInvariant() -ne '@@HASH@@'){throw 'source_hash_mismatch'}
+          $env:PYTHONPATH=$r;$env:PYTHONDONTWRITEBYTECODE='1';cd $r
+          & "$r\.venv\Scripts\python.exe" $t
+          if ($LASTEXITCODE -ne 0){throw 'recovery_failed'}
+          } finally {Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue}"""
+          command='\n'.join(line.strip() for line in command.splitlines()).replace("@@PACKED@@",packed).replace("@@HASH@@",expected)
+          assert len(command)<8000,"Ops command size"
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          BASE="$BASE" OPS_TOKEN="$selected" REQUEST_FILE=/tmp/request.json RESPONSE_FILE=/tmp/start.json bash .github/scripts/issue4615-ops-admit.sh
+          job=$(jq -er '.job.id' /tmp/start.json)
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 145); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 4
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          for line in lines:
+              if re.fullmatch(r'RECOVERY2857_[A-Z_]+=(?:[A-Za-z_0-9:]+|\{.*\})',line):print(line)
+          assert job['status']=='ok','protected_recovery_failed'
+          states=[x for x in lines if x.startswith('RECOVERY2857_STATE=')]
+          assert len(states)==1,'exact_outcome_missing'
+          assert states[0] in ('RECOVERY2857_STATE=governed_resume_accepted','RECOVERY2857_STATE=existing_producer_owner','RECOVERY2857_STATE=atomic_sql_required')
+          PY
