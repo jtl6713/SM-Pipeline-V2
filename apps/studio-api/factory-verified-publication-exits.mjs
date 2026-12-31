@@ -6,11 +6,12 @@ import { readOverdueLedger } from './recovery-overdue-accountability.mjs';
 import { overdueProviderIdentity } from './recovery-overdue-receipt-reconciliation.mjs';
 import { savedPublicReceiptMatchesProvider } from './exception-recovery-actions.mjs';
 import {authorizedPublicationRetirement,validAuthorizedRetirement,matchesAuthorizedRetirementReceipt,AUTHORIZED_RETIREMENT_PREFIX} from './recovery-authorized-publication-retirement.mjs';
+import {historicalRetirementScope,validHistoricalRetirement,historicalReceiptMatches} from './recovery-historical-exception-retirement.mjs';
 import { historicalStoryReceipt } from './recovery-historical-story-proof-5787.mjs';
 import { isTikTokEmailedManualHandoff,normalizeTikTokDraftStatus } from './tiktok-emailed-handoff.mjs';
 const REC=/^rec[A-Za-z0-9]{14}$/;
 const REASON=/^[a-z0-9_]{1,80}$/;
-const MAX_RECEIPTS=68, MAX_CACHE=128, MAX_RECEIPT_BYTES=8192;
+const MAX_RECEIPTS=85, MAX_CACHE=128, MAX_RECEIPT_BYTES=8192;
 const PREFIX='studio/state/recovery-4874/overdue-resolutions-v1/';
 const clean=v=>typeof v==='string'?v.trim():'';
 const time=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now;
@@ -157,7 +158,7 @@ async function exactReceipt(bucket,key){
 }
 export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.now()){
  const unchanged={rows,rawCount:rows.length,verifiedOutputNumbers:[],retiredOutputNumbers:[],inboxOutputNumbers:[],status:'not_required'};
- if(!bucket?.get||!rows.some(row=>canonicalCandidate(row,now)||canonicalInboxCandidate(row,now)||authorizedPublicationRetirement(row.id)))return unchanged;
+ if(!bucket?.get||!rows.some(row=>canonicalCandidate(row,now)||canonicalInboxCandidate(row,now)||authorizedPublicationRetirement(row.id)||historicalRetirementScope(row.id)))return unchanged;
  try{
   const {ledger}=await readOverdueLedger(bucket,now);if(!ledger)return {...unchanged,status:'unavailable'};
   const open=new Set(ledger.entries.map(e=>e.id)),summaries=new Map(),conflicts=new Set();
@@ -167,13 +168,13 @@ export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.no
    if(!p||r.checkedAt>p.checkedAt)summaries.set(r.id,r);
   }
   const verified=new Set(),numbers=[],retiredNumbers=[],inboxNumbers=[];let checked=0;
-  const retired=new Map((ledger.factoryReceiptCohortRetired??[]).filter(r=>validAuthorizedRetirement(r,now)).map(r=>[r.id,r]));
+  const retired=new Map([...(ledger.factoryReceiptCohortRetired??[]).filter(r=>validAuthorizedRetirement(r,now)),...(ledger.factoryHistoricalRetired??[]).filter(r=>validHistoricalRetirement(r,now))].map(r=>[r.id,r]));
   for(const row of rows){
    const disposition=retired.get(row.id);
    if(disposition&&!open.has(row.id)&&!summaries.has(row.id)&&!conflicts.has(row.id)&&checked<MAX_RECEIPTS){
     checked++;
     let receipt;try{receipt=await exactReceipt(bucket,AUTHORIZED_RETIREMENT_PREFIX+row.id+'/'+disposition.checkedAt+'.json');}catch{continue;}
-    if(matchesAuthorizedRetirementReceipt(row,disposition,receipt,now)){verified.add(row.id);retiredNumbers.push(disposition.number);continue;}
+    if(matchesAuthorizedRetirementReceipt(row,disposition,receipt,now)||historicalReceiptMatches(row,disposition,receipt,now)){verified.add(row.id);retiredNumbers.push(disposition.number);continue;}
    }
    const summary=summaries.get(row.id),inbox=canonicalInboxCandidate(row,now);
    if(inbox&&summary&&!open.has(row.id)&&!conflicts.has(row.id)&&sameInboxSummary(summary,row,inbox,now)&&checked<MAX_RECEIPTS){
