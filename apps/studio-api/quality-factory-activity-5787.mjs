@@ -36,7 +36,7 @@ function technicalProof(result,at){
 function validState(v,now) {
  return v?.schema===1&&(v.governance===undefined||validQualityGovernance(v.governance,v.lastAttempt?.settledAt))&&time(v.lastAttempt?.settledAt,now)&&time(v.lastAttempt?.startedAt,v.lastAttempt.settledAt)&&
   ["checked","unavailable"].includes(v.lastAttempt.status)&&Array.isArray(v.cases)&&v.cases.length<=CAP&&
-  v.cases.every(c=>RECORD.test(c.requestId)&&(!c.contentId||OWNER_ID.test(c.contentId))&&OPEN.has(c.firstStatus)&&
+  v.cases.every(c=>RECORD.test(c.requestId)&&(c.planIdentity===undefined||typeof c.planIdentity==="string"&&/^[a-f0-9]{64}$/.test(c.planIdentity))&&(!c.contentId||OWNER_ID.test(c.contentId))&&OPEN.has(c.firstStatus)&&
    STATUS.has(c.lastStatus)&&time(c.firstSeen,now)&&time(c.lastSeen,now)&&c.lastSeen>=c.firstSeen&&
    (c.lastBlockingAt===undefined||(time(c.lastBlockingAt,c.lastSeen)&&c.lastBlockingAt>=c.firstSeen&&(STAGE.has(c.lastBlockingStage)||c.lastBlockingStage==="unknown"))))&&
   new Set(v.cases.map(key)).size===v.cases.length&&typeof v.coverageLimited==="boolean"&&
@@ -58,7 +58,7 @@ export async function readQualityFactoryActivity(bucket,now=Date.now()) {
  if(!validState(state,now))throw Error("invalid_quality_activity_state");
  return {state,etag:object.etag};
 }
-export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt,technicalObservation,technicalCandidates,governance},now=Date.now()) {
+export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations},now=Date.now()) {
  if(!time(startedAt,settledAt)||!time(settledAt,now))return null;
  // A late settlement from an old tick may not overwrite a newer invocation.
  if(previous&&startedAt<=previous.lastAttempt.startedAt)return null;
@@ -72,6 +72,9 @@ export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report
  let coverageLimited=previous?.coverageLimited===true;
  if(checked)for(const row of rows) {
   const id=key(row),prior=cases.get(id);
+  const plan=OPEN.has(row.status)&&row.stage==="fanout"&&Array.isArray(fanoutObservations)?
+    fanoutObservations.find(o=>o.requestId===row.requestId&&o.contentId===row.contentId)?.plan:null;
+  const planned=typeof plan==="string"&&/^[a-f0-9]{64}$/.test(plan)?{planIdentity:plan}:{};
   if(prior) {
    // Absence from a sample, status movement, and a repair return are NOT
    // independently verified exits. Retain until a revision-bound proof consumer
@@ -81,11 +84,11 @@ export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report
    // chronological relationship to an independent saved-plan readback.
    const blocking=OPEN.has(row.status)?{lastBlockingAt:checkedAt,lastBlockingStage:row.stage}:
     OPEN.has(prior.lastStatus)?{lastBlockingAt:prior.lastSeen,lastBlockingStage:code(prior.lastStage,STAGE)}:{};
-   cases.set(id,{...prior,...blocking,lastSeen:checkedAt,lastStatus:row.status,lastStage:row.stage});
+   cases.set(id,{...prior,...blocking,...planned,lastSeen:checkedAt,lastStatus:row.status,lastStage:row.stage});
   } else if(OPEN.has(row.status)) {
    if(cases.size>=CAP){coverageLimited=true;continue;}
    cases.set(id,{requestId:row.requestId,contentId:row.contentId,firstSeen:checkedAt,lastSeen:checkedAt,
-    firstStatus:row.status,lastStatus:row.status,lastStage:row.stage,lastBlockingAt:checkedAt,lastBlockingStage:row.stage});
+    firstStatus:row.status,lastStatus:row.status,lastStage:row.stage,...planned,lastBlockingAt:checkedAt,lastBlockingStage:row.stage});
   }
  }
  const technical=new Map((previous?.technicalProofs||[]).map(p=>[technicalKey(p),p]));
@@ -120,7 +123,9 @@ export async function recordQualityFactoryActivity(bucket,observation,now=Date.n
   const current=await readQualityFactoryActivity(bucket,now);
   const next=mergeQualityFactoryActivity(current?.state,observation,now);
   if(!next)return "stale_or_invalid";
-  const written=await bucket.put(QUALITY_ACTIVITY_KEY,JSON.stringify(next),{onlyIf:current?.etag?
+  const body=JSON.stringify(next);
+  if(new TextEncoder().encode(body).length>96*1024)return "receipt_capacity_limited";
+  const written=await bucket.put(QUALITY_ACTIVITY_KEY,body,{onlyIf:current?.etag?
    {etagMatches:current.etag}:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json",cacheControl:"no-store"}});
   if(written)return "recorded";
  }
@@ -143,7 +148,7 @@ export function summarizeQualityFactoryActivity(state,now=Date.now()) {
    distinctRequests:new Set(state.cases.map(c=>c.requestId)).size,
    lastBlockingObservationKnown:state.cases.filter(c=>Number.isSafeInteger(c.lastBlockingAt)).length,
    oldestSeen:state.cases.length?Math.min(...state.cases.map(c=>c.firstSeen)):null,
-   cap:CAP,coverageLimited:state.coverageLimited,independentExitProofConnected:false}};
+   cap:CAP,coverageLimited:state.coverageLimited,independentExitProofConnected:state.governance?.schema===2}};
 }
 
 
