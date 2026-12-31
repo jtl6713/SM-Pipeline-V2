@@ -1420,6 +1420,29 @@ def factory_supplement_snapshot(ledger,now):
     else:result["status"]="not_retained"
     return result
 
+def historical_exception_snapshot(ledger,now,source):
+    """Separate 17 owner-authorized retired-unverified decisions from provider proof."""
+    m=re.search(r"const snapshots=\[\n([\s\S]*?)\n\];",source)
+    if not m:return {"status":"scope_unverified","tracked":17}
+    scope=json.loads("["+m.group(1)+"]")
+    if len(scope)!=17 or len({r["airtable_record_id"] for r in scope})!=17:return {"status":"scope_unverified","tracked":17}
+    if not isinstance(ledger,dict) or ledger.get("schema")!=1:return {"status":"not_observed","tracked":17}
+    entries=ledger.get("entries",[]); retired=ledger.get("factoryHistoricalRetired",[])
+    if not isinstance(entries,list) or len(entries)>256 or not isinstance(retired,list) or len(retired)>17 or any(not isinstance(r,dict) for r in entries+retired) or len({r.get("id") for r in retired})!=len(retired):return {"status":"unverified","tracked":17}
+    verified=[]; opened=[]; missing=[]; conflict=[]
+    for p in scope:
+        ident=p["airtable_record_id"]; number=p["output_number"]
+        matched=[r for r in retired if r.get("id")==ident]
+        owners=[r for r in entries if r.get("id")==ident]
+        if matched:
+            r=matched[0]
+            valid=(r.get("number")==number and r.get("profileId")==p["profileId"] and r.get("platform")==p["platform"] and r.get("source")=="factory_historical_exception_retirement" and r.get("disposition")=="retired_unverified" and r.get("evidence")=="owner_authorized_retired_unverified" and r.get("providerPublicationVerified") is False and r.get("providerWrites")==0 and r.get("outputWrites")==0 and all(integer(r.get(k)) for k in ("authorizationRecordedAt","checkedAt","resolvedAt")) and 0<r["authorizationRecordedAt"]<=r["checkedAt"]<=r["resolvedAt"]<=now)
+            if not valid or owners:conflict.append(number);continue
+            verified.append(number)
+        elif owners:opened.append(number)
+        else:missing.append(number)
+    return {"status":"durable_ledger_membership","tracked":17,"verifiedRetired":verified,"open":opened,"notRetained":missing,"conflict":conflict,"remaining":17-len(verified),"providerPublicationVerified":False}
+
 def factory_diagnostic_snapshot(ledger,now,retirement_scope=None):
     # Reuse the already-read private ledger; never query the DB or infer
     # owner authorization from a disabled flag, reason or timestamp.
@@ -2397,6 +2420,7 @@ def main():
         source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
         retirement_scope=audited_story_retirement_scope((source_dir/"factory-facebook-story-retirement-proof.mjs").read_text(encoding="utf-8"))
         result["factoryDiagnosticCohort"]=factory_diagnostic_snapshot(records.get("overdue"),observed,retirement_scope)
+        result["historicalExceptionRetirements"]=historical_exception_snapshot(records.get("overdue"),observed,(source_dir/"recovery-historical-exception-retirement.mjs").read_text(encoding="utf-8"))
         frozen=(source_dir/"fb-story-owner-resend-cohort.mjs").read_text(encoding="utf-8")
         owner=(source_dir/"fb-story-owner-resend.mjs").read_text(encoding="utf-8")
         frozen_match=re.search(r"new Set\(\x60([\s\S]+?)\x60\.trim\(\)\.split",frozen)
