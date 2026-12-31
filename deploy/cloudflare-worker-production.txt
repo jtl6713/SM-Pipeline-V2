@@ -339,3 +339,5 @@
 2026-12-30 CT — 0.10.1566-idea-web-photos: Operator-picked web photos for Ideas from Wikimedia Commons (CC0/public domain) and Pixabay, stored with truthful rights, credit and license; licensed photos may be linked to Ideas and photo sets.
 
 2026-12-30 CT — 0.10.1567-web-photo-redirect: Web photo searches use a redirect mode Cloudflare Workers support; before this every source failed before sending.
+
+2026-12-30 CT — 0.10.1568-web-photo-commons-search: Web photos accept Wikimedia matches found by the operator browser and verify each one by page ID.

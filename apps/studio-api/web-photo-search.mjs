@@ -181,6 +181,14 @@ async function getCommons(fetcher, params) {
   return Array.isArray(body?.query?.pages) ? body.query.pages : [];
 }
 
+/** The operator's browser runs the text search; Studio still checks size, license and file here. */
+async function readWikimediaMatches(ids, fetcher) {
+  const wanted = [...new Set(ids)].filter(id => NUMERIC_ID.test(id)).slice(0, 50);
+  if (!wanted.length) return [];
+  const byId = new Map((await getCommons(fetcher, { pageids: wanted.join("|") })).map(row => [String(row?.pageid), row]));
+  return wanted.map(id => normalizeWikimediaPhoto(byId.get(id))).filter(Boolean);
+}
+
 async function searchWikimedia(query, page, fetcher) {
   const words = query.replace(/[^\p{L}\p{N}'’. ]+/gu, " ").replace(/\s+/g, " ").trim();
   if (!words) return [];
@@ -243,12 +251,12 @@ async function searchOpenverse(env, query, page, fetcher) {
 }
 
 /** One source failing never hides the other source's photos. */
-export async function searchWebPhotos(env, { query, page = 1 }, fetcher = fetch) {
+export async function searchWebPhotos(env, { query, page = 1, wikimediaIds = null }, fetcher = fetch) {
   const q = text(query, 100);
   if (q.length < 2) throw fail(400, "Type a place or subject to search for");
   const pageNumber = Math.min(20, Math.max(1, Math.trunc(Number(page)) || 1));
   const jobs = [
-    ["Wikimedia", searchWikimedia(q, pageNumber, fetcher)],
+    ["Wikimedia", Array.isArray(wikimediaIds) ? readWikimediaMatches(wikimediaIds, fetcher) : searchWikimedia(q, pageNumber, fetcher)],
     ["Pixabay", pixabayKey(env) ? searchPixabay(env, q, pageNumber, fetcher) : null],
     // Pexels stopped issuing keys in 2026; it only appears when a key exists.
     ...(pexelsKey(env) ? [["Pexels", searchPexels(env, q, pageNumber, fetcher)]] : []),

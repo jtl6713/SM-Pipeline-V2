@@ -43,3 +43,5 @@
 2026-12-30 CT — 0.6.1247-window-90-4874: Operations, Global loads the saved scheduling window when opened instead of always showing 30.
 
 2026-12-30 CT — 0.6.1248-idea-web-photos: Find web photos panel in the Idea drawer; a person ticks every photo.
+
+2026-12-30 CT — 0.6.1249-web-photo-commons-search: The Wikimedia text search runs in the operator browser because Wikimedia limits searches from cloud servers.

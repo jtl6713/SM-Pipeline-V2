@@ -15,9 +15,11 @@ const asHttp = error => error instanceof HttpError ? error
 export async function searchIdeaWebPhotos(request, env, url, authorization, deps = {}) {
   const id = url.pathname.match(IDEA_WEB_PHOTOS_ROUTE)?.[1];
   await (deps.loadIdea || loadAuthorizedIdea)(env, id, authorization);
+  const matches = url.searchParams.get("wikimedia_ids");
   try {
     const found = await (deps.search || searchWebPhotos)(env, {
       query: url.searchParams.get("q"), page: url.searchParams.get("page"),
+      wikimediaIds: matches === null ? null : matches.split(",").map(id => id.trim()),
     });
     // The browser needs no download address; saving re-reads the provider.
     const photos = found.photos.map(({ download_url, ...photo }) => photo);
