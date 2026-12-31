@@ -115,6 +115,22 @@ export function decideOverdueReceipt(entry,row,identity,receipt,checkedAt){
   evidence:receipt.evidence,checkedAt,...(entry.source?{source:entry.source,observedScheduleAt:Date.parse(row.scheduled_post_date)||null}:{})}};
 }
 
+export function planOverdueReceiptRows(ledger,started,budget,captureId){
+ const entries=(ledger?.entries??[]).filter(e=>e.id!==captureId);
+ const historical=entries.filter(newHistoricalStoryProof).slice(0,Math.min(2,budget));
+ const historicalIds=new Set(historical.map(e=>e.id));
+ const rest=entries.filter(e=>!historicalIds.has(e.id));
+ const ordinary=overdueEntriesDue({entries:rest.filter(e=>!retirementCandidate(e))},started,budget);
+ const available=Math.max(0,budget-historical.length);
+ // Protect up to three ordinary candidates, including provider verification.
+ // A backed-off retirement may bypass backoff only on the original owner hold;
+ // evidence mismatches and receipt-write failures honor the normal backoff.
+ const reserved=Math.min(OVERDUE_RECEIPT_PROVIDERS,ordinary.length,available);
+ const retirements=rest.filter(e=>retirementCandidate(e)&&(!(e.nextCheckAt>started)||e.reason==='owner_or_safety_hold'))
+  .slice(0,available-reserved);
+ return [...historical,...retirements,...ordinary].slice(0,budget);
+}
+
 export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],healthy=()=>true,now=Date.now,budgetMs=OVERDUE_RECEIPT_BUDGET_MS,verifyTimeoutMs=OVERDUE_VERIFY_TIMEOUT_MS,factoryCohort=null,factoryDiagnostics=null}){
  const started=now(),live=()=>healthy()&&now()-started<budgetMs;
  let ledger;
@@ -131,13 +147,9 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
  const rowBudget=OVERDUE_RECEIPT_ROWS-diagnosticDue.length;
  const capture=nextNativeStoryCapture(ledger,started);
  const normalBudget=rowBudget-(capture?1:0);
- // Newly reviewed exact proof gets up to two existing slots even during
- // expired-provider backoff; all other cases retain the normal rotation.
- const historicalDue=(ledger?.entries??[]).filter(e=>e.id!==capture?.id&&newHistoricalStoryProof(e)).slice(0,Math.min(2,normalBudget));
- const historicalIds=new Set(historicalDue.map(e=>e.id));
- const retirementDue=(ledger?.entries??[]).filter(e=>e.id!==capture?.id&&!historicalIds.has(e.id)&&retirementCandidate(e)&&(!(e.nextCheckAt>started)||e.reason==='owner_or_safety_hold')).slice(0,Math.min(2,Math.max(0,normalBudget-historicalDue.length)));
- const retirementIds=new Set(retirementDue.map(e=>e.id));
- const regular=[...historicalDue,...retirementDue,...overdueEntriesDue(ledger,started,rowBudget).filter(e=>e.id!==capture?.id&&!historicalIds.has(e.id)&&!retirementIds.has(e.id))].slice(0,normalBudget);
+ // Reserve ordinary work when due, then use otherwise idle positions for
+ // exact audited owner retirements. The initial projected read stays at 8.
+ const regular=planOverdueReceiptRows(ledger,started,normalBudget,capture?.id);
  const due=capture?[capture,...regular]:regular;
  if(!due.length&&!diagnosticDue.length)return {status:'idle',open:ledger?.entries.length??0,...(enrollment?{enrollment}:{})};
  if(!live()||!ledger)return {status:'deferred',open:ledger?.entries.length??0};
