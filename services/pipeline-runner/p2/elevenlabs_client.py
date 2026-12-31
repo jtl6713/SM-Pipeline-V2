@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
+import time
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -175,3 +179,42 @@ def synthesize_voiceover_by_id(text: str, *, voice_id: str, speed: float = 1.0,
 
 def synthesize_voiceover(text: str, *, voice_name: str) -> bytes:
     return synthesize_voiceover_by_id(text, voice_id=voice_id_for_name(voice_name))
+
+
+def recover_selected_history_audio(receipt: dict, *, text: str, voice_id: str) -> bytes:
+    """Read exactly one paid history item, never submit TTS or search history."""
+    history_id = receipt.get("history_item_id")
+    if (not isinstance(history_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", history_id)
+            or receipt.get("requested_voice_id") != voice_id or not receipt.get("request_id")
+            or receipt.get("provider") != "elevenlabs"):
+        raise RuntimeError("Exact selected narration provider receipt unavailable")
+    api_key = _clean_api_key(str(load_settings().get("elevenlabs_api_key") or ""))
+    if not api_key:
+        raise RuntimeError("ElevenLabs access unavailable for receipt-only recovery")
+    base = "https://api.elevenlabs.io/v1/history/" + quote(history_id, safe="")
+    headers = {"xi-api-key": api_key}
+
+    def read_bounded(url: str, limit: int) -> bytes:
+        deadline = time.monotonic() + 30
+        with requests.get(url, headers=headers, stream=True, allow_redirects=False,
+                          timeout=(5, 20)) as response:
+            if response.status_code != 200:
+                raise RuntimeError("Exact narration history read unavailable")
+            data = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                data.extend(chunk)
+                if len(data) > limit or time.monotonic() > deadline:
+                    raise RuntimeError("Exact narration history response exceeds budget")
+            return bytes(data)
+
+    meta = json.loads(read_bounded(base, 65536))
+    if (not isinstance(meta, dict) or meta.get("history_item_id") != history_id
+            or meta.get("request_id") != receipt["request_id"]
+            or meta.get("voice_id") != voice_id or meta.get("text") != text
+            or meta.get("model_id") != ELEVENLABS_MODEL_ID or meta.get("source") != "TTS"
+            or meta.get("content_type") != "audio/mpeg"):
+        raise RuntimeError("Exact narration history metadata mismatched")
+    audio = read_bounded(base + "/audio", 4 * 1024 * 1024)
+    if not audio or hashlib.sha256(audio).hexdigest() != receipt.get("audio_sha256"):
+        raise RuntimeError("Exact paid narration audio digest mismatched")
+    return audio
