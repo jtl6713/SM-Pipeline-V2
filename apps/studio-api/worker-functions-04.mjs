@@ -12873,7 +12873,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
       const generation=exactCompletion?.idea_id===job.idea_id?completionClaimGeneration(job):null;
       if(exactCompletion?.idea_id===job.idea_id&&!generation)continue;
-      lease = await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, generation?exactCompletion:observeOnly?job:null, generation);
+      lease = observeOnly&&!generation
+        ? await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, job, null)
+        : await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, generation?exactCompletion:null, generation);
       if (lease) claims.push({ lease, owner, globalClaim });
       else claimConflicts.push(job.idea_id);
     } finally {
