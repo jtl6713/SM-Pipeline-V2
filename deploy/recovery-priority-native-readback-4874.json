@@ -10,7 +10,7 @@
   "source_artifact_id": "18302908263",
   "source_artifact_digest": "sha256:c91fef1b011353490694fb3aaa4bbca327a153dd8ed95801a25f54034873e19d",
   "source_min_observed_at": "2026-12-31T03:10:03Z",
-  "previous_idea_slot": 29977355,
+  "previous_idea_slot": 29978180,
   "verify_agent_activity_snapshot_only": true,
   "wait_for_handoff_entry_seconds": 0,
   "tracked_publication_cohort": [
