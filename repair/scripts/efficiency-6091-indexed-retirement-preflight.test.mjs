@@ -17,3 +17,5 @@ test("one live consumer or explicit hold protects only those proven candidates; 
 test("survivor or provider revision uncertainty, duplicate file rows, or missing original classification fails closed",()=>{
  for(const change of [p=>p.files[0].survivor="unknown",p=>p.files[0].revision=null,p=>p.files[0].original=null,p=>p.files[1]=p.files[0],p=>p.files[0].providerIdentityVerified=false]){let p=proof();change(p);assert.equal(assessIndexedEvidence(manifest,p,now).eligible,0)}
 });
+
+test("Idea and carousel coverage are mandatory",()=>{for(const scope of ["idea_candidates","carousel_slides"]){let p=proof();p.scopes=p.scopes.filter(x=>x.scope!==scope);assert.equal(assessIndexedEvidence(manifest,p,now).eligible,0)}});
