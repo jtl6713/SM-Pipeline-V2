@@ -12175,7 +12175,7 @@ async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
   return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
-async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path), exactAcceptedWake=null,observeOnly=false,pendingVariantSupported=false } = {}) {
+async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path), exactAcceptedWake=null,observeOnly=false,pendingVariantSupported=false,restoredPendingVariantSupported=false } = {}) {
   if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
   if(exactAcceptedWake){
@@ -12473,7 +12473,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     requestRecord,
     { media_asset_ids: plan.libraryIds, content_type: plan.contentType },
     { awaitFinish: true, scheduled: true, deferProduce, repairPhotoReadySelection: true,
-      pendingVariantSupported,canonicalJob:lease.job,readyAdmissionTurn:{firstVariantTurn:lease.job.prior_stage!=="waiting_variants",shortReadback:true} }
+      pendingVariantSupported,restoredPendingVariantSupported,canonicalJob:lease.job,readyAdmissionTurn:{firstVariantTurn:lease.job.prior_stage!=="waiting_variants",shortReadback:true} }
   );
   return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
     status: finished.waiting ? "retry_wait" : "awaiting_review",
@@ -12822,7 +12822,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if(authorization?.authorized&&authorization.permissions?.ideas_promote&&authorization.permissions?.production_configure){
         const pendingCapabilities=new Map();
         return await runCanonicalAdmissionBatch(candidates,{
-          claim:(job,token)=>canonicalAdmissionLease(laneEnv,"claim",job.idea_id,token,{onCapabilities:ok=>pendingCapabilities.set(token,ok)}),
+          claim:(job,token)=>canonicalAdmissionLease(laneEnv,"claim",job.idea_id,token,{onCapabilities:(ok,restored)=>pendingCapabilities.set(token,{ok,restored})}),
           release:(job,token)=>canonicalAdmissionLease(laneEnv,"release",job.idea_id,token),
           onUnstartedRelease:async(job,outcome)=>{
             const snapshot=await readyProductionReturnUnstartedCanonicalClaim(env.STUDIO_MEDIA,outcome.lease);
@@ -12849,7 +12849,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
                 throw new HttpError(409,"canonical_admission_owner_changed");
               const call=studioInternalJsonRequest("/api/production-requests/"+requestId+"/promote",{});
               const response=await promoteProductionRequestViaI3I4(call.request,laneEnv,call.url,authorization,ctx,null,
-                {deferPendingReadback:true,canonicalAdmissionOnly:true,canonicalAdmission:{job,token,assertOwned,pendingVariantSupported:pendingCapabilities.get(token)===true}});
+                {deferPendingReadback:true,canonicalAdmissionOnly:true,canonicalAdmission:{job,token,assertOwned,pendingVariantSupported:pendingCapabilities.get(token)?.ok===true,restoredPendingVariantSupported:pendingCapabilities.get(token)?.restored===true}});
               if(!response.ok)throw new HttpError(503,"canonical_admission_response_unconfirmed");
               const saved=await airtableFetch(laneEnv,PRODUCTION_REQUEST_TABLE,requestId);
               const evidence=verifiedPhotoAdmissionEntry(job.handoff_clock,saved);
@@ -13015,9 +13015,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     if (!lease) continue;
     stage = "process";
     await recordRun("running",{selected:selected.map(job=>job.idea_id),claimed:claims.length,selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate});
-    settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874,observeOnly,admission.pending_variant_admission===true));
+    settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874,observeOnly,admission.pending_variant_admission===true,admission.restored_pending_variant_admission===true));
   }
-  async function processClaim(lease, owner, globalClaim, index, completionOnly = false,observeOnly=false,pendingVariantSupported=false) {
+  async function processClaim(lease, owner, globalClaim, index, completionOnly = false,observeOnly=false,pendingVariantSupported=false,restoredPendingVariantSupported=false) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
     let globalHeartbeat = null;
     try {
@@ -13046,7 +13046,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           prior.status !== "retry_wait" || !["awaiting_i4_parent","waiting_assets",
             "waiting_variants","production_backpressure"].includes(prior.stage)),
 
-        pressureRead,exactAcceptedWake:exactWake,observeOnly,pendingVariantSupported,
+        pressureRead,exactAcceptedWake:exactWake,observeOnly,pendingVariantSupported,restoredPendingVariantSupported,
       });
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();

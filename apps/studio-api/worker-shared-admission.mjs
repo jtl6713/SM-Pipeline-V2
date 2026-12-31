@@ -74,7 +74,8 @@ export async function runnerWorkerLease(
         ? { denial_reason: result.denial_reason } : {};
       return { admitted: false, reason, ...detail, http_status: Number.isInteger(code) && code >= 100 && code <= 599 ? code : null };
     }
-    const capability=result.pending_variant_admission==="studio.pending-variant-admission.1"?{pending_variant_admission:true}:{};
+    const capability=result.pending_variant_admission==="studio.pending-variant-admission.1"?{pending_variant_admission:true,
+      ...(result.restored_pending_variant_admission==="studio.restored-pending-variant-admission.1"?{restored_pending_variant_admission:true}:{})}:{};
     return result.recovery_probe === true ? { admitted: true, recovery_probe: true,...capability } : { admitted: true,...capability };
   } catch (error) {
     // A timeout, 502, invalid JSON or uncertain claim outcome must not

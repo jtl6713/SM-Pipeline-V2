@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 from airtable.client import AirtableClient
 from airtable.constants import PRODUCTION_REQUESTS_TABLE, SOURCE_CANDIDATES_TABLE
@@ -62,6 +62,61 @@ def _unpack(value, fallback):
         return json.loads(value) if isinstance(value, str) else fallback
     except (TypeError, ValueError):
         return fallback
+
+
+def _restored_pending_variant_authority(fields, idea_fields, request_id, idea_id, items):
+    """Only the exact owner-restored automatic draft and its original sources.
+
+    Independent of the Worker queue clock and its capability negotiation.
+    The restoration receipt is issued by the revision-fenced canonical RPC.
+    Never interpret a manual mode, historic approval or arbitrary notes
+    as authority to bypass the normal crop gate.
+    """
+    receipt = _unpack(idea_fields.get("Studio_Temporary_Manual_Release_5787"), {})
+    if not isinstance(receipt, dict):
+        return False
+    selected = receipt.get("selected_ids")
+    profile = idea_fields.get("Content_Profile")
+    masters = _unpack(fields.get("Studio_Master_Assets_JSON"), [])
+    notes = str(fields.get("Production_Notes") or "")
+    try:
+        release = datetime.fromisoformat(str(receipt.get("released_at")).replace("Z", "+00:00"))
+        valid_time = release.tzinfo is not None and release <= datetime.now(timezone.utc)
+        pauses = re.findall(r"^ez-photo-manage-pause=([^\n]+)$", str(idea_fields.get("Production_Config_Notes") or ""), re.I | re.M)
+        paused = any(datetime.fromisoformat(v.strip().replace("Z", "+00:00")) > datetime.now(timezone.utc) for v in pauses)
+    except (TypeError, ValueError):
+        return False
+    expected = {(p, t, "9:16") for p, t in (
+        ("Facebook", "Reel"), ("Facebook", "Story"), ("Instagram", "Reel"),
+        ("Instagram", "Story"), ("TikTok", "Video Draft"), ("YouTube", "Short"))}
+    return (
+        receipt.get("schema") == "studio.temporary-manual-release.1"
+        and receipt.get("authorization") == "owner_confirmed_temporary_batch_20261231"
+        and receipt.get("owner_record_id") == "recaKAksAFrEv21RO"
+        and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", str(receipt.get("audit_id") or ""))
+        and valid_time and not paused
+        and receipt.get("idea_id") == idea_id and receipt.get("request_id") == request_id
+        and isinstance(profile, list) and len(profile) == 1 and REC_ID.fullmatch(str(profile[0]))
+        and receipt.get("profile_id") == profile[0] and fields.get("Content_Profile") == profile
+        and idea_fields.get("Candidate_Status") == "Approved"
+        and not idea_fields.get("Studio_Selected_VO_Receipt") and not idea_fields.get("Studio_Selected_VO_Pending")
+        and idea_fields.get("Studio_Photo_Wait_Status") in (None, "", "Not Needed")
+        and fields.get("Studio_Variant_Status") in (None, "", "None", "Preparing", "Not Started")
+        and not fields.get("Studio_Production_Job_JSON")
+        and fields.get("Master_Content_Type") == "Vertical Short Video"
+        and re.search(r"(?:^|\s)origin=prepare-to-review(?:\s|$)", notes)
+        and not re.search(r"factory[-_ ]revision|origin=(?:finished-video|az-finished-video|vibe-cut|story-first|scripted-short)", notes, re.I)
+        and isinstance(selected, list) and 2 <= len(selected) <= 12
+        and all(isinstance(x, str) and REC_ID.fullmatch(x) for x in selected)
+        and len(set(selected)) == len(selected)
+        and idea_fields.get("Studio_Matched_Media_Assets") == selected
+        and len(items) == 6 and {(x.get("platform"), x.get("output_type"), x.get("aspect_ratio")) for x in items} == expected
+        and isinstance(masters, list) and len(masters) == len(selected)
+        and all(isinstance(x, dict) and x.get("media_asset_record_id") == mid
+                and str(x.get("google_drive_file_id") or "").strip()
+                and str(x.get("mime_type") or "").lower().startswith("image/") for x, mid in zip(masters, selected))
+        and len({str(x.get("google_drive_file_id") or "").strip() for x in masters}) == len(selected)
+    )
 
 
 def validate_recovery_promotion_authority(request_id, idea_id, *,
@@ -120,7 +175,9 @@ def validate_recovery_promotion_authority(request_id, idea_id, *,
     if idea_fields.get("Promoted_Content_Record_ID") or idea_fields.get("Content Items"):
         raise ValueError("idea_already_promoted")
 
-    if pending_variants:
+    restored_pending = bool(pending_variants and automatic_only and
+        _restored_pending_variant_authority(fields, idea_fields, request_id, idea_id, items))
+    if pending_variants and not restored_pending:
         # No general source bypass: exact automatic selected-media receipt,
         # source identity and approved six-video route only. The Producer
         # independently performs normal crop/manifest/stamp validation.

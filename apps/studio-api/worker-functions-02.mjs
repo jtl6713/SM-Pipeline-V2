@@ -13671,7 +13671,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   // Server-controlled only. Never accept pending-source mode from the HTTP body.
   const pendingVariantAdmission=Boolean(admission && pendingVariantAdmissionEnabled(env,admission.pendingVariantSupported) &&
     pendingVariantAdmissionScope(admission.job,ideaRecord,requestRecord,
-      item4ParseJson(f(requestRecord,"Studio_Output_Plan_JSON"),null),item4AssetManifest(requestRecord)));
+      item4ParseJson(f(requestRecord,"Studio_Output_Plan_JSON"),null),item4AssetManifest(requestRecord),
+      {restoredSupported:admission.restoredPendingVariantSupported===true}));
   if(internalOptions.canonicalAdmissionOnly===true){
     if (!admission || reserveStamp || revisionApprove || !shortReadback ||
         !preparedCanonicalAdmission(admission.job,ideaRecord,requestRecord,ideaHandoffClock(ideaRecord,requestRecord),{

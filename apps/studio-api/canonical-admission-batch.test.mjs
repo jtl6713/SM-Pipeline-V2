@@ -156,3 +156,44 @@ test("admitted identities cannot be scheduled, published or rendered until Produ
  assert(!("Scheduled_Post_Date" in out));assert.deepEqual(out.Content_Item,seed.Content_Item);assert.deepEqual(out.Production_Request_Output,seed.Production_Request_Output);
  assert.equal(seed.Render_Status,"Ready for Render");
 });
+
+test("restored pending crop admission requires its separate capability and exact owner-authorized receipt",async()=>{
+ const {pendingVariantAdmissionScope}=await import("./canonical-admission-batch.mjs");
+ const {restoredIdeaReceiptDiscoveryClock}=await import("./idea-production-handoff-sla.mjs");
+ const j=job(1), selected=Array.from({length:12},(_,n)=>rec(n+500));
+ const idea={id:j.idea_id,fields:{Candidate_Status:"Approved",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",
+   Content_Profile:[j.profile_id],Studio_Matched_Media_Assets:selected,Studio_Photo_Wait_Status:"Not Needed",
+   Studio_Temporary_Manual_Release_5787:{schema:"studio.temporary-manual-release.1",authorization:"owner_confirmed_temporary_batch_20261231",
+     owner_record_id:"recaKAksAFrEv21RO",audit_id:"11111111-1111-4111-8111-111111111111",idea_id:j.idea_id,request_id:j.production_request_id,
+     profile_id:j.profile_id,selected_ids:selected,released_at:j.handoff_clock.armed_at}}};
+ j.handoff_clock=restoredIdeaReceiptDiscoveryClock(idea);
+ const request={id:j.production_request_id,fields:{Request_Status:"Draft",Active:true,Idea_Candidate:[j.idea_id],
+   Content_Profile:[j.profile_id],Studio_Variant_Status:"Preparing",Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Ready",
+   Master_Content_Type:"Vertical Short Video",Production_Notes:"origin=prepare-to-review\nez-photo-wait=off"}};
+ const plan={items:[["Facebook","Reel"],["Facebook","Story"],["Instagram","Reel"],["Instagram","Story"],["TikTok","Video Draft"],["YouTube","Short"]].map(([platform,output_type])=>({platform,output_type,aspect_ratio:"9:16"}))};
+ const masters=selected.map(id=>({media_asset_record_id:id,google_drive_file_id:"drive"+id,mime_type:"image/jpeg"}));
+ const qualify=(i=idea,r=request,p=plan,m=masters,supported=true)=>pendingVariantAdmissionScope(j,i,r,p,m,{restoredSupported:supported});
+ assert.equal(qualify(),true);
+ assert.equal(qualify(idea,request,plan,masters,false),false);
+ for(const patch of [{Studio_Hold_At:"held"},{Studio_Production_Mode:"manual"},{Studio_Photo_Wait_Status:"Waiting"},{Studio_Matched_Media_Assets:[...selected].reverse()},{Candidate_Status:"Promoted"},
+   {Studio_Temporary_Manual_Release_5787:{...idea.fields.Studio_Temporary_Manual_Release_5787,owner_record_id:rec(999)}}]){
+   assert.equal(qualify({...idea,fields:{...idea.fields,...patch}}),false,JSON.stringify(patch));
+ }
+ for(const patch of [{Content_Profile:[rec(999)]},{Request_Status:"Submitted"},{Studio_Production_Job_JSON:"{}"},
+   {Production_Notes:"origin=prepare-to-review\n[factory-revision"},{Active:false},{Master_Content_Type:"Carousel"}]){
+   assert.equal(qualify(idea,{...request,fields:{...request.fields,...patch}}),false,JSON.stringify(patch));
+ }
+ assert.equal(qualify(idea,request,plan,masters.slice().reverse()),false);
+ assert.equal(qualify(idea,request,plan,[{...masters[0],google_drive_file_id:masters[1].google_drive_file_id},...masters.slice(1)]),false);
+ assert.equal(qualify(idea,request,{items:plan.items.slice(1)}),false);
+});
+
+test("both negotiated capabilities are distinct and older Runner remains compatible",async()=>{
+ const env={PIPELINE_RUNNER_URL:"https://runner.example",PIPELINE_RUNNER_SHARED_SECRET:"test"};
+ let caps=[];
+ const response=(restored)=>async()=>new Response(JSON.stringify({ok:true,admitted:true,lane:"canonical_metadata_only",
+   pending_variant_admission:"studio.pending-variant-admission.1",...(restored?{restored_pending_variant_admission:"studio.restored-pending-variant-admission.1"}:{})}));
+ assert(await canonicalAdmissionLease(env,"claim",rec(1),randomUUID(),{transport:response(true),onCapabilities:(...v)=>caps.push(v)}));
+ assert(await canonicalAdmissionLease(env,"claim",rec(1),randomUUID(),{transport:response(false),onCapabilities:(...v)=>caps.push(v)}));
+ assert.deepEqual(caps,[[true,true],[true,false]]);
+});

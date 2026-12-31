@@ -250,3 +250,52 @@ def test_pending_variant_admission_is_exact_automatic_six_destination_only():
                  automatic_only=True,pending_variants=True)
         if original is None: idea.pop(key)
         else: idea[key]=original
+
+
+def test_owner_restored_pending_variant_admission_requires_exact_receipt_and_originals():
+    fields, client, base_rest = ready_fixture()
+    selected = ["rec" + str(n).zfill(14) for n in range(12)]
+    specs = [{"platform": p, "output_type": t, "aspect_ratio": "9:16"}
+             for p, t in (("Facebook","Reel"),("Facebook","Story"),("Instagram","Reel"),
+                          ("Instagram","Story"),("TikTok","Video Draft"),("YouTube","Short"))]
+    fields.update(Active=True, Studio_Variant_Status="Preparing", Master_Content_Type="Vertical Short Video",
+                  Content_Profile=[IDEA], Studio_Output_Plan_JSON={"items": specs},
+                  Studio_Variant_Manifest_JSON=None, Production_Notes="origin=prepare-to-review\nez-photo-wait=off",
+                  Studio_Master_Assets_JSON=[{"media_asset_record_id": mid,
+                    "google_drive_file_id": "drive-"+mid, "mime_type":"image/jpeg"} for mid in selected])
+    idea = {"Candidate_Status":"Approved", "Studio_Production_Mode":"automatic", "Studio_Production_Source":"idea",
+            "Idea_Summary":"Verified owner-restored idea", "Content_Profile":[IDEA], "Studio_Photo_Wait_Status":"Not Needed",
+            "Studio_Matched_Media_Assets":selected,
+            "Studio_Temporary_Manual_Release_5787":{"schema":"studio.temporary-manual-release.1",
+                "authorization":"owner_confirmed_temporary_batch_20261231","owner_record_id":"recaKAksAFrEv21RO",
+                "idea_id":IDEA,"request_id":REQ,"profile_id":IDEA,"selected_ids":selected,
+                "audit_id":"11111111-1111-4111-8111-111111111111","released_at":"2025-01-01T01:00:00Z"}}
+    read = client.get_record
+    client.get_record=lambda table,rid: {"id":IDEA,"fields":idea} if rid==IDEA else read(table,rid)
+    def rest(path):
+        if path.startswith("production_request_outputs?"):
+            return [{**v,"platform_output_id":None} for v in specs]
+        return base_rest(path)
+    def check():
+        return validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,automatic_only=True,pending_variants=True)
+    assert check()["enabled"]==6
+    with pytest.raises(ValueError):
+        validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,automatic_only=True)
+    for target,key,invalid in [
+        (idea,"Studio_Hold_At","held"),(idea,"Studio_Production_Mode","manual"),
+        (idea,"Studio_Matched_Media_Assets",selected[::-1]),(idea,"Candidate_Status","Promoted"),
+        (idea,"Studio_Selected_VO_Pending",{"status":"queued"}),
+        (idea,"Studio_Temporary_Manual_Release_5787",{**idea["Studio_Temporary_Manual_Release_5787"],"request_id":IDEA}),
+        (idea,"Studio_Temporary_Manual_Release_5787",{**idea["Studio_Temporary_Manual_Release_5787"],"audit_id":"forged"}),
+        (fields,"Content_Profile",[REQ]),(fields,"Studio_Production_Job_JSON","{}"),
+        (fields,"Production_Notes","origin=prepare-to-review\n[factory-revision"),
+        (fields,"Master_Content_Type","Carousel"),(fields,"Studio_Output_Plan_JSON",{"items":specs[:5]}),
+        (fields,"Studio_Master_Assets_JSON",fields["Studio_Master_Assets_JSON"][::-1]),
+        (fields,"Studio_Master_Assets_JSON",[{**fields["Studio_Master_Assets_JSON"][0],
+          "google_drive_file_id":fields["Studio_Master_Assets_JSON"][1]["google_drive_file_id"]},*fields["Studio_Master_Assets_JSON"][1:]])]:
+        old=target.get(key)
+        target[key]=invalid
+        with pytest.raises(ValueError):
+            check()
+        if old is None: target.pop(key)
+        else: target[key]=old
