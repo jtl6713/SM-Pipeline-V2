@@ -1,0 +1,718 @@
+{
+  "schema": 1,
+  "classification": "catalog_metadata_only_unverified_coverage",
+  "capturedDate": "2026-12-31",
+  "relations": [
+    {
+      "scope": "carousel_slides",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "airtable_record_id",
+        "ig_child_container_id",
+        "voiceover",
+        "creative_directives",
+        "fields"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "airtable_record_id:text",
+        "ig_child_container_id:text",
+        "voiceover:jsonb",
+        "creative_directives:jsonb",
+        "fields:jsonb"
+      ]
+    },
+    {
+      "scope": "content_items",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "airtable_record_id",
+        "content_profile_id",
+        "production_request_id",
+        "preferred_music_asset_id",
+        "content_title",
+        "content_status",
+        "primary_location",
+        "voiceover_status",
+        "thumbnail_url",
+        "extras"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "airtable_record_id:text",
+        "content_profile_id:uuid",
+        "production_request_id:uuid",
+        "preferred_music_asset_id:uuid",
+        "content_title:text",
+        "content_status:text",
+        "primary_location:text",
+        "voiceover_status:text",
+        "thumbnail_url:text",
+        "extras:jsonb"
+      ]
+    },
+    {
+      "scope": "factory_narration_render_4891",
+      "relationKind": "r",
+      "primaryKey": [
+        "revision_id"
+      ],
+      "columns": [
+        "revision_id",
+        "audio_claim_id",
+        "source_sha256",
+        "render_props_sha256",
+        "payload",
+        "media_contract",
+        "state",
+        "binding",
+        "reservation",
+        "artifact",
+        "technical_qa",
+        "creative_qa",
+        "job_id",
+        "drive_id",
+        "preview_key"
+      ],
+      "catalogTypes": [
+        "revision_id:uuid",
+        "audio_claim_id:uuid",
+        "source_sha256:text",
+        "render_props_sha256:text",
+        "payload:jsonb",
+        "media_contract:jsonb",
+        "state:text",
+        "binding:jsonb",
+        "reservation:jsonb",
+        "artifact:jsonb",
+        "technical_qa:jsonb",
+        "creative_qa:jsonb",
+        "job_id:text",
+        "drive_id:text",
+        "preview_key:text"
+      ]
+    },
+    {
+      "scope": "idea_batches",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "airtable_record_id",
+        "batch_id",
+        "status",
+        "quality",
+        "content_profile_airtable_id",
+        "fields"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "airtable_record_id:text",
+        "batch_id:text",
+        "status:text",
+        "quality:text",
+        "content_profile_airtable_id:text",
+        "fields:jsonb"
+      ]
+    },
+    {
+      "scope": "idea_candidates",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "airtable_record_id",
+        "content_profile_id",
+        "candidate_title",
+        "idea_summary",
+        "status",
+        "payload",
+        "production_mode",
+        "production_source"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "airtable_record_id:text",
+        "content_profile_id:uuid",
+        "candidate_title:text",
+        "idea_summary:text",
+        "status:text",
+        "payload:jsonb",
+        "production_mode:text",
+        "production_source:text"
+      ]
+    },
+    {
+      "scope": "media_assets",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "airtable_record_id",
+        "asset_name",
+        "media_class",
+        "asset_role",
+        "asset_status",
+        "google_drive_file_id",
+        "google_drive_url",
+        "mime_type",
+        "file_extension",
+        "metadata"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "airtable_record_id:text",
+        "asset_name:text",
+        "media_class:text",
+        "asset_role:text",
+        "asset_status:text",
+        "google_drive_file_id:text",
+        "google_drive_url:text",
+        "mime_type:text",
+        "file_extension:text",
+        "metadata:jsonb"
+      ]
+    },
+    {
+      "scope": "platform_output_hold_events",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "output_uuid",
+        "output_record_id",
+        "operation",
+        "reason",
+        "source",
+        "actor"
+      ],
+      "catalogTypes": [
+        "output_uuid:uuid",
+        "output_record_id:text",
+        "operation:text",
+        "reason:text",
+        "source:text",
+        "actor:text"
+      ]
+    },
+    {
+      "scope": "platform_outputs",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "airtable_record_id",
+        "content_item_id",
+        "content_profile_id",
+        "platform",
+        "format",
+        "platform_output_type",
+        "studio_output_type",
+        "aspect_ratio",
+        "output_status",
+        "render_status",
+        "review_status",
+        "publish_status",
+        "publish_method",
+        "test_run_id",
+        "output_title",
+        "output_caption",
+        "output_hashtags",
+        "thumbnail_url",
+        "final_file_url",
+        "publish_asset_url",
+        "studio_preview_url",
+        "platform_post_url",
+        "remotion_job_id",
+        "selected_assets",
+        "remotion_props",
+        "render_clip_list",
+        "creative_render_manifest",
+        "platform_publish_response",
+        "insights_metrics",
+        "error_messages",
+        "output_filename",
+        "final_file_storage_status",
+        "render_heal_fields",
+        "youtube_stage",
+        "tiktok_draft_status",
+        "tiktok_draft_type",
+        "asset_aspect_family",
+        "fb_publish_status",
+        "fb_image_publish_mode",
+        "studio_effective_voiceover_mode",
+        "studio_effective_background_music_mode",
+        "ig_carousel_status",
+        "asset_set_revision",
+        "fb_resolved_publish_mode",
+        "content_item_airtable_id",
+        "selected_assets_text",
+        "creative_render_manifest_text",
+        "render_clip_list_text",
+        "remotion_props_text",
+        "platform_publish_response_text",
+        "insights_metrics_text",
+        "production_request_output_text",
+        "publish_hold_reason",
+        "publish_hold_source",
+        "publish_hold_actor",
+        "publish_hold_release_note",
+        "publish_hold_release_actor"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "airtable_record_id:text",
+        "content_item_id:uuid",
+        "content_profile_id:uuid",
+        "platform:text",
+        "format:text",
+        "platform_output_type:text",
+        "studio_output_type:text",
+        "aspect_ratio:text",
+        "output_status:text",
+        "render_status:text",
+        "review_status:text",
+        "publish_status:text",
+        "publish_method:text",
+        "test_run_id:text",
+        "output_title:text",
+        "output_caption:text",
+        "output_hashtags:text",
+        "thumbnail_url:text",
+        "final_file_url:text",
+        "publish_asset_url:text",
+        "studio_preview_url:text",
+        "platform_post_url:text",
+        "remotion_job_id:text",
+        "selected_assets:jsonb",
+        "remotion_props:jsonb",
+        "render_clip_list:jsonb",
+        "creative_render_manifest:jsonb",
+        "platform_publish_response:jsonb",
+        "insights_metrics:jsonb",
+        "error_messages:jsonb",
+        "output_filename:text",
+        "final_file_storage_status:text",
+        "render_heal_fields:jsonb",
+        "youtube_stage:text",
+        "tiktok_draft_status:text",
+        "tiktok_draft_type:text",
+        "asset_aspect_family:text",
+        "fb_publish_status:text",
+        "fb_image_publish_mode:text",
+        "studio_effective_voiceover_mode:text",
+        "studio_effective_background_music_mode:text",
+        "ig_carousel_status:text",
+        "asset_set_revision:text",
+        "fb_resolved_publish_mode:text",
+        "content_item_airtable_id:text",
+        "selected_assets_text:text",
+        "creative_render_manifest_text:text",
+        "render_clip_list_text:text",
+        "remotion_props_text:text",
+        "platform_publish_response_text:text",
+        "insights_metrics_text:text",
+        "production_request_output_text:text",
+        "publish_hold_reason:text",
+        "publish_hold_source:text",
+        "publish_hold_actor:text",
+        "publish_hold_release_note:text",
+        "publish_hold_release_actor:text"
+      ]
+    },
+    {
+      "scope": "production_request_outputs",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "airtable_record_id",
+        "production_request_id",
+        "platform_output_id",
+        "content_item_id",
+        "organization_id",
+        "brand_id",
+        "platform",
+        "output_type",
+        "aspect_ratio",
+        "effective_resolution",
+        "notes",
+        "brand_airtable_id",
+        "brand_airtable_ids",
+        "production_request_airtable_id",
+        "production_request_airtable_ids"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "airtable_record_id:text",
+        "production_request_id:uuid",
+        "platform_output_id:uuid",
+        "content_item_id:uuid",
+        "organization_id:uuid",
+        "brand_id:uuid",
+        "platform:text",
+        "output_type:text",
+        "aspect_ratio:text",
+        "effective_resolution:jsonb",
+        "notes:text",
+        "brand_airtable_id:text",
+        "brand_airtable_ids:jsonb",
+        "production_request_airtable_id:text",
+        "production_request_airtable_ids:jsonb"
+      ]
+    },
+    {
+      "scope": "production_requests",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "airtable_record_id",
+        "production_request_id",
+        "organization_id",
+        "brand_id",
+        "idea_candidate_id",
+        "created_by_user_id",
+        "selected_music_asset_id",
+        "request_status",
+        "requested_title",
+        "production_notes",
+        "master_asset_status",
+        "output_plan_status",
+        "variant_status",
+        "master_assets",
+        "output_plan",
+        "variant_manifest",
+        "production_job",
+        "publish_status",
+        "origin",
+        "promoted_content_item_id"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "airtable_record_id:text",
+        "production_request_id:text",
+        "organization_id:uuid",
+        "brand_id:uuid",
+        "idea_candidate_id:uuid",
+        "created_by_user_id:uuid",
+        "selected_music_asset_id:uuid",
+        "request_status:text",
+        "requested_title:text",
+        "production_notes:text",
+        "master_asset_status:text",
+        "output_plan_status:text",
+        "variant_status:text",
+        "master_assets:jsonb",
+        "output_plan:jsonb",
+        "variant_manifest:jsonb",
+        "production_job:jsonb",
+        "publish_status:jsonb",
+        "origin:text",
+        "promoted_content_item_id:uuid"
+      ]
+    },
+    {
+      "scope": "rendering_review_attempts",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "airtable_record_id",
+        "fields"
+      ],
+      "catalogTypes": [
+        "airtable_record_id:text",
+        "fields:jsonb"
+      ]
+    },
+    {
+      "scope": "rendering_review_jobs",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "airtable_record_id",
+        "fields"
+      ],
+      "catalogTypes": [
+        "airtable_record_id:text",
+        "fields:jsonb"
+      ]
+    },
+    {
+      "scope": "rendering_review_messages",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "airtable_record_id",
+        "fields"
+      ],
+      "catalogTypes": [
+        "airtable_record_id:text",
+        "fields:jsonb"
+      ]
+    },
+    {
+      "scope": "rendering_review_plans",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "airtable_record_id",
+        "fields"
+      ],
+      "catalogTypes": [
+        "airtable_record_id:text",
+        "fields:jsonb"
+      ]
+    },
+    {
+      "scope": "rendering_review_requirements",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "airtable_record_id",
+        "fields"
+      ],
+      "catalogTypes": [
+        "airtable_record_id:text",
+        "fields:jsonb"
+      ]
+    },
+    {
+      "scope": "rendering_review_sessions",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "airtable_record_id",
+        "fields"
+      ],
+      "catalogTypes": [
+        "airtable_record_id:text",
+        "fields:jsonb"
+      ]
+    },
+    {
+      "scope": "studio_4874_bryant_media_admissions",
+      "relationKind": "r",
+      "primaryKey": [
+        "phase"
+      ],
+      "columns": [
+        "phase",
+        "transfer_id"
+      ],
+      "catalogTypes": [
+        "phase:text",
+        "transfer_id:uuid"
+      ]
+    },
+    {
+      "scope": "studio_idea_mode_audit",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "idea_id",
+        "idea_record_id",
+        "profile_id",
+        "actor_record_id",
+        "previous_mode",
+        "next_mode"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "idea_id:uuid",
+        "idea_record_id:text",
+        "profile_id:uuid",
+        "actor_record_id:text",
+        "previous_mode:text",
+        "next_mode:text"
+      ]
+    },
+    {
+      "scope": "studio_media_transfer_queue",
+      "relationKind": "r",
+      "primaryKey": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "airtable_record_id",
+        "source_media_asset_id",
+        "generated_media_asset_id",
+        "status",
+        "error_message",
+        "preview_error",
+        "payload"
+      ],
+      "catalogTypes": [
+        "id:uuid",
+        "airtable_record_id:text",
+        "source_media_asset_id:uuid",
+        "generated_media_asset_id:uuid",
+        "status:text",
+        "error_message:text",
+        "preview_error:text",
+        "payload:jsonb"
+      ]
+    },
+    {
+      "scope": "studio_media_transfer_targets",
+      "relationKind": "r",
+      "primaryKey": [
+        "transfer_id",
+        "production_request_output_id"
+      ],
+      "columns": [
+        "transfer_id",
+        "production_request_output_id"
+      ],
+      "catalogTypes": [
+        "transfer_id:uuid",
+        "production_request_output_id:uuid"
+      ]
+    },
+    {
+      "scope": "studio_render_claims_4403",
+      "relationKind": "r",
+      "primaryKey": [
+        "claim_id"
+      ],
+      "columns": [
+        "claim_id",
+        "retry_of",
+        "output_id",
+        "group_key",
+        "source_snapshot",
+        "payload",
+        "state",
+        "job_id",
+        "status_url",
+        "render_url",
+        "terminal_proof",
+        "artifact_reservation",
+        "qa_receipt"
+      ],
+      "catalogTypes": [
+        "claim_id:uuid",
+        "retry_of:uuid",
+        "output_id:uuid",
+        "group_key:text",
+        "source_snapshot:jsonb",
+        "payload:jsonb",
+        "state:text",
+        "job_id:text",
+        "status_url:text",
+        "render_url:text",
+        "terminal_proof:jsonb",
+        "artifact_reservation:jsonb",
+        "qa_receipt:jsonb"
+      ]
+    },
+    {
+      "scope": "studio_shared_render_qa_4403",
+      "relationKind": "r",
+      "primaryKey": [
+        "target_id",
+        "source_claim_id"
+      ],
+      "columns": [
+        "target_id",
+        "source_claim_id",
+        "source_id",
+        "target_snapshot",
+        "qa_receipt"
+      ],
+      "catalogTypes": [
+        "target_id:uuid",
+        "source_claim_id:uuid",
+        "source_id:uuid",
+        "target_snapshot:jsonb",
+        "qa_receipt:jsonb"
+      ]
+    },
+    {
+      "scope": "studio_story_narration_claims",
+      "relationKind": "r",
+      "primaryKey": [
+        "content_record_id",
+        "fingerprint"
+      ],
+      "columns": [
+        "content_record_id",
+        "fingerprint",
+        "claim_token",
+        "output_record_id",
+        "profile_id",
+        "voice_id",
+        "script_sha256",
+        "state",
+        "provider_receipt",
+        "normalized_sha256"
+      ],
+      "catalogTypes": [
+        "content_record_id:text",
+        "fingerprint:text",
+        "claim_token:uuid",
+        "output_record_id:text",
+        "profile_id:uuid",
+        "voice_id:text",
+        "script_sha256:text",
+        "state:text",
+        "provider_receipt:jsonb",
+        "normalized_sha256:text"
+      ]
+    },
+    {
+      "scope": "tiktok_handoff_claims",
+      "relationKind": "r",
+      "primaryKey": [
+        "claim_key"
+      ],
+      "columns": [
+        "claim_key",
+        "output_record_id",
+        "publish_id"
+      ],
+      "catalogTypes": [
+        "claim_key:text",
+        "output_record_id:text",
+        "publish_id:text"
+      ]
+    }
+  ]
+}

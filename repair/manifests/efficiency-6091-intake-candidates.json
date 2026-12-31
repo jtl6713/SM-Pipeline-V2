@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "issue": 6091,
+  "classification": "candidate_only",
+  "deletionAuthority": false,
+  "owner": "Efficiency Agent",
+  "groups": [
+    {
+      "name": "Michigan Avenue Stroll 1__source.mov",
+      "copies": 6,
+      "redundant": 5,
+      "bytesPerFile": 764149732,
+      "sha256": "92c76284b4896630deb60ed913f9a1dbb7a7827b6612ce85fe2d805cd13101b7",
+      "survivor": "1RhyO6sh0wb_yLJqHQDjRRiy7nTpIQhbo",
+      "ids": [
+        "1ukykH7_3QbIzR6PXSUjw2KuhyYJuPyBQ",
+        "1s_66Z9y9LgWpA46R6jsHZAf5UCqYKU8-",
+        "1q92eTd9b9_eiickEJgsArjmiPE98cUYn",
+        "1mjrC-oMgnNPJVW_fHrLwZwrXDiMT7LAB",
+        "1kvtTvnXrwtudNoouO8TmobddiMaGT3Xe",
+        "1RhyO6sh0wb_yLJqHQDjRRiy7nTpIQhbo"
+      ]
+    },
+    {
+      "name": "video-1317_singular_display.mov",
+      "copies": 6,
+      "redundant": 5,
+      "bytesPerFile": 612436827,
+      "sha256": "6aa3646ae7d0b20d72f9b317a4bc54dd3861b35407c934df289ed7935981060b",
+      "survivor": "1-RZ56hWfbhqj5glEcaqj6wUp2p-SlHD9",
+      "ids": [
+        "1gtlNB4_xO326Cen2pRpHSsmPLgR8giC2",
+        "1c-YSZfwTlPRpqydV2FwEReyD_bQQl_jL",
+        "1ZYd1_9e5KX98aG4ecYfCk6pRrf_TgA9F",
+        "19UumeGoJC2a4-J6VOE5Kohm1iNJc3vcE",
+        "18g-UUUt4QpZE-1U2sEd2tqDQMAOm6Cdk",
+        "1-RZ56hWfbhqj5glEcaqj6wUp2p-SlHD9"
+      ]
+    },
+    {
+      "name": "Adler-Drone-View.mp4",
+      "copies": 4,
+      "redundant": 3,
+      "bytesPerFile": 423745093,
+      "sha256": "8e4c102affe635c8fbe680b98694c611f5644a28665291cdfb88dea279638936",
+      "survivor": "1lteXbbRJreoR4j7GoWdFQYA_db7H7yyG",
+      "ids": [
+        "1lteXbbRJreoR4j7GoWdFQYA_db7H7yyG",
+        "1bW1nBCgv2cM0-aA9xZyAj0GdpaSNA4go",
+        "1LFlrVs5N-A7hnlr5nS6vIWZYAf1D70VD",
+        "15tiMP0vOGgyZlVnbSttaQvo1Vr2EsO_3"
+      ]
+    },
+    {
+      "name": "video-1660_singular_display.mp4",
+      "copies": 2,
+      "redundant": 1,
+      "bytesPerFile": 712335425,
+      "sha256": "cbe997690366756c1e40aeb681a366f308122cc3f750a0f192b05e4ad3768c89",
+      "survivor": "1RrhOIhzpmvPOz7aGX9Hse-APyNIBUNqJ",
+      "ids": [
+        "1k9aN6UeJTQ_Pi9xvUy9Tw21hgFQL7Hm9",
+        "1RrhOIhzpmvPOz7aGX9Hse-APyNIBUNqJ"
+      ]
+    },
+    {
+      "name": "IMG_2850.MOV",
+      "copies": 6,
+      "redundant": 5,
+      "bytesPerFile": 335352927,
+      "sha256": "33393ca7aac26945741e5e3115485b079757c8c813a87fe300e5ea32386deb66",
+      "survivor": "1fRI-1_-_XGzREhWCeFEdt5E2OzLOgn3v",
+      "ids": [
+        "1lopf-Xs6xRUwI8r-RAbb0m8Y_f3A3l1B",
+        "1hhb22KDUY-fp33maD7ZV7_yKVOnMfJT7",
+        "1fRI-1_-_XGzREhWCeFEdt5E2OzLOgn3v",
+        "1BveoHphClxPivwhG9Gom4p5oK4WpDlGs",
+        "1A58F-oLSuIdUJ05dzvG4zxbyEsI9Nio5",
+        "1-xNFA2wDjdY2aFbpfCa8vSLOG3MZKu0h"
+      ]
+    },
+    {
+      "name": "DJI_20260215173642_0002_D.mp4",
+      "copies": 4,
+      "redundant": 3,
+      "bytesPerFile": 259218601,
+      "sha256": "62fdcd02cf2c2594642c6734cf982ef74c2b199459e0ec222015b57e73062eb1",
+      "survivor": "1wqLcTF0kpjPCuBCkIgKspseq4vpMa9v-",
+      "ids": [
+        "1zDqvSL39jdl6X_hF8b2ozHVcQqyk589J",
+        "1wqLcTF0kpjPCuBCkIgKspseq4vpMa9v-",
+        "1sAxLcMQ-4XsvdCUIul8DiOrDKZ5WWXvO",
+        "1QnEsljfhozhLSki9NTG0yzhFBxM0fSkt"
+      ]
+    },
+    {
+      "name": "DJI_20260508183301_0020_D_1.mp4",
+      "copies": 8,
+      "redundant": 7,
+      "bytesPerFile": 194574397,
+      "sha256": "ef633488bb991e8d8a077b499be79428b22b9d0df0648c0cbd516034fb9527ea",
+      "survivor": "1w5uGtOAkVvLvyMiFyTcynvgdAuwlJNRh",
+      "ids": [
+        "1wY9k2FD1fg_Xnzkau3H5PvVgWel45fuP",
+        "1w5uGtOAkVvLvyMiFyTcynvgdAuwlJNRh",
+        "1v8cxYhr9tUWDT-WYMtwJTlV8ZU7HhJYg",
+        "1tizhzQnWoJqjYEXPgHYW_txwN2foAc56",
+        "1oOz_ld1Try9L62nZJTl8ydS1MtHCcjiV",
+        "1lpzciocNs5CMAEYRjvCjY5ySqLR8QG9d",
+        "1kVYv-zbMTOR1maly7gV7n9XtUzGwK_H8",
+        "1iEyZIre7WnLV6Vnf5CvQvEr78i2StZku"
+      ]
+    }
+  ]
+}

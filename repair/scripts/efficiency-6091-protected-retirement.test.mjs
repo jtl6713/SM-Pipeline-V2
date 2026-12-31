@@ -1,0 +1,19 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {validateManifest,REQUIRED_SCOPES} from "./efficiency-6091-indexed-retirement-preflight.mjs";
+import {retireExactCandidate} from "./efficiency-6091-protected-retirement.mjs";
+const manifest=JSON.parse(readFileSync(new URL("../manifests/efficiency-6091-intake-candidates.json",import.meta.url)));
+const v=validateManifest(manifest),c=v.candidates[0];
+function fixture(){
+ const calls=[],claim={owner:"Efficiency Agent",manifestDigest:v.digest,fileId:c.id,survivorId:c.survivor,sha256:c.sha256,sizeBytes:c.bytes,providerRevision:"4",survivorRevision:"8",parentId:"intake-parent",fenceEpoch:17,fenceId:"fixture-fence",writerCoverageVerified:true,disposableVerified:true,hold:false,original:false,irreplaceable:false,conditionalProviderVerified:true,scopes:REQUIRED_SCOPES.map(scope=>({scope,count:0,coverageComplete:true,fenceEpoch:17}))};
+ let trashed=false,started=false;const meta=id=>({id,version:id===c.id?(trashed?"5":"4"):"8",trashed:id===c.id&&trashed,sha256Checksum:c.sha256,md5Checksum:"a".repeat(32),size:String(c.bytes),parents:["intake-parent"],mimeType:"video/quicktime",shared:false,capabilities:{canTrash:true},etag:"fixture-etag"});
+ const authority={readClaim:async()=>{calls.push("claim");return claim;},beginIntent:async()=>{calls.push("intent");if(started)return false;started=true;return true;},reconcileCatalog:async()=>{calls.push("catalog");return true;},recordResult:async p=>{calls.push("receipt");return p.providerTrashed&&p.survivorVerified&&p.catalogVerified?"completed":"ambiguous";}};
+ const drive={readExact:async id=>{calls.push("meta");return meta(id);},trashIfMatch:async(id,etag)=>{assert.equal(id,c.id);assert.equal(etag,"fixture-etag");calls.push("trash");trashed=true;return {id,trashed:true};}};
+ return {manifest,fileId:c.id,authority,drive,claim,calls,meta};
+}
+test("exact protected operation commits intent before provider action and catalog receipt",async()=>{const f=fixture(),r=await retireExactCandidate(f);assert.equal(r.status,"completed");assert.equal(r.removed,1);assert.deepEqual(f.calls,["claim","meta","meta","intent","trash","meta","meta","catalog","receipt"]);});
+test("manifest exclusion and incomplete claim never read provider",async()=>{let f=fixture();f.fileId=c.survivor;assert.equal((await retireExactCandidate(f)).status,"blocked");assert.deepEqual(f.calls,[]);f=fixture();f.claim.scopes.pop();assert.equal((await retireExactCandidate(f)).status,"blocked");assert.deepEqual(f.calls,["claim"]);});
+test("changed provider evidence or unverified conditional mutation blocks action",async()=>{let f=fixture();f.drive.readExact=async id=>({...f.meta(id),sha256Checksum:"0".repeat(64)});assert.equal((await retireExactCandidate(f)).status,"blocked");assert.ok(!f.calls.includes("intent"));f=fixture();f.claim.conditionalProviderVerified=false;assert.equal((await retireExactCandidate(f)).status,"blocked");assert.deepEqual(f.calls,["claim"]);});
+test("uncertain provider result never retries and does not reconcile catalog",async()=>{const f=fixture();f.drive.trashIfMatch=async()=>{f.calls.push("trash");throw Error("timeout");};const r=await retireExactCandidate(f);assert.equal(r.status,"ambiguous");assert.equal(r.removed,0);assert.ok(!f.calls.includes("catalog"));assert.equal(f.calls.filter(x=>x==="trash").length,1);assert.equal((await retireExactCandidate(f)).status,"blocked");assert.equal(f.calls.filter(x=>x==="trash").length,1);});
+test("unverified canonical retirement or receipt does not count removed",async()=>{let f=fixture();f.authority.reconcileCatalog=async()=>false;assert.equal((await retireExactCandidate(f)).status,"ambiguous");f=fixture();f.authority.recordResult=async()=>{throw Error("timeout");};assert.equal((await retireExactCandidate(f)).status,"ambiguous");});

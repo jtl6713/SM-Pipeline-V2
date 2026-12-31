@@ -1,0 +1,46 @@
+name: Efficiency 6091 isolated PostgreSQL ledger contract
+on:
+  pull_request:
+    paths:
+      - 'repair/sql/efficiency-6091-indexed-ledger-prototype.sql'
+      - 'repair/scripts/efficiency-6091-indexed-ledger.test.sql'
+      - 'repair/scripts/efficiency-6091-ledger-concurrency.py'
+      - 'repair/scripts/efficiency-6091-indexed-retirement-preflight*'
+      - 'repair/scripts/efficiency-6091-protected-retirement*'
+      - 'repair/manifests/efficiency-6091-intake-candidates.json'
+      - 'repair/manifests/efficiency-6091-writer-projections.json'
+      - 'repair/scripts/efficiency-6091-writer-projection-plan*'
+      - 'repair/sql/efficiency-6091-media-assets-shadow.sql'
+      - 'repair/scripts/efficiency-6091-media-assets-shadow.test.*'
+      - '.github/workflows/efficiency-6091-ledger-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture-only-not-production
+          POSTGRES_DB: fixture6091
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d fixture6091"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      PGPASSWORD: fixture-only-not-production
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run manifest and receipt tests
+        run: node --test repair/scripts/efficiency-6091-indexed-retirement-preflight.test.mjs repair/scripts/efficiency-6091-protected-retirement.test.mjs repair/scripts/efficiency-6091-writer-projection-plan.test.mjs repair/scripts/efficiency-6091-media-assets-shadow.test.mjs
+      - name: Run isolated SQL claim, fence and indexed lookup fixtures
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f repair/scripts/efficiency-6091-indexed-ledger.test.sql
+          python3 repair/scripts/efficiency-6091-ledger-concurrency.py
+          node repair/scripts/efficiency-6091-writer-projection-plan.mjs --fixture-sql > /tmp/writer-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f /tmp/writer-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f repair/scripts/efficiency-6091-media-assets-shadow.test.sql
