@@ -16478,11 +16478,12 @@ async function factoryBatchRecoverTerminalFailureImpl(env, profileId, requestId,
  * hierarchy. No client poll is necessary. An expired R2 lease can be reclaimed.
  */
 export async function factoryBatchCronResume(env, ctx = null) {
+  const enabled=String(env?.FACTORY_BATCH_APPROVALS_ENABLED || "").toLowerCase()==="true" || factoryGlobalPolicy(env).enabled;
   const startedAt=Date.now();
   const activity={source:"natural_factory_cron",startedAt,settledAt:startedAt,status:"unavailable",
     indexedJobs:0,historicalJobs:0,dispatchedProfiles:0,receiptChecks:0,terminalAttempts:0,terminalReturns:0,errors:0};
   try {
-  if (String(env?.FACTORY_BATCH_APPROVALS_ENABLED || "").toLowerCase() !== "true" && !factoryGlobalPolicy(env).enabled) {activity.status="disabled";return 0;}
+  if (!enabled) {activity.status="disabled";return 0;}
   if (!env?.STUDIO_MEDIA?.list) return 0;
   // Dispatch exact indexed active work before walking historical ledgers.
   // Preserve the existing cap of at most five profiles per cron event.
