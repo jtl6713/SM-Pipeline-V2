@@ -5,7 +5,7 @@ import { commitKeyDateIdea } from "./supabase-pipeline-reads.mjs";
 import { resumeStamp, resumeHistoricalStamp } from "./historical-stamp-4874.mjs";
 import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
 import {mayYieldReadyVariantTurn,scheduledPhotoPromotionOptions,verifiedPhotoAdmissionEntry} from "./ready-production-short-turn.mjs";
-import { selectedCommittedRoute, photoReadyCommittedContinuation, ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
+import { selectedCommittedRoute, restoredCommittedRoute, photoReadyCommittedContinuation, ordinaryPhotoReadyDraft, photoReadyDraftEvidence, photoReadyRoutePlan, photoReadyRoutePlanMatches, verifyPhotoReadyCatalog, photoReadyRematchDecision, photoReadyUnmaterializedPlanRows, recordVerifiedPhotoReadySelection } from "./photo-ready-auto-route.mjs";
 import { readProductionPressure, ordinaryDraftPressureCandidate } from "./production-intake-pressure.mjs";
 import { automaticSelectedIdeaAdmission, readyProductionIdeaPlan as selectedAdmissionPlan, validateAutomaticSelection, monitorReadyProductionRequest as monitorReadyProductionRequestImpl } from "./idea-auto-selected-admission.mjs";
 import {factoryCreativeQaState} from "./factory-creative-qa-2593.mjs";
@@ -1390,7 +1390,8 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
   // evidence before any plan or promotion work (also on hourly resume).
   let photoReadyPlan = null, photoReadyRoute = null;
   if (ordinaryPhotoReadyDraft(idea.fields,requestRecord.fields,item4AssetManifest(requestRecord)) ||
-      selectedCommittedRoute(idea,requestRecord,item4AssetManifest(requestRecord))) {
+      selectedCommittedRoute(idea,requestRecord,item4AssetManifest(requestRecord)) ||
+      restoredCommittedRoute(idea,requestRecord,item4AssetManifest(requestRecord))) {
     const canonical = await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
     if (!Array.isArray(canonical)||canonical.length!==1||canonical[0].id!==requestId)
       throw new HttpError(409,"Photo-ready canonical request ownership requires reconciliation");
@@ -1431,7 +1432,8 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
             ["Studio_Master_Assets_JSON","Studio_Output_Plan_JSON","Studio_Variant_Manifest_JSON","Production_Notes"].some(k=>f(latest,k)!==f(requestRecord,k)))
           throw new HttpError(409,"Submitted photo ownership or source changed before finalization");
         await verifyAutomaticMode(latest);
-        await finalizeProductionRequestPromotion(env,requestId,latestIdea,ctx,{recoveryHold:true,promotionReadbackRecovery:true,producerOwnsPreparation:options.readyAdmissionTurn?.shortReadback===true});
+        await finalizeProductionRequestPromotion(env,requestId,latestIdea,ctx,{recoveryHold:true,promotionReadbackRecovery:true,producerOwnsPreparation:options.readyAdmissionTurn?.shortReadback===true,
+          ...(latestProof.restored===true?{resumeExistingProducerOnly:true,skipDirectiveSync:true}:{})});
         const after=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
         if(f(after,"Request_Status")==="Promoted"){
           const evidence=options.readyAdmissionTurn?.shortReadback===true?verifiedPhotoAdmissionEntry(ideaHandoffClock(latestIdea,after),after):null;

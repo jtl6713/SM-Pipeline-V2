@@ -1,3 +1,4 @@
+import { restoredIdeaReleaseClock } from "./idea-production-handoff-sla.mjs";
 import { selectedVoCommittedReady } from "./selected-voiceover-intake.mjs";
 import { timedScriptFromNotes } from "./idea-timed-script.mjs";
 // Ordinary automatic photo-wait drafts are distinct from operator-selected,
@@ -217,15 +218,45 @@ export function selectedCommittedRoute(idea,request,masters){
     list(masters).some(a=>a?.source==="idea_photo_wait") &&
     selectedVoCommittedReady(idea,request,timedScriptFromNotes(r.Production_Notes),masters);
 }
+// Owner-authorized restoration is distinct from an automatic photo listener.
+// Its historical ez-photo-wait=off note prevents a new listener/manual selection,
+// not continuation of the exact already committed I4 parent and waiting stamp.
+// Do not use this proof for a fresh I3, a replacement request, a revision, or a
+// different producer. The caller still verifies the sole canonical owner,
+// live bridge, exact saved PRO parity and typed PO readback before finalizing.
+export function restoredCommittedRoute(idea,request,masters){
+  const i=idea?.fields||{},r=request?.fields||{};
+  const clock=restoredIdeaReleaseClock(idea);
+  if(!clock||clock.request_id!==request?.id||i.Candidate_Status!=="Promoted"||
+      r.Request_Status!=="Submitted"||r.Active!==true||r.Test_Run_ID||
+      !same(list(r.Idea_Candidate),[idea.id])||
+      (r.Content_Profile!=null&&(!Array.isArray(r.Content_Profile)||(r.Content_Profile.length>0&&!same(r.Content_Profile,[clock.profile_id]))))||
+      !/(?:^|\s)origin=prepare-to-review(?:\s|$)/.test(text(r.Production_Notes))||
+      r.Studio_Master_Asset_Status!=="Ready"||r.Studio_Output_Plan_Status!=="Ready"||
+      r.Master_Content_Type!=="Vertical Short Video"||
+      clock.selected_ids.length<2||clock.selected_ids.length>12||!same(clock.selected_ids,list(masters).map(a=>a?.media_asset_record_id))||
+      list(masters).some(a=>!text(a?.google_drive_file_id)||!text(a?.mime_type).toLowerCase().startsWith("image/"))||
+      new Set(list(masters).map(a=>text(a.google_drive_file_id))).size!==clock.selected_ids.length)return false;
+  const read=value=>{try{return typeof value==="string"?JSON.parse(value):value;}catch{return null;}};
+  const job=read(r.Studio_Production_Job_JSON),plan=read(r.Studio_Output_Plan_JSON);
+  if(!job?.job_id||job.step!=="stamp"||job.route!=="uploaded:photo_sequence"||
+      job.detail!=="Waiting for complete committed platform destination handoff"||
+      job.error||job.heal?.selected_photo_escalation||job.heal?.recovery_class==="review_required")return false;
+  const expected=["Facebook/Reel/9:16","Facebook/Story/9:16","Instagram/Reel/9:16","Instagram/Story/9:16","TikTok/Video Draft/9:16","YouTube/Short/9:16"].sort();
+  const outputs=list(plan?.items).map(x=>[x?.platform,x?.output_type,x?.aspect_ratio].join("/")).sort();
+  return same(outputs,expected);
+}
 export function photoReadyCommittedContinuation(idea,request,masters,{boundRequestId=null,now=Date.now()}={}) {
   const i=idea?.fields||{},r=request?.fields||{};
-  if(r.Request_Status!=="Submitted"||(!ordinaryPhotoReadyDraft(i,r,masters)&&!selectedCommittedRoute(idea,request,masters)))return null;
+  const restored=restoredCommittedRoute(idea,request,masters);
+  if(r.Request_Status!=="Submitted"||(!ordinaryPhotoReadyDraft(i,r,masters)&&!selectedCommittedRoute(idea,request,masters)&&!restored))return null;
   const fail=(reason)=>({blocked:true,reason});
   if(!/^rec[A-Za-z0-9]{14}$/.test(idea?.id||"")||!/^rec[A-Za-z0-9]{14}$/.test(request?.id||"")||
      (boundRequestId&&boundRequestId!==request.id)||!same(list(r.Idea_Candidate),[idea.id])||r.Active!==true)
     return fail("submitted_photo_owner_unverified");
   if(!["Generated","Approved","Promoted"].includes(i.Candidate_Status)||i.Studio_Hold_At||i.Test_Run_ID||r.Test_Run_ID||
-     productionPhotoWaitAutoOff(r.Production_Notes)||ideaManagePhotoPauseActive(i.Production_Config_Notes,now)||/\[factory-revision/i.test(text(r.Production_Notes)))
+     (!restored&&productionPhotoWaitAutoOff(r.Production_Notes))||ideaManagePhotoPauseActive(i.Production_Config_Notes,now)||/\[factory-revision/i.test(text(r.Production_Notes)))
     return fail("submitted_photo_hold_or_revision");
-  return {blocked:false,request_id:request.id,stage:"awaiting_i4",retry_delay_ms:30*60*1000};
+  return {blocked:false,request_id:request.id,stage:"awaiting_i4",retry_delay_ms:restored?60*1000:30*60*1000,...(restored?{restored:true}:{})};
 }
+

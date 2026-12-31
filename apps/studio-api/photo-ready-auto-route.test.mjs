@@ -182,3 +182,38 @@ test("committed photo continuation uses fenced I4 finalization without draft sub
  assert.ok(!body.includes("attachItem4LibraryAssetIds("));
  assert.ok(body.indexOf('f(after,"Request_Status")==="Promoted"')>finalize);
 });
+
+test("owner-restored committed stamp recovers only exact saved six-output family, including authorized 12-photo selection",async()=>{
+ const {restoredCommittedRoute,photoReadyCommittedContinuation}=await import("./photo-ready-auto-route.mjs");
+ const req="rec00000000000005",ideaId="rec00000000000006",prof="rec00000000000007";
+ const assets=Array.from({length:12},(_,n)=>"rec"+String(n+100).padStart(14,"0"));
+ const masters=assets.map(media_asset_record_id=>({media_asset_record_id,google_drive_file_id:media_asset_record_id,mime_type:"image/jpeg",source:"library"}));
+ const receipt={schema:"studio.temporary-manual-release.1",authorization:"owner_confirmed_temporary_batch_20261231",
+  owner_record_id:"recaKAksAFrEv21RO",audit_id:"99999999-aaaa-4bbb-8ccc-dddddddddddd",idea_id:ideaId,profile_id:prof,request_id:req,selected_ids:assets,released_at:"2026-12-31T22:35:55.44131Z"};
+ const a={id:ideaId,fields:{Candidate_Status:"Promoted",Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Studio_Photo_Wait_Status:"Not Needed",Content_Profile:[prof],Studio_Matched_Media_Assets:assets,Studio_Temporary_Manual_Release_5787:receipt,Promoted_Content_Record_ID:"rec00000000000008"}};
+ const items=[["Facebook","Reel"],["Facebook","Story"],["Instagram","Reel"],["Instagram","Story"],["TikTok","Video Draft"],["YouTube","Short"]].map(([platform,output_type])=>({platform,output_type,aspect_ratio:"9:16"}));
+ const job={job_id:"spj-test",step:"stamp",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"};
+ const r={id:req,fields:{Request_Status:"Submitted",Active:true,Idea_Candidate:[ideaId],Production_Notes:"ez-photo-wait=off\norigin=prepare-to-review",Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Ready",Master_Content_Type:"Vertical Short Video",Studio_Production_Job_JSON:JSON.stringify(job),Studio_Output_Plan_JSON:JSON.stringify({items})}};
+ assert.equal(restoredCommittedRoute(a,r,masters),true);
+ assert.deepEqual(photoReadyCommittedContinuation(a,r,masters,{boundRequestId:req}),{blocked:false,request_id:req,stage:"awaiting_i4",retry_delay_ms:60000,restored:true});
+ assert.equal(photoReadyCommittedContinuation(a,r,masters,{boundRequestId:"rec00000000000009"}).blocked,true);
+ const mutateIdea=fields=>({...a,fields:{...a.fields,...fields}});
+ const mutateRequest=fields=>({...r,fields:{...r.fields,...fields}});
+ for(const changed of [
+   mutateIdea({Studio_Hold_At:"held"}),mutateIdea({Studio_Production_Mode:"manual"}),
+   mutateIdea({Studio_Temporary_Manual_Release_5787:{...receipt,owner_record_id:"rec00000000000009"}}),
+   mutateIdea({Studio_Matched_Media_Assets:assets.slice(0,11)}),
+   mutateIdea({Candidate_Status:"Approved"}),mutateIdea({Studio_Selected_VO_Pending:{id:"other"}})
+ ])assert.equal(restoredCommittedRoute(changed,r,masters),false);
+ for(const changed of [
+   mutateRequest({Request_Status:"Draft"}),mutateRequest({Idea_Candidate:["rec00000000000009"]}),
+   mutateRequest({Content_Profile:["rec00000000000009"]}),mutateRequest({Active:false}),
+   mutateRequest({Studio_Production_Job_JSON:JSON.stringify({...job,step:"render"})}),
+   mutateRequest({Studio_Production_Job_JSON:JSON.stringify({...job,error:"blocked"})}),
+   mutateRequest({Studio_Output_Plan_JSON:JSON.stringify({items:items.slice(0,4)})}),
+   {...r,id:"rec00000000000009"}
+ ])assert.equal(restoredCommittedRoute(a,changed,masters),false);
+ assert.equal(restoredCommittedRoute(a,r,masters.slice(0,11)),false);
+ assert.equal(restoredCommittedRoute(a,r,masters.map((m,i)=>i===1?{...m,google_drive_file_id:masters[0].google_drive_file_id}:m)),false);
+ assert.equal(photoReadyCommittedContinuation(a,mutateRequest({Production_Notes:r.fields.Production_Notes+"\n[factory-revision-open]"}),masters).blocked,true);
+});
