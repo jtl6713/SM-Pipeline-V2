@@ -175,3 +175,28 @@ def test_flask_recovery_acceptance_never_unfences_publisher(monkeypatch):
         denied=client.post("/stages/i3",json=invalid,headers=headers)
         assert denied.status_code==503
     assert client.post("/stages/i3",json=accepted()).status_code==401
+
+
+def test_canonical_admission_requires_exact_automatic_and_unique_request():
+    fields, client, rest = ready_fixture()
+    fields.update(Active=True, Production_Notes="origin=autonomous")
+    read = client.get_record
+    idea_fields = {"Candidate_Status":"Generated","Studio_Production_Mode":"automatic",
+                   "Studio_Production_Source":"idea","Idea_Summary":"Verified idea"}
+    client.get_record = lambda table, record_id: ({"id": IDEA,"fields":idea_fields}
+                                               if record_id == IDEA else read(table, record_id))
+    assert validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,automatic_only=True)["enabled"] == 4
+    for key, bad in [("Studio_Production_Mode","manual"),("Studio_Hold_At","2026-12-30T21:00:00Z"),
+                     ("Test_Run_ID","test"),("Idea_Summary","")]:
+        changed = dict(idea_fields)
+        idea_fields[key] = bad
+        with pytest.raises(ValueError):
+            validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,automatic_only=True)
+        idea_fields.clear()
+        idea_fields.update(changed)
+    def duplicate(path):
+        if path.startswith("production_requests?idea_candidate_id"):
+            return [{"id":CONTENT_UUID},{"id":"duplicate"}]
+        return rest(path)
+    with pytest.raises(ValueError,match="canonical_automatic_request_not_unique"):
+        validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=duplicate,automatic_only=True)

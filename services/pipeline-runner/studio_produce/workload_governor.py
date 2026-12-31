@@ -53,6 +53,8 @@ DEFAULT_RATIO_WORKERS = 2
 EXACT_PREPARATION_SCOPE = "exact_preparation"
 EXACT_PREPARATION_KEY = "singleton"
 EXTERNAL_R3_SCOPE = "external_r3"
+CANONICAL_ADMISSION_SCOPE = "worker_canonical_admission"
+CANONICAL_ADMISSION_LEASE_SECONDS = 120
 EXACT_PREPARATION_COOLDOWN = 5.0
 EXACT_PREPARATION_WAITER_SCOPE = "exact_preparation_waiter"
 EXACT_PREPARATION_WAIT_MAX = 90.0  # demand only; never an active lease
@@ -562,7 +564,7 @@ def _exact_preparation_reason(db, now: float, token: str | None = None) -> str |
         return "preparation_waiter"
     if db.execute("SELECT 1 FROM producer_jobs WHERE state='running' LIMIT 1").fetchone():
         return "active_producer"
-    if _scope_active(db, "worker_heavy", now):
+    if _scope_active(db, "worker_heavy", now) or _scope_active(db, CANONICAL_ADMISSION_SCOPE, now):
         return "active_worker"
     if _scope_active(db, EXTERNAL_R3_SCOPE, now):
         return "external_r3_active"
@@ -614,7 +616,8 @@ def claim_idle_database_probe():
                 or smv1_maintenance_active(db) or _database_probe_active(db, now)
                 or _exact_preparation_active(db, now)
                 or db.execute("SELECT 1 FROM producer_jobs WHERE state='running' AND lease_until>?", (now,)).fetchone()
-                or db.execute("SELECT 1 FROM resource_leases WHERE scope='worker_heavy' AND lease_until>?", (now,)).fetchone()):
+                or db.execute("SELECT 1 FROM resource_leases WHERE scope='worker_heavy' AND lease_until>?", (now,)).fetchone()
+                or _scope_active(db, CANONICAL_ADMISSION_SCOPE, now)):
             db.commit()
             return None
         epoch = float(row[0])
@@ -723,6 +726,9 @@ def claim_next() -> tuple[str, str] | None:
         # A bounded, token-fenced exact-preparation waiter is not an active
         # claim. Drain current owners naturally, but do not refill their slots.
         # A database recovery probe always takes precedence.
+        if has_outage and _scope_active(db, CANONICAL_ADMISSION_SCOPE, now):
+            db.commit()
+            return None
         if not has_outage and _exact_preparation_waiter(db, now):
             db.commit()
             return None
@@ -849,6 +855,10 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool, fanout: 
         if epoch is not None and (epoch > now or not selected_vo):
             db.commit()
             return deny("database_circuit" if epoch > now else "probe_reserved")
+        if db.execute("SELECT 1 FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until>?",
+                      (CANONICAL_ADMISSION_SCOPE, idea_id, now)).fetchone() or (epoch is not None and _scope_active(db, CANONICAL_ADMISSION_SCOPE, now)):
+            db.commit()
+            return deny("lease_conflict")
         row = db.execute("""SELECT token,lease_until FROM resource_leases
             WHERE scope=? AND lease_key=?""", (WORKER_HEAVY_SCOPE, idea_id)).fetchone()
         if row and float(row[1]) > now:
@@ -913,6 +923,74 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool, fanout: 
                        (WORKER_RECOVERY_SCOPE, _worker_probe_key(idea_id, epoch), token, now + WORKER_HEAVY_LEASE_SECONDS))
         db.commit()
         return (True, epoch is not None) if claimed else deny("lease_conflict")
+
+
+def canonical_admission_enabled() -> bool:
+    # Dormant until the independently reviewed metadata-only Worker caller
+    # is deployed. No effect on the rendering or normal producer limits.
+    return enabled() and os.getenv("STUDIO_CANONICAL_ADMISSION_ENABLED", "true").strip().lower() in {"1", "true", "yes"}
+
+
+def canonical_admission_limit() -> int:
+    # Reserve DB capacity for the existing native producers. A batch of ten
+    # advances in bounded overlapping waves, not ten simultaneous DB writers.
+    return min(_limit("STUDIO_CANONICAL_ADMISSION_MAX", 3, 1, 4), max_db_reads(), max_db_writes())
+
+
+def canonical_admission_lease(action: str, idea_id: str, token: str) -> tuple[bool, str | None]:
+    """Exact metadata-only lane; NOT permission to run preparation or media."""
+    if (action not in {"claim", "renew", "release"} or not isinstance(idea_id, str)
+            or not re.fullmatch(r"rec[A-Za-z0-9]{14}", idea_id)
+            or not isinstance(token, str)
+            or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", token)):
+        return False, "invalid_lease_identity"
+    # Release remains allowed if the flag is disabled while owners drain.
+    if not enabled():
+        return False, "governor_disabled"
+    with _connect() as db:
+        _transaction(db)
+        now = time.time()
+        if action == "release":
+            released = db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND token=?",
+                                  (CANONICAL_ADMISSION_SCOPE, idea_id, token)).rowcount
+            db.commit()
+            return bool(released), None if released else "lease_conflict"
+        reason = ("canonical_admission_disabled" if not canonical_admission_enabled() else
+                  "recovery_read_only" if recovery_read_only_active() or admission_paused() else
+                  "maintenance_active" if smv1_maintenance_active(db) else
+                  "database_probe_active" if _database_probe_active(db, now) else
+                  "database_circuit" if db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone() else
+                  "preparation_active" if _exact_preparation_active(db, now) else
+                  "preparation_waiting" if action == "claim" and _exact_preparation_waiter(db, now) else None)
+        if reason:
+            db.commit()
+            return False, reason
+        row = db.execute("SELECT token,lease_until FROM resource_leases WHERE scope=? AND lease_key=?",
+                         (CANONICAL_ADMISSION_SCOPE, idea_id)).fetchone()
+        if row and float(row[1]) > now:
+            if row[0] != token:
+                db.commit()
+                return False, "lease_conflict"
+            db.execute("UPDATE resource_leases SET lease_until=? WHERE scope=? AND lease_key=? AND token=?",
+                       (now + CANONICAL_ADMISSION_LEASE_SECONDS, CANONICAL_ADMISSION_SCOPE, idea_id, token))
+            db.commit()
+            return True, None
+        if action == "renew":
+            db.commit()
+            return False, "lease_conflict"
+        if db.execute("SELECT 1 FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until>?",
+                      (WORKER_HEAVY_SCOPE, idea_id, now)).fetchone():
+            db.commit()
+            return False, "lease_conflict"
+        db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_until<=?", (CANONICAL_ADMISSION_SCOPE, now))
+        if db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope=? AND lease_until>?",
+                      (CANONICAL_ADMISSION_SCOPE, now)).fetchone()[0] >= canonical_admission_limit():
+            db.commit()
+            return False, "canonical_admission_capacity"
+        admitted = db.execute("INSERT OR IGNORE INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                              (CANONICAL_ADMISSION_SCOPE, idea_id, token, now + CANONICAL_ADMISSION_LEASE_SECONDS)).rowcount
+        db.commit()
+        return bool(admitted), None if admitted else "lease_conflict"
 
 
 def selected_vo_probe_epoch(idea_id: str, token: str) -> float | None:
@@ -1450,7 +1528,7 @@ def snapshot() -> dict[str, object]:
             "supabase_write", "worker_heavy", "library_image_upload",
             "library_image_classify", "smv1_drain", EXACT_PREPARATION_SCOPE, EXTERNAL_R3_SCOPE,
             "parked_producer_scan", "recovery_media_stage", "recovery_idea_promotion",
-            DATABASE_PROBE_SCOPE, WORKER_RECOVERY_SCOPE,
+            DATABASE_PROBE_SCOPE, WORKER_RECOVERY_SCOPE, CANONICAL_ADMISSION_SCOPE,
         )
         # Reservations are not active work. All other current/future scopes
         # contribute to the stop barrier; unknown names are never disclosed.
@@ -1513,6 +1591,9 @@ def snapshot() -> dict[str, object]:
             "active_worker_heavy": worker_heavy,
             "combined_heavy_active": queued.get("running", 0) + worker_heavy,
             "worker_heavy_limit": WORKER_HEAVY_LIMIT,
+            "canonical_admission_enabled": canonical_admission_enabled(),
+            "active_canonical_admission": active_resources[CANONICAL_ADMISSION_SCOPE],
+            "canonical_admission_limit": canonical_admission_limit(),
             "queued_jobs": queued.get("queued", 0), "paused_jobs": queued.get("paused", 0),
             "runnable_queued_jobs": db.execute("SELECT COUNT(*) FROM producer_jobs WHERE state='queued' AND available_at<=?", (now,)).fetchone()[0],
             "active_exact_preparation": active_resources[EXACT_PREPARATION_SCOPE],

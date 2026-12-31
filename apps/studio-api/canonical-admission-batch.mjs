@@ -1,0 +1,86 @@
+// Separate, bounded metadata lane. A queue hint selects work, but never
+// grants canonical authorization or substitutes for a committed fanout.
+import {validHandoffClock} from "./idea-production-handoff-sla.mjs";
+// Queue data is only a hint. Independently check the fresh authoritative
+// Idea and request before permitting a metadata-only canonical transaction.
+export function preparedCanonicalAdmission(job,idea,request,clock,{variantsReady,sourceMatches,revisionOpen,jobStarted,automaticOrigin}){
+  const i=idea?.fields||{},r=request?.fields||{};
+  return candidate(job) && idea.id===job.idea_id && request?.id===canonicalRequestId(job) &&
+    JSON.stringify(clock)===JSON.stringify(job.handoff_clock) &&
+    i.Studio_Production_Mode==="automatic" && i.Studio_Production_Source==="idea" &&
+    ["Generated","Approved"].includes(i.Candidate_Status) && !i.Studio_Hold_At && !i.Test_Run_ID &&
+    !i.Promoted_Content_Record_ID && !(i["Content Items"]||[]).length &&
+    Array.isArray(i.Content_Profile)&&i.Content_Profile.length===1&&i.Content_Profile[0]===job.profile_id &&
+    r.Active===true && !r.Test_Run_ID && ["Draft","Ready"].includes(r.Request_Status) &&
+    Array.isArray(r.Idea_Candidate)&&r.Idea_Candidate.length===1&&r.Idea_Candidate[0]===idea.id &&
+    !(r.Promoted_Content_Item||[]).length && !r.Studio_Production_Handoff_Receipt &&
+    r.Studio_Master_Asset_Status==="Ready" && r.Studio_Output_Plan_Status==="Ready" &&
+    r.Studio_Variant_Status==="Ready" && String(i.Idea_Summary||"").trim().length>0 &&
+    variantsReady===true && sourceMatches===true && revisionOpen===false && jobStarted===false && automaticOrigin===true;
+}
+const ID=/^rec[A-Za-z0-9]{14}$/;
+export const CANONICAL_ADMISSION_BATCH_LIMIT=10;
+export const CANONICAL_ADMISSION_CONCURRENCY=3;
+export function canonicalRequestId(job){return job?.production_request_id||job?.handoff_clock?.request_id||null;}
+export function candidate(job,now=Date.now()){
+  const c=job?.handoff_clock;
+  return !!job && ["queued","retry_wait"].includes(job.status) && !job.owner
+    && job.lease_expires_ms===0 && Number.isSafeInteger(job.next_attempt_ms)
+    && job.next_attempt_ms<=now && ["discovered","rediscovered","waiting_variants","production_backpressure"].includes(job.stage)
+    && ID.test(canonicalRequestId(job)||"") && (!c?.request_id||c.request_id===canonicalRequestId(job))
+    && validHandoffClock(c,job) && Date.parse(c.eligible_at)<=now
+    && ((c.source==="photo_wait_ready" && c.approval_required===false) ||
+      (c.source==="selected_vo_acceptance" && c.automatic_library_arming?.status==="verified"));
+}
+export function selectCanonicalAdmissionBatch(jobs,now=Date.now()){
+  const seenIdeas=new Set(),seenRequests=new Set();
+  return (Array.isArray(jobs)?jobs:[]).filter(job=>candidate(job,now))
+    .sort((a,b)=>Date.parse(a.handoff_clock.eligible_at)-Date.parse(b.handoff_clock.eligible_at)||a.idea_id.localeCompare(b.idea_id))
+    .filter(job=>{
+      if(seenIdeas.has(job.idea_id)||seenRequests.has(canonicalRequestId(job)))return false;
+      seenIdeas.add(job.idea_id);seenRequests.add(canonicalRequestId(job));return true;
+    }).slice(0,CANONICAL_ADMISSION_BATCH_LIMIT);
+}
+export async function canonicalAdmissionLease(env,action,ideaId,token,{transport=fetch}={}){
+  if(!["claim","renew","release"].includes(action)||!ID.test(ideaId||"")||
+     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(token||""))return false;
+  const base=String(env?.PIPELINE_RUNNER_URL||"").replace(/\/+$/,"");
+  const key=String(env?.PIPELINE_RUNNER_SHARED_SECRET||"");
+  if(!/^https:\/\//.test(base)||!key)return false;
+  try{
+    const r=await transport(base+"/internal/workload/canonical-admission-lease",{
+      method:"POST",redirect:"manual",headers:{"Content-Type":"application/json","X-Pipeline-Secret":key},
+      body:JSON.stringify({action,idea_id:ideaId,token}),signal:AbortSignal.timeout(7000)});
+    const body=await r.json();
+    return r.ok&&body?.ok===true&&body.admitted===true&&body.lane==="canonical_metadata_only";
+  }catch{return false;}
+}
+// Deliberately separate from processReadyProductionClaim: its normal call
+// graph can prepare variants, attach assets, produce and invoke paid media.
+// The caller MUST provide a canonical-preflight-and-fanout-only operation.
+// A failed/ambiguous operation must leave the exact durable claim for readback;
+// never fall through to a heavy operation or replay it from this batch.
+export async function runCanonicalAdmissionBatch(jobs,{claim,work,release,now=Date.now(),uuid=()=>crypto.randomUUID(),concurrency=CANONICAL_ADMISSION_CONCURRENCY,wallNow=()=>Date.now(),maxStartMs=45000}){
+  const selected=selectCanonicalAdmissionBatch(jobs,now);
+  if(!Number.isSafeInteger(concurrency)||concurrency<1||concurrency>CANONICAL_ADMISSION_CONCURRENCY)throw Error("canonical_admission_concurrency");
+  let cursor=0,stop=false;const results=[];const started=wallNow();
+  const lane=async()=>{
+    while(!stop&&cursor<selected.length&&wallNow()-started<maxStartMs){
+      const job=selected[cursor++],token=uuid();
+      let owned=false;
+      try{
+        owned=await claim(job,token)===true;
+        if(!owned){results.push({idea_id:job.idea_id,status:"deferred"});continue;}
+        const outcome=await work(job,token);
+        results.push({idea_id:job.idea_id,status:outcome?.verified===true?"committed":"unverified",...(outcome?.verified===true&&outcome.proof?{proof:outcome.proof}:{})});
+        if(outcome?.ambiguous===true)stop=true;
+      }catch{
+        results.push({idea_id:job.idea_id,status:"unverified"});stop=true;
+      }finally{
+        if(owned){try{if(await release(job,token)!==true)stop=true;}catch{stop=true;}}
+      }
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(concurrency,selected.length)},lane));
+  return {selected:selected.length,results,stopped:stop};
+}

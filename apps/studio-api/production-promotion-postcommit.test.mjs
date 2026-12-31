@@ -169,7 +169,7 @@ test("selected soundtrack is checked before the first irreversible promotion wri
   assert.ok(start>=0 && end>start);
   const submitted=moduleSource.indexOf("  // Mark Submitted before firing I3.",end);
   assert.ok(submitted>end);
-  const check=vm.runInNewContext("(async (env,requestRecord)=>{"+moduleSource.slice(start,end)+"})",{
+  const check=vm.runInNewContext("(async (env,requestRecord,admission=null)=>{"+moduleSource.slice(start,end)+"})",{
     f:(r,k)=>r.fields[k],arrayOrEmpty:a=>Array.isArray(a)?a:[],
     outputRowsForProductionRequest:async()=>[
       {fields:{Enabled:true,Platform:"Instagram"}},
@@ -180,6 +180,7 @@ test("selected soundtrack is checked before the first irreversible promotion wri
     HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}},
   });
   await assert.rejects(check({}, {id:"recRequest",fields:{Background_Music_Mode:"Yes",Selected_Music_Asset:["recMusic"]}}), /duration is not verified/);
+  await assert.rejects(check({}, {id:"recRequest",fields:{Background_Music_Mode:"Yes",Selected_Music_Asset:["recMusic"]}}, {token:"exact-admission"}), /canonical_admission_music_requires_ordinary_preflight/);
   await check({}, {id:"recRequest",fields:{Background_Music_Mode:"No",Selected_Music_Asset:["recMusic"]}});
 });
 
@@ -238,3 +239,4 @@ test("automatic photo promotion commits exact full fanout before single native e
     if(exactOwner)assert(h.events.findIndex(x=>x[0]==="airtable_write")<h.events.findIndex(x=>x[0]==="native_enqueue"));
   }
 });
+

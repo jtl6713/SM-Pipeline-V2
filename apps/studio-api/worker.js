@@ -1634,7 +1634,7 @@ export default {
           // Previous release: 0.10.1525-gallery-review-slides
           // Previous release: 0.10.1526-fbs4-terminal-receipt-4874
           // Previous release: 0.10.1527-owner-cleared-4874
-          version: "0.10.1558-library-admission-producer-owner-4874",
+          version: "0.10.1559-parallel-canonical-admission-4874",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
