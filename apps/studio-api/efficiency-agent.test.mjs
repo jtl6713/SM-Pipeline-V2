@@ -35,3 +35,38 @@ test("R2 requires verified absence after delete and distinguishes preexisting ab
  assert.equal(deletes,1);assert.equal(await releaseVerifiedR2Object({head:async()=>null,delete:async()=>{deletes++;}},"exact"),"missing");assert.equal(deletes,1);
  let first=true;assert.equal(await releaseVerifiedR2Object({head:async()=>{if(first){first=false;return {size:1};}return null;},delete:async()=>{deletes++;}},"exact"),"deleted");
 });
+
+import {efficiencyTick,runGuardedEfficiencyAgent,verifyEfficiencyAgentReceipt,EFFICIENCY_RECEIPT_KEY,EFFICIENCY_JUDY_KEY} from "./efficiency-agent.mjs";
+function fakeEfficiencyBucket(){
+ const objects=new Map(); let seq=0;
+ return {objects,async get(k){return objects.get(k)||null;},async put(k,s,o){
+   const old=objects.get(k);if(old?o.onlyIf?.etagMatches!==old.etag:o.onlyIf?.get?.("If-None-Match")!=="*")return null;
+   const value={etag:String(++seq),size:Buffer.byteLength(s),text:async()=>s};objects.set(k,value);return value;
+ }};
+}
+const slot=Date.parse("2026-12-31T18:01:00Z");
+const idle={status:"private_temp_idle_no_release_evidence",observed_sweep:true,physical_cleanup_verified:false,examined:0,released:0,blocked:0,files_removed:0,bytes_removed:0};
+test("guarded Efficiency and Judy slots are fresh and distinct",()=>{
+ assert.equal(efficiencyTick({cron:"* * * * *",scheduledMs:slot,nowMs:slot+100}),true);
+ assert.equal(efficiencyTick({cron:"* * * * *",scheduledMs:slot,nowMs:slot+60000}),false);
+ assert.equal(efficiencyTick({cron:"* * * * *",scheduledMs:slot,nowMs:slot+100,offset:2}),false);
+});
+test("autonomous receipt is idempotent; Judy verifies heartbeat without claiming deletion",async()=>{
+ const bucket=fakeEfficiencyBucket();let calls=0;
+ const args={bucket,scheduledMs:slot,now:()=>slot+100,observeNative:async()=>{calls++;return idle;}};
+ assert.equal((await runGuardedEfficiencyAgent(args)).status,"receipt_recorded");
+ assert.equal((await runGuardedEfficiencyAgent(args)).status,"already_observed");
+ assert.equal(calls,1);
+ const q=await verifyEfficiencyAgentReceipt({bucket,scheduledMs:slot+60000,now:()=>slot+60100});
+ assert.equal(q.receipt.status,"autonomous_receipt_observed");
+ assert.equal(q.receipt.native_physical_cleanup_reported,false);
+ assert.equal(q.receipt.independent_provider_deletion_verified,false);
+ assert.equal(bucket.objects.size,2);
+ const stale=await verifyEfficiencyAgentReceipt({bucket,scheduledMs:slot+600000,now:()=>slot+600100});
+ assert.equal(stale.receipt.status,"stale_or_invalid");
+});
+test("invalid native result never writes an execution receipt",async()=>{
+ const bucket=fakeEfficiencyBucket();
+ const r=await runGuardedEfficiencyAgent({bucket,scheduledMs:slot,now:()=>slot+100,observeNative:async()=>({...idle,physical_cleanup_verified:true})});
+ assert.equal(r.status,"invalid_native_evidence");assert.equal(bucket.objects.size,0);
+});
