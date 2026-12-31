@@ -5,11 +5,11 @@
   "required_cycles": 1,
   "expected_worker_version": "c79f3239-e854-4279-90d5-dad383c25cea",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "52993761449",
-  "source_release_sha": "11fea04db15626d4c5ee080f4b8fac71482caa2b",
-  "source_artifact_id": "18341771585",
-  "source_artifact_digest": "sha256:e2cac844d013af9ae72412ac310bb6f4b31ef73faec7c4325f193caa3bc72db2",
-  "source_min_observed_at": "2026-12-31T15:50:30Z",
+  "source_release_run": "53005390860",
+  "source_release_sha": "d17a2653179055dd99a1b58f647b9ec5515f0496",
+  "source_artifact_id": "18346941674",
+  "source_artifact_digest": "sha256:23a7d99cea23cac3ea31ae3caaefda5e80ac9e020daa2da885f08da804cb816d",
+  "source_min_observed_at": "2026-12-31T17:08:02Z",
   "previous_idea_slot": 29978875,
   "verify_agent_activity_snapshot_only": true,
   "wait_for_handoff_entry_seconds": 0,
@@ -29,6 +29,5 @@
       "number": 14272,
       "platform": "Instagram"
     }
-  ],
-  "wait_for_historical_retirement_seconds": 360
+  ]
 }
