@@ -60,6 +60,8 @@ def _synthesize_spoken_scene(
     is_quiet: QuietSpeechFn,
     probe_volume: ProbeMaxVolumeFn,
     max_attempts: int = QUIET_TTS_ATTEMPTS,
+    on_scene_attempt: Callable[[int, int], None] | None = None,
+    on_scene_selected: Callable[[int, int, bytes], None] | None = None,
 ) -> bytes:
     """TTS a spoken scene; retry when ElevenLabs returns near-silence.
 
@@ -69,7 +71,10 @@ def _synthesize_spoken_scene(
     attempts = max(1, int(max_attempts or 1))
     best: bytes | None = None
     best_volume = float("-inf")
+    best_attempt = 0
     for attempt in range(1, attempts + 1):
+        if on_scene_attempt is not None:
+            on_scene_attempt(scene_index, attempt)
         raw = synthesize(text, voice_id=voice_id, speed=1.0)
         if not raw:
             raise RuntimeError(f"timed-script scene {scene_index} returned empty audio")
@@ -77,8 +82,10 @@ def _synthesize_spoken_scene(
         if volume is not None and volume > best_volume:
             best = raw
             best_volume = volume
+            best_attempt = attempt
         elif best is None:
             best = raw
+            best_attempt = attempt
         if not is_quiet(raw):
             if attempt > 1:
                 logger.info(
@@ -87,6 +94,8 @@ def _synthesize_spoken_scene(
                     attempt,
                     f"{volume:.1f}" if volume is not None else "n/a",
                 )
+            if on_scene_selected is not None:
+                on_scene_selected(scene_index, attempt, raw)
             return raw
         logger.warning(
             "timed-script scene %s TTS attempt %s/%s below speech floor "
@@ -98,6 +107,8 @@ def _synthesize_spoken_scene(
             MIN_MAX_VOLUME_DB,
         )
     assert best is not None
+    if on_scene_selected is not None:
+        on_scene_selected(scene_index, best_attempt, best)
     return best
 
 
@@ -112,6 +123,8 @@ def synthesize_timed_script_voiceover(
     probe_segment_volume: ProbeMaxVolumeFn | None = None,
     quiet_tts_attempts: int = QUIET_TTS_ATTEMPTS,
     balance_segments: Callable[[list[bytes]], list[bytes]] | None = None,
+    on_scene_attempt: Callable[[int, int], None] | None = None,
+    on_scene_selected: Callable[[int, int, bytes], None] | None = None,
 ) -> tuple[bytes, dict[str, Any], list[float]]:
     """Generate one file per scene, measure each, rewrite windows, concat.
 
@@ -154,6 +167,8 @@ def synthesize_timed_script_voiceover(
             is_quiet=quiet_check,
             probe_volume=volume_probe,
             max_attempts=quiet_tts_attempts,
+            on_scene_attempt=on_scene_attempt,
+            on_scene_selected=on_scene_selected,
         )
 
         # ElevenLabs scene calls can differ dramatically in output level even
