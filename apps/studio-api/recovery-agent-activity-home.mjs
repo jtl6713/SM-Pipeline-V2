@@ -1,7 +1,7 @@
 // #5787: report actual settled autonomous invocations and durable open
 // accountability, not a historical actor count or a synthetic heartbeat.
 // Four fixed owner reads and six bounded R2 receipts; no native DB operation.
-import {classifyPriorityHeartbeat,classifyQualityHeartbeat,heartbeatIncidentForLane,readHeartbeatWatch} from "./recovery-heartbeat-watchdog.mjs";
+import {classifyPriorityHeartbeat,classifyQualityHeartbeat,classifyFactoryHeartbeat,heartbeatIncidentForLane,readHeartbeatWatch} from "./recovery-heartbeat-watchdog.mjs";
 import {readCoordinatorHealth,coordinatorHeartbeatForLane} from './recovery-coordinator-health-5787.mjs';
 import {readQualityFactoryActivity,summarizeQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
 import {readFactoryBoundaryActivity,summarizeFactoryBoundaryActivity} from "./factory-boundary-activity-5787.mjs";
@@ -80,7 +80,7 @@ export function summarizeOverdueAccountability(ledger,now){
    historyLimit:32};
 }
 export async function readHomeAgentActivity(bucket,profiles,filters,now=Date.now(),
- {readOwner,readLedger,readQuality=readQualityFactoryActivity,readBoundary=readFactoryBoundaryActivity,readHeartbeat=readCoordinatorHealth,readFactoryTerminal=readFactoryTerminalActivity,readWatch=readHeartbeatWatch}={}){
+ {readOwner,readLedger,readQuality=readQualityFactoryActivity,readBoundary=readFactoryBoundaryActivity,readHeartbeat=readCoordinatorHealth,readFactoryTerminal=readFactoryTerminalActivity,readWatch=readHeartbeatWatch,onEvidence=null}={}){
  if(!authorizedAgentActivityScope(profiles,filters)||!bucket?.get||typeof readOwner!=="function"||typeof readLedger!=="function")return null;
  const [owners,ledger,quality,boundary,heartbeat,terminal,watch]=await Promise.all([
   Promise.all(LANES.map(([lane])=>Promise.resolve().then(()=>readOwner(bucket,lane)).catch(()=>null))),
@@ -91,6 +91,7 @@ export async function readHomeAgentActivity(bucket,profiles,filters,now=Date.now
   Promise.resolve().then(()=>readFactoryTerminal(bucket,now)).catch(()=>null),
   Promise.resolve().then(()=>readWatch(bucket,now)).catch(()=>null)
  ]);
+ if(typeof onEvidence==="function")onEvidence({ledger:ledger?.ledger??null,boundary:boundary?.state??null,qualityState:quality?.state??null});
  const lanes=LANES.map(([lane,label],i)=>{
   const activity=summarizePriorityActivity(lane,label,owners[i],now);
   const live=coordinatorHeartbeatForLane(heartbeat?.state,lane,now);
@@ -103,11 +104,15 @@ export async function readHomeAgentActivity(bucket,profiles,filters,now=Date.now
  const qualityPaused=qWatch?.status==="paused"&&(!q?.lastSettledAt||q.lastSettledAt<=qWatch.changedAt);
  const qHealth=heartbeatIncidentForLane(watch,"quality",classifyQualityHeartbeat(q,{disabled:qualityPaused,unavailable:quality?.unavailable===true}));
  const b=summarizeFactoryBoundaryActivity(boundary?.state,quality?.state,now);
+ const fHealth=heartbeatIncidentForLane(watch,"factory",classifyFactoryHeartbeat(terminal));
+ const fInv=terminal?.invocation;
  lanes.push({id:"quality",label:"Independent Quality Agent (scheduled lifecycle governance)",owner:q?"quality_agent":null,status:q?.status??"live_activity_unavailable",
    lastSettledAt:q?.lastSettledAt??null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,lastInvocation:q?.lastInvocation??{},
    sourceVersion:q?.sourceVersion??null,heartbeatAt:qHealth.heartbeatAt,heartbeatHealth:qHealth,currentCaseOwnership:null,observedRequestCases:q?.retainedCases??null,technicalEvidence:q?.retainedTechnicalEvidence??null,governance:q?.governance??null},
-   {id:"factory",label:"Factory Exception & Handoff (existing recovery)",owner:terminal?"factory_approval_recovery":null,
-    status:terminal?(terminal.fresh?"native_recovery_observed":"native_recovery_stale"):"separate_responsibility_not_verified",lastSettledAt:terminal?.latestAt??null,currentCaseOwnership:null,terminalRecovery:terminal,
+   {id:"factory",label:"Factory Agent (existing approval recovery and review accountability)",owner:fInv?"factory_approval_recovery":null,
+    status:fInv?(fHealth.status==="healthy"?"recent_settlement":fHealth.status==="paused"?"paused":fHealth.status==="stale"?"stale":"blocked_or_degraded"):"separate_responsibility_not_verified",
+    lastSettledAt:fInv?.settledAt??null,heartbeatAt:fHealth.heartbeatAt,heartbeatHealth:fHealth,lastInvocation:fInv??{},
+    currentCaseOwnership:null,terminalRecovery:terminal,
     observedBy:q?"quality_agent":null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,verifiedBoundary:b});
  return {schema:1,scope:"all_four_authorized_profiles",observedAt:now,source:"durable_priority_admission_and_bounded_quality_evidence",lanes};
 }
@@ -150,6 +155,15 @@ export function attachHomeAgentActivity(data,activity){
    extras.push(metric("Overall Quality governance — "+(governance.fresh?"scheduled observation":"stale; current execution unverified")+" · "+iso(governance.checkedAt)));
    for(const stage of governance.stages)extras.push(metric("Quality oversight: "+stage.id.replaceAll("_"," ")+" — "+stage.status.replaceAll("_"," ")+"; "+stage.owner.replaceAll("_"," ")+"; "+stage.coverage.replaceAll("_"," "),
       governance.fresh?stage.count:null,stage.status==="observed_no_exception_in_scope"?"gray":"amber"));
+   const independent=governance.independentVerification;
+   if(independent){
+    const p=independent.publication,f=independent.factory;
+    extras.push(metric("Quality: distinct independently corroborated public publication receipts",p.published,"green"),
+      metric("Quality: distinct independently corroborated TikTok inbox deliveries (not public posts)",p.deliveredToInbox,"green"),
+      metric("Quality: additional immutable publication receipts awaiting independent check",p.remainingDistinctOutputs,"amber"),
+      metric("Quality: distinct exact canonical plan and saved Factory milestones; not creative clearance",f.milestones.length,"green"),
+      metric("Quality: exact fanout recovery milestones independently verified",f.milestones.filter(r=>r.fanoutResolutionVerified).length,"green"));
+   }
    extras.push(metric("Quality: Facebook saved-session source — "+governance.savedFinish.status.replaceAll("_"," ")+"; actual source "+iso(governance.savedFinish.sourceCheckedAt),
       governance.fresh?governance.savedFinish.pending.length:null,"amber"));
   }
@@ -158,6 +172,8 @@ export function attachHomeAgentActivity(data,activity){
     metric("Quality: current sampled output IDs matching independent render-byte evidence",count(quality.lastInvocation?.currentSampleTechnicalOutputIds)));
   const boundary=activity.lanes.find(l=>l.id==="factory")?.verifiedBoundary;
   const terminal=activity.lanes.find(l=>l.id==="factory")?.terminalRecovery;
+  if(terminal?.invocation)extras.push(metric("Factory Agent: exact native scheduled recovery settlement, not downstream clearance",count(terminal.invocation.dispatchedProfiles)),
+    metric("Factory Agent: terminal probes attempted in latest invocation",count(terminal.invocation.terminalAttempts)));
   if(terminal)extras.push(metric("Factory: verified prior approval or retirement dispositions (latest 24 unique output IDs)",terminal.verifiedPriorDisposition,"green"),
    metric("Factory: retry queued, downstream completion not verified",terminal.retryQueued),
    metric("Factory: unresolved or routed, not a verified clearance",terminal.unresolvedOrRouted,"amber"));
@@ -169,7 +185,7 @@ export function attachHomeAgentActivity(data,activity){
   if(overdue)extras.push(metric("Past Due awaiting independent verification",overdue.awaitingVerification,"amber"),
     metric("Past Due recently verified exits (up to 32 retained)",overdue.recentVerifiedExits,"green"),
     metric("Oldest open Past Due case: "+iso(overdue.oldestOpenSince)+"; ledger observed "+iso(overdue.observedAt)));
-  return {...panel,title:"Individual Agent Activity",note:panel.note+" Separate latest operational evidence below is all four authorized profiles. Coordinator heartbeats are independent of native settlements; Quality uses only its actual scheduled scan settlement. Missing or stale heartbeat never authorizes native work replay; and queued or repaired work is not independently verified downstream completion. Quality findings retain request identity across samples; technical exit proof is not yet connected and native Factory recovery evidence is distinct from a separately verified coordinator runtime.",extras,agentActivity:activity};
+  return {...panel,title:"Individual Agent Activity",note:panel.note+" Separate latest operational evidence below is all four authorized profiles. Coordinator heartbeats are independent of native settlements; Quality uses only its actual scheduled scan settlement. Missing or stale heartbeat never authorizes native work replay; and queued or repaired work is not independently verified downstream completion. Quality findings retain request identity across samples; exact independently matched publication and handoff milestones are reported separately from unresolved request identities; Factory natural approval-recovery settlement is separate from historical terminal outcomes and independent downstream verification.",extras,agentActivity:activity};
  })};
 }
 
