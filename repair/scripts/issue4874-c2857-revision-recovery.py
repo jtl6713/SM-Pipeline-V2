@@ -1,0 +1,151 @@
+"""One exact old paid claim; no synthesis, audio download or renderer action.
+Only re-arm the different canonical script under an active, non-overage plan.
+No retries of ambiguous writes or resume. Preserve the original claim receipt.
+"""
+import hashlib,json,os,re,sqlite3,sys,time,uuid
+from pathlib import Path
+from datetime import datetime,timezone
+from urllib.parse import unquote
+ROOT=Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
+PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
+P="be7e0f6e-75b0-4bbc-a8ab-0ef61e7ba8c1"
+R="552ec6c8-1f1c-4010-b279-b8daa26bcc11"
+I="4a5443a5-36fa-427f-b2b8-b2c84fa5b01b"
+IR="recgEiH7XA1cRj1im"; RR="recVzA3xtDyR9q9sZ"; J="spj-5239e8050011"
+PROFILE="aa4b857d-e588-46aa-97ba-77cdd3c25dff"
+OLD="tts-lease:1798669990730:e6db1a5f5727:9643938b1ddf7e19"
+SCRIPT="b0ee0db004c5a116901c066ee73718e345e3ba853c690b5b5826acc135d69b0a"
+NOTES="5800cdd1921b3713247a944300a3577fff9b3fb6a68d89aee4ae87c2ef962b51"
+HIST="E2b0Ok6h6OtacRIgFEQT"; REQ="pStbq4nvXpRRRvGbp3SU"
+KEY="studio_c2857_narration_revision_recovery_v1"; LEASE="Voiceover_Normalization_Details"
+IDS=dict(zip(("4f143507-4ce7-4fd0-853c-ceb2fbfb2edb","09804215-0bbe-4b74-b88d-8145658deca6","b3c32982-294b-4517-95a4-c19d6ffefa2b","3abf0f30-33ee-49c4-bd47-fc26dc1eb628","c99e9204-6a26-4155-b101-3a1d71b4a070","43e210f4-f452-4461-a0dd-5e45afe596d5"),range(15021,15027)))
+def need(ok,why):
+    if not ok:raise RuntimeError(why)
+def sha(s):return hashlib.sha256(s.encode()).hexdigest()
+def mark(k,v="PASS"):print("RECOVERY2857_"+k+"="+str(v),flush=True)
+def fingerprint(voice,text):return sha(voice.strip()+"\n"+" ".join(text.split()))[:16]
+def texts(notes,script):
+    lines=re.findall(r"(?mi)^\[timed-script\][ \t]+([^\r\n]+)",notes)
+    need(len(lines)==1,"timeline_missing")
+    data,_=json.JSONDecoder().raw_decode(unquote(lines[0]).lstrip())
+    seg=data["segments"]; need(data["mode"]=="timed_script" and len(seg)==5,"timeline_changed")
+    need(all(s["index"]==n for n,s in enumerate(seg,1)),"timeline_order")
+    ts=[s["voiceover_text"] for s in seg if not s.get("silent")]
+    need(len(ts)==5 and len(set(ts))==5 and all(t.strip() for t in ts) and " ".join(" ".join(ts).split())==" ".join(script.split()),"script_timeline_conflict")
+    return ts
+def proof(h,voice,script,sub,now):
+    t=h.get("text") or ""
+    need(h.get("history_item_id")==HIST and h.get("request_id")==REQ and h.get("date_unix")==1798669996 and h.get("voice_id")==voice and h.get("model_id")=="eleven_multilingual_v2" and h.get("source")=="TTS" and h.get("content_type")=="audio/mpeg" and fingerprint(voice,t)==OLD.rsplit(":",1)[1] and sha(t)=="4d3412af0e8aa36ab0021cb0320c65c850f4e742667a163c22f73057e9e828d4" and fingerprint(voice,script)!=fingerprint(voice,t),"old_receipt_not_exact")
+    need(now>1798671190,"original_claim_live")
+    limit,used,ext,reset=(sub.get(k) for k in ("character_limit","character_count","max_credit_limit_extension","next_character_count_reset_unix"))
+    need(sub.get("status")=="active" and all(type(v)==int for v in (limit,used,ext,reset)) and ext==0 and limit-used>=20000 and used>=0 and reset>now+3600,"included_credit_or_overage_gate")
+    return {"old_provider_history_id":HIST,"old_provider_request_id":REQ,"old_provider_script_sha256":sha(t),"old_provider_timestamp":1798669996,"included_credit_headroom_at_check":limit-used,"overage_extension":ext,"credit_reset":reset}
+def scope(o,d,c):
+    need(len(o)==len(d)==6 and {x["id"] for x in o}==set(IDS) and {x["platform_output_id"] for x in d}==set(IDS) and len({(x["platform"],x["studio_output_type"]) for x in o})==6 and not c,"family_or_claim_changed")
+    need(all(x["output_number"]==IDS[x["id"]] and x["output_status"]=="In Production" and x["render_status"] in (None,"Ready for Render") and x["review_status"] in (None,"Pending Review") and not any(x.get(k) for k in ("do_not_publish","test_run_id","published_at","platform_post_url","remotion_job_id","production_approved_at","studio_scheduled_at","youtube_scheduled_publish_at","final_file_url","studio_preview_url")) and (not x.get("publish_hold_set_at") or (x.get("publish_hold_released_at") and x["publish_hold_released_at"]>=x["publish_hold_set_at"])) for x in o),"output_state_changed")
+def ownerless(path,token=""):
+    with sqlite3.connect(path.resolve(strict=True).as_uri()+"?mode=ro",uri=True,timeout=3) as db:
+        db.execute("PRAGMA query_only=ON")
+        return not db.execute("SELECT 1 FROM producer_jobs WHERE request_id IN (?,?) LIMIT 1",(RR,R)).fetchone() and not db.execute("SELECT 1 FROM resource_leases WHERE lease_key IN (?,?,?) AND lease_until>? AND (token IS NULL OR token<>?) LIMIT 1",(RR,R,IR,time.time(),token)).fetchone()
+def main():
+    import requests
+    from dotenv import dotenv_values
+    env=dotenv_values(ROOT/".env"); key=env.get("SUPABASE_SERVICE_ROLE_KEY"); secret=env.get("PIPELINE_RUNNER_SHARED_SECRET"); el=env.get("ELEVENLABS_API_KEY")
+    path=Path(env.get("STUDIO_GOVERNOR_DB_PATH") or "")
+    need(key and secret and el and path.is_absolute() and str(env.get("SUPABASE_URL")).rstrip("/")==PROJECT,"environment_gate")
+    s=requests.Session(); s.trust_env=False
+    counts={"supabase":0,"provider":0,"local":0}; sizes=dict(counts)
+    headers={"apikey":key,"Authorization":"Bearer "+key}; local={"X-Pipeline-Secret":secret}; provider={"xi-api-key":el,"Accept":"application/json"}
+    def pack(response,category,bound=131072,code=200):
+        counts[category]+=1
+        with response:
+            if response.status_code!=code:mark("HTTP",category+":"+str(response.status_code));raise RuntimeError(category+"_http_failed")
+            b=bytearray()
+            for chunk in response.iter_content(4096):
+                b.extend(chunk);sizes[category]+=len(chunk);need(len(b)<=bound,"response_bound")
+            return json.loads(b)
+    def get(url,category,h,params=None,bound=131072):
+        return pack(s.get(url,headers=h,params=params,timeout=(5,20),allow_redirects=False,stream=True),category,bound)
+    def rows(table,params):
+        rec=get(PROJECT+"/rest/v1/"+table,"supabase",headers,{**params,"limit":7})
+        need(isinstance(rec,list) and len(rec)<=7,"result_bound");return rec
+    def one(table,id,select):
+        rec=rows(table,{"id":"eq."+id,"select":select});need(len(rec)==1,"identity_not_unique");return rec[0]
+    def family():
+        o=rows("platform_outputs",{"content_item_id":"eq."+P,"select":"id,output_number,platform,studio_output_type,output_status,render_status,review_status,do_not_publish,test_run_id,published_at,platform_post_url,remotion_job_id,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,publish_hold_set_at,publish_hold_released_at,updated_at"})
+        d=rows("production_request_outputs",{"production_request_id":"eq."+R,"enabled":"eq.true","select":"id,platform_output_id,scheduled_at,updated_at"})
+        c=rows("studio_render_claims_4403",{"output_id":"in.("+",".join(IDS)+")","state":"in.(claimed,attached)","select":"output_id"})
+        scope(o,d,c)
+        return sorted(o,key=lambda x:x["id"]),sorted(d,key=lambda x:x["id"])
+    def gates():
+        h=get("http://127.0.0.1:3350/health","local",{})
+        w=get("http://127.0.0.1:3350/admin/workload","local",local)
+        need(h.get("ok") and h.get("studio_write_source")=="supabase" and h.get("supabase_pipeline_writes") and h.get("workload_governor_enabled") and h.get("i1_durable_jobs") and not h.get("recovery_read_only") and w.get("ok") and w.get("enabled") and w.get("database_circuit_phase")=="closed" and not w.get("admission_paused") and not w.get("smv1_maintenance_active"),"runner_health_fence")
+    gates()
+    from studio_produce import workload_governor as gov
+    need(gov.database_path().resolve(strict=True)==path.resolve(strict=True),"governor_path_changed")
+    token=str(uuid.uuid4())
+    for n in range(5):
+        need(gov.enabled() and not gov.recovery_read_only_active() and not gov.admission_paused() and not gov.circuit_open() and ownerless(path,token),"governor_or_owner_gate")
+        if gov.claim_worker_heavy(IR,token,denial=[]):break
+        if n==4:raise RuntimeError("capacity_wait_expired")
+        time.sleep(15)
+    try:
+        p=one("content_items",P,"id,airtable_record_id,content_number,production_request_id,content_profile_id,updated_at,voiceover_status,extras")
+        e=p["extras"]; script=e.get("Voiceover_Script") or ""
+        need(p["airtable_record_id"]=="recAuSE8Eo5t1TUOg" and p["content_number"]==2857 and p["production_request_id"]==R and p["content_profile_id"]==PROFILE and p["voiceover_status"]=="Ready" and e.get(LEASE)==OLD and sha(script)==SCRIPT and not any(e.get(k) for k in ("Voiceover_URL","Voiceover_Google_Drive_File_ID","Test_Run_ID",KEY)),"parent_changed")
+        r=one("production_requests",R,"id,airtable_record_id,idea_candidate_id,promoted_content_item_id,request_status,production_notes,production_job")
+        j=r["production_job"]
+        need(r["airtable_record_id"]==RR and r["idea_candidate_id"]==I and r["promoted_content_item_id"]==P and r["request_status"]=="Promoted" and sha(r["production_notes"])==NOTES and j.get("job_id")==J and j.get("step")=="escalated" and j.get("error")=="voiceover_claim_or_attempt_reconciliation_required" and not j.get("paused") and not j.get("selected_photo_identity"),"request_changed")
+        ts=texts(r["production_notes"],script); need(sum(map(len,ts))<=1000,"credit_bound")
+        idea=one("idea_candidates",I,"id,status,content_profile_id,hold:payload->>Studio_Hold_At")
+        need(idea["status"]=="Promoted" and idea["content_profile_id"]==PROFILE and not idea["hold"],"idea_hold_or_identity_changed")
+        voice=one("content_profiles",PROFILE,"id,voice:platform_setup->>Default_Narration_Voice_ID")["voice"]
+        before=family()
+        h=get("https://api.elevenlabs.io/v1/history/"+HIST,"provider",provider,bound=65536)
+        sub=get("https://api.elevenlabs.io/v1/user/subscription","provider",provider,bound=65536)
+        receipt=proof(h,voice,script,sub,time.time())
+        mark("INCLUDED_CREDIT_GATE")
+        need(gov.renew_worker_heavy(IR,token) and ownerless(path,token) and not gov.admission_paused() and not gov.circuit_open(),"ownership_lost")
+        need(family()==before and one("production_requests",R,"id,airtable_record_id,idea_candidate_id,promoted_content_item_id,request_status,production_notes,production_job")==r and one("idea_candidates",I,"id,status,content_profile_id,hold:payload->>Studio_Hold_At")==idea and one("content_profiles",PROFILE,"id,voice:platform_setup->>Default_Narration_Voice_ID")["voice"]==voice,"precommit_family_changed")
+        marker={**receipt,"state":"old_revision_reconciled","source_job":J,"parent_id":P,"request_id":R,"idea_id":I,"profile_id":PROFILE,"original_lease":OLD,"canonical_script_sha256":SCRIPT,"canonical_notes_sha256":NOTES,"scene_count":5,"committed_at":datetime.now(timezone.utc).isoformat()}
+        new={**e,KEY:marker,LEASE:"reconciled_prior_script:"+HIST}
+        url=PROJECT+"/rest/v1/content_items"
+        params={"id":"eq."+P,"updated_at":"eq."+p["updated_at"],"voiceover_status":"eq.Ready","extras":"eq."+json.dumps(e,separators=(",",":"),ensure_ascii=False),"select":"id"}
+        prepared=requests.Request("PATCH",url,params=params).prepare()
+        if len(prepared.url)>7000:
+            mark("CAS_URL_BYTES",len(prepared.url));mark("STATE","atomic_sql_required")
+            return
+        answer=pack(s.patch(url,params=params,headers={**headers,"Prefer":"return=representation"},json={"extras":new},timeout=(5,20),allow_redirects=False,stream=True),"supabase",4096)
+        need(answer==[{"id":P}],"atomic_cas_not_committed")
+        got=one("content_items",P,"id,receipt:extras->"+KEY+",lease:extras->>"+LEASE)
+        need(got["receipt"]==marker and got["lease"]!=OLD,"postcommit_receipt_unverified")
+        mark("OLD_REVISION_RECONCILED")
+    finally:
+        gov.release_worker_heavy(IR,token)
+        mark("CALLS",json.dumps(counts,separators=(",",":"))); mark("BYTES",json.dumps(sizes,separators=(",",":")))
+    if not ownerless(path):
+        mark("STATE","existing_producer_owner");return
+    response=pack(s.post("http://127.0.0.1:3350/jobs/studio-produce/resume",headers=local,json={"production_request_record_id":RR},timeout=(5,30),allow_redirects=False,stream=True),"local",8192,202)
+    need(response.get("accepted") is True and response.get("queued") is True and response.get("production_request_record_id")==RR,"resume_unverified")
+    mark("STATE","governed_resume_accepted")
+if __name__=="__main__":
+    try:
+        if "--self-test" in sys.argv: # SELFTEST_START
+            assert len(IDS)==6 and len(set(IDS.values()))==6
+            assert fingerprint("v","a b")!=fingerprint("v","b a")
+            for args in [({}, "v","script",{},time.time())]:
+                try:proof(*args)
+                except RuntimeError:pass
+                else:raise AssertionError("unverified receipt accepted")
+            out=[{"id":k,"output_number":v,"platform":str(v),"studio_output_type":"Video","output_status":"In Production","render_status":None,"review_status":None} for k,v in IDS.items()]
+            d=[{"platform_output_id":k} for k in IDS]
+            scope(out,d,[])
+            for changed,c in [([dict(out[0],do_not_publish=True),*out[1:]],[]),(out,[{"output_id":out[0]["id"]}]),([dict(out[0],production_approved_at="now"),*out[1:]],[])]:
+                try:scope(changed,d,c)
+                except RuntimeError:pass
+                else:raise AssertionError("unsafe output accepted")
+            mark("SELFTEST")
+        else:main() # SELFTEST_END
+    except Exception as e:
+        why=str(e);mark("STOP",why if re.fullmatch(r"[a-z_]+",why) else type(e).__name__);sys.exit(1)
