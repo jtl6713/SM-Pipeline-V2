@@ -1,3 +1,4 @@
+import { USABLE_PHOTO_RIGHTS, WEB_PHOTO_RIGHTS } from "./web-photo-search.mjs";
 import {nativeStoryEvent,nativeFacebookStoryEvent} from "./native-story-receipt-capture.mjs";
 import {recordNativeStoryCapture} from "./recovery-overdue-accountability.mjs";
 import { canonicalArmingReceipt, ideaHandoffClock } from "./idea-production-handoff-sla.mjs";
@@ -1372,8 +1373,8 @@ export async function linkIdeaUploadedAssets(request, env, url, authorization) {
     if (firstLinkedRecordId(f(photo, "Content_Profile")) !== profile
       || String(f(photo, "Media_Class") || "").trim() !== "Image"
       || !googleDriveFileId(photo) || f(photo, "Active") === false
-      || Boolean(f(photo, "Do_Not_Use")) || String(f(photo, "Rights_Status") || "") !== "Owned") {
-      throw new HttpError(403, "Photo must be owned, stored in Drive, and assigned to the Idea's exact profile");
+      || Boolean(f(photo, "Do_Not_Use")) || !USABLE_PHOTO_RIGHTS.has(String(f(photo, "Rights_Status") || ""))) {
+      throw new HttpError(403, "Photo must be owned or licensed, stored in Drive, and assigned to the Idea's exact profile");
     }
   }
   const before = directIdeaUploadState(idea);
@@ -4279,7 +4280,9 @@ export async function listLibraryBatchExistingNames(env, baseName, scopeFormula 
 }
 /*__STUDIO_WORKER_END:listLibraryBatchExistingNames__*/
 
-export async function uploadAssetLibraryItems(request, env, authorization, ctx) {
+export async function uploadAssetLibraryItems(request, env, authorization, ctx, { webPhoto = null } = {}) {
+  // Server-side callers only: a web photo keeps its license and credit.
+  if (webPhoto && !WEB_PHOTO_RIGHTS.includes(webPhoto.rights_status)) throw new HttpError(409, "Web photo license is not verified");
   if (!env.AIRTABLE_MEDIA_TABLE_ID) throw new HttpError(503, "Media Assets table is not configured");
   if (!String(env.PIPELINE_RUNNER_URL || "").trim()) {
     throw new HttpError(503, "Pipeline runner is required to store assets in Google Drive");
@@ -4420,8 +4423,9 @@ export async function uploadAssetLibraryItems(request, env, authorization, ctx) 
             Asset_Status: "Available",
             Active: true,
             Do_Not_Use: false,
-            Capture_Source: "Self Filmed",
-            Rights_Status: "Owned",
+            Capture_Source: webPhoto ? "Web Photo" : "Self Filmed",
+            Rights_Status: webPhoto ? webPhoto.rights_status : "Owned",
+            ...(webPhoto ? { Web_Photo: webPhoto } : {}),
             Asset_Role: isVideo ? "Raw Footage" : "Other",
             Raw_Source_Eligibility: isVideo ? "Eligible" : "Not Applicable",
             Location: location || null,

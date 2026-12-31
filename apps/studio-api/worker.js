@@ -1,3 +1,4 @@
+import { IDEA_WEB_PHOTOS_ROUTE, searchIdeaWebPhotos, saveIdeaWebPhoto } from "./web-photo-routes.mjs";
 import {recordScheduledHomeInventoryAudit} from "./home-inventory-zero-parity.mjs";
 import {validateExistingCandidateAssignment} from './idea-auto-selected-admission.mjs';
 import { recoverCompletedCaptions } from "./completed-caption-recovery.mjs";
@@ -1137,6 +1138,7 @@ export default {
       const isIdeaRestoreRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/restore$/.test(url.pathname);
       const isIdeaPromoteRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/promote$/.test(url.pathname);
       const isIdeaWatchPhotosRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/watch-photos$/.test(url.pathname);
+      const isIdeaWebPhotosRoute = IDEA_WEB_PHOTOS_ROUTE.test(url.pathname);
       const isIdeaUploadedAssetsRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/uploaded-assets$/.test(url.pathname);
       const isIdeaPhotoListeningSessionRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/photo-listening-session$/.test(url.pathname);
       const isIdeaMatchPhotosRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/match-photos$/.test(url.pathname);
@@ -1320,6 +1322,7 @@ export default {
       const isFactoryDeskWrite = isFactoryDeskRoute && request.method === "POST";
       const isFactoryBatchWrite = isFactoryBatchRoute && request.method === "POST";
       const isIdeaWatchPhotosWrite = isIdeaWatchPhotosRoute && request.method === "POST";
+      const isIdeaWebPhotosWrite = isIdeaWebPhotosRoute && request.method === "POST";
       const isIdeaUploadedAssetsWrite = isIdeaUploadedAssetsRoute && request.method === "POST";
       const isIdeaPhotoListeningSessionWrite = isIdeaPhotoListeningSessionRoute && request.method === "POST";
       const isIdeaMatchPhotosWrite = isIdeaMatchPhotosRoute && request.method === "POST";
@@ -1427,6 +1430,7 @@ export default {
         isIdeaPrepareToReviewWrite ||
         isIdeaWatchPhotosWrite ||
         isIdeaUploadedAssetsWrite ||
+        isIdeaWebPhotosWrite ||
         isIdeaPhotoListeningSessionWrite ||
         isIdeaMatchPhotosWrite ||
         isIdeaTimedScriptWrite ||
@@ -1634,7 +1638,8 @@ export default {
           // Previous release: 0.10.1525-gallery-review-slides
           // Previous release: 0.10.1526-fbs4-terminal-receipt-4874
           // Previous release: 0.10.1527-owner-cleared-4874
-          version: "0.10.1565-factory-inbox-proof-4874",
+          // Previous release: 0.10.1565-factory-inbox-proof-4874
+          version: "0.10.1566-idea-web-photos",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4317,6 +4322,14 @@ export default {
         requirePermission(authorization, "ideas_edit");
         requirePermission(authorization, "production_configure");
         return ideaPhotoListeningSessionRoute(request, env, url, authorization);
+      }
+
+      if (isIdeaWebPhotosRoute) {
+        if (request.method === "GET") return await searchIdeaWebPhotos(request, env, url, authorization);
+        assertWriteRequest(request, env);
+        requirePermission(authorization, "ideas_edit");
+        requirePermission(authorization, "production_configure");
+        return await saveIdeaWebPhoto(request, env, url, authorization, ctx);
       }
 
       if (isIdeaUploadedAssetsRoute) {

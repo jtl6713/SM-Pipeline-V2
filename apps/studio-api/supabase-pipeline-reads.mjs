@@ -1,3 +1,4 @@
+import { USABLE_PHOTO_RIGHTS } from "./web-photo-search.mjs";
 import { FACTORY_TERMINAL_RETIREMENT, verifyFactoryTerminalRetirement } from "./factory-terminal-retirement-exits.mjs";
 import { FROZEN_OBSERVATION_MAX_ROWS } from "./exception-observation-limits.mjs";
 import { scanDashboardOutputs, makeDashboardRowCache } from "./home-dashboard-delta-scan.mjs";
@@ -3187,7 +3188,7 @@ export async function readSupabaseUnverifiedNativeGalleryCandidates(env, parent)
   if (!Array.isArray(assets) || assets.length !== ids.length ||
       assets.some(asset => !families.has(String(asset?.airtable_record_id || "")) ||
         asset?.active !== true || asset?.do_not_use !== false ||
-        asset?.asset_status !== "Available" || asset?.metadata?.rights_status !== "Owned")) {
+        asset?.asset_status !== "Available" || !USABLE_PHOTO_RIGHTS.has(asset?.metadata?.rights_status))) {
     throw new Error("Missing canonical native slides; linked source assets unavailable or disabled");
   }
   return {
@@ -8353,6 +8354,7 @@ function mediaAssetWriteThroughRow(record) {
   if ("Asset_Description" in fields) {
     meta.asset_description = text(fields.Asset_Description);
   }
+  if (isPlainObject(fields.Web_Photo)) meta.web_photo = stripNullBytesDeep(fields.Web_Photo);
   if ("Studio_Transfer_ID" in fields) {
     meta.studio_transfer_id = text(fields.Studio_Transfer_ID);
   }
