@@ -7,7 +7,7 @@ import {newHistoricalStoryProof,hasHistoricalStoryProof,historicalStoryReceipt} 
 import {receiptKeySelect,foldReceiptKeys} from './past-due-guarded-finish.mjs';
 import {isTikTokEmailedManualHandoff} from './tiktok-emailed-handoff.mjs';
 import {savedPublicReceiptMatchesProvider} from './exception-recovery-actions.mjs';
-import {auditedFacebookStoryRetirement,verifyFacebookStoryOwnerRetirement} from './factory-facebook-story-retirement-proof.mjs';
+import {auditedFacebookStoryRetirement,verifyFacebookStoryOwnerRetirement,publicationOwnerRetirementCandidate,verifyPublicationOwnerRetirement} from './factory-facebook-story-retirement-proof.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
 import {readOverdueLedger,applyOverdueOutcomes,overdueEntriesDue,enrollFactoryReceiptCohort,needsFactoryReceiptEnrollment,dueFactoryDiagnostics,registerFactoryDiagnostics,nextNativeStoryCapture,settleNativeStoryCapture} from './recovery-overdue-accountability.mjs';
 // Budget per five-minute tick: zero database reads when nothing is due, else one
@@ -33,7 +33,7 @@ export const overdueReceiptQuery=ids=>'platform_outputs?airtable_record_id=in.('
 // a diagnostic mapping tick reserves two positions within the same initial
 // eight-row read, using numeric identities from the protected census.
 const RETIREMENT_KEYS=['Platform_Post_URL','Published_At','Publish_Locked_By','Publish_Locked_At','Publish_Started_At','Publish_Error_Stage','Studio_Publish_Dispatch_Note','Studio_Publish_Dispatch_Count','Studio_Publish_Dispatch_At','Studio_FB_Story_Owner_Resend_20261224','Studio_Render_Review_Hold_Active','Factory_Review_Handoff_Safety_Hold_At'];
-const retirementCandidate=e=>e?.source==='factory_diagnostic_story_no_media'&&e.state==='verification_required'&&Boolean(auditedFacebookStoryRetirement(e.id));
+const retirementCandidate=e=>publicationOwnerRetirementCandidate(e)||e?.source==='factory_diagnostic_story_no_media'&&e.state==='verification_required'&&Boolean(auditedFacebookStoryRetirement(e.id));
 export const overdueMixedReceiptQuery=(ids,diagnostics,retirement=false)=>{
  const base=overdueReceiptQuery(ids);
  const project=q=>retirement?q.replace('&select=', '&select=id,review_status,auto_publish_enabled,publish_retry_eligible,publish_hold_source,publish_hold_actor,'+(!diagnostics.length?'output_number,publish_hold_set_at,publish_hold_released_at,':'')).replace(/&limit=/,','+receiptKeySelect(RETIREMENT_KEYS)+'&limit='):q;
@@ -126,7 +126,7 @@ export function planOverdueReceiptRows(ledger,started,budget,captureId){
  // A backed-off retirement may bypass backoff only on the original owner hold;
  // evidence mismatches and receipt-write failures honor the normal backoff.
  const reserved=Math.min(OVERDUE_RECEIPT_PROVIDERS,ordinary.length,available);
- const retirements=rest.filter(e=>retirementCandidate(e)&&(!(e.nextCheckAt>started)||e.reason==='owner_or_safety_hold'))
+ const retirements=rest.filter(e=>retirementCandidate(e)&&(!(e.nextCheckAt>started)||e.reason==='owner_or_safety_hold'||(publicationOwnerRetirementCandidate(e)&&e.reason==='no_exact_match_not_proof_of_absence')))
   .slice(0,available-reserved);
  return [...historical,...retirements,...ordinary].slice(0,budget);
 }
@@ -168,6 +168,11 @@ export async function reconcileOverdueReceipts({bucket,readRows,verify,held=[],h
   if(diagnosticDue.length&&live())diagnosticRegistration=await registerFactoryDiagnostics(bucket,diagnosticDue,[...rows.values()],PRODUCTION_PROFILE_UUIDS,factoryDiagnostics.observedAt,now());
   for(const entry of due){
    const row=rows.get(entry.id),reason=overdueOpenReason(entry,row,now(),held);
+   if(publicationOwnerRetirementCandidate(entry)&&(row?.do_not_publish===true||held.includes(entry.id))){
+    if(!held.includes(entry.id)&&!reason&&verifyPublicationOwnerRetirement(row,now()))add(entry,{id:entry.id,publicationOwnerRetirement:{row,checkedAt:now()}});
+    else add(entry,{id:entry.id,reason:'owner_retirement_evidence_mismatch'});
+    continue;
+   }
    if(retirementCandidate(entry)&&!held.includes(entry.id)&&reason==='owner_or_safety_hold'){
     if(verifyFacebookStoryOwnerRetirement(row,now()))add(entry,{id:entry.id,ownerRetirement:{row,checkedAt:now()}});
     else add(entry,{id:entry.id,reason:'owner_retirement_evidence_mismatch'});
