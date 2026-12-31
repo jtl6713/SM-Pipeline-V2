@@ -1,3 +1,4 @@
+import { temporaryManualBatchDiscovery } from "./temporary-manual-batch-release-5787.mjs";
 import { canonicalAdmissionLease,canonicalRequestId,runCanonicalAdmissionBatch,selectCanonicalAdmissionBatch } from "./canonical-admission-batch.mjs";
 import { verifiedPhotoAdmissionEntry } from "./ready-production-short-turn.mjs";
 import { excludeVerifiedFactoryRetirements } from "./factory-terminal-retirement-exits.mjs";
@@ -12526,7 +12527,14 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   let authorization = options.authorization?.user?.record_id ? options.authorization : null;
   if(!queueOnly&&!authorization)authorization=await resolveStudioCronAuthorization(env);
   if(!queueOnly){stage = "discovery";await recordRun("running");}
-  const discovered = queueOnly ? [] : await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
+  const temporaryReleases = queueOnly ? [] : await temporaryManualBatchDiscovery(env,authorization,{
+    rest:supabaseRest,lease:runnerWorkerLease,
+    readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
+    readIdea:id=>airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,id),
+    report:status=>console.info("TEMPORARY_MANUAL_RELEASE_5787",status),
+  });
+  const regularDiscovered = queueOnly ? [] : await discoverReadyProductionIdeas(env, { limit: options.discoveryLimit || 100 });
+  const discovered=[...new Map([...temporaryReleases,...regularDiscovered].map(idea=>[idea.id,idea])).values()];
   if(!queueOnly){stage = "enqueue";await recordRun("running");}
   const enqueued = [];
   const selectedReadyIds = new Set();
