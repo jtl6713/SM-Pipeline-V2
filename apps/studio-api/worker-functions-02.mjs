@@ -1,6 +1,7 @@
+import { preparedCanonicalAdmission } from "./canonical-admission-batch.mjs";
 import { directHandoffClock, directHandoffRequestMatches, isDirectHandoffSource } from "./direct-production-handoff-sla.mjs";
 import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla, recordCommittedHandoffObservation, projectHandoffRequestProfile } from "./idea-production-handoff-sla.mjs";
-import { selectedVoDeliveryRequestMatches } from "./selected-voiceover-intake.mjs";
+import { selectedVoDeliveryRequestMatches, selectedVoReady } from "./selected-voiceover-intake.mjs";
 import { promotionReadAttempts, promotionHandoffNotStarted } from "./submitted-approval-recovery.mjs";
 import { verifiedPendingVariantHandoff,shouldTransferPhotoPreparation } from "./ready-production-short-turn.mjs";
 import {withSupabaseEgressLane} from "./supabase-egress-sample.mjs";
@@ -13188,6 +13189,8 @@ export async function bindFinishedVideoPromotionOwner(env, requestId, ideaRecord
 
 export async function finalizeProductionRequestPromotion(env, requestRecordId, ideaRecord, ctx = null, options = {}) {
   const contentItemId = linkedContentItemRecordId(ideaRecord);
+  const admission=options.canonicalAdmission;
+  if(admission)await admission.assertOwned();
   // Only exact held recovery retries canonical reads. Normal promotion
   // retains its existing behavior; retries never repeat writes.
   const canonicalRead = async (label, read) => {
@@ -13232,6 +13235,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       } catch {}
 
       if (incumbentStatus !== "Cancelled") {
+        if(admission)throw new HttpError(409,"canonical_admission_incumbent_owner");
         const staleRows = await outputRowsForProductionRequest(
           env,
           requestRecordId,
@@ -13295,6 +13299,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
     // Platform Pipeline routing is authoritative for a successful promotion.
     // Do it synchronously before stamping Promoted so waitUntil cannot create a
     // false-success state where the Content Item exists but has zero outputs.
+    if(admission)await admission.assertOwned();
     promotionTrace("output_routing_start");
     const routing = await completeProductionRequestPromotionSideEffects(
       env,
@@ -13358,6 +13363,11 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
   }
 
   const revisionOpen = productionRequestRevisionOpen(requestRecord);
+  if(admission){
+    await admission.assertOwned();
+    if(!handoffEntry || JSON.stringify(handoffClock)!==JSON.stringify(admission.job.handoff_clock) || revisionOpen || parseStudioProductionJob(requestRecord)?.job_id)
+      throw new HttpError(409,"canonical_admission_receipt_unverified");
+  }
   const fields = {
     Request_Status: "Promoted",
     Active: true,
@@ -13384,6 +13394,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
     // The existing guarded producer owns the normal continuation.
     const producerOwnsPreparation=options.producerOwnsPreparation===true && shouldTransferPhotoPreparation(true,
       handoffClock,requestRecord,handoffEntry,parseStudioProductionJob(requestRecord));
+    if(admission&&!producerOwnsPreparation)throw new HttpError(409,"canonical_admission_producer_transfer_unverified");
     const continuation = (options.resumeExistingProducerOnly === true
       ? (async()=>{
           const currentJob=parseStudioProductionJob(requestRecord);
@@ -13416,7 +13427,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
 
   // Duplicate Draft/Ready/Submitted PRs for the same Idea must not stay Approvals-ready
   // after one wins (Buckingham Fountain Mist: cancelled duplicate still showed Approve).
-  const siblingCleanup = cancelSiblingProductionRequestsForIdea(
+  const siblingCleanup = admission ? Promise.resolve([]) : cancelSiblingProductionRequestsForIdea(
     env,
     ideaRecord,
     requestRecordId
@@ -13638,6 +13649,22 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   const ideaRecordId = ideaLinks[0];
   let ideaRecord = await loadAuthorizedIdea(env, ideaRecordId, authorization);
 
+  const admission=internalOptions.canonicalAdmissionOnly===true?internalOptions.canonicalAdmission:null;
+  const requireAdmission=async()=>{if(admission)await admission.assertOwned();};
+  if(internalOptions.canonicalAdmissionOnly===true){
+    if (!admission || reserveStamp || revisionApprove || !shortReadback ||
+        !preparedCanonicalAdmission(admission.job,ideaRecord,requestRecord,ideaHandoffClock(ideaRecord,requestRecord),{
+          variantsReady:item4VariantManifestPlanComplete(item4ParseJson(f(requestRecord,"Studio_Variant_Manifest_JSON"),null),
+            item4ParseJson(f(requestRecord,"Studio_Output_Plan_JSON"),null),item4AssetManifest(requestRecord)),
+          sourceMatches:admission.job.handoff_clock.source==="selected_vo_acceptance"
+            ? selectedVoReady(ideaRecord,requestRecord,timedScriptFromNotes(f(requestRecord,"Production_Notes")),item4AssetManifest(requestRecord))
+            : genericHandoffRequestMatches(admission.job.handoff_clock,requestRecord,item4AssetManifest(requestRecord).map(a=>a.media_asset_record_id)),
+          revisionOpen,jobStarted:!!parseStudioProductionJob(requestRecord)?.job_id,
+          automaticOrigin:skipsProductionApprove(f(requestRecord,"Production_Notes")),
+        })) throw new HttpError(409,"canonical_admission_not_prepared");
+    await requireAdmission();
+  }
+
   if (reserveStamp && (requestStatus!=="Submitted" || revisionOpen || !autonomousPlanVariantsReady(requestRecord) ||
       !String(f(ideaRecord,"Idea_Summary")||"").trim())) throw new HttpError(409,"stamp_4874_preflight");
   const hasItem4Source = Array.isArray(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), [])) &&
@@ -13786,6 +13813,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     const chosen = arrayOrEmpty(f(row, "Selected_Music_Asset_Override"))[0]
       || arrayOrEmpty(f(requestRecord, "Selected_Music_Asset"))[0];
     if (!chosen) continue; // existing catalog fallback and render checks remain authoritative
+    if(admission)throw new HttpError(409,"canonical_admission_music_requires_ordinary_preflight");
     if (!checkedMusic.has(chosen)) checkedMusic.set(chosen,
       await preferredMusicForProductionRequestOutput(env, row, requestRecord, {verifyDuration:true}));
     const music = checkedMusic.get(chosen);
@@ -13799,6 +13827,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
 
   // Mark Submitted before firing I3. This creates an idempotency fence in Studio.
   const submittedAt = new Date().toISOString();
+  await requireAdmission();
   if (reserveStamp) await reserveStamp(ideaRecord,requestRecord,input);
   else requestRecord = await updateProductionRequestPromotionState(env, requestRecordId, {
     Request_Status: "Submitted",
@@ -13808,11 +13837,13 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   let promotionHandoff = null;
   try {
     const webhook = promotionWebhookUrl(env, ideaRecordId, input);
-    promotionHandoff = await fetchPromotionHandoff(env, webhook, requestRecordId);
+    await requireAdmission();
+    promotionHandoff = await fetchPromotionHandoff(env, webhook, requestRecordId, admission?.token);
     if (reserveStamp) promotionHandoff.recoveryHold=true;
   } catch (error) {
     // A 5xx can happen AFTER I3/I4 committed a Content Item. Never reset that
     // transaction to Draft or repeat it just because the HTTP response failed.
+    if(admission)throw new HttpError(503,"canonical_admission_submission_requires_readback");
     const persistedIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaRecordId).catch(() => null);
     if (persistedIdea && promotionCompleted(persistedIdea)) {
       ideaRecord = persistedIdea;
@@ -13858,7 +13889,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
       env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true,
-        promotionReadbackRecovery: promotionHandoff?.promotionReadbackRecovery === true,producerOwnsPreparation:shortReadback }
+        promotionReadbackRecovery: promotionHandoff?.promotionReadbackRecovery === true,producerOwnsPreparation:shortReadback,canonicalAdmission:admission }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -14055,12 +14086,13 @@ export function promotionWebhookUrl(env, recordId, input) {
 }
 /*__STUDIO_WORKER_END:promotionWebhookUrl__*/
 
-export async function fetchPromotionHandoff(env, webhook, requestRecordId) {
+export async function fetchPromotionHandoff(env, webhook, requestRecordId, admissionToken=null) {
   const extra = Object.fromEntries(webhook.searchParams.entries());
   extra.trigger_i4 = true;
   // This is an authenticated Worker-derived request owner, never a browser
   // supplied Idea id. Recovery I3 verifies that exact Supabase relationship.
   extra.production_request_record_id = requestRecordId;
+  if(admissionToken)extra.canonical_admission_token=admissionToken;
   const { response, payload } = await item4PulsePipelineStage(env, "i3", { extra }, "I3");
   if (!response.ok || payload?.status === "error") {
     const failure = new HttpError(502, payload?.message || payload?.error || `Python I3 returned HTTP ${response.status}`);

@@ -445,6 +445,35 @@ def worker_shared_workload_lease():
     return response, 200 if granted else 429
 
 
+@app.post("/internal/workload/canonical-admission-lease")
+def canonical_admission_lease_route():
+    """Separate metadata permit; does not authorize any media/producer call."""
+    if not settings.get("pipeline_runner_shared_secret", "").strip():
+        return jsonify(ok=False, error="runner_auth_unconfigured"), 503
+    denied, code = _verify_secret()
+    if denied is not None:
+        return denied, code
+    if request.content_length is not None and request.content_length > 1024:
+        return jsonify(ok=False, error="invalid_lease_body_size"), 413
+    raw = request.get_data(cache=True)
+    if not raw or len(raw) > 1024:
+        return jsonify(ok=False, error="invalid_lease_body_size"), 413
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or set(payload) != {"action", "idea_id", "token"}:
+        return jsonify(ok=False, error="invalid_lease_payload"), 422
+    try:
+        accepted, reason = workload_governor.canonical_admission_lease(
+            payload["action"], payload["idea_id"], payload["token"])
+    except (OSError, RuntimeError, ValueError):
+        return jsonify(ok=False, error="admission_store_unavailable"), 503
+    if reason == "invalid_lease_identity":
+        return jsonify(ok=False, error=reason), 422
+    response = jsonify(ok=True, admitted=accepted, denial_reason=reason,
+                       lane="canonical_metadata_only")
+    response.headers["Cache-Control"] = "no-store"
+    return response, 200 if accepted else 429
+
+
 @app.post("/internal/quality/native-media-rebuild")
 def quality_native_media_rebuild():
     """Authenticated, governed, immutable CDN stage only."""
@@ -918,6 +947,30 @@ def run_stage(stage_name: str):
     if error_response is not None:
         return error_response, status
 
+    incoming = request.get_json(silent=True)
+    incoming_extra = incoming.get("extra") if isinstance(incoming, dict) else None
+    canonical_token = None
+    canonical_owner = None
+    if isinstance(incoming_extra, dict) and "canonical_admission_token" in incoming_extra:
+        from studio_produce.recovery_approval import parse_recovery_promotion
+        from supabase_pipeline import supabase_configured, studio_write_source
+        from production_mode_guard import mode_capture_enabled
+        canonical_token = incoming_extra["canonical_admission_token"]
+        if stage_name != "i3" or recovery_read_only() or not workload_governor.canonical_admission_enabled() or not mode_capture_enabled() or not supabase_configured(settings) or studio_write_source(settings) != "supabase":
+            return jsonify(error="canonical_admission_unavailable"), 503
+        clean = dict(incoming)
+        clean["extra"] = {k:v for k,v in incoming_extra.items() if k != "canonical_admission_token"}
+        canonical_owner = parse_recovery_promotion(clean)
+        if not canonical_owner:
+            return jsonify(error="canonical_admission_shape_invalid"), 422
+        try:
+            permitted, _ = workload_governor.canonical_admission_lease("renew", canonical_owner[1], canonical_token)
+        except (OSError, RuntimeError, ValueError):
+            permitted = False
+        if not permitted:
+            return jsonify(error="canonical_admission_lease_unverified"), 409
+        incoming = clean
+
     recovery_media = False
     recovery_approval = False
     if recovery_read_only():
@@ -938,7 +991,7 @@ def run_stage(stage_name: str):
         else:
             return jsonify({"error": "runner_recovery_read_only"}), 503
     else:
-        body = StageRequest.from_dict(request.get_json(silent=True))
+        body = StageRequest.from_dict(incoming)
     handler = get_handler(stage_name)
     # The exact production owner is passed as a server-side argument only
     # after _verify_secret and strict payload validation; email hooks and
@@ -948,14 +1001,26 @@ def run_stage(stage_name: str):
         from production_mode_guard import mode_capture_enabled
         if mode_capture_enabled():
             from studio_produce.recovery_approval import parse_recovery_promotion
-            parsed_owner = parse_recovery_promotion(request.get_json(silent=True))
+            parsed_owner = parse_recovery_promotion(incoming)
             if parsed_owner:
                 trusted_production_request_id = parsed_owner[0]
     def execute_handler():
         if trusted_production_request_id:
             return handler(body, trusted_production_request_id=trusted_production_request_id)
         return handler(body)
-    if recovery_media:
+    if canonical_owner:
+        from studio_produce.recovery_approval import validate_recovery_promotion_authority
+        try:
+            if trusted_production_request_id != canonical_owner[0]:
+                raise ValueError("canonical_owner_not_trusted")
+            validate_recovery_promotion_authority(*canonical_owner, automatic_only=True)
+            permitted, _ = workload_governor.canonical_admission_lease("renew", canonical_owner[1], canonical_token)
+            if not permitted:
+                raise ValueError("canonical_admission_lease_lost")
+        except (ValueError, RuntimeError, LookupError, OSError):
+            return jsonify(error="canonical_admission_preflight_failed"), 409
+        result = execute_handler()
+    elif recovery_media:
         try:
             with workload_governor.resource_slot("recovery_media_stage", limit=1):
                 result = execute_handler()

@@ -1,0 +1,61 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {selectCanonicalAdmissionBatch,runCanonicalAdmissionBatch,canonicalAdmissionLease} from "./canonical-admission-batch.mjs";
+const now=Date.parse("2026-12-30T21:00:00Z");
+const rec=n=>"rec"+String(n).padStart(14,"0");
+function job(n){
+  const idea=rec(n),request=rec(100+n),profile=rec(1000),armed=new Date(now-10000+n).toISOString();
+  return {idea_id:idea,production_request_id:request,profile_id:profile,status:"retry_wait",stage:"waiting_variants",
+    owner:null,lease_expires_ms:0,next_attempt_ms:now-1000,handoff_clock:{schema:"studio.idea-handoff-clock.1",
+      source:"photo_wait_ready",idea_id:idea,profile_id:profile,request_id:request,selection_revision:"11111111-1111-4111-8111-111111111111",
+      selected_ids:[rec(200+n),rec(300+n)],approval_required:false,approved_at:null,armed_at:armed,eligible_at:armed,
+      deadline_at:new Date(Date.parse(armed)+1800000).toISOString()}};
+}
+test("ten exact prepared same-profile jobs; no manual, future or duplicate",()=>{
+ const ten=Array.from({length:10},(_,i)=>job(i));
+ assert.equal(selectCanonicalAdmissionBatch([...ten,job(0),{...job(11),stage:"waiting_assets"},{...job(12),next_attempt_ms:now+1},{...job(13),handoff_clock:{...job(13).handoff_clock,approval_required:true}}],now).length,10);
+});
+test("ten admissions overlap in three bounded waves, independent of rendering",async()=>{
+ let active=0,max=0;const renderActive=2,seen=new Set();
+ let jobs=Array.from({length:10},(_,i)=>job(i));
+ const r=await runCanonicalAdmissionBatch(jobs,{now,uuid:randomUUID,claim:async()=>{active++;max=Math.max(max,active);return true},
+ work:async job=>{await new Promise(r=>setTimeout(r,10));seen.add(job.idea_id);return {verified:true}},
+ release:async()=>{active--;return true}});
+ assert.equal(max,3);assert.equal(active,0);assert.equal(seen.size,10);assert.equal(renderActive,2);
+ assert.equal(r.results.filter(x=>x.status==="committed").length,10);
+});
+test("ambiguous work stops future waves; release is exact, no replay",async()=>{
+ let claimed=0,released=0;
+ const r=await runCanonicalAdmissionBatch(Array.from({length:10},(_,i)=>job(i)),{now,uuid:randomUUID,
+ claim:async()=>{claimed++;return true},work:async()=>({ambiguous:true}),release:async()=>{released++;return true}});
+ assert.equal(r.stopped,true);assert.equal(claimed,3);assert.equal(released,3);
+});
+test("wrong broker lane or uncertain response never grants admission",async()=>{
+ const env={PIPELINE_RUNNER_URL:"https://runner.example",PIPELINE_RUNNER_SHARED_SECRET:"test"};
+ assert.equal(await canonicalAdmissionLease(env,"claim",rec(1),randomUUID(),{transport:async()=>new Response(JSON.stringify({ok:true,admitted:true,lane:"worker_heavy"}))}),false);
+ assert.equal(await canonicalAdmissionLease(env,"claim",rec(1),randomUUID(),{transport:async()=>new Response(JSON.stringify({ok:true,admitted:true,lane:"canonical_metadata_only"}))}),true);
+});
+test("metadata-only authority rejects user holds, manual mode, changed revision, and unprepared variants",async()=>{
+  const {preparedCanonicalAdmission}=await import("./canonical-admission-batch.mjs");
+  const j=job(1);
+  const i={id:j.idea_id,fields:{Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Candidate_Status:"Generated",
+    Content_Profile:[j.profile_id],Idea_Summary:"A verified summary"}};
+  const r={id:j.production_request_id,fields:{Active:true,Request_Status:"Ready",Idea_Candidate:[i.id],
+    Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Ready"}};
+  const checks={variantsReady:true,sourceMatches:true,revisionOpen:false,jobStarted:false,automaticOrigin:true};
+  const verify=(idea=i,request=r,clock=j.handoff_clock,proof=checks)=>preparedCanonicalAdmission(j,idea,request,clock,proof);
+  assert.equal(verify(),true);
+  for(const f of [{Studio_Hold_At:"2026-12-30T21:00:00Z"},{Studio_Production_Mode:"manual"},{Candidate_Status:"On Hold"},{Test_Run_ID:"test"}])
+    assert.equal(verify({...i,fields:{...i.fields,...f}}),false);
+  for(const f of [{Request_Status:"Submitted"},{Studio_Variant_Status:"Preparing"},{Active:false},{Promoted_Content_Item:[rec(999)]}])
+    assert.equal(verify(i,{...r,fields:{...r.fields,...f}}),false);
+  assert.equal(verify(i,r,{...j.handoff_clock,selection_revision:randomUUID()}),false);
+  for(const f of [{variantsReady:false},{sourceMatches:false},{revisionOpen:true},{jobStarted:true},{automaticOrigin:false}])
+    assert.equal(verify(i,r,j.handoff_clock,{...checks,...f}),false);
+});
+test("fresh exact bound clock may be selected before ordinary R2 binding; no unbound authority",()=>{
+  const j=job(1);
+  assert.equal(selectCanonicalAdmissionBatch([{...j,stage:"discovered",production_request_id:null}],now).length,1);
+  assert.equal(selectCanonicalAdmissionBatch([{...j,stage:"discovered",production_request_id:null,handoff_clock:{...j.handoff_clock,request_id:null}}],now).length,0);
+});

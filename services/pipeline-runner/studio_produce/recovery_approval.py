@@ -64,13 +64,18 @@ def _unpack(value, fallback):
 
 
 def validate_recovery_promotion_authority(request_id, idea_id, *,
-                                          client=None, rest=None):
+                                          client=None, rest=None, automatic_only=False):
     """Second check INSIDE the cross-process governor lease, before I3 writes."""
     client = client or AirtableClient()
     request_row = client.get_record(PRODUCTION_REQUESTS_TABLE, request_id)
     fields = request_row.get("fields") or {}
     if str(fields.get("Request_Status") or "") != "Submitted":
         raise ValueError("approval_not_submitted")
+    if automatic_only and (fields.get("Active") is not True or
+            not re.search(r"(?:^|\s)origin=(?:autonomous|prepare-to-review)(?:\s|$)", str(fields.get("Production_Notes") or ""), re.I) or
+            re.search(r"factory[-_ ]revision", str(fields.get("Production_Notes") or ""), re.I) or
+            fields.get("Studio_Production_Handoff_Receipt")):
+        raise ValueError("canonical_automatic_request_not_eligible")
     if fields.get("Test_Run_ID"):
         raise ValueError("test_mode_promotion_not_allowed")
     if fields.get("Idea_Candidate") != [idea_id]:
@@ -101,6 +106,11 @@ def validate_recovery_promotion_authority(request_id, idea_id, *,
 
     idea = client.get_record(SOURCE_CANDIDATES_TABLE, idea_id)
     idea_fields = idea.get("fields") or {}
+    if automatic_only and (idea_fields.get("Studio_Production_Mode") != "automatic" or
+            idea_fields.get("Studio_Production_Source") != "idea" or
+            idea_fields.get("Studio_Hold_At") or idea_fields.get("Test_Run_ID") or
+            not str(idea_fields.get("Idea_Summary") or "").strip() or len(items) > 20):
+        raise ValueError("canonical_automatic_idea_not_eligible")
     if str(idea_fields.get("Candidate_Status") or "") not in ("Generated", "Approved"):
         raise ValueError("idea_status_not_eligible")
     if idea_fields.get("Promoted_Content_Record_ID") or idea_fields.get("Content Items"):
@@ -123,9 +133,17 @@ def validate_recovery_promotion_authority(request_id, idea_id, *,
         raise ValueError("canonical_idea_not_unique")
     if owner.get("idea_candidate_id") != candidate_rows[0].get("id"):
         raise ValueError("canonical_request_idea_mismatch")
+    if automatic_only:
+        # Verify sole open request via exact typed FK; never infer ownership
+        # from a compatibility projection or from the R2 job.
+        open_requests = getter("production_requests?idea_candidate_id=eq." + candidate_rows[0]["id"] +
+            "&request_status=in.(Draft,Ready,Submitted,Promoted)&or=(publish_status->>Active.is.null,publish_status->>Active.eq.true)&select=id&limit=2")
+        if not isinstance(open_requests, list) or len(open_requests) != 1 or open_requests[0].get("id") != owner["id"]:
+            raise ValueError("canonical_automatic_request_not_unique")
     destinations = getter(
         "production_request_outputs?production_request_id=eq." + owner["id"] +
-        "&enabled=eq.true&select=platform,output_type,aspect_ratio,platform_output_id&limit=101"
+        "&enabled=eq.true&select=platform,output_type,aspect_ratio,platform_output_id&limit=" +
+        ("21" if automatic_only else "101")
     )
     if not isinstance(destinations, list) or not destinations or len(destinations) > 100:
         raise ValueError("no_enabled_saved_outputs")
@@ -138,3 +156,4 @@ def validate_recovery_promotion_authority(request_id, idea_id, *,
     if any(x.get("platform_output_id") for x in destinations):
         raise ValueError("existing_platform_link_requires_readback")
     return {"request_id": request_id, "idea_id": idea_id, "enabled": len(destinations)}
+

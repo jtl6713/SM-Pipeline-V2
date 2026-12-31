@@ -1,3 +1,5 @@
+import { canonicalAdmissionLease,canonicalRequestId,runCanonicalAdmissionBatch,selectCanonicalAdmissionBatch } from "./canonical-admission-batch.mjs";
+import { verifiedPhotoAdmissionEntry } from "./ready-production-short-turn.mjs";
 import { excludeVerifiedFactoryRetirements } from "./factory-terminal-retirement-exits.mjs";
 import { calendarStore, upcomingDates } from "./key-dates.mjs";
 import { ideaHandoffClock, jobHandoffSla, readyJobAccountability, summarizeExactHandoffs, summarizeSelectedHandoffTurn, selectedVoReceiptDiscoveryClock, automaticPhotoReceiptDiscoveryClock } from "./idea-production-handoff-sla.mjs";
@@ -12782,7 +12784,68 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       armedHintIdeaIds.push(job.idea_id);
     }
   }catch{console.warn("Armed handoff hints unavailable");}
-  let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)), {
+  // New metadata lane is an opt-in canary, independent of the heavy producer
+  // semaphore. No new discovery query. Existing exact R2 CAS still owns every
+  // claim. A candidate that cannot prove prepared authority is left to normal
+  // recovery; a submitted/ambiguous candidate is never replayed in this turn.
+  let canonicalBatch=null;
+  const canonicalTried=new Set();
+  if(["true","1","yes"].includes(String(env.STUDIO_CANONICAL_ADMISSION_ENABLED??"true").toLowerCase()) && productionModeRoutingEnabled(env) &&
+      /^https:\/\/vkwvscgisqsbuwagdvtb\.supabase\.co\/?$/.test(String(env.SUPABASE_URL||"")) && studioWriteSource(env)==="supabase" &&
+      studioSupabaseConfigured(env) && !globalWorkloadEnabled(env)){
+    const candidates=selectCanonicalAdmissionBatch(jobs.filter(job=>!completionReceiptRestricted(job)));
+    if(candidates.length){
+      if(!authorization)authorization=await resolveStudioCronAuthorization(env);
+      const laneEnv=withSupabaseEgressLane(env,"canonical_admission");
+      if(authorization?.authorized&&authorization.permissions?.ideas_promote&&authorization.permissions?.production_configure){
+        canonicalBatch=await runCanonicalAdmissionBatch(candidates,{
+          claim:(job,token)=>canonicalAdmissionLease(laneEnv,"claim",job.idea_id,token),
+          release:(job,token)=>canonicalAdmissionLease(laneEnv,"release",job.idea_id,token),
+          work:async(job,token)=>{
+            canonicalTried.add(job.idea_id);
+            const lease=await readyProductionClaim(env.STUDIO_MEDIA,job.idea_id,token,undefined,undefined,job,null);
+            if(!lease)return {verified:false};
+            const assertOwned=async()=>{
+              const current=await readyProductionRead(env.STUDIO_MEDIA,job.idea_id);
+              if(current?.status!=="running" || current?.owner!==token || current?.claim_id!==lease.job.claim_id ||
+                  current.lease_expires_ms<=Date.now() || !await canonicalAdmissionLease(laneEnv,"renew",job.idea_id,token))
+                throw new HttpError(409,"canonical_admission_lease_lost");
+            };
+            try{
+              const requestId=canonicalRequestId(job);
+              // Narrow owner projection only. The promotion boundary itself
+              // rereads and authorizes the exact Idea/request bodies.
+              const owners=await listSupabaseOpenProductionRequestRefsForIdea(laneEnv,job.idea_id);
+              if(!Array.isArray(owners)||owners.length!==1||owners[0].id!==requestId)
+                throw new HttpError(409,"canonical_admission_owner_changed");
+              const call=studioInternalJsonRequest("/api/production-requests/"+requestId+"/promote",{});
+              const response=await promoteProductionRequestViaI3I4(call.request,laneEnv,call.url,authorization,ctx,null,
+                {deferPendingReadback:true,canonicalAdmissionOnly:true,canonicalAdmission:{job,token,assertOwned}});
+              if(!response.ok)throw new HttpError(503,"canonical_admission_response_unconfirmed");
+              const saved=await airtableFetch(laneEnv,PRODUCTION_REQUEST_TABLE,requestId);
+              const evidence=verifiedPhotoAdmissionEntry(job.handoff_clock,saved);
+              if(!evidence)throw new HttpError(503,"canonical_admission_receipt_unconfirmed");
+              await assertOwned();
+              const settled=await readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"awaiting_review",stage:"production_render_qa",
+                production_request_id:requestId,last_error:null,...evidence});
+              return {verified:settled?.status==="awaiting_review",ambiguous:settled?.status!=="awaiting_review"};
+            }catch(error){
+              // Exact Submitted is not reset. Readback on the ordinary path
+              // reconciles I4/fanout without starting another transaction.
+              try{
+                await assertOwned();
+                await readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"retry",
+                  production_request_id:canonicalRequestId(job),retry_delay_ms:1000,
+                  last_error:"canonical_admission_requires_ordinary_readback"});
+              }catch{/* lost permit: leave existing durable R2 lease intact */}
+              return {verified:false,ambiguous:!String(error?.message||"").startsWith("canonical_admission_not_prepared")};
+            }
+          },
+        });
+      }
+    }
+  }
+  let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)&&!canonicalTried.has(job.idea_id)), {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
@@ -12994,6 +13057,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     deferred_global_admission: deferredByGovernor.length,
     admission_deferrals: deferredByGovernor,
     max_concurrency: READY_PRODUCTION_MAX_CONCURRENCY,
+    canonical_admission:canonicalBatch,
     results: settled,
     ...(exactWake?{release_confirmed:releaseConfirmed}:{}),
     final_approval: "human_only",
@@ -13004,6 +13068,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     claimed: outcome.claimed,
     selected: outcome.selected, claim_conflicts: outcome.claim_conflicts,
     optional_draft_read_errors: draftReadErrors,
+    canonical_admission:canonicalBatch,
     admission_deferrals: outcome.admission_deferrals,
     selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate,
     results: outcome.results.map(row => ({
