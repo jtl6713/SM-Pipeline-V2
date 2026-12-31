@@ -1049,6 +1049,7 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
       status: "running",
       stage: "claimed",
       prior_stage: value.stage || null,
+      ...(value.canonical_preparation_required===true?{canonical_preparation_required:false}:{}),
       ...(completionReceiptGeneration?{completion_receipt_only_4874:completionReceiptGeneration}:{}),
       ...(value.pressure_change_witness!==undefined ? {pressure_change_witness:null} : {}),
       ...(value.pressure_denial_witness!==undefined ? {pressure_denial_witness:null} : {}),
@@ -1089,6 +1090,23 @@ export async function readyProductionBindSelectedPhotoClaim(bucket,lease,identit
   if (!sameReadyProductionClaim(bound,lease) || bound.status!=="running" || Number(bound.lease_expires_ms||0)<=nowMs || !selectedPhotoJobMatches(bound,identity,profileId))
     throw Error("Selected-photo claim owner or revision changed");
   return bound;
+}
+
+// Only the metadata lane's initial, pre-mutation authority rejection can
+// return this exact claim to ordinary preparation. The caller must first
+// confirm release of the separate Runner metadata permit. A changed, expired
+// or replaced R2 snapshot is never overwritten; no request/clock is rebuilt.
+export async function readyProductionReturnUnstartedCanonicalClaim(bucket,lease,nowMs=Date.now()){
+  if(!lease?.key||!lease?.owner||!lease.job?.claim_id)return null;
+  const old=await read(bucket,lease.key);
+  const value=old?.value;
+  if(!value||value.status!=="running"||value.lease_expires_ms<=nowMs||
+      !sameReadyProductionClaim(value,lease)||JSON.stringify(value)!==JSON.stringify(lease.job))return null;
+  const next={...value,status:"queued",stage:value.prior_stage||"rediscovered",owner:null,claim_id:null,
+    lease_expires_ms:0,next_attempt_ms:0,canonical_preparation_required:true,
+    // Preserve original clock, selection revision, request and attempt count.
+    last_error:null,updated_at:new Date(nowMs).toISOString()};
+  return await putMatch(bucket,lease.key,next,old.etag)?next:null;
 }
 
 export function readyProductionRetryDelayMs(attempts) {

@@ -163,6 +163,7 @@ import {
   readyProductionRecoverVerifiedVibeBridge,
   readyProductionFailure,
   readyProductionFinishClaim,
+  readyProductionReturnUnstartedCanonicalClaim,
   readyProductionListPage,
   readyProductionOutputsAwaitingFinalApproval,
   readyProductionSelectJobs,
@@ -12809,6 +12810,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // recovery; a submitted/ambiguous candidate is never replayed in this turn.
   let canonicalBatch=null;
   const canonicalTried=new Set();
+  const canonicalReturned=new Map();
   if(["true","1","yes"].includes(String(env.STUDIO_CANONICAL_ADMISSION_ENABLED??"true").toLowerCase()) && productionModeRoutingEnabled(env) &&
       /^https:\/\/vkwvscgisqsbuwagdvtb\.supabase\.co\/?$/.test(String(env.SUPABASE_URL||"")) && studioWriteSource(env)==="supabase" &&
       studioSupabaseConfigured(env) && !globalWorkloadEnabled(env)){
@@ -12820,6 +12822,12 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         canonicalBatch=await runCanonicalAdmissionBatch(candidates,{
           claim:(job,token)=>canonicalAdmissionLease(laneEnv,"claim",job.idea_id,token),
           release:(job,token)=>canonicalAdmissionLease(laneEnv,"release",job.idea_id,token),
+          onUnstartedRelease:async(job,outcome)=>{
+            const snapshot=await readyProductionReturnUnstartedCanonicalClaim(env.STUDIO_MEDIA,outcome.lease);
+            if(!snapshot)return false;
+            canonicalReturned.set(job.idea_id,snapshot);
+            return true;
+          },
           work:async(job,token)=>{
             canonicalTried.add(job.idea_id);
             const lease=await readyProductionClaim(env.STUDIO_MEDIA,job.idea_id,token,undefined,undefined,job,null);
@@ -12855,6 +12863,13 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
                 armed_to_production_ms:measured.armed_to_production_ms,
                 armed_fast_target_status:measured.armed_fast_target_status,output_count:evidence.output_count}};
             }catch(error){
+              // This distinct code is thrown only at the initial, pre-write
+              // canonical preflight. No reset/replay for any submitted path,
+              // including the separate protected Runner rejection code.
+              if(error?.status===409&&error?.message==="canonical_admission_preflight_unstarted"){
+                await assertOwned();
+                return {verified:false,unstarted:true,lease};
+              }
               // Exact Submitted is not reset. Readback on the ordinary path
               // reconciles I4/fanout without starting another transaction.
               try{
@@ -12872,7 +12887,11 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   }
   // Exclude only exact already-attempted snapshots; preserve ordinary
   // selection ordering, fallback and completion priority for all other jobs.
-  for(let i=jobs.length-1;i>=0;i--)if(canonicalTried.has(jobs[i].idea_id))jobs.splice(i,1);
+  for(let i=jobs.length-1;i>=0;i--)if(canonicalTried.has(jobs[i].idea_id)){
+    const returned=canonicalReturned.get(jobs[i].idea_id);
+    if(returned){jobs[i]=returned;armedHintIdeaIds.push(returned.idea_id);}
+    else jobs.splice(i,1);
+  }
   let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)), {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
@@ -12966,7 +12985,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       if(exactCompletion?.idea_id===job.idea_id&&!generation)continue;
       lease = observeOnly&&!generation
         ? await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, job, null)
-        : await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, generation?exactCompletion:null, generation);
+        : await readyProductionClaim(env.STUDIO_MEDIA, job.idea_id, owner, undefined, undefined, generation?exactCompletion:canonicalReturned.get(job.idea_id)||null, generation);
       if (lease) claims.push({ lease, owner, globalClaim });
       else claimConflicts.push(job.idea_id);
     } finally {
