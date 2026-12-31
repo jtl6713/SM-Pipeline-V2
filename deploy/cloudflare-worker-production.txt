@@ -341,3 +341,5 @@
 2026-12-30 CT — 0.10.1567-web-photo-redirect: Web photo searches use a redirect mode Cloudflare Workers support; before this every source failed before sending.
 
 2026-12-30 CT — 0.10.1568-web-photo-commons-search: Web photos accept Wikimedia matches found by the operator browser and verify each one by page ID.
+
+2026-12-31 CT — 0.10.1569-idea-upload-link: New photo uploads and web photos link to their Idea again; the check no longer requires an Intake_Status value that Supabase never stored.
