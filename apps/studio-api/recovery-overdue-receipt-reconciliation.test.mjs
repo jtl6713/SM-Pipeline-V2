@@ -480,3 +480,28 @@ test('capture and diagnostic allocations stay reserved and evidence mismatches r
  assert.equal(planned.at(-1).id,ordinary[0].id);
  assert.equal(planOverdueReceiptRows({entries:retirement},at,0).length,0);
 });
+
+import {PUBLICATION_OWNER_RETIREMENT} from './factory-facebook-story-retirement-proof.mjs';
+test('separate exact publication-cohort owner retirement, never a publication receipt',async()=>{
+ const p=PUBLICATION_OWNER_RETIREMENT,at=p.auditedAt+60000;
+ for(const mode of ['exact','changed_hold','changed_id','interrupted','receipt_failure']){
+  const bucket=r2(),e={id:p.id,profileId:p.profileId,platform:'Facebook',state:'verification_required',source:'factory_publication_reconciliation',firstSeen:at-60000,lastSeen:at-60000,nextCheckAt:at+3600000,reason:'no_exact_match_not_proof_of_absence'};
+  await bucket.put(OVERDUE_LEDGER_KEY,JSON.stringify({schema:1,observedAt:at-60000,entries:[e],resolved:[]}));
+  const row={id:p.uuid,airtable_record_id:p.id,content_profile_id:p.profileUuid,output_number:p.number,platform:'Facebook',platform_output_type:'Facebook Story',output_status:'Skipped',review_status:'Approved',publish_status:'Not Ready',do_not_publish:true,auto_publish_enabled:false,publish_retry_eligible:false,test_run_id:null,publish_hold_source:'owner',publish_hold_actor:'owner',publish_hold_reason:'Retired by owner 2026-12-28: already posted; no link was saved.',publish_hold_set_at:mode==='changed_hold'?'2026-12-29T02:07:27.171208Z':p.holdSetAt,publish_hold_released_at:null,published_at:null,platform_post_url:null};
+  const bag={Platform_Post_ID:'1805581141084409',Platform_Media_ID:mode==='changed_id'?'30107709262156512':'30107709262156511',Publish_Error_Stage:'FACEBOOK_STORY_RATE_LIMIT_368',Studio_Publish_Dispatch_Note:'past-due-hold: FB story live on Graph; desc_len 0 so not stamped Published',Studio_Publish_Dispatch_Count:'2',Studio_Publish_Dispatch_At:'2026-11-14T21:42:12.883Z'};
+  if(mode==='receipt_failure')bucket.failPut=k=>k.includes('owner-retirement-resolutions-v1/');
+  let reads=0;
+  const result=await reconcileOverdueReceipts({bucket,now:()=>at,held:mode==='interrupted'?[p.id]:[],verify:()=>assert.fail('must not contact provider'),readRows:async query=>{
+   reads++;assert.match(query,/&limit=1$/);const fields=query.split('&select=')[1].split('&limit=')[0].split(',');return [Object.fromEntries(fields.map(field=>{const [k,alias]=field.split(':');return [k,alias?bag[k]??null:row[k]??null];}))];
+  }});
+  assert.equal(reads,1);assert.equal(result.providers,0);assert.deepEqual(result.resolved,[]);const {ledger}=await readOverdueLedger(bucket,at);
+  assert.equal(ledger.resolved.length,0);assert.equal(ledger.factoryDiagnosticObservations,undefined);
+  if(mode==='exact'){
+   assert.deepEqual(result.retired,[p.id]);assert.equal(result.open,0);assert.equal(ledger.factoryPublicationOwnerRetirement.id,p.id);
+   const key=[...bucket.objects.keys()].find(k=>k.includes('owner-retirement-resolutions-v1/'));assert.ok(key);assert.equal((await (await bucket.get(key)).json()).kind,'owner_retired_facebook_story');
+   const member={id:p.id,profileId:p.profileId,platform:'Facebook',dueAt:at-120000};
+   await recordOverdueObservation(bucket,handoff([member],at-1),at+1);assert.equal((await readOverdueLedger(bucket,at+1)).ledger.entries.length,0);
+   await recordOverdueObservation(bucket,handoff([member],at+1),at+2);assert.equal((await readOverdueLedger(bucket,at+2)).ledger.entries[0].source,'factory_publication_reconciliation');
+  }else{assert.deepEqual(result.retired,[]);assert.equal(result.open,1);assert.equal(ledger.factoryPublicationOwnerRetirement,undefined);}
+ }
+});

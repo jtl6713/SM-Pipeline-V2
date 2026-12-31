@@ -133,3 +133,20 @@ export function verifyFacebookStoryOwnerRetirement(row,now=Date.now()){
   return null;
  return {kind:"owner_retired_facebook_story",number:p.number};
 }
+
+// #4874 exact independently audited retirement in the separate publication cohort.
+// Unlike the 84 no-media Stories, this original operation has saved media AND post IDs.
+// Owner's held event 2026-12-29T02:07:27.184212Z, no released event; not provider publication proof.
+export const PUBLICATION_OWNER_RETIREMENT=Object.freeze({number:5317,id:"recO926Yqtl6Ohcjc",uuid:"149e369a-60c2-4f92-9d2b-4184d387cb3f",profileId:"recpNlNn6U6eq0M9r",profileUuid:"65e9071a-d2fd-4898-88a4-111bf8a3bfb5",holdSetAt:"2026-12-29T02:07:27.171207Z",eventAt:"2026-12-29T02:07:27.184212Z",auditedAt:Date.parse("2026-12-31T04:35:00Z")});
+export function publicationOwnerRetirementCandidate(entry){const p=PUBLICATION_OWNER_RETIREMENT;return entry?.id===p.id&&entry.profileId===p.profileId&&entry.platform==="Facebook"&&entry.source==="factory_publication_reconciliation"&&entry.state==="verification_required";}
+export function verifyPublicationOwnerRetirement(row,now){
+ const p=PUBLICATION_OWNER_RETIREMENT,b=row?.error_messages;
+ return Boolean(now>=p.auditedAt&&row?.output_number===p.number&&row.airtable_record_id===p.id&&row.id===p.uuid&&row.content_profile_id===p.profileUuid&&
+  row.platform==="Facebook"&&row.platform_output_type==="Facebook Story"&&row.output_status==="Skipped"&&row.review_status==="Approved"&&row.publish_status==="Not Ready"&&
+  row.do_not_publish===true&&row.auto_publish_enabled===false&&row.publish_retry_eligible===false&&row.test_run_id===null&&row.publish_hold_source==="owner"&&row.publish_hold_actor==="owner"&&
+  row.publish_hold_reason==="Retired by owner 2026-12-28: already posted; no link was saved."&&sameStamp(row.publish_hold_set_at,p.holdSetAt)&&row.publish_hold_released_at===null&&row.published_at===null&&row.platform_post_url===null&&
+  b&&b.Platform_Media_ID==="30107709262156511"&&b.Platform_Post_ID==="1805581141084409"&&b.Publish_Error_Stage==="FACEBOOK_STORY_RATE_LIMIT_368"&&
+  b.Studio_Publish_Dispatch_Note==="past-due-hold: FB story live on Graph; desc_len 0 so not stamped Published"&&String(b.Studio_Publish_Dispatch_Count)==="2"&&sameStamp(b.Studio_Publish_Dispatch_At,"2026-11-14T21:42:12.883Z")&&
+  ["Platform_Post_URL","Manual_Published_URL","Published_At","Publish_Locked_By","Publish_Locked_At","Publish_Started_At","Factory_Review_Handoff_Safety_Hold_At"].every(k=>absent(b[k]))&&
+  absent(b.Studio_FB_Story_Owner_Resend_20261224?.at)&&b.Studio_Render_Review_Hold_Active!==true);
+}

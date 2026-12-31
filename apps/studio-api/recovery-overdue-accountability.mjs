@@ -6,7 +6,7 @@
 // the protected readback, and must never lose a settlement race to a receipt.
 import {NATIVE_STORY_CAPTURE_LIMIT,validNativeStoryEvent,sameStoryEvent,storyReceiptKey} from './native-story-receipt-capture.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
-import {auditedFacebookStoryRetirement,verifyFacebookStoryOwnerRetirement,FACEBOOK_STORY_RETIREMENT_AUDITED_AT} from './factory-facebook-story-retirement-proof.mjs';
+import {auditedFacebookStoryRetirement,verifyFacebookStoryOwnerRetirement,FACEBOOK_STORY_RETIREMENT_AUDITED_AT,PUBLICATION_OWNER_RETIREMENT,publicationOwnerRetirementCandidate,verifyPublicationOwnerRetirement} from './factory-facebook-story-retirement-proof.mjs';
 import {sanitizeHistoricalPastDueHandoff} from './recovery-past-due-handoff.mjs';
 export const OVERDUE_LEDGER_KEY='studio/state/recovery-4874/overdue-accountability-v1.json';
 const OWNER_RETIREMENT_PREFIX='studio/state/recovery-4874/owner-retirement-resolutions-v1/';
@@ -61,7 +61,8 @@ const validDiagnostic=(r,now)=>Number.isSafeInteger(r?.number)&&r.number>0&&diag
 const validDiagnostics=(rows,now)=>Array.isArray(rows)&&rows.length<=107&&rows.every(r=>validDiagnostic(r,now))&&
  new Set(rows.map(r=>r.number)).size===rows.length;
 const validCaptureQueue=(a,now)=>Array.isArray(a)&&a.length<=NATIVE_STORY_CAPTURE_LIMIT&&a.every(e=>validNativeStoryEvent(e,now))&&new Set(a.map(e=>e.id)).size===a.length;
-const validLedger=(s,now)=>s?.schema===1&&(s.nativeStoryCaptures===undefined||validCaptureQueue(s.nativeStoryCaptures,now))&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||s.factoryReceiptCohortVersion===1)&&(s.factoryDiagnosticObservations===undefined||validDiagnostics(s.factoryDiagnosticObservations,now))&&(s.factoryReceiptCohortResolved===undefined||(Array.isArray(s.factoryReceiptCohortResolved)&&s.factoryReceiptCohortResolved.length<=35&&s.factoryReceiptCohortResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))&&new Set(s.factoryReceiptCohortResolved.map(r=>r.id)).size===s.factoryReceiptCohortResolved.length))&&(s.factoryReceiptSupplementVersion===undefined||s.factoryReceiptSupplementVersion===2)&&(s.factoryReceiptSupplementResolved===undefined||(Array.isArray(s.factoryReceiptSupplementResolved)&&s.factoryReceiptSupplementResolved.length<=1&&s.factoryReceiptSupplementResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))))&&Array.isArray(s.entries)&&
+const validPublicationRetirement=(r,now)=>{const p=PUBLICATION_OWNER_RETIREMENT;return r?.kind==='owner_retired_facebook_story'&&r.id===p.id&&r.number===p.number&&r.profileId===p.profileId&&r.platform==='Facebook'&&r.source==='factory_publication_reconciliation'&&r.holdSetAt===p.holdSetAt&&r.eventAt===p.eventAt&&r.auditedAt===p.auditedAt&&time(r.checkedAt)&&r.checkedAt>=p.auditedAt&&r.checkedAt<=now;};
+const validLedger=(s,now)=>s?.schema===1&&(s.factoryPublicationOwnerRetirement===undefined||validPublicationRetirement(s.factoryPublicationOwnerRetirement,now))&&(s.nativeStoryCaptures===undefined||validCaptureQueue(s.nativeStoryCaptures,now))&&time(s.observedAt)&&(s.factoryReceiptCohortVersion===undefined||s.factoryReceiptCohortVersion===1)&&(s.factoryDiagnosticObservations===undefined||validDiagnostics(s.factoryDiagnosticObservations,now))&&(s.factoryReceiptCohortResolved===undefined||(Array.isArray(s.factoryReceiptCohortResolved)&&s.factoryReceiptCohortResolved.length<=35&&s.factoryReceiptCohortResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))&&new Set(s.factoryReceiptCohortResolved.map(r=>r.id)).size===s.factoryReceiptCohortResolved.length))&&(s.factoryReceiptSupplementVersion===undefined||s.factoryReceiptSupplementVersion===2)&&(s.factoryReceiptSupplementResolved===undefined||(Array.isArray(s.factoryReceiptSupplementResolved)&&s.factoryReceiptSupplementResolved.length<=1&&s.factoryReceiptSupplementResolved.every(r=>RECORD.test(r.id)&&time(r.resolvedAt))))&&Array.isArray(s.entries)&&
  s.entries.length<=MAX_ENTRIES&&s.entries.every(e=>validEntry(e,now)&&PLATFORMS.includes(e.platform)&&RECORD.test(e.profileId||''))&&
  new Set(s.entries.map(e=>e.id)).size===s.entries.length&&
  Array.isArray(s.resolved)&&s.resolved.length<=MAX_RESOLVED&&s.resolved.every(r=>RECORD.test(r?.id||'')&&time(r.resolvedAt));
@@ -105,7 +106,9 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
   const retirements=new Map((ledger?.factoryDiagnosticObservations??[]).filter(o=>validOwnerRetirement(o,now)).map(o=>[o.id,o.ownerRetirement]));
   const previousById=new Map(previous.map(e=>[e.id,e]));
   const matchingRetirement=row=>{
-   const p=auditedFacebookStoryRetirement(row.id),proof=retirements.get(row.id);
+   const special=ledger?.factoryPublicationOwnerRetirement;
+    if(validPublicationRetirement(special,now)&&row.id===special.id&&row.profileId===special.profileId&&row.platform===special.platform)return special;
+    const p=auditedFacebookStoryRetirement(row.id),proof=retirements.get(row.id);
    return p&&proof&&row.platform==='Facebook'&&PRODUCTION_PROFILE_UUIDS[row.profileId]===p.profileUuid?proof:null;
   };
   const rows=fresh.rows.filter(row=>{
@@ -116,7 +119,7 @@ export async function recordOverdueObservation(bucket,handoff,now=Date.now()){
   });
   const entries=reconcileOverdueAccountability(previous,{...fresh,rows},now);
   if(entries===null)return {status:'observation_rejected',open:previous.length};
-  for(const e of entries)if(!e.source&&matchingRetirement(e))e.source='factory_diagnostic_story_no_media';
+  for(const e of entries)if(!e.source&&matchingRetirement(e))e.source=e.id===PUBLICATION_OWNER_RETIREMENT.id?'factory_publication_reconciliation':'factory_diagnostic_story_no_media';
   const shape=list=>JSON.stringify(list.map(({lastSeen,...e})=>e));
   if(ledger&&shape(entries)===shape(previous)&&handoff.observedAt-ledger.observedAt<30*MINUTE)
    return {status:'unchanged',open:entries.length};
@@ -301,11 +304,23 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
    const {ledger,etag}=await readOverdueLedger(bucket,now);
    if(!ledger)return {status:'unavailable',resolved:[]};
    const byId=new Map(outcomes.map(o=>[o.id,o])),entries=[],closed=[],retired=[];
+    let publicationRetirement=ledger.factoryPublicationOwnerRetirement;
    for(const entry of ledger.entries){
     const outcome=byId.get(entry.id);
     if(!outcome){entries.push(entry);continue;}
     let reason=REASON.test(outcome.reason||'')?outcome.reason:'unverified';
-    if(outcome.ownerRetirement){
+    if(outcome.publicationOwnerRetirement){
+      const p=PUBLICATION_OWNER_RETIREMENT,{row,checkedAt}=outcome.publicationOwnerRetirement;
+      if(publicationOwnerRetirementCandidate(entry)&&time(checkedAt)&&checkedAt>=entry.lastSeen&&checkedAt<=now&&now-checkedAt<=60000&&verifyPublicationOwnerRetirement(row,checkedAt)&&
+        ![...ledger.resolved,...(ledger.factoryReceiptCohortResolved??[])].some(r=>r.id===entry.id)){
+       const proof={kind:'owner_retired_facebook_story',id:entry.id,number:p.number,profileId:entry.profileId,platform:entry.platform,source:entry.source,holdSetAt:p.holdSetAt,eventAt:p.eventAt,auditedAt:p.auditedAt,checkedAt};
+       const key=OWNER_RETIREMENT_PREFIX+entry.id+'/'+checkedAt+'.json',body=JSON.stringify({schema:1,...proof});
+       if(!stored.has(key)){await bucket.put(key,body,{onlyIf:{etagDoesNotMatch:'*'},...meta});const saved=await bucket.get(key);if(saved&&JSON.stringify(await saved.json())===body)stored.add(key);}
+       if(stored.has(key)){publicationRetirement=proof;retired.push({id:entry.id,number:p.number,proof});continue;}
+       reason='owner_retirement_receipt_not_durable';
+      }else reason='owner_retirement_evidence_mismatch';
+     }
+     if(outcome.ownerRetirement){
      const {row,checkedAt}=outcome.ownerRetirement,p=auditedFacebookStoryRetirement(entry.id);
      const observation=ledger.factoryDiagnosticObservations?.find(o=>o.number===p?.number);
      if(p&&row?.airtable_record_id===entry.id&&PRODUCTION_PROFILE_UUIDS[entry.profileId]===p.profileUuid&&entry.platform==='Facebook'&&entry.state==='verification_required'&&entry.source==='factory_diagnostic_story_no_media'&&
@@ -362,6 +377,7 @@ export async function applyOverdueOutcomes(bucket,outcomes,now=Date.now()){
    });
    const next={...ledger,entries,resolved:[...closed,...ledger.resolved.filter(r=>!gone.has(r.id))].slice(0,MAX_RESOLVED),
     ...(diagnosticObservations?{factoryDiagnosticObservations:diagnosticObservations}:{}),
+     ...(publicationRetirement?{factoryPublicationOwnerRetirement:publicationRetirement}:{}),
     ...(exactCohortExits.size?{factoryReceiptCohortResolved:[...exactCohortExits.values()]}:{}),
     ...(supplementExits.size?{factoryReceiptSupplementResolved:[...supplementExits.values()]}:{})};
    if(!validLedger(next,now))return {status:'unavailable',resolved:[]};
