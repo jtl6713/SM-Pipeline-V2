@@ -13190,7 +13190,11 @@ export async function bindFinishedVideoPromotionOwner(env, requestId, ideaRecord
 export async function finalizeProductionRequestPromotion(env, requestRecordId, ideaRecord, ctx = null, options = {}) {
   const contentItemId = linkedContentItemRecordId(ideaRecord);
   const admission=options.canonicalAdmission;
-  if(admission)await admission.assertOwned();
+  if(admission){
+    await admission.assertOwned();
+    if(!contentItemId || f(ideaRecord,"Studio_Hold_At") || f(ideaRecord,"Candidate_Status")==="On Hold" || isExplicitManualIdea(ideaRecord))
+      throw new HttpError(409,"canonical_admission_idea_changed");
+  }
   // Only exact held recovery retries canonical reads. Normal promotion
   // retains its existing behavior; retries never repeat writes.
   const canonicalRead = async (label, read) => {
@@ -13281,6 +13285,9 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
   let requestRecord = await canonicalRead("request", () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecordId));
   if (String(f(requestRecord,"Request_Status") || "").trim() === "Cancelled")
     throw new HttpError(409,"Cancelled production request cannot resume promotion");
+  if(admission&&(f(requestRecord,"Request_Status")!=="Submitted"||f(requestRecord,"Active")!==true||
+      f(requestRecord,"Test_Run_ID")||productionRequestRevisionOpen(requestRecord)||parseStudioProductionJob(requestRecord)?.job_id||parseStudioProductionJob(requestRecord)?.step))
+    throw new HttpError(409,"canonical_admission_request_changed");
   if (contentItemId && String(f(requestRecord,"Request_Status") || "").trim() === "Submitted"
       && studioFinishedOriginKind(requestRecord) === "finished-video"
       && !String(f(requestRecord,"Test_Run_ID") || "").trim()
@@ -13659,7 +13666,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
           sourceMatches:admission.job.handoff_clock.source==="selected_vo_acceptance"
             ? selectedVoReady(ideaRecord,requestRecord,timedScriptFromNotes(f(requestRecord,"Production_Notes")),item4AssetManifest(requestRecord))
             : genericHandoffRequestMatches(admission.job.handoff_clock,requestRecord,item4AssetManifest(requestRecord).map(a=>a.media_asset_record_id)),
-          revisionOpen,jobStarted:!!parseStudioProductionJob(requestRecord)?.job_id,
+          revisionOpen,jobStarted:!!(parseStudioProductionJob(requestRecord)?.job_id||parseStudioProductionJob(requestRecord)?.step),
           automaticOrigin:skipsProductionApprove(f(requestRecord,"Production_Notes")),
         })) throw new HttpError(409,"canonical_admission_not_prepared");
     await requireAdmission();

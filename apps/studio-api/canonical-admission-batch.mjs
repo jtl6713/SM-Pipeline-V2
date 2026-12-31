@@ -72,7 +72,7 @@ export async function runCanonicalAdmissionBatch(jobs,{claim,work,release,now=Da
         owned=await claim(job,token)===true;
         if(!owned){results.push({idea_id:job.idea_id,status:"deferred"});continue;}
         const outcome=await work(job,token);
-        results.push({idea_id:job.idea_id,status:outcome?.verified===true?"committed":"unverified"});
+        results.push({idea_id:job.idea_id,status:outcome?.verified===true?"committed":"unverified",...(outcome?.verified===true&&outcome.proof?{proof:outcome.proof}:{})});
         if(outcome?.ambiguous===true)stop=true;
       }catch{
         results.push({idea_id:job.idea_id,status:"unverified"});stop=true;

@@ -12828,7 +12828,13 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
               await assertOwned();
               const settled=await readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"awaiting_review",stage:"production_render_qa",
                 production_request_id:requestId,last_error:null,...evidence});
-              return {verified:settled?.status==="awaiting_review",ambiguous:settled?.status!=="awaiting_review"};
+              if(settled?.status!=="awaiting_review")return {verified:false,ambiguous:true};
+              const measured=jobHandoffSla(settled);
+              return {verified:true,proof:{idea_id:job.idea_id,request_id:requestId,
+                content_item_id:evidence.handoff_entry.content_item_id,
+                fully_armed_at:measured.fully_armed_at,entered_production_at:evidence.handoff_entry.entered_production_at,
+                armed_to_production_ms:measured.armed_to_production_ms,
+                armed_fast_target_status:measured.armed_fast_target_status,output_count:evidence.output_count}};
             }catch(error){
               // Exact Submitted is not reset. Readback on the ordinary path
               // reconciles I4/fanout without starting another transaction.
@@ -12845,7 +12851,10 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       }
     }
   }
-  let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)&&!canonicalTried.has(job.idea_id)), {
+  // Exclude only exact already-attempted snapshots; preserve ordinary
+  // selection ordering, fallback and completion priority for all other jobs.
+  for(let i=jobs.length-1;i>=0;i--)if(canonicalTried.has(jobs[i].idea_id))jobs.splice(i,1);
+  let selected = readyProductionSelectJobs(jobs.filter(job=>!completionReceiptRestricted(job)), {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],

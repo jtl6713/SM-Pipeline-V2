@@ -1,3 +1,4 @@
+import {handoffTimestamp,exactHandoffElapsedMs} from "./authoritative-handoff-timestamp.mjs";
 // Retain only the latest meaningful completed dispatch in the existing CAS
 // journal. No additional R2 object, read, write, or transaction authority.
 const SCHEMA="studio.ready-production.cron.1";
@@ -37,18 +38,43 @@ function latest(...rows){
   // of same-start ties retain the most recently settled exact observation.
   return rows.map(settlement).filter(Boolean).sort((a,b)=>time(b.started_at)-time(a.started_at)||time(b.updated_at)-time(a.updated_at))[0]??null;
 }
+// Retain enough exact, unique real admission receipts for a ten-Idea SLA
+// evaluation. No extra Supabase lookup or R2 key; this is part of the existing
+// bounded CAS heartbeat, independent of the older eight-sample SLA telemetry.
+export function recentCanonicalAdmissions(previous,current){
+  const verified=p=>{
+    const armed=handoffTimestamp(p?.fully_armed_at),entered=handoffTimestamp(p?.entered_production_at);
+    const elapsed=exactHandoffElapsedMs(entered,armed);
+    return id(p?.idea_id)&&id(p.request_id)&&id(p.content_item_id)&&Number.isFinite(armed)&&Number.isFinite(entered)&&entered>=armed&&
+      Number.isFinite(p.armed_to_production_ms)&&p.armed_to_production_ms===elapsed&&
+      p.armed_fast_target_status===(elapsed<60000?"within_target":"late")&&
+      Number.isSafeInteger(p.output_count)&&p.output_count>=1&&p.output_count<=20;
+  };
+  const old=Array.isArray(previous)?previous.slice(0,16):[];
+  const fresh=current?.status==="completed"&&Array.isArray(current.canonical_admission?.results)
+    ?current.canonical_admission.results.slice(0,10).filter(r=>r.status==="committed"&&r.idea_id===r.proof?.idea_id).map(r=>r.proof):[];
+  const ideas=new Set(),requests=new Set();
+  return [...old,...fresh].filter(verified).sort((a,b)=>handoffTimestamp(b.entered_production_at)-handoffTimestamp(a.entered_production_at))
+    .filter(p=>{if(ideas.has(p.idea_id)||requests.has(p.request_id))return false;ideas.add(p.idea_id);requests.add(p.request_id);return true;})
+    .slice(0,16).map(p=>({idea_id:p.idea_id,request_id:p.request_id,content_item_id:p.content_item_id,
+      fully_armed_at:p.fully_armed_at,entered_production_at:p.entered_production_at,
+      armed_to_production_ms:p.armed_to_production_ms,armed_fast_target_status:p.armed_fast_target_status,output_count:p.output_count}));
+}
 export function readyProductionCronJournal(prior,current){
   if(current?.schema!==SCHEMA||time(current.started_at)===null||time(current.updated_at)===null)return null;
   const oldStart=time(prior?.started_at),newStart=time(current.started_at);
   const previous=latest(prior,prior?.last_selected_settlement);
   const next=latest(previous,current);
+  const receipts=recentCanonicalAdmissions(prior?.recent_canonical_admissions,current);
+  const evidence=receipts.length?{recent_canonical_admissions:receipts}:{};
   if(oldStart!==null&&oldStart>newStart){
     // An older overlapping completion may only fill/update the historical
     // settlement, never overwrite newer live state or its timestamp.
-    if(!next||JSON.stringify(next)===JSON.stringify(previous))return null;
-    return {...prior,last_selected_settlement:next};
+    if((!next||JSON.stringify(next)===JSON.stringify(previous))&&JSON.stringify(receipts)===JSON.stringify(prior?.recent_canonical_admissions||[]))return null;
+    return {...prior,...(next?{last_selected_settlement:next}:{}),...evidence};
   }
   // Empty completed turns, failures and in-flight stages must not erase a
   // real dispatch. No nested history or unbounded error payload is copied.
-  return next?{...current,last_selected_settlement:next}:current;
+  return {...current,...(next?{last_selected_settlement:next}:{}),...evidence};
 }
+

@@ -59,3 +59,20 @@ test("fresh exact bound clock may be selected before ordinary R2 binding; no unb
   assert.equal(selectCanonicalAdmissionBatch([{...j,stage:"discovered",production_request_id:null}],now).length,1);
   assert.equal(selectCanonicalAdmissionBatch([{...j,stage:"discovered",production_request_id:null,handoff_clock:{...j.handoff_clock,request_id:null}}],now).length,0);
 });
+test("ten unique actual-receipt-shaped observations survive empty cron turns and exact fractional boundary",async()=>{
+  const {recentCanonicalAdmissions,readyProductionCronJournal}=await import("./ready-production-cron-journal.mjs");
+  const records=Array.from({length:10},(_,n)=>({idea_id:rec(n),status:"committed",proof:{
+    idea_id:rec(n),request_id:rec(100+n),content_item_id:rec(200+n),output_count:6,
+    fully_armed_at:"2026-12-30T21:00:00.000500Z",entered_production_at:"2026-12-30T21:01:00.000Z",
+    armed_to_production_ms:59999.5,armed_fast_target_status:"within_target"}}));
+  const current={schema:"studio.ready-production.cron.1",status:"completed",stage:"finished",started_at:"2026-12-30T21:00:00Z",
+    updated_at:"2026-12-30T21:01:01Z",canonical_admission:{results:records}};
+  const journal=readyProductionCronJournal(null,current);
+  assert.equal(journal.recent_canonical_admissions.length,10);
+  const idle=readyProductionCronJournal(journal,{...current,started_at:"2026-12-30T21:02:00Z",updated_at:"2026-12-30T21:02:01Z",canonical_admission:null});
+  assert.equal(idle.recent_canonical_admissions.length,10);
+  const repeated=recentCanonicalAdmissions(idle.recent_canonical_admissions,{status:"completed",canonical_admission:{results:[
+    records[0],{...records[1],proof:{...records[1].proof,armed_to_production_ms:5}}
+  ]}});
+  assert.equal(repeated.length,10);
+});
