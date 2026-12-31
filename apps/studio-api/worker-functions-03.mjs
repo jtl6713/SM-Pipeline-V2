@@ -1,3 +1,4 @@
+import { releaseVerifiedR2Object } from "./efficiency-agent.mjs";
 import { USABLE_PHOTO_RIGHTS, WEB_PHOTO_RIGHTS } from "./web-photo-search.mjs";
 import {nativeStoryEvent,nativeFacebookStoryEvent} from "./native-story-receipt-capture.mjs";
 import {recordNativeStoryCapture} from "./recovery-overdue-accountability.mjs";
@@ -5240,13 +5241,9 @@ export async function deletePublishedR2Keys(env, keys, { dryRun = false } = {}) 
       continue;
     }
     try {
-      const head = await env.STUDIO_MEDIA.head(key).catch(() => null);
-      if (!head) {
-        missing.push(key);
-        continue;
-      }
-      await env.STUDIO_MEDIA.delete(key);
-      deleted.push(key);
+      const outcome = await releaseVerifiedR2Object(env.STUDIO_MEDIA, key);
+      if (outcome === "missing") missing.push(key);
+      else deleted.push(key);
     } catch (error) {
       errors.push({ key, error: error?.message || String(error) });
     }
@@ -5365,6 +5362,7 @@ export async function releasePublishedOutputMedia(env, record, {
   }
 
   const r2 = await deletePublishedR2Keys(env, decision.r2_keys || collectPublishedR2CleanupKeys(record), { dryRun });
+  if (!r2.ok) return { ok: false, status: 502, reason: "r2_cleanup_unverified", error: "R2 cleanup incomplete; canonical release not stamped", drive, r2 };
   let updated = record;
   if (!dryRun) {
     updated = await stampPublishedFileReleased(env, record.id, { clearBlobs });

@@ -71,6 +71,7 @@ import {inspectNextSettledRender,sharedRenderQaPreferred} from "./quality-render
 import {runPhotoPostReviewPass} from "./photo-post-hold-release-4874.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
+import { runEfficiencyAgentScheduled } from "./efficiency-agent.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { resumeMiamiFanout4522 } from "./miami-fanout-recovery-4522.mjs";
@@ -1647,7 +1648,7 @@ export default {
           // Previous release: 0.10.1572-manual-web-photo-names
           // Previous release: 0.10.1573-manual-draft-media-save
           // Previous release: 0.10.1577-temporary-manual-release-5787
-          version: "0.10.1580-judy-retained-receipts-5787",
+          version: "0.10.1581-efficiency-housekeeping-6091",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -1724,6 +1725,7 @@ export default {
           studio_idea_library_typeahead_v1: true,
           studio_idea_library_search_all_hits_v1: true,
           studio_post_publish_release_v1: true,
+          efficiency_agent_housekeeping_owner: "Efficiency Agent",
           studio_render_server_preview_v1: true,
           studio_render_queue_wait_v1: true,
           studio_shared_render_queue_v1: true,
@@ -7213,7 +7215,10 @@ export default {
         }
       }
       try {
-        await studioSweepPostPublishMediaRelease(env, { limit: POST_PUBLISH_RELEASE_BATCH_LIMIT });
+        await runEfficiencyAgentScheduled({
+          release: ({limit}) => studioSweepPostPublishMediaRelease(env, {limit}),
+          logger: receipt => console.info("EFFICIENCY_AGENT_6091", JSON.stringify(receipt)),
+        });
       } catch (error) {
         console.warn("post-publish media release cron failed", error);
       }
