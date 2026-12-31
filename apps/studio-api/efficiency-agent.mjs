@@ -71,3 +71,14 @@ export async function runEfficiencyAgentScheduled({release,logger=()=>{}}={}) {
     logger(result);return result;
   } catch { const result={owner:EFFICIENCY_AGENT,status:"adapter_unavailable",physical_reclamation_verified:false};logger(result);return result; }
 }
+
+/** R2 head errors propagate; null is the only provider-confirmed absence. */
+export async function releaseVerifiedR2Object(bucket,key) {
+  if(typeof bucket?.head!=="function"||typeof bucket?.delete!=="function")throw Error("R2 binding unavailable");
+  const head=await bucket.head(key);
+  if(head===null)return "missing";
+  if(!head||typeof head!=="object")throw Error("R2 identity unverified");
+  await bucket.delete(key);
+  if(await bucket.head(key)!==null)throw Error("R2 deletion readback not verified");
+  return "deleted";
+}
