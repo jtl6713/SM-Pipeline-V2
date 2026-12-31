@@ -1,4 +1,5 @@
 /** #5787: compact observed Quality scan evidence, no DB reads or action authority. */
+import {retainGovernance,validQualityGovernance} from "./quality-lifecycle-governance.mjs";
 export const QUALITY_ACTIVITY_KEY="studio/recovery/quality-factory-activity-5787.v1.json";
 const CAP=128, FRESH_MS=10*60_000, TECHNICAL_CAP=32;
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -33,7 +34,7 @@ function technicalProof(result,at){
  return validTechnical(proof,at)?proof:null;
 }
 function validState(v,now) {
- return v?.schema===1&&time(v.lastAttempt?.settledAt,now)&&time(v.lastAttempt?.startedAt,v.lastAttempt.settledAt)&&
+ return v?.schema===1&&(v.governance===undefined||validQualityGovernance(v.governance,v.lastAttempt?.settledAt))&&time(v.lastAttempt?.settledAt,now)&&time(v.lastAttempt?.startedAt,v.lastAttempt.settledAt)&&
   ["checked","unavailable"].includes(v.lastAttempt.status)&&Array.isArray(v.cases)&&v.cases.length<=CAP&&
   v.cases.every(c=>RECORD.test(c.requestId)&&(!c.contentId||OWNER_ID.test(c.contentId))&&OPEN.has(c.firstStatus)&&
    STATUS.has(c.lastStatus)&&time(c.firstSeen,now)&&time(c.lastSeen,now)&&c.lastSeen>=c.firstSeen&&
@@ -57,7 +58,7 @@ export async function readQualityFactoryActivity(bucket,now=Date.now()) {
  if(!validState(state,now))throw Error("invalid_quality_activity_state");
  return {state,etag:object.etag};
 }
-export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt,technicalObservation,technicalCandidates},now=Date.now()) {
+export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt,technicalObservation,technicalCandidates,governance},now=Date.now()) {
  if(!time(startedAt,settledAt)||!time(settledAt,now))return null;
  // A late settlement from an old tick may not overwrite a newer invocation.
  if(previous&&startedAt<=previous.lastAttempt.startedAt)return null;
@@ -100,7 +101,11 @@ export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report
   [...new Map(technicalCandidates.filter(c=>rows.some(r=>r.requestId===c.requestId&&r.contentId===c.contentId)&&
     RECORD.test(c.recordId||"")&&UUID.test(c.outputId||"")&&JOB.test(c.jobId||"")&&proofByIdentity.get(technicalKey(c))?.verifiedAt<=checkedAt)
     .map(c=>[c.outputId,{requestId:c.requestId,recordId:c.recordId,outputId:c.outputId,jobId:c.jobId,verifiedAt:proofByIdentity.get(technicalKey(c)).verifiedAt}])).values()].slice(0,TECHNICAL_CAP):null;
- const next={schema:1,lastAttempt,technicalProofs,lastScan:checked?{checkedAt,scanned:report.scanned,
+ const proposed=governance&&governance.checkedAt>=startedAt&&governance.checkedAt<=settledAt?
+   retainGovernance(previous?.governance,governance):null;
+ // An invalid/missing current governance read must never freshen prior evidence.
+ const currentGovernance=proposed&&validQualityGovernance(proposed,settledAt)?proposed:previous?.governance;
+ const next={schema:1,lastAttempt,technicalProofs,...(currentGovernance?{governance:currentGovernance}:{}),lastScan:checked?{checkedAt,scanned:report.scanned,
   repairRequired:report.incomplete_count,verificationRequired:report.verification_required_count,
   findings:report.findings.length,priorFactoryReview:rows.filter(r=>r.status==="past_factory_review").length,
   independentlyReadyForApproval:rows.filter(r=>r.status==="awaiting_human_factory_approval").length,
@@ -121,6 +126,7 @@ export async function recordQualityFactoryActivity(bucket,observation,now=Date.n
  }
  return "contended";
 }
+const recentGovernance=(g,a,now)=>g.checkedAt>=a.startedAt&&now-g.checkedAt<FRESH_MS;
 export function summarizeQualityFactoryActivity(state,now=Date.now()) {
  if(!validState(state,now))return null;
  const a=state.lastAttempt,s=state.lastScan;
@@ -128,6 +134,7 @@ export function summarizeQualityFactoryActivity(state,now=Date.now()) {
  return {source:"scheduled_quality_factory_handoff_scan",sourceVersion:"quality-factory-activity.1",fresh,
   status:!fresh?"stale":a.status==="checked"?"recent_settlement":"blocked_or_degraded",
   lastSettledAt:a.settledAt,lastSuccessfulScanAt:s?.checkedAt??null,
+  governance:state.governance?{...state.governance,fresh:recentGovernance(state.governance,a,now)}:null,
   lastInvocation:a.status==="checked"?{examined:s.scanned,repairRequired:s.repairRequired,verificationRequired:s.verificationRequired,
    findings:s.findings,priorFactoryReview:s.priorFactoryReview,independentlyReadyForApproval:s.independentlyReadyForApproval,
    repairStatus:a.repairStatus,currentSampleTechnicalOutputIds:s.currentSampleTechnicalOutputIds??null}: {},
@@ -138,4 +145,5 @@ export function summarizeQualityFactoryActivity(state,now=Date.now()) {
    oldestSeen:state.cases.length?Math.min(...state.cases.map(c=>c.firstSeen)):null,
    cap:CAP,coverageLimited:state.coverageLimited,independentExitProofConnected:false}};
 }
+
 
