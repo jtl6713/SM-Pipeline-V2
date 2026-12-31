@@ -133,6 +133,7 @@ def create_variant_media_asset(
     if not source:
         source = find_by_drive_file_id(client, str(fields.get("Source_Drive_File_ID") or ""))
     body.update(classification_fields_from_source(source))
+    body.update(rights_fields_from_source(source))
     # Shared variants may be cached or final slideshow inputs. This receipt is
     # provenance, never authorization to delete; missing evidence stays protected.
     body["Artifact_Lifecycle"] = {
@@ -185,6 +186,15 @@ CLASSIFICATION_COPY_FIELDS = (
     "Quality_Score",
     "Usefulness_Score",
 )
+
+
+def rights_fields_from_source(source: dict[str, Any] | None) -> dict[str, Any]:
+    """A crop of a licensed web photo stays licensed; it never becomes Owned."""
+    fields = (source or {}).get("fields") or {}
+    rights = fields.get("Rights_Status")
+    if rights not in ("Licensed", "Public Domain"):
+        return {}
+    return {"Rights_Status": rights, "Capture_Source": fields.get("Capture_Source") or "Web Photo"}
 
 
 def classification_fields_from_source(source: dict[str, Any] | None) -> dict[str, Any]:

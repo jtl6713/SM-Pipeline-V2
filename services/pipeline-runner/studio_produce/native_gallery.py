@@ -168,7 +168,7 @@ def _slide_id(output_id, order):
 def _owned(asset, profile, drive):
     return (asset.get("active") is True and asset.get("do_not_use") is False
             and asset.get("asset_status") == "Available" and asset.get("google_drive_file_id") == drive
-            and asset.get("metadata", {}).get("rights_status") == "Owned"
+            and asset.get("metadata", {}).get("rights_status") in {"Owned", "Licensed", "Public Domain"}
             and asset.get("metadata", {}).get("content_profile_airtable_id") == profile)
 
 
