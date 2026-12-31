@@ -6,6 +6,11 @@ import {
 import {retryHeartbeatReceipt} from "./recovery-heartbeat-watchdog.mjs";
 import {recordQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
 import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
+import {collectQualityGovernance,GOVERNANCE_PROFILES} from "./quality-lifecycle-governance.mjs";
+import {readHomeAgentActivity} from "./recovery-agent-activity-home.mjs";
+import {readPriorityOwnership} from "./recovery-priority-admission.mjs";
+import {readOverdueLedger} from "./recovery-overdue-accountability.mjs";
+import {readDashboardHead} from "./home-dashboard-cache.mjs";
 
 /**
  * Small on-schedule Quality Agent detection, never a second producer.
@@ -168,7 +173,19 @@ export async function runQualityFactoryHandoffCron({activityBucket,...options}={
     return receipt;
   } finally {
     try {
-      const observation={startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates};
+      // Oversee the existing correction owners using their already-persisted
+      // receipts even when the narrow Production/Factory sample failed.
+      // No additional Supabase reads, provider actions or scheduled trigger.
+      let governance=null;
+      try {
+        const profiles=GOVERNANCE_PROFILES.map(id=>({id}));
+        governance=await collectQualityGovernance(activityBucket,{
+          readActivity:(bucket,now)=>readHomeAgentActivity(bucket,profiles,{},now,{readOwner:readPriorityOwnership,readLedger:readOverdueLedger}),
+          readHome:(bucket,now)=>readDashboardHead(bucket,profiles,now),
+          report,receipt,
+        });
+      } catch {console.warn("QUALITY_LIFECYCLE_GOVERNANCE unavailable");}
+      const observation={startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates,governance};
       const status=await retryHeartbeatReceipt(()=>recordQualityFactoryActivity(activityBucket,observation),outcome=>console.info("QA_HEARTBEAT_RETRY_5787",JSON.stringify(outcome)));
       if(status!=="recorded")console.warn("QA_FACTORY_ACTIVITY_5787",status);
     } catch { console.warn("QA_FACTORY_ACTIVITY_5787","unavailable"); }
@@ -259,4 +276,5 @@ export async function readClaimQualityPreview(media,key,size,{previewBucket,getS
   try{return await readAuthenticatedQualityPreview(key,size,{secret:await getSecret(),fetcher});}
   catch{return null;}
 }
+
 
