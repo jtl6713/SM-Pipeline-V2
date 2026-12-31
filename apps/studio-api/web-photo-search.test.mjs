@@ -224,3 +224,16 @@ test("matches found in the operator's browser are still checked by the server, i
   assert.equal(asked.length, 1);
   assert.equal(none.sources[0].status, "ok");
 });
+
+test("a new upload links even though Supabase holds no Intake_Status, but other statuses do not", () => {
+  const asset = over => ({ id: "recA", fields: { Content_Profile: ["recProfile1"], Media_Class: "Image", "Google Drive File ID": "d",
+    Active: true, Rights_Status: "Public Domain", Asset_Status: "Available", "Asset Name": "x", Exclusion_Reasons: [],
+    Raw_Source_Eligibility: "Eligible", Studio_Transfer_ID: "LIB-abc", Intake_Status: null, Intake_Date: "2026-12-31T05:58:30Z", ...over } });
+  const fields = { Create_Date: "2026-12-30T22:53:56Z" };
+  const ok = over => candidateUploadEligible(fields, asset(over), "recProfile1");
+  assert.equal(ok({}), true);
+  assert.equal(ok({ Intake_Status: "Failed" }), false);
+  assert.equal(ok({ Studio_Transfer_ID: null }), false);
+  assert.equal(ok({ Intake_Date: "2026-12-29T00:00:00Z" }), false);
+  assert.equal(ok({ Intake_Date: null }), false);
+});
