@@ -74,7 +74,8 @@ export async function runnerWorkerLease(
         ? { denial_reason: result.denial_reason } : {};
       return { admitted: false, reason, ...detail, http_status: Number.isInteger(code) && code >= 100 && code <= 599 ? code : null };
     }
-    return result.recovery_probe === true ? { admitted: true, recovery_probe: true } : { admitted: true };
+    const capability=result.pending_variant_admission==="studio.pending-variant-admission.1"?{pending_variant_admission:true}:{};
+    return result.recovery_probe === true ? { admitted: true, recovery_probe: true,...capability } : { admitted: true,...capability };
   } catch (error) {
     // A timeout, 502, invalid JSON or uncertain claim outcome must not
     // start new work; token-only release can be attempted by the caller.
@@ -138,3 +139,4 @@ export async function withIdeaDraftAdmissionLease(env, ideaId, {
     if (!borrowed) await broker(env, "release", ideaId, token);
   }
 }
+

@@ -1,4 +1,4 @@
-import { preparedCanonicalAdmission, canonicalAdmissionNotStarted } from "./canonical-admission-batch.mjs";
+import { preparedCanonicalAdmission, canonicalAdmissionNotStarted, pendingVariantAdmissionEnabled, pendingVariantAdmissionScope, pendingVariantOutputSeed } from "./canonical-admission-batch.mjs";
 import { directHandoffClock, directHandoffRequestMatches, isDirectHandoffSource } from "./direct-production-handoff-sla.mjs";
 import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla, recordCommittedHandoffObservation, projectHandoffRequestProfile } from "./idea-production-handoff-sla.mjs";
 import { selectedVoDeliveryRequestMatches, selectedVoReady } from "./selected-voiceover-intake.mjs";
@@ -4929,15 +4929,17 @@ export function item4BridgePlanKey(platform, outputType) {
 }
 /*__STUDIO_WORKER_END:item4BridgePlanKey__*/
 
-export async function item4SourceToProductionBridgePreflight(env, requestRecord, ideaRecord = null) {
+export async function item4SourceToProductionBridgePreflight(env, requestRecord, ideaRecord = null, {pendingVariantAdmission=false} = {}) {
   const variantsAlreadyReady = autonomousPlanVariantsReady(requestRecord);
   // Ready 37-still drafts already have crops. Relink + queue scans here
   // exhaust the Worker and 500 Approve.
-  if (!variantsAlreadyReady) {
-    try {
-      requestRecord = await item4RelinkVariantQueueOutputs(env, requestRecord);
-    } catch (error) {
-      console.warn("Item 4 destination relink deferred before bridge preflight", error);
+  if (!pendingVariantAdmission) {
+    if (!variantsAlreadyReady) {
+      try {
+        requestRecord = await item4RelinkVariantQueueOutputs(env, requestRecord);
+      } catch (error) {
+        console.warn("Item 4 destination relink deferred before bridge preflight", error);
+      }
     }
   }
 
@@ -4967,7 +4969,7 @@ export async function item4SourceToProductionBridgePreflight(env, requestRecord,
     "Master media must be Ready before source-to-production handoff."
   );
   addCheck("output_plan_ready", planStatus === "Ready", "Platform output plan must be Ready before source-to-production handoff.");
-  addCheck(
+  if (!pendingVariantAdmission) addCheck(
     "platform_variants_ready",
     finishedPassthrough ? studioFinishedVariantsSkipped(requestRecord) : variantStatus === "Ready",
     finishedPassthrough ? null : "Platform-ready variants must be Ready before source-to-production handoff."
@@ -5073,13 +5075,13 @@ export async function item4SourceToProductionBridgePreflight(env, requestRecord,
     : variantManifest;
   const manifestComplete = finishedPassthrough || item4VariantManifestPlanComplete(manifestForActivePlan, activePlan, masterAssets);
 
-  addCheck(
+  if (!pendingVariantAdmission) addCheck(
     "variant_manifest_complete",
     manifestComplete,
     finishedPassthrough ? null : "The platform-ready variant manifest is not complete."
   );
 
-  if (!finishedPassthrough) {
+  if (!finishedPassthrough && !pendingVariantAdmission) {
   for (const routeRow of routeRows.filter(row => row.ready && row.aspect_ratio)) {
     const missing = variantAssets.filter(asset => {
       const variant = asset?.variants?.[routeRow.aspect_ratio];
@@ -5094,7 +5096,7 @@ export async function item4SourceToProductionBridgePreflight(env, requestRecord,
   }
 
   const notes = [];
-  if (!finishedPassthrough) {
+  if (!finishedPassthrough && !pendingVariantAdmission) {
   for (const routeRow of routeRows.filter(row => row.ready && row.aspect_ratio)) {
     const unavailable = variantAssets.filter(asset => {
       const variant = asset?.variants?.[routeRow.aspect_ratio];
@@ -5105,7 +5107,7 @@ export async function item4SourceToProductionBridgePreflight(env, requestRecord,
     }
   }
 
-  if (!variantsAlreadyReady) {
+  if (!variantsAlreadyReady && !pendingVariantAdmission) {
   const queueRows = await item4VariantQueueRows(env, requestRecord.id);
   const variantQueueRows = queueRows.filter(row =>
     String(f(row, "Asset_Kind") || "").trim() === "Platform Variant" &&
@@ -5128,7 +5130,7 @@ export async function item4SourceToProductionBridgePreflight(env, requestRecord,
     }
   }
   }
-  } else {
+  } else if (finishedPassthrough) {
     notes.push("Finished file passthrough. Crops, Remotion, and lettering are skipped.");
   }
 
@@ -11833,12 +11835,19 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       workItems.push({production_request_output_record_id:outputRow.id,routed:false,issues:effective.issues});
       continue;
     }
-    const sourcePackage=item4StudioSourcePackageForOutput(requestRecord,outputRow,effective,parent);
+    // The existing Producer owns crop creation and source stamping. Never
+    // seed render-ready or publish-ready rows from partially prepared media.
+    const sourcePackage=options.pendingVariantAdmission===true?null:item4StudioSourcePackageForOutput(requestRecord,outputRow,effective,parent);
     let seed=platformOutputSeedFields(parent,requestRecord,outputRow,effective,sourcePackage,{
       recoveryHold:options.recoveryHold===true,
       recoveryReviewOnly:options.recoveryReviewOnly===true,
       promotionReadbackRecovery:options.promotionReadbackRecovery===true,
     });
+    if(options.pendingVariantAdmission===true){
+      // No user hold; these are genuine unapproved, non-renderable Production
+      // identities. The normal Producer stamps a verified source package.
+      seed=pendingVariantOutputSeed(seed);
+    }
     let atomicSeedSchedule = null;
     let atomicSeedVacate = false;
     let atomicSeedHasScheduleMutation = false;
@@ -11922,6 +11931,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     }
     // A concurrent or partial fanout must never be restamped by this new
     // zero-output-only policy, including an existing owner's hold or approval.
+    if(poId && options.pendingVariantAdmission===true)throw new HttpError(409,"Pending-variant admission existing destination requires readback");
     if(poId && cityIslandMissingOnly)throw new HttpError(409,"Existing City Island missing-destination output discovered; reconcile instead");
     if(poId && storyboardReview)throw new HttpError(409,"Storyboard destination appeared after canonical reconciliation; observe and retry without restamping");
     if (poId && options.recoveryReviewOnly === true) {
@@ -12128,7 +12138,7 @@ export async function completeProductionRequestPromotionSideEffects(env, request
           ? { onlyMissing: true, limit: Math.min(2, azExpectedOutputCount(studioRequestNotesText(current))) }
           : { onlyMissing: !productionRequestRevisionOpen(current) || options.cityIslandMissingOnly===true, cityIslandMissingOnly:options.cityIslandMissingOnly===true, recoveryHold: options.recoveryHold === true,
               recoveryReviewOnly: options.recoveryReviewOnly === true,
-              promotionReadbackRecovery: options.promotionReadbackRecovery === true }
+              promotionReadbackRecovery: options.promotionReadbackRecovery === true,pendingVariantAdmission:options.pendingVariantAdmission===true }
       );
     } catch (error) {
       if (options.recoveryHold === true) {
@@ -13313,7 +13323,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       requestRecordId,
       requestRecord,
       contentItemId,
-      { routingOnly: true, recoveryHold: options.recoveryHold === true,
+      { routingOnly: true, recoveryHold: options.recoveryHold === true, pendingVariantAdmission:options.pendingVariantAdmission===true,
         recoveryReviewOnly: options.recoveryReviewOnly === true,
         promotionReadbackRecovery: options.promotionReadbackRecovery === true,
         cityIslandMissingOnly:options.cityIslandMissingOnly===true,
@@ -13658,6 +13668,10 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
 
   const admission=internalOptions.canonicalAdmissionOnly===true?internalOptions.canonicalAdmission:null;
   const requireAdmission=async()=>{if(admission)await admission.assertOwned();};
+  // Server-controlled only. Never accept pending-source mode from the HTTP body.
+  const pendingVariantAdmission=Boolean(admission && pendingVariantAdmissionEnabled(env,admission.pendingVariantSupported) &&
+    pendingVariantAdmissionScope(admission.job,ideaRecord,requestRecord,
+      item4ParseJson(f(requestRecord,"Studio_Output_Plan_JSON"),null),item4AssetManifest(requestRecord)));
   if(internalOptions.canonicalAdmissionOnly===true){
     if (!admission || reserveStamp || revisionApprove || !shortReadback ||
         !preparedCanonicalAdmission(admission.job,ideaRecord,requestRecord,ideaHandoffClock(ideaRecord,requestRecord),{
@@ -13666,7 +13680,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
           sourceMatches:admission.job.handoff_clock.source==="selected_vo_acceptance"
             ? selectedVoReady(ideaRecord,requestRecord,timedScriptFromNotes(f(requestRecord,"Production_Notes")),item4AssetManifest(requestRecord))
             : genericHandoffRequestMatches(admission.job.handoff_clock,requestRecord,item4AssetManifest(requestRecord).map(a=>a.media_asset_record_id)),
-          revisionOpen,jobStarted:!!(parseStudioProductionJob(requestRecord)?.job_id||parseStudioProductionJob(requestRecord)?.step),
+          pendingVariantScope:pendingVariantAdmission,revisionOpen,jobStarted:!!(parseStudioProductionJob(requestRecord)?.job_id||parseStudioProductionJob(requestRecord)?.step),
           automaticOrigin:skipsProductionApprove(f(requestRecord,"Production_Notes")),
         })) throw new HttpError(409,"canonical_admission_preflight_unstarted");
     await requireAdmission();
@@ -13680,6 +13694,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   if (hasItem4Source) {
     // 37-still Bridge drafts already have Ready crops. Re-running plan
     // relink + variant upsert on Approve exhausts the Worker and returns 500.
+    if (!pendingVariantAdmission) {
     if (!autonomousPlanVariantsReady(requestRecord)) {
       try {
         requestRecord = await item4ReconcileEnabledPlanOutputs(env, requestRecord);
@@ -13695,7 +13710,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
         throw new HttpError(409, error?.message || "Could not finish platform media before approve. Wait a moment and try again.");
       }
     }
-    const bridgePreflight = await item4SourceToProductionBridgePreflight(env, requestRecord, ideaRecord);
+    }
+    const bridgePreflight = await item4SourceToProductionBridgePreflight(env, requestRecord, ideaRecord,{pendingVariantAdmission});
     if (!bridgePreflight.ready) {
       throw new HttpError(
         409,
@@ -13845,7 +13861,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   try {
     const webhook = promotionWebhookUrl(env, ideaRecordId, input);
     await requireAdmission();
-    promotionHandoff = await fetchPromotionHandoff(env, webhook, requestRecordId, admission?.token);
+    promotionHandoff = await fetchPromotionHandoff(env, webhook, requestRecordId, admission?.token,pendingVariantAdmission);
     if (reserveStamp) promotionHandoff.recoveryHold=true;
   } catch (error) {
     // A 5xx can happen AFTER I3/I4 committed a Content Item. Never reset that
@@ -13908,7 +13924,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
       env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true,
-        promotionReadbackRecovery: promotionHandoff?.promotionReadbackRecovery === true,producerOwnsPreparation:shortReadback,canonicalAdmission:admission }
+        promotionReadbackRecovery: promotionHandoff?.promotionReadbackRecovery === true,producerOwnsPreparation:shortReadback,canonicalAdmission:admission,pendingVariantAdmission }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -14105,13 +14121,14 @@ export function promotionWebhookUrl(env, recordId, input) {
 }
 /*__STUDIO_WORKER_END:promotionWebhookUrl__*/
 
-export async function fetchPromotionHandoff(env, webhook, requestRecordId, admissionToken=null) {
+export async function fetchPromotionHandoff(env, webhook, requestRecordId, admissionToken=null,pendingVariantAdmission=false) {
   const extra = Object.fromEntries(webhook.searchParams.entries());
   extra.trigger_i4 = true;
   // This is an authenticated Worker-derived request owner, never a browser
   // supplied Idea id. Recovery I3 verifies that exact Supabase relationship.
   extra.production_request_record_id = requestRecordId;
   if(admissionToken)extra.canonical_admission_token=admissionToken;
+  if(admissionToken && pendingVariantAdmission)extra.canonical_pending_variants=true;
   const { response, payload } = await item4PulsePipelineStage(env, "i3", { extra }, "I3");
   if (!response.ok || payload?.status === "error") {
     const failure = new HttpError(502, payload?.message || payload?.error || `Python I3 returned HTTP ${response.status}`);

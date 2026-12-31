@@ -1,3 +1,4 @@
+import {pendingVariantAdmissionEnabled} from "./canonical-admission-batch.mjs";
 import {summarizeSelectedHandoffTurn} from "./idea-production-handoff-sla.mjs";
 import {recordReadyCapacityRetryHint} from "./ready-production-queue.mjs";
 import test from "node:test";
@@ -218,12 +219,15 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
   const src=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
   const start=src.indexOf('stage = "claim";',src.indexOf("async function studioReadyProductionCronResume"));
   const block=src.slice(start,src.indexOf("const outcome =",start));
-  async function run({jobs=["a","b"],initialResult=null,slow=false,fail=false,release=true,globalRelease=true,deny=false,exactWake=null,returnedSnapshot=null}={}){
+  async function run({jobs=["a","b"],initialResult=null,slow=false,fail=false,release=true,globalRelease=true,deny=false,exactWake=null,returnedSnapshot=null,metadataEnabled=true}={}){
     const events=[];
     let busy=false;
     const deps={
-      env:{},authorization:{},ctx:{},selected:jobs.map(idea_id=>({idea_id})),exactCompletion:null,
+      env:{STUDIO_PENDING_VARIANT_ADMISSION_ENABLED:String(metadataEnabled)},authorization:{},ctx:{},selected:jobs.map(idea_id=>({idea_id})),exactCompletion:null,
       capacityRetryCandidate:null,exactWake,canonicalReturned:new Map(returnedSnapshot?[[returnedSnapshot.idea_id,returnedSnapshot]]:[]),summarizeSelectedHandoffTurn,recordReadyCapacityRetryHint,
+      pendingVariantAdmissionEnabled,canonicalBatch:null,
+      readyProductionRead:async(_,idea_id)=>{assert.equal(busy,false);events.push("read"+idea_id);return {idea_id,status:"retry_wait",admission_turn_yield:"verified_master_plan_pending_variants"};},
+      runExactCanonicalAdmissions:async(rows)=>{assert.equal(busy,false);events.push("metadata"+rows.map(r=>r.idea_id).join(","));return {selected:rows.length,results:[],stopped:false};},
       startedAt:new Date(Date.now()-(slow?46000:0)).toISOString(),
       recordRun:async(status,detail)=>{
         assert.equal(status,"running");
@@ -262,6 +266,11 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
   }
   assert.deepEqual(await run({jobs:[]}),[]);
   const first=["claima","workafalse","releasea"];
+  const yieldResult={idea_id:"a",status:"retry_wait",stage:"waiting_variants",admission_turn_yield:"verified_master_plan_pending_variants"};
+  assert.deepEqual(await run({jobs:["a"],initialResult:yieldResult}),[...first,"reada","metadataa"]);
+  assert.deepEqual(await run({jobs:["a"],initialResult:yieldResult,release:false}),first);
+  assert.deepEqual(await run({jobs:["a"],initialResult:yieldResult,globalRelease:false}),first);
+  assert.deepEqual(await run({jobs:["a"],initialResult:yieldResult,metadataEnabled:false}),first);
   assert.deepEqual(await run(),[...first,"claimb","workbtrue","releaseb"]);
   assert.deepEqual(await run({returnedSnapshot:{idea_id:"a",status:"queued",canonical_preparation_required:true}}),[...first,"claimb","workbtrue","releaseb"]);
   for(const stage of ["awaiting_i4_parent","waiting_assets","waiting_variants","production_backpressure"]){
@@ -278,3 +287,4 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
   assert.deepEqual(await run({deny:true}),["claima","denieda","claimb","deniedb"]);
   assert.deepEqual(await run({jobs:["a"],deny:true,exactWake:{idea_id:"a"}}),["claima"]);
 });
+

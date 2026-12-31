@@ -107,3 +107,52 @@ test("unstarted preflight returns to preparation only after exact broker release
  assert.equal(uncertain.stopped,true);assert.equal(uncertain.results[0].status,"unverified");
  assert.equal(selectCanonicalAdmissionBatch([{...j,canonical_preparation_required:true}],now).length,0);
 });
+
+test("pending-source canary requires Runner capability and restricted to exact ordered six-video source scope",async()=>{
+  const {pendingVariantAdmissionScope,pendingVariantAdmissionEnabled}=await import("./canonical-admission-batch.mjs");
+  const j=job(1); j.handoff_clock.source="selected_vo_acceptance";
+  j.handoff_clock.automatic_library_arming={status:"verified"};
+  const idea={id:j.idea_id,fields:{Candidate_Status:"Approved"}};
+  const request={id:j.production_request_id,fields:{Studio_Variant_Status:"Preparing",Production_Notes:"origin=autonomous"}};
+  const plan={items:[["Facebook","Reel"],["Facebook","Story"],["Instagram","Reel"],["Instagram","Story"],["TikTok","Video Draft"],["YouTube","Short"]].map(([platform,output_type])=>({platform,output_type,aspect_ratio:"9:16"}))};
+  const masters=j.handoff_clock.selected_ids.map(id=>({media_asset_record_id:id,google_drive_file_id:"drive"+id,mime_type:"image/jpeg"}));
+  assert.equal(pendingVariantAdmissionEnabled({}),false);
+  assert.equal(pendingVariantAdmissionEnabled({STUDIO_PENDING_VARIANT_ADMISSION_ENABLED:"true"}),false);
+  assert.equal(pendingVariantAdmissionEnabled({},true),true);
+  assert.equal(pendingVariantAdmissionEnabled({STUDIO_PENDING_VARIANT_ADMISSION_ENABLED:"false"},true),false);
+  const qualify=(a=idea,b=request,c=plan,d=masters,k=j)=>pendingVariantAdmissionScope(k,a,b,c,d);
+  assert.equal(qualify(),true);
+  assert.equal(qualify(idea,request,plan,[...masters].reverse()),false);
+  assert.equal(qualify(idea,request,{items:plan.items.slice(1)},masters),false);
+  assert.equal(qualify(idea,request,{items:[...plan.items.slice(1),plan.items[1]]},masters),false);
+  assert.equal(qualify(idea,request,plan,[{...masters[0],google_drive_file_id:""},masters[1]]),false);
+  assert.equal(qualify(idea,request,plan,[{...masters[0],mime_type:"video/mp4"},masters[1]]),false);
+  assert.equal(qualify(idea,{...request,fields:{...request.fields,Production_Notes:"factory-revision"}},plan,masters),false);
+  assert.equal(qualify(idea,request,plan,masters,{...j,handoff_clock:{...j.handoff_clock,automatic_library_arming:{status:"unverified"}}}),false);
+});
+
+test("only authenticated successful canonical broker response negotiates pending media",async()=>{
+ const env={PIPELINE_RUNNER_URL:"https://runner.example",PIPELINE_RUNNER_SHARED_SECRET:"test"};
+ let caps=[];
+ const transport=async()=>new Response(JSON.stringify({ok:true,admitted:true,lane:"canonical_metadata_only",pending_variant_admission:"studio.pending-variant-admission.1"}));
+ assert(await canonicalAdmissionLease(env,"claim",rec(1),randomUUID(),{transport,onCapabilities:x=>caps.push(x)}));
+ assert.deepEqual(caps,[true]);
+ assert(await canonicalAdmissionLease(env,"claim",rec(1),randomUUID(),{transport:async()=>new Response(JSON.stringify({ok:true,admitted:true,lane:"canonical_metadata_only"})),onCapabilities:x=>caps.push(x)}));
+ assert.deepEqual(caps,[true,false]);
+});
+
+test("admitted identities cannot be scheduled, published or rendered until Producer stamps source",async()=>{
+ const {pendingVariantOutputSeed}=await import("./canonical-admission-batch.mjs");
+ const seed={Content_Item:[rec(12)],Production_Request_Output:[rec(13)],Platform:"YouTube",Platform_Output_Type:"Short",
+  Do_Not_Publish:true,Render_Status:"Ready for Render",Publish_Status:"Ready",Review_Status:"Approved",
+  Auto_Publish_Enabled:true,Selected_Assets_JSON:"stale",Render_Clip_List_JSON:"stale",Composition_ID:"stale",
+  Remotion_Job_ID:"stale",Final_File_URL:"stale",Scheduled_Post_Date:"2026-12-31T22:00:00Z"};
+ const out=pendingVariantOutputSeed(seed);
+ assert.equal(out.Output_Status,"In Production"); assert.equal(out.Render_Status,null);
+ assert.equal(out.Review_Status,"Pending Review");assert.equal(out.Publish_Status,"Not Ready");
+ assert.equal(out.Auto_Publish_Enabled,false);assert.equal(out.Do_Not_Publish,true);
+ assert.equal(out.Asset_Need_Status,"Not Needed");
+ for(const k of ["Selected_Assets_JSON","Render_Clip_List_JSON","Composition_ID","Remotion_Job_ID","Final_File_URL"])assert.equal(out[k],null);
+ assert(!("Scheduled_Post_Date" in out));assert.deepEqual(out.Content_Item,seed.Content_Item);assert.deepEqual(out.Production_Request_Output,seed.Production_Request_Output);
+ assert.equal(seed.Render_Status,"Ready for Render");
+});
