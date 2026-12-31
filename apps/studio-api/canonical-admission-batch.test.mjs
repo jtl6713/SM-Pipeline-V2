@@ -174,12 +174,13 @@ test("restored pending crop admission requires its separate capability and exact
  const masters=selected.map(id=>({media_asset_record_id:id,google_drive_file_id:"drive"+id,mime_type:"image/jpeg"}));
  const qualify=(i=idea,r=request,p=plan,m=masters,supported=true)=>pendingVariantAdmissionScope(j,i,r,p,m,{restoredSupported:supported});
  assert.equal(qualify(),true);
+ assert.equal(qualify(idea,{...request,fields:{...request.fields,Content_Profile:[],Studio_Production_Job_JSON:"{}"}}),true);
  assert.equal(qualify(idea,request,plan,masters,false),false);
  for(const patch of [{Studio_Hold_At:"held"},{Studio_Production_Mode:"manual"},{Studio_Photo_Wait_Status:"Waiting"},{Studio_Matched_Media_Assets:[...selected].reverse()},{Candidate_Status:"Promoted"},
    {Studio_Temporary_Manual_Release_5787:{...idea.fields.Studio_Temporary_Manual_Release_5787,owner_record_id:rec(999)}}]){
    assert.equal(qualify({...idea,fields:{...idea.fields,...patch}}),false,JSON.stringify(patch));
  }
- for(const patch of [{Content_Profile:[rec(999)]},{Request_Status:"Submitted"},{Studio_Production_Job_JSON:"{}"},
+ for(const patch of [{Content_Profile:[rec(999)]},{Request_Status:"Submitted"},{Studio_Production_Job_JSON:"{\"job_id\":\"existing\"}"},{Studio_Production_Job_JSON:"invalid"},
    {Production_Notes:"origin=prepare-to-review\n[factory-revision"},{Active:false},{Master_Content_Type:"Carousel"}]){
    assert.equal(qualify(idea,{...request,fields:{...request.fields,...patch}}),false,JSON.stringify(patch));
  }

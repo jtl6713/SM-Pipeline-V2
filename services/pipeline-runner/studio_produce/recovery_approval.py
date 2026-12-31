@@ -97,12 +97,17 @@ def _restored_pending_variant_authority(fields, idea_fields, request_id, idea_id
         and valid_time and not paused
         and receipt.get("idea_id") == idea_id and receipt.get("request_id") == request_id
         and isinstance(profile, list) and len(profile) == 1 and REC_ID.fullmatch(str(profile[0]))
-        and receipt.get("profile_id") == profile[0] and fields.get("Content_Profile") == profile
+        and receipt.get("profile_id") == profile[0]
+        # The migrated request lacks a separate typed profile FK; sole
+        # typed Idea ownership is checked below. A conflicting projection
+        # is not a hollow one and must always fail closed.
+        and (fields.get("Content_Profile") in (None, []) or fields.get("Content_Profile") == profile)
         and idea_fields.get("Candidate_Status") == "Approved"
         and not idea_fields.get("Studio_Selected_VO_Receipt") and not idea_fields.get("Studio_Selected_VO_Pending")
         and idea_fields.get("Studio_Photo_Wait_Status") in (None, "", "Not Needed")
         and fields.get("Studio_Variant_Status") in (None, "", "None", "Preparing", "Not Started")
-        and not fields.get("Studio_Production_Job_JSON")
+        and (fields.get("Studio_Production_Job_JSON") in (None, "") or
+             _unpack(fields.get("Studio_Production_Job_JSON"), None) == {})
         and fields.get("Master_Content_Type") == "Vertical Short Video"
         and re.search(r"(?:^|\s)origin=prepare-to-review(?:\s|$)", notes)
         and not re.search(r"factory[-_ ]revision|origin=(?:finished-video|az-finished-video|vibe-cut|story-first|scripted-short)", notes, re.I)

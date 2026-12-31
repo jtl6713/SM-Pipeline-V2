@@ -16,12 +16,25 @@ export function pendingVariantAdmissionScope(job,idea,request,plan,masters,{rest
   const rows=Array.isArray(plan?.items)?plan.items:[];
   const actual=rows.map(x=>[x.platform,x.output_type,x.aspect_ratio].join("/")).sort();
   const selected=c?.selected_ids;
+  // Legacy requests have no separate profile FK. The current authorized
+  // Idea receipt supplies that profile only for an exactly bound request;
+  // the caller and Runner independently verify the typed sole-owner FK.
+  // Never replace a nonempty or malformed request profile.
+  const hollowProfile=r.Content_Profile==null||(Array.isArray(r.Content_Profile)&&!r.Content_Profile.length);
+  const restoredRequest=hollowProfile?{...request,fields:{...r,Content_Profile:[c?.profile_id]}}:request;
+  const emptyJob=()=>{
+    const value=r.Studio_Production_Job_JSON;
+    if(value==null||value==="")return true;
+    try{const parsed=typeof value==="string"?JSON.parse(value):value;
+      return parsed!==null&&typeof parsed==="object"&&!Array.isArray(parsed)&&!Object.keys(parsed).length;
+    }catch{return false;}
+  };
   const restored=c?.source==="temporary_manual_release" && restoredSupported===true &&
     JSON.stringify(restoredIdeaReceiptDiscoveryClock(idea))===JSON.stringify(c) &&
-    genericHandoffRequestMatches(c,request,Array.isArray(masters)?masters.map(a=>a?.media_asset_record_id):[]) &&
+    genericHandoffRequestMatches(c,restoredRequest,Array.isArray(masters)?masters.map(a=>a?.media_asset_record_id):[]) &&
     r.Active===true && !r.Test_Run_ID && ["Draft","Ready"].includes(r.Request_Status) &&
     !(r.Promoted_Content_Item||[]).length && !r.Studio_Production_Handoff_Receipt &&
-    !r.Studio_Production_Job_JSON && r.Master_Content_Type==="Vertical Short Video" &&
+    emptyJob() && r.Master_Content_Type==="Vertical Short Video" &&
     r.Studio_Master_Asset_Status==="Ready" && r.Studio_Output_Plan_Status==="Ready" &&
     /(?:^|\s)origin=prepare-to-review(?:\s|$)/.test(String(r.Production_Notes||"")) &&
     !ideaManagePhotoPauseActive(i.Production_Config_Notes) &&

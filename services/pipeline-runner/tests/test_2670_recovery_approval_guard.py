@@ -279,6 +279,8 @@ def test_owner_restored_pending_variant_admission_requires_exact_receipt_and_ori
     def check():
         return validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,automatic_only=True,pending_variants=True)
     assert check()["enabled"]==6
+    fields.update(Content_Profile=[], Studio_Production_Job_JSON="{}")
+    assert check()["enabled"]==6
     with pytest.raises(ValueError):
         validate_recovery_promotion_authority(REQ,IDEA,client=client,rest=rest,automatic_only=True)
     for target,key,invalid in [
@@ -287,7 +289,8 @@ def test_owner_restored_pending_variant_admission_requires_exact_receipt_and_ori
         (idea,"Studio_Selected_VO_Pending",{"status":"queued"}),
         (idea,"Studio_Temporary_Manual_Release_5787",{**idea["Studio_Temporary_Manual_Release_5787"],"request_id":IDEA}),
         (idea,"Studio_Temporary_Manual_Release_5787",{**idea["Studio_Temporary_Manual_Release_5787"],"audit_id":"forged"}),
-        (fields,"Content_Profile",[REQ]),(fields,"Studio_Production_Job_JSON","{}"),
+        (fields,"Content_Profile",[REQ]),(fields,"Studio_Production_Job_JSON",'{"job_id":"existing"}'),
+        (fields,"Studio_Production_Job_JSON","invalid"),
         (fields,"Production_Notes","origin=prepare-to-review\n[factory-revision"),
         (fields,"Master_Content_Type","Carousel"),(fields,"Studio_Output_Plan_JSON",{"items":specs[:5]}),
         (fields,"Studio_Master_Assets_JSON",fields["Studio_Master_Assets_JSON"][::-1]),
