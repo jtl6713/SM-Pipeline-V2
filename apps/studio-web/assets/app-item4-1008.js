@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1249-web-photo-commons-search";
+  const BUILD_ID = "item4-0.6.1250-web-photo-place";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18419,7 +18419,9 @@ function timedScriptAssetLabel(asset, index) {
       return `<label class="idea-library-card" data-selected="${checked}">
         <input type="checkbox" data-web-photo="${escapeHtml(photo.key)}"${checked ? " checked" : ""}${busy ? " disabled" : ""}>
         <img src="${escapeHtml(webPhotoLink(photo.thumbnail_url))}" alt="${escapeHtml(photo.title)}" loading="lazy" referrerpolicy="no-referrer">
-        <span>${escapeHtml(photo.title)}</span>
+        ${photo.place_notice ? `<strong class="error-text idea-web-photo-place">${escapeHtml(photo.place_notice)}</strong>` : ""}
+        <span title="${escapeHtml(photo.title)}">${escapeHtml(photo.title)}</span>
+        ${photo.description && photo.description !== photo.title ? `<span class="idea-web-photo-description" title="${escapeHtml(photo.description)}">${escapeHtml(photo.description)}</span>` : ""}
         <em class="idea-library-card-tag">${escapeHtml(`${photo.width} × ${photo.height} · ${photo.license}`)}</em>
         <span>${escapeHtml(photo.credit)}</span>
         ${photo.notice ? `<span class="error-text">${escapeHtml(photo.notice)}</span>` : ""}
@@ -18507,6 +18509,8 @@ function timedScriptAssetLabel(asset, index) {
     if (!activeIdea?.id || ideaWebPhotos.busy || !ideaWebPhotos.selected.size || !candidateMediaUiAllowed(activeIdea)) return;
     const ideaId = activeIdea.id, profileId = String(activeIdea.content_profile_links?.[0] || "");
     const picked = ideaWebPhotos.photos.filter((photo) => ideaWebPhotos.selected.has(photo.key));
+    const elsewhere = picked.filter((photo) => photo.place_notice);
+    if (elsewhere.length && !window.confirm(`${elsewhere.length} of these photos may show a different place:\n\n${elsewhere.map((photo) => `${photo.title}\n${photo.place_notice}`).join("\n\n")}\n\nAdd them anyway?`)) return;
     const sequence = ++ideaWebPhotos.sequence;
     const batchId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${String(Math.random()).slice(2)}`;
     const base = `/api/ideas/${encodeURIComponent(ideaId)}`;
@@ -18522,7 +18526,7 @@ function timedScriptAssetLabel(asset, index) {
       try {
         // No automatic retry: a second request could store the photo twice.
         const receipt = await api(`${base}/web-photos`, { method: "POST", timeoutMs: 180000, retries: 0,
-          body: JSON.stringify({ provider: photo.provider, id: photo.id, content_profile_id: profileId }) });
+          body: JSON.stringify({ provider: photo.provider, id: photo.id, content_profile_id: profileId, ...(photo.place_notice ? { place_confirmed: true } : {}) }) });
         saved = collectLibraryClassifyIds(receipt);
         if (!saved.length) throw new Error("The save was not confirmed.");
         await api(`${base}/uploaded-assets`, { method: "POST", timeoutMs: 45000, retries: 1,

@@ -45,3 +45,5 @@
 2026-12-30 CT — 0.6.1248-idea-web-photos: Find web photos panel in the Idea drawer; a person ticks every photo.
 
 2026-12-30 CT — 0.6.1249-web-photo-commons-search: The Wikimedia text search runs in the operator browser because Wikimedia limits searches from cloud servers.
+
+2026-12-31 CT — 0.6.1250-web-photo-place: The web photos panel shows the source description and a different-place warning, and asks before adding a flagged photo.

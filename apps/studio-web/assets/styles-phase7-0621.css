@@ -150,6 +150,8 @@
 .idea-web-photos .idea-library-picker-body{max-height:520px}
 .idea-web-photos .idea-library-card{align-content:start}
 .idea-web-photos .idea-library-card img{aspect-ratio:9/16}
+.idea-web-photo-place{font-size:.7rem;line-height:1.35}
+.idea-web-photos .idea-library-card .idea-web-photo-description{color:var(--muted);-webkit-line-clamp:4}
 .idea-web-photos .idea-library-card a{font-size:.68rem;font-weight:700;color:#087a65}
 .scripted-short-scene{display:grid;grid-template-columns:7.5rem 1fr;gap:8px 12px;padding:10px 0;border-top:1px solid var(--line)}
 .scripted-short-scene strong{display:block}

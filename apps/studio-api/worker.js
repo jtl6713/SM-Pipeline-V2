@@ -1642,7 +1642,8 @@ export default {
           // Previous release: 0.10.1566-idea-web-photos
           // Previous release: 0.10.1567-web-photo-redirect
           // Previous release: 0.10.1568-web-photo-commons-search
-          version: "0.10.1569-idea-upload-link",
+          // Previous release: 0.10.1569-idea-upload-link
+          version: "0.10.1570-web-photo-place",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
