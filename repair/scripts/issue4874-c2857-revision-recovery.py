@@ -128,7 +128,7 @@ def main():
         url=PROJECT+"/rest/v1/content_items"
         params={"id":"eq."+P,"updated_at":"eq."+p["updated_at"],"voiceover_status":"eq.Ready","extras":"eq."+json.dumps(e,separators=(",",":"),ensure_ascii=False),"select":"id"}
         prepared=requests.Request("PATCH",url,params=params).prepare()
-        if len(prepared.url)>7000:
+        if len(prepared.url)>7800:
             mark("CAS_URL_BYTES",len(prepared.url));mark("STATE","atomic_sql_required")
             return
         answer=pack(s.patch(url,params=params,headers={**headers,"Prefer":"return=representation"},json={"extras":new},timeout=(5,20),allow_redirects=False,stream=True),"supabase",4096)
