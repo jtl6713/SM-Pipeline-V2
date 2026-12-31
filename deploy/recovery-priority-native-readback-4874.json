@@ -12,7 +12,7 @@
   "source_min_observed_at": "2026-12-31T04:54:26Z",
   "previous_idea_slot": 29978215,
   "verify_agent_activity_snapshot_only": true,
-  "wait_for_handoff_entry_seconds": 180,
+  "wait_for_handoff_entry_seconds": 0,
   "tracked_publication_cohort": [
     {
       "id": "rec0tpRfm4wjlCRBo",

@@ -2235,6 +2235,12 @@ def main():
         ds=raw.get("result",{}).get("deployments",[])
         vs=ds[0].get("versions",[]) if ds else []
         if len(vs)!=1 or vs[0].get("percentage")!=100 or vs[0].get("version_id")!=expected:
+            # Version UUIDs and traffic percentages are release metadata, not
+            # credentials. Identify the mismatched lane without accepting it.
+            actual=[{"version":v.get("version_id"),"percentage":v.get("percentage")} for v in vs[:4]
+                    if isinstance(v,dict) and re.fullmatch(r"[a-f0-9-]{36}",str(v.get("version_id","")))
+                    and type(v.get("percentage")) in (int,float)]
+            print("PIN_MISMATCH_5787="+json.dumps({"lane":"source" if script==SOURCE else "target","expected":expected,"actual":actual,"versionCount":len(vs)},separators=(",",":")),flush=True)
             raise ValueError("active_version_mismatch")
     def pins():
         pin(SOURCE,expected_source);pin(TARGET,expected_target)
@@ -2361,17 +2367,18 @@ def main():
         wait_seconds=m.get("wait_for_handoff_entry_seconds",0)
         if type(wait_seconds) is not int or wait_seconds not in (0,180):raise ValueError("invalid_sla_wait_budget")
         # The one protected observer may wait up to three minutes for a natural
-        # successful entry. While waiting, read only this one bounded R2 key,
-        # at most seven times and never invoke any Worker or database operation.
+        # newly-armed strict 60-second admission, not a late arming or merely a
+        # successful approved/eligible clock. Read one bounded R2 key at most
+        # seven times; never invoke a Worker, database or synthetic production.
         if wait_seconds:
-            key,cap=ACTIVITY_KEYS["handoff_proof"]
+            key,cap=ACTIVITY_KEYS["ready_run"]
             stop=time.monotonic()+wait_seconds
             for attempt in range(7):
                 pins()
                 try: raw_proof=get(prefix+quote(key,safe=""),cap)
                 except (ValueError, KeyError, TypeError): raw_proof=None
-                proof=handoff_entry_snapshot(raw_proof,now_ms(),min_at)
-                if proof.get("withinTarget") or proof.get("status")=="unverified" or time.monotonic()>=stop:break
+                proof=canonical_admission_snapshot(raw_proof,now_ms(),min_at)
+                if proof.get("newlyArmedWithinTarget",0)>0 or proof.get("status")=="unverified" or time.monotonic()>=stop:break
                 if attempt<6:time.sleep(min(30,max(0,stop-time.monotonic())))
         records={}
         for name,(key,cap) in ACTIVITY_KEYS.items():
