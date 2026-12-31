@@ -45,7 +45,7 @@ export function carouselAp1cImageUrlHealCooling(row, nowMs = Date.now()) {
 }
 
 export function carouselAp1cImageUrlHealPatch(row, nowMs = Date.now(), {assetPrepOnly = false,orphanedLock = null} = {}) {
-  if (!carouselAp1cImageUrlSticky(row)) return null;
+  if (!carouselAp1cImageUrlRecoveryCandidate(row, nowMs) || (row.ig_carousel_status === "Ready for Asset Prep" && !assetPrepOnly)) return null;
   if (carouselAp1cImageUrlHealCooling(row, nowMs)) return null;
   const bag = bagOf(row);
   if(orphanedLock&&(!assetPrepOnly||JSON.stringify(orphanedLock)!==JSON.stringify(orphanedAp1cLock(row,nowMs))))return null;
@@ -128,6 +128,17 @@ const futureScheduledAP0C=(row,nowMs)=>row?.publish_status==="Ready to Schedule"
 // attempt clocks match, the first AP1C request was definitively rejected,
 // and the full native package proves no later child/parent/publish activity.
 // The seven-day floor is intentionally far beyond any live Worker lease.
+// A previous metadata-only schedule recovery can already have returned the
+// output to AP0C before the old, definitive AP1C parameter error was cleared.
+// Keep the public AP1C exclusion predicate unchanged. Admit this separate
+// future-only recovery state to the same bounded sweep, not to AP1C delivery.
+function carouselAp1cImageUrlRecoveryCandidate(row, nowMs) {
+  if (carouselAp1cImageUrlSticky(row)) return true;
+  return row?.ig_carousel_status === "Ready for Asset Prep" &&
+    futureScheduledAP0C(row, nowMs) &&
+    CHILD_REJECTION.test(text(bagOf(row).IG_Carousel_Error_Message)) &&
+    carouselAp1cImageUrlSticky({...row, ig_carousel_status:"Assets Ready"});
+}
 const ORPHAN_LOCK_AGE_MS=7*24*60*60*1000;
 function orphanedAp1cLock(row,nowMs){
  const bag=bagOf(row),at=text(bag.Publish_Locked_At),started=text(bag.Publish_Started_At),attempt=text(bag.Last_Publish_Attempt_At);
@@ -149,7 +160,7 @@ export function carouselAp1cApprovalReason(row,nowMs=Date.now()){
 }
 export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
   const bag=bagOf(row);
-  if(!carouselAp1cImageUrlSticky(row)||!REC.test(row.airtable_record_id||""))return blocked("candidate_state_changed");
+  if(!carouselAp1cImageUrlRecoveryCandidate(row,nowMs)||!REC.test(row.airtable_record_id||""))return blocked("candidate_state_changed");
   const assetPrepOnly=futureScheduledAP0C(row,nowMs);
   const blockedApproval=carouselAp1cApprovalReason(row,nowMs);
   if(blockedApproval)return blocked(blockedApproval);
@@ -283,7 +294,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
   const imageUrl=encodeURIComponent('"*image_url is required*"');
   const scope="platform_outputs?test_run_id=is.null&published_at=is.null&platform_post_url=is.null"
     +"&platform=eq.Instagram&platform_output_type=eq."+encodeURIComponent("Instagram Carousel")
-    +"&ig_carousel_status=eq."+encodeURIComponent("Assets Ready")
+    +"&or=(ig_carousel_status.eq."+encodeURIComponent("Assets Ready")+",and(ig_carousel_status.eq."+encodeURIComponent("Ready for Asset Prep")+",publish_status.eq."+encodeURIComponent("Ready to Schedule")+",scheduled_post_date.gt."+encodeURIComponent(new Date(nowMs).toISOString())+"))"
     +"&error_messages->>IG_Carousel_Error_Message.ilike."+imageUrl;
   const fieldSelect=[
     "id","airtable_record_id","output_number","content_profile_id","platform","platform_output_type","studio_output_type",
@@ -333,7 +344,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       if(!Array.isArray(current)||current.length!==1||current[0].airtable_record_id!==id||
           current[0].output_number!==candidate.output_number)return deferred("exact_output_unverified");
       const row=current[0];
-      if(!carouselAp1cImageUrlSticky(row)||carouselAp1cImageUrlHealCooling(row,nowMs))return deferred("changed_or_cooldown");
+      if(!carouselAp1cImageUrlRecoveryCandidate(row,nowMs)||carouselAp1cImageUrlHealCooling(row,nowMs))return deferred("changed_or_cooldown");
       // Cheap fences before reading the existing 2–10 approved slides.
       const approvalReason=carouselAp1cApprovalReason(row,nowMs);
       if(approvalReason)return deferred(approvalReason);
@@ -377,7 +388,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].independent_external_head_r2_match_count=publicProof.externalProofCount;
       if(provenanceRepaired)patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].provenance_repaired_slide_count=provenanceRepaired;
       const updated=await write("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)
-        +"&published_at=is.null&ig_carousel_status=eq."+encodeURIComponent("Assets Ready"),
+        +"&published_at=is.null&ig_carousel_status=eq."+encodeURIComponent(row.ig_carousel_status),
         {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Publish_Started_At","Last_Publish_Attempt_At","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs","IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count",...RENDER_REVIEW_HOLD_FIELDS,"SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]});
       return Array.isArray(updated)&&updated.length===1&&updated[0].airtable_record_id===id
         ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:provenanceRepaired?"owner_exact_source_provenance_repaired":decision.proof,externalHeadProofCount:publicProof.externalProofCount}],deferred:[],...(provenanceRepaired?{provenanceRestored:provenanceRepaired}:{})}
@@ -391,5 +402,6 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
     return result;
   });}catch(error){return {healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified"};}
 }
+
 
 
