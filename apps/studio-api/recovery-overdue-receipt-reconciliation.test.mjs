@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {nativeStoryEvent,nativeFacebookStoryEvent,storyReceiptKey} from './native-story-receipt-capture.mjs';
 import {OVERDUE_LEDGER_KEY,recordOverdueObservation,readOverdueLedger,applyOverdueOutcomes,overdueRetryDelay,enrollFactoryReceiptCohort,recordNativeStoryCapture} from './recovery-overdue-accountability.mjs';
-import {reconcileOverdueReceipts,overdueProviderIdentity,OVERDUE_RECEIPT_KEYS,overdueReceiptQuery} from './recovery-overdue-receipt-reconciliation.mjs';
+import {reconcileOverdueReceipts,planOverdueReceiptRows,overdueProviderIdentity,OVERDUE_RECEIPT_KEYS,overdueReceiptQuery} from './recovery-overdue-receipt-reconciliation.mjs';
 import {makeOverdueProviderVerifier} from './recovery-overdue-provider-receipts.mjs';
 import {PRODUCTION_PROFILE_UUIDS} from './fbs4-exact-receipt-3096.mjs';
 import {readHistoricalPastDuePriority} from './recovery-past-due-handoff.mjs';
@@ -455,4 +455,28 @@ test('audited retirement uses one existing projected read, no provider call, and
  }});
  assert.equal(reads,1);assert.deepEqual(result.retired,[p.id]);assert.deepEqual(result.resolved,[]);assert.equal(result.providers,0);assert.equal(result.open,0);
  const {ledger}=await readOverdueLedger(bucket,at);assert.equal(ledger.resolved.length,0);assert.equal(ledger.factoryDiagnosticObservations[0].ownerRetirement.kind,'owner_retired_facebook_story');
+});
+
+function retirementPlanEntry(p,at,patch={}){
+ return {id:p.id,profileId:Object.keys(PRODUCTION_PROFILE_UUIDS).find(k=>PRODUCTION_PROFILE_UUIDS[k]===p.profileUuid),platform:'Facebook',state:'verification_required',source:'factory_diagnostic_story_no_media',firstSeen:at-60000,lastSeen:at-60000,nextCheckAt:at+3600000,reason:'owner_or_safety_hold',...patch};
+}
+test('audited backlog borrows unused slots without increasing the eight-row read or starving due provider work',()=>{
+ const at=FACEBOOK_STORY_RETIREMENT_AUDITED_AT+60000;
+ const retirement=FACEBOOK_STORY_RETIREMENT_SCOPE.slice(0,10).map(p=>retirementPlanEntry(p,at));
+ const ordinary=Array.from({length:5},(_,i)=>({...member(101+i,'Instagram'),state:'verification_required',nextCheckAt:at-100}));
+ const planned=planOverdueReceiptRows({entries:[...retirement,...ordinary]},at,8);
+ assert.equal(planned.length,8);assert.equal(planned.filter(e=>e.platform==='Facebook').length,5);
+ assert.deepEqual(planned.slice(5).map(e=>e.id),ordinary.slice(0,3).map(e=>e.id));
+ assert.equal(new Set(planned.map(e=>e.id)).size,8);
+ assert.equal(planOverdueReceiptRows({entries:retirement},at,8).length,8);
+});
+test('capture and diagnostic allocations stay reserved and evidence mismatches remain backed off',()=>{
+ const at=FACEBOOK_STORY_RETIREMENT_AUDITED_AT+60000;
+ const retirement=FACEBOOK_STORY_RETIREMENT_SCOPE.slice(0,10).map(p=>retirementPlanEntry(p,at));
+ retirement[1].reason='owner_retirement_evidence_mismatch';
+ const ordinary=[{...member(101,'Instagram'),state:'verification_required',nextCheckAt:at-100}];
+ const planned=planOverdueReceiptRows({entries:[...retirement,...ordinary]},at,5,retirement[0].id);
+ assert.equal(planned.length,5);assert.equal(planned.some(e=>e.id===retirement[0].id||e.id===retirement[1].id),false);
+ assert.equal(planned.at(-1).id,ordinary[0].id);
+ assert.equal(planOverdueReceiptRows({entries:retirement},at,0).length,0);
 });
