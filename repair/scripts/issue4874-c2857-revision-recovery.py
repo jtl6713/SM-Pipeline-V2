@@ -44,10 +44,10 @@ def scope(o,d,c):
     need(len(o)==len(d)==6 and {x["id"] for x in o}==set(IDS) and {x["platform_output_id"] for x in d}==set(IDS) and len({(x["platform"],x["studio_output_type"]) for x in o})==6 and not c,"family_or_claim_changed")
     dest={x["platform_output_id"]:x for x in d}
     for x in o:
-        bad=[k for k in ("do_not_publish","test_run_id","published_at","platform_post_url","remotion_job_id","production_approved_at","youtube_scheduled_publish_at","final_file_url","studio_preview_url","publish_status","youtube_stage") if x.get(k)]
-        if x.get("studio_scheduled_at"):
-            a=x["studio_scheduled_at"]; b=dest[x["id"]].get("scheduled_at")
-            if not b or datetime.fromisoformat(a.replace("Z","+00:00"))!=datetime.fromisoformat(b.replace("Z","+00:00")):bad.append("studio_scheduled_at")
+        bad=[k for k in ("do_not_publish","test_run_id","published_at","platform_post_url","remotion_job_id","production_approved_at","final_file_url","studio_preview_url","publish_status","youtube_stage","yt_id","yt_job","post_id","yt_receipt") if x.get(k)]
+        for k in ("studio_scheduled_at","youtube_scheduled_publish_at"):
+            a=x.get(k); b=dest[x["id"]].get("scheduled_at")
+            if a and (not b or datetime.fromisoformat(a.replace("Z","+00:00"))!=datetime.fromisoformat(b.replace("Z","+00:00")) or (k.startswith("youtube") and x["platform"]!="YouTube")):bad.append(k)
         if x.get("publish_hold_set_at") and not (x.get("publish_hold_released_at") and x["publish_hold_released_at"]>=x["publish_hold_set_at"]):bad.append("hold")
         if x["output_number"]!=IDS[x["id"]] or x["output_status"]!="In Production" or x["render_status"] not in (None,"Ready for Render") or x["review_status"] not in (None,"Pending Review"):bad.append("status")
         if bad:
@@ -81,7 +81,7 @@ def main():
     def one(table,id,select):
         rec=rows(table,{"id":"eq."+id,"select":select});need(len(rec)==1,"identity_not_unique");return rec[0]
     def family():
-        o=rows("platform_outputs",{"content_item_id":"eq."+P,"select":"id,output_number,platform,studio_output_type,output_status,render_status,review_status,do_not_publish,test_run_id,published_at,platform_post_url,publish_status,youtube_stage,remotion_job_id,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,publish_hold_set_at,publish_hold_released_at,updated_at"})
+        o=rows("platform_outputs",{"content_item_id":"eq."+P,"select":"id,output_number,platform,studio_output_type,output_status,render_status,review_status,do_not_publish,test_run_id,published_at,platform_post_url,publish_status,youtube_stage,yt_id:error_messages->>YouTube_Video_ID,yt_job:error_messages->>YouTube_Upload_Job_ID,post_id:error_messages->>Platform_Post_ID,yt_receipt:error_messages->>Platform_Publish_Response,remotion_job_id,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,publish_hold_set_at,publish_hold_released_at,updated_at"})
         d=rows("production_request_outputs",{"production_request_id":"eq."+R,"enabled":"eq.true","select":"id,platform_output_id,scheduled_at,updated_at"})
         c=rows("studio_render_claims_4403",{"output_id":"in.("+",".join(IDS)+")","state":"in.(claimed,attached)","select":"output_id"})
         scope(o,d,c)
@@ -138,7 +138,7 @@ def main():
         mark("OLD_REVISION_RECONCILED")
     finally:
         gov.release_worker_heavy(IR,token)
-        mark("CALLS",json.dumps(counts,separators=(",",":"))); mark("BYTES",json.dumps(sizes,separators=(",",":")))
+        mark("CALLS",json.dumps(counts)); mark("BYTES",json.dumps(sizes))
     if not ownerless(path):
         mark("STATE","existing_producer_owner");return
     response=pack(s.post("http://127.0.0.1:3350/jobs/studio-produce/resume",headers=local,json={"production_request_record_id":RR},timeout=(5,30),allow_redirects=False,stream=True),"local",8192,202)
@@ -160,6 +160,13 @@ if __name__=="__main__":
                 try:scope(changed,d,c)
                 except RuntimeError:pass
                 else:raise AssertionError("unsafe output accepted")
+            yt={**out[0],"platform":"YouTube","youtube_scheduled_publish_at":"2027-01-01T12:00:00Z"}
+            dp=[{**d[0],"scheduled_at":"2027-01-01T12:00:00+00:00"},*d[1:]]
+            scope([yt,*out[1:]],dp,[])
+            for amended in [dict(yt,yt_id="provider-id"),dict(yt,yt_job="pending-job"),dict(yt,post_id="posted"),dict(yt,yt_receipt="provider-response"),dict(yt,youtube_scheduled_publish_at="2027-01-01T13:00:00Z")]:
+                try:scope([amended,*out[1:]],dp,[])
+                except RuntimeError:pass
+                else:raise AssertionError("unsafe YouTube reservation accepted")
             mark("SELFTEST")
         else:main() # SELFTEST_END
     except Exception as e:

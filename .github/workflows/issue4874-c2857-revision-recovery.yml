@@ -67,15 +67,10 @@ jobs:
           packed=base64.b64encode(gzip.compress(source,compresslevel=9)).decode()
           expected=hashlib.sha256(source).hexdigest()
           command=r"""$ErrorActionPreference='Stop';
-          cd 'D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service';$t="$env:TEMP\$([guid]::NewGuid()).py"
-          try {
-          $m=[IO.MemoryStream]::new([Convert]::FromBase64String('@@PACKED@@'));$z=[IO.Compression.GzipStream]::new($m,[IO.Compression.CompressionMode]::Decompress);$f=[IO.File]::Create($t)
-          try {$z.CopyTo($f)} finally {$f.Dispose();$z.Dispose();$m.Dispose()}
-          if ((Get-FileHash $t).Hash -ne '@@HASH@@'){throw 'hash'}
+          cd 'D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
           $env:PYTHONPATH="$pwd";$env:PYTHONDONTWRITEBYTECODE='1'
-          & .\.venv\Scripts\python.exe $t
-          if ($LASTEXITCODE -ne 0){throw 'failed'}
-          } finally {rm -LiteralPath $t -ea SilentlyContinue}"""
+          & .\.venv\Scripts\python.exe -c "import gzip,base64,hashlib;b=gzip.decompress(base64.b64decode('@@PACKED@@'));assert hashlib.sha256(b).hexdigest()=='@@HASH@@';exec(compile(b,'c2857.py','exec'))"
+          if ($LASTEXITCODE -ne 0){throw 'failed'}"""
           command='\n'.join(line.strip() for line in command.splitlines()).replace("@@PACKED@@",packed).replace("@@HASH@@",expected)
           assert len(command)<8000,"Ops command size"
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
