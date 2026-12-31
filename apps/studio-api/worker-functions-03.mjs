@@ -1,3 +1,4 @@
+import { releaseVerifiedR2Object } from "./efficiency-agent.mjs";
 import { USABLE_PHOTO_RIGHTS, WEB_PHOTO_RIGHTS } from "./web-photo-search.mjs";
 import {nativeStoryEvent,nativeFacebookStoryEvent} from "./native-story-receipt-capture.mjs";
 import {recordNativeStoryCapture} from "./recovery-overdue-accountability.mjs";
@@ -5240,14 +5241,9 @@ export async function deletePublishedR2Keys(env, keys, { dryRun = false } = {}) 
       continue;
     }
     try {
-      const head = await env.STUDIO_MEDIA.head(key);
-      if (!head) {
-        missing.push(key);
-        continue;
-      }
-      await env.STUDIO_MEDIA.delete(key);
-      if (await env.STUDIO_MEDIA.head(key)) throw new Error("R2 deletion readback not verified");
-      deleted.push(key);
+      const outcome = await releaseVerifiedR2Object(env.STUDIO_MEDIA, key);
+      if (outcome === "missing") missing.push(key);
+      else deleted.push(key);
     } catch (error) {
       errors.push({ key, error: error?.message || String(error) });
     }
