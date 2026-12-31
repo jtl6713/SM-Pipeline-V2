@@ -3,6 +3,7 @@ import {existingLibraryNativeSelection,existingLibraryNarratedSelection} from '.
 import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseOpenProductionRequestRefsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
+import { USABLE_PHOTO_RIGHTS } from "./web-photo-search.mjs";
 import { mergeIdeaProductionNotes, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
 
 const ID = /^rec[A-Za-z0-9]+$/;
@@ -59,7 +60,7 @@ export function candidateUploadEligible(fields, asset, profileId) {
   const intake=Date.parse(a.Intake_Date || "");
   const created=Date.parse(fields.Create_Date || "");
   const exclusions=arr(a.Exclusion_Reasons).length || (!Array.isArray(a.Exclusion_Reasons) && str(a.Exclusion_Reasons));
-  return Boolean(asset?.id && arr(a.Content_Profile).length===1 && arr(a.Content_Profile)[0]===profileId && a.Media_Class==="Image" && str(a["Google Drive File ID"]) && a.Active!==false && !a.Do_Not_Use && a.Rights_Status==="Owned" && a.Asset_Status==="Available" && a.Raw_Source_Eligibility!=="Ineligible" && !exclusions && !/__\\d+x\\d+__|fill-crop-v\\d+/i.test(str(a["Asset Name"])) && /^LIB-[A-Za-z0-9]+$/.test(str(a.Studio_Transfer_ID)) && a.Intake_Status==="Created" && Number.isFinite(intake) && Number.isFinite(created) && intake>created);
+  return Boolean(asset?.id && arr(a.Content_Profile).length===1 && arr(a.Content_Profile)[0]===profileId && a.Media_Class==="Image" && str(a["Google Drive File ID"]) && a.Active!==false && !a.Do_Not_Use && USABLE_PHOTO_RIGHTS.has(a.Rights_Status) && a.Asset_Status==="Available" && a.Raw_Source_Eligibility!=="Ineligible" && !exclusions && !/__\\d+x\\d+__|fill-crop-v\\d+/i.test(str(a["Asset Name"])) && /^LIB-[A-Za-z0-9]+$/.test(str(a.Studio_Transfer_ID)) && a.Intake_Status==="Created" && Number.isFinite(intake) && Number.isFinite(created) && intake>created);
 }
 
 export function validateCandidateSelection(value) {

@@ -3,6 +3,7 @@
  * A selected/render manifest is candidate media, never a publish-ready
  * Carousel Slides inventory. No writes and no Airtable fallback.
  */
+import { USABLE_PHOTO_RIGHTS } from "./web-photo-search.mjs";
 import { supabaseRest } from "./supabase-pipeline-reads.mjs";
 import { originalIntentCoversGallery } from "./factory-original-intent.mjs";
 
@@ -261,7 +262,7 @@ export function verifySiblingGalleryEvidence(output,source,slides,originalSlides
   return Array.isArray(assets)&&assets.length===families.size&&
     new Set(assets.map(a=>a.airtable_record_id)).size===families.size&&
     assets.every(a=>families.has(a.airtable_record_id)&&a.active===true&&a.do_not_use===false&&
-      a.asset_status==="Available"&&a.metadata?.rights_status==="Owned");
+      a.asset_status==="Available"&&USABLE_PHOTO_RIGHTS.has(a.metadata?.rights_status));
 }
 
 async function preflightSiblingGallery(env,output) {
@@ -369,7 +370,7 @@ export async function preflightStudioOwnerGallery(env, output) {
   if (!Array.isArray(assets)||assets.length!==count || clips.some(c=>{
     const a=assets.find(v=>v.airtable_record_id===c.media_asset_record_id);
     return !a||a.active!==true||a.do_not_use!==false||a.asset_status!=="Available"
-      ||a.google_drive_file_id!==c.google_drive_file_id||a.metadata?.rights_status!=="Owned"
+      ||a.google_drive_file_id!==c.google_drive_file_id||!USABLE_PHOTO_RIGHTS.has(a.metadata?.rights_status)
       ||a.metadata?.content_profile_airtable_id!==profiles[0].airtable_record_id;
   })) deny("source_rights_or_identity_invalid");
   return {slides,pending:slides.filter(s=>s.fields["Approved For Final"]!==true).length,studioOwned:true};

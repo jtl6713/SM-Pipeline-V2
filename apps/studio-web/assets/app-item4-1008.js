@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1247-window-90-4874";
+  const BUILD_ID = "item4-0.6.1248-idea-web-photos";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4151,6 +4151,7 @@
     if (ids.length < 2 || ids.length > 10 || !["", "Not Needed", "Waiting", "Ready"].includes(wait)) return null;
     return {route:"selected-vo", ids, resume:true, releasePhotoWait: wait === "Waiting" || wait === "Ready"};
   }
+  const ideaWebPhotos = { ideaId: "", query: "", page: 1, photos: [], selected: new Set(), errors: new Map(), busy: false, sequence: 0 };
   function candidateMediaUiAllowed(idea) { return idea?.candidate_media_editable === true && !ideaHasProductionRequest(idea); }
   let candidateMediaBusy = false;
   const selectedVoInFlight = new Set();
@@ -4521,6 +4522,13 @@
       useExistingButton.disabled = !candidateMediaUiAllowed(idea) && (promoted || Boolean(idea?.is_on_hold));
       useExistingButton.hidden = promoted;
     }
+    const webPhotosButton = $("ideaWebPhotosButton");
+    if (webPhotosButton) {
+      webPhotosButton.hidden = promoted;
+      webPhotosButton.disabled = !candidateMediaUiAllowed(idea) || idea?.selected_vo_pending?.status === "queued";
+      webPhotosButton.title = candidateMediaUiAllowed(idea) ? "" : "Web photos can be added before the idea goes to Production.";
+    }
+    if ($("ideaWebPhotos") && ideaWebPhotos.ideaId !== idea?.id) resetIdeaWebPhotos();
     const timelineButton = $("createIdeaTimelineButton");
     if (timelineButton) {
       // A promoted silent Photo Set can still be turned into a narrated short
@@ -18378,6 +18386,168 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
   $("ideaDirectUploadInput")?.addEventListener("change",e=>{ uploadDirectIdeaPhotos(e.target?.files); });
+
+  // Web photos: a person ticks every one. The server re-reads each photo's
+  // size, license and credit before it saves anything.
+  function resetIdeaWebPhotos() {
+    ideaWebPhotos.sequence += 1;
+    Object.assign(ideaWebPhotos, { ideaId: "", query: "", page: 1, photos: [], busy: false });
+    ideaWebPhotos.selected.clear();
+    ideaWebPhotos.errors.clear();
+    const panel = $("ideaWebPhotos");
+    if (panel) panel.hidden = true;
+    if ($("ideaWebPhotosSearch")) $("ideaWebPhotosSearch").value = "";
+    setIdeaWebPhotosStatus("");
+    renderIdeaWebPhotos();
+  }
+
+  function setIdeaWebPhotosStatus(message) {
+    if ($("ideaWebPhotosStatus")) $("ideaWebPhotosStatus").textContent = message;
+  }
+
+  function webPhotoLink(value) {
+    try { const url = new URL(String(value || "")); return url.protocol === "https:" ? url.href : ""; } catch { return ""; }
+  }
+
+  function renderIdeaWebPhotos() {
+    const grid = $("ideaWebPhotosGrid");
+    if (!grid) return;
+    const { photos, selected, errors, busy } = ideaWebPhotos;
+    grid.innerHTML = photos.length ? `<div class="idea-library-cards">${photos.map((photo) => {
+      const checked = selected.has(photo.key);
+      const error = errors.get(photo.key);
+      return `<label class="idea-library-card" data-selected="${checked}">
+        <input type="checkbox" data-web-photo="${escapeHtml(photo.key)}"${checked ? " checked" : ""}${busy ? " disabled" : ""}>
+        <img src="${escapeHtml(webPhotoLink(photo.thumbnail_url))}" alt="${escapeHtml(photo.title)}" loading="lazy" referrerpolicy="no-referrer">
+        <span>${escapeHtml(photo.title)}</span>
+        <em class="idea-library-card-tag">${escapeHtml(`${photo.width} × ${photo.height} · ${photo.license}`)}</em>
+        <span>${escapeHtml(photo.credit)}</span>
+        ${photo.notice ? `<span class="error-text">${escapeHtml(photo.notice)}</span>` : ""}
+        <a href="${escapeHtml(webPhotoLink(photo.page_url))}" target="_blank" rel="noopener noreferrer">View original</a>
+        ${error ? `<span class="error-text">${escapeHtml(error)}</span>` : ""}
+      </label>`;
+    }).join("")}</div>` : "";
+    const credit = $("ideaWebPhotosCredit");
+    if (credit) {
+      const homes = { wikimedia: ["Wikimedia Commons", "https://commons.wikimedia.org"], pixabay: ["Pixabay", "https://pixabay.com"],
+        pexels: ["Pexels", "https://www.pexels.com"], openverse: ["Openverse", "https://openverse.org"] };
+      const used = Object.keys(homes).filter((key) => photos.some((photo) => photo.provider === key));
+      credit.hidden = !used.length;
+      credit.innerHTML = `Photos provided by ${used.map((key) => `<a href="${homes[key][1]}" target="_blank" rel="noopener noreferrer">${homes[key][0]}</a>`).join(", ")}`;
+    }
+    if ($("ideaWebPhotosMoreButton")) {
+      $("ideaWebPhotosMoreButton").hidden = !ideaWebPhotos.query || ideaWebPhotos.page >= 20;
+      $("ideaWebPhotosMoreButton").disabled = busy;
+    }
+    if ($("ideaWebPhotosSearchButton")) $("ideaWebPhotosSearchButton").disabled = busy;
+    const save = $("ideaWebPhotosSaveButton");
+    if (save) {
+      save.disabled = busy || !selected.size;
+      save.textContent = selected.size ? `Add ${selected.size} photo${selected.size === 1 ? "" : "s"} to idea` : "Add to idea";
+    }
+  }
+
+  async function searchIdeaWebPhotos({ more = false } = {}) {
+    if (!activeIdea?.id || ideaWebPhotos.busy) return;
+    const query = more ? ideaWebPhotos.query : String($("ideaWebPhotosSearch")?.value || "").trim();
+    if (query.length < 2) { setIdeaWebPhotosStatus("Type a place or subject to search for."); return; }
+    const ideaId = activeIdea.id, sequence = ++ideaWebPhotos.sequence, page = more ? ideaWebPhotos.page + 1 : 1;
+    Object.assign(ideaWebPhotos, { ideaId, busy: true });
+    if (!more) {
+      Object.assign(ideaWebPhotos, { photos: [], query: "" });
+      ideaWebPhotos.selected.clear();
+      ideaWebPhotos.errors.clear();
+    }
+    renderIdeaWebPhotos();
+    setIdeaWebPhotosStatus("Searching…");
+    try {
+      const found = await api(`/api/ideas/${encodeURIComponent(ideaId)}/web-photos?q=${encodeURIComponent(query)}&page=${page}`, { timeoutMs: 20000, retries: 0 });
+      if (sequence !== ideaWebPhotos.sequence || activeIdea?.id !== ideaId) return;
+      const known = new Set(ideaWebPhotos.photos.map((photo) => photo.key));
+      const fresh = (found.photos || []).filter((photo) => !known.has(photo.key));
+      Object.assign(ideaWebPhotos, { query, page, photos: [...ideaWebPhotos.photos, ...fresh] });
+      const problems = (found.sources || []).filter((source) => source.status !== "ok").map((source) => source.message).filter(Boolean);
+      setIdeaWebPhotosStatus([
+        ideaWebPhotos.photos.length
+          ? `${ideaWebPhotos.photos.length} photos for “${query}”.${more && !fresh.length ? " No more that are tall and large enough." : ""}`
+          : `No tall, high-resolution photos found for “${query}”. Try a broader search.`,
+        ...problems,
+      ].join(" "));
+    } catch (error) {
+      if (sequence === ideaWebPhotos.sequence) setIdeaWebPhotosStatus(error.message || "Web photo search failed.");
+    } finally {
+      if (sequence === ideaWebPhotos.sequence) { ideaWebPhotos.busy = false; renderIdeaWebPhotos(); }
+    }
+  }
+
+  async function saveIdeaWebPhotos() {
+    if (!activeIdea?.id || ideaWebPhotos.busy || !ideaWebPhotos.selected.size || !candidateMediaUiAllowed(activeIdea)) return;
+    const ideaId = activeIdea.id, profileId = String(activeIdea.content_profile_links?.[0] || "");
+    const picked = ideaWebPhotos.photos.filter((photo) => ideaWebPhotos.selected.has(photo.key));
+    const sequence = ++ideaWebPhotos.sequence;
+    const batchId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${String(Math.random()).slice(2)}`;
+    const base = `/api/ideas/${encodeURIComponent(ideaId)}`;
+    const current = () => sequence === ideaWebPhotos.sequence && activeIdea?.id === ideaId;
+    let linked = 0;
+    ideaWebPhotos.busy = true;
+    ideaWebPhotos.errors.clear();
+    renderIdeaWebPhotos();
+    for (let index = 0; index < picked.length; index += 1) {
+      const photo = picked[index];
+      if (current()) setIdeaWebPhotosStatus(`Saving ${index + 1} of ${picked.length}…`);
+      let saved = [];
+      try {
+        // No automatic retry: a second request could store the photo twice.
+        const receipt = await api(`${base}/web-photos`, { method: "POST", timeoutMs: 180000, retries: 0,
+          body: JSON.stringify({ provider: photo.provider, id: photo.id, content_profile_id: profileId }) });
+        saved = collectLibraryClassifyIds(receipt);
+        if (!saved.length) throw new Error("The save was not confirmed.");
+        await api(`${base}/uploaded-assets`, { method: "POST", timeoutMs: 45000, retries: 1,
+          body: JSON.stringify({ batch_id: batchId, media_asset_ids: saved, complete: index === picked.length - 1, candidate_only: true, content_profile_id: profileId }) });
+        linked += 1;
+        if (current()) {
+          ideaWebPhotos.selected.delete(photo.key);
+          ideaWebPhotos.photos = ideaWebPhotos.photos.filter((row) => row.key !== photo.key);
+        }
+      } catch (error) {
+        const message = String(error?.message || error);
+        if (current()) ideaWebPhotos.errors.set(photo.key, saved.length
+          ? `Saved to your library but not added to this idea: ${message} Use “Use existing” to add it.` : message);
+      }
+      if (current()) renderIdeaWebPhotos();
+    }
+    if (!current()) return;
+    if (linked) await refreshIdeaAfterPhotoMatch(ideaId).catch(() => null);
+    if (!current()) return;
+    ideaWebPhotos.busy = false;
+    setIdeaWebPhotosStatus(`Added ${linked} of ${picked.length} photo${picked.length === 1 ? "" : "s"} to this idea.${linked < picked.length ? " The others are still ticked, with the reason shown." : " Nothing was sent to Production."}`);
+    renderIdeaWebPhotos();
+  }
+
+  $("ideaWebPhotosButton")?.addEventListener("click", () => {
+    const panel = $("ideaWebPhotos");
+    if (!panel || !activeIdea?.id) return;
+    panel.hidden = !panel.hidden;
+    if (panel.hidden) return;
+    ideaWebPhotos.ideaId = activeIdea.id;
+    const input = $("ideaWebPhotosSearch");
+    if (input && !input.value) input.value = String(activeIdea.primary_location || activeIdea.title || "").trim().slice(0, 100);
+    renderIdeaWebPhotos();
+    panel.scrollIntoView({ block: "nearest" });
+    if (!ideaWebPhotos.photos.length) searchIdeaWebPhotos();
+  });
+  $("ideaWebPhotosSearchButton")?.addEventListener("click", () => searchIdeaWebPhotos());
+  $("ideaWebPhotosMoreButton")?.addEventListener("click", () => searchIdeaWebPhotos({ more: true }));
+  $("ideaWebPhotosSaveButton")?.addEventListener("click", () => saveIdeaWebPhotos());
+  $("ideaWebPhotosSearch")?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); searchIdeaWebPhotos(); }
+  });
+  $("ideaWebPhotosGrid")?.addEventListener("change", (event) => {
+    const key = event.target?.dataset?.webPhoto;
+    if (!key || ideaWebPhotos.busy) return;
+    if (event.target.checked) ideaWebPhotos.selected.add(key); else ideaWebPhotos.selected.delete(key);
+    renderIdeaWebPhotos();
+  });
 
   $("configureProductionButton")?.addEventListener("click", async () => {
     if (!activeIdea) return;
