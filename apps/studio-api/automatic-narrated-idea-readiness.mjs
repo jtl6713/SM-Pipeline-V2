@@ -18,9 +18,15 @@ const conflict=message=>Object.assign(new Error(message),{status:409});
 // Only the exact committed manual selection can enter this extension;
 // watcher-assigned Balanced candidates and Explore/new-only briefs retain
 // their existing separate qualification and acquisition rules.
+// Legacy Ideas can omit the sourcing preference entirely. An exact human
+// selection is sufficient evidence to enter the existing library validation
+// path, not a reason to invent a preference or an arming timestamp. Exclude
+// explicit new-acquisition counts, Explore, machine selections, and unknown
+// non-null preferences; all original source/rights/identity checks still run.
 const selectedNarratedLibraryMode=fields=>fields.Asset_Sourcing_Mode==="existing"||
-  (fields.Asset_Sourcing_Mode==="balanced"&&fields.Studio_Candidate_Manual_Selection===true&&
-    fields.Studio_Candidate_Auto_Assigned_Ids==null);
+  ((fields.Asset_Sourcing_Mode==="balanced"||
+    (fields.Asset_Sourcing_Mode==null&&fields.Required_New_Image_Count==null))&&
+    fields.Studio_Candidate_Manual_Selection===true&&fields.Studio_Candidate_Auto_Assigned_Ids==null);
 
 
 // This is a readiness adapter for the existing selected-photo intent, not a
@@ -288,7 +294,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
   // Keyset pagination avoids skipping rows when successful CAS removes them.
   for(let page=0;page<(restricted?1:5)&&result.queued<limit&&healthy();page++){
     let rows;
-    try{rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,or(payload->>Asset_Sourcing_Mode.eq.existing,and(payload->>Asset_Sourcing_Mode.eq.balanced,payload->>Studio_Candidate_Auto_Assigned_Ids.is.null)),payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
+    try{rows=await rest(env,"idea_candidates?status=eq.Generated&or=(production_mode.is.null,production_mode.eq.automatic)&or=(payload->>Required_New_Image_Count.not.is.null,and(production_mode.eq.automatic,production_source.eq.idea,or(payload->>Asset_Sourcing_Mode.eq.existing,and(payload->>Asset_Sourcing_Mode.eq.balanced,payload->>Studio_Candidate_Auto_Assigned_Ids.is.null),and(payload->>Asset_Sourcing_Mode.is.null,payload->>Required_New_Image_Count.is.null,payload->>Studio_Candidate_Auto_Assigned_Ids.is.null)),payload->>Studio_Candidate_Manual_Selection.eq.true,payload->>Production_Content_Type.eq.Vertical%20Short%20Video))&payload->>Studio_Selected_VO_Pending=is.null&payload->>Studio_Selected_VO_Receipt=is.null&select="+PENDING_SELECT+
       narratedLocalRejectionFilter(priorLocalRejections.rows,now())+
       (restricted?(exactIdeaIds.length===1?"&airtable_record_id=eq."+encodeURIComponent(exactIdeaIds[0])+"&limit=1":
         "&airtable_record_id=in.("+exactIdeaIds.map(encodeURIComponent).join(",")+")&limit="+exactIdeaIds.length):

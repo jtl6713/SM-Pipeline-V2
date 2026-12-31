@@ -417,3 +417,49 @@ test("automatic intake revalidates the exact media family after the fresh Idea/o
    if(mode!=="success")assert.deepEqual(row,original,mode);
  }
 });
+
+test("legacy #3111-shaped selected narrated video with absent sourcing preference enters exact owner validation",async()=>{
+ const profile=rec(200),profileUuid="fixture-profile",at=Date.parse("2026-12-31T21:10:43Z");
+ const selected=ids.slice(0,8),ideaId=rec(3111);
+ const f={...chicagoBalanced(profile,selected,"Yes"),Production_Carousel_Slide_Count_Max:8,Production_Carousel_Slide_Count:8};
+ delete f.Asset_Sourcing_Mode;delete f.Asset_Readiness;delete f.Verified_Library_Asset_IDs;delete f.Required_New_Image_Count;
+ const original=structuredClone(f);
+ let row={airtable_record_id:ideaId,content_profile_id:profileUuid,candidate_title:f.Candidate_Title,status:"Generated",
+   production_mode:"automatic",production_source:"idea",payload:f,updated_at:"2026-12-31T21:10:43.785Z",created_at:"2026-12-31T05:56:46Z"};
+ let reads=0,writes=0,checked=0;
+ const run=()=>reconcileAutomaticNarratedIdeas(env,{authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,
+   now:()=>at+10000,uuid:()=>intent,exactIdeaIds:[ideaId],
+   rest:async(_e,url,opts={})=>{
+     if(opts.method==="PATCH"){assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));writes++;row={...row,...opts.body};return [structuredClone(row)];}
+     if(url.includes("payload->>Studio_Selected_VO_Pending=is.null")){
+       reads++;assert.ok(url.includes("and(payload->>Asset_Sourcing_Mode.is.null,payload->>Required_New_Image_Count.is.null,payload->>Studio_Candidate_Auto_Assigned_Ids.is.null)"));
+       assert.ok(url.endsWith("airtable_record_id=eq."+ideaId+"&limit=1"));
+       if(row.payload.Studio_Selected_VO_Pending)return [];
+     }
+     return [structuredClone(row)];
+   },resolveProfile:async()=>profileUuid,readProfile:async()=>({id:profile,fields:profileFields}),openRequests:async()=>[],
+   readAsset:async(_e,id)=>{checked++;return asset(id,profile,{Asset_Role:"Raw Photo",Raw_Source_Eligibility:null,Location:"Owner-selected city view"});},
+   commit:(_e,args)=>commitCandidateMedia(env,args,{rest:async(_env,url,opts={})=>{
+       if(opts.method==="PATCH"){assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));writes++;row={...row,...opts.body};return [structuredClone(row)];}
+       return [structuredClone(row)];
+     },resolveProfile:async()=>profileUuid,openRequests:async()=>[]})});
+ assert.deepEqual(automaticNarratedCandidate(original,at),{ids:selected,required:5,maximum:8,acquisition:false});
+ assert.deepEqual(automaticNarratedCandidate({...original,Asset_Sourcing_Mode:null},at),{ids:selected,required:5,maximum:8,acquisition:false});
+ for(const patch of [
+   {Asset_Sourcing_Mode:"explore"},{Asset_Sourcing_Mode:"unknown"},{Studio_Hold_At:revision},
+   {Studio_Production_Mode:"manual"},{Studio_Candidate_Auto_Assigned_Ids:selected},{Studio_Candidate_Auto_Assigned_Ids:[]},
+   {Studio_Candidate_Manual_Selection:false},{Production_Include_Voiceover:"No"},
+   {Candidate_Title:"New original photos only"},{Production_Config_Notes:"media_asset_ids="+selected.slice(0,7).join(",")}
+ ])assert.equal(automaticNarratedCandidate({...original,...patch},at),null,JSON.stringify(patch));
+ const raw=asset(selected[0],profile,{Asset_Role:"Raw Photo",Raw_Source_Eligibility:null,Location:"Owner-selected city view"});
+ assert.ok(automaticNarratedAsset(original,raw,profile,reject));
+ for(const patch of [{Asset_Role:"Final Output"},{Rights_Status:"Unknown"},{Do_Not_Use:true},{Raw_Source_Eligibility:"Ineligible"},{Content_Profile:[rec(999)]}])
+   assert.equal(automaticNarratedAsset(original,asset(selected[0],profile,{...raw.fields,...patch}),profile,reject),null);
+ assert.equal((await run()).queued,1);
+ assert.equal(writes,1);assert.equal(reads,1);assert.ok(checked>=8);
+ assert.equal(row.payload.Asset_Sourcing_Mode,undefined);
+ assert.equal(row.payload.Studio_Idea_Arming_Receipt,undefined);
+ assert.deepEqual(row.payload.Studio_Selected_VO_Pending.selected_ids,selected);
+ assert.equal(row.payload.Studio_Selected_VO_Pending.status,"queued");
+ assert.equal((await run()).queued,0);assert.equal(writes,1);
+});
