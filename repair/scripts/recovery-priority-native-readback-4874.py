@@ -1590,6 +1590,47 @@ def retained_dispatcher_settlement(raw,now,release_at):
         if all(h.get(k)==v for k,v in actual.items()):summary["selectedSlaCounts"]=actual
     return summary
 
+def canonical_admission_snapshot(raw, now, release_at):
+    """Independently recompute the strict 60-second SLA from bounded canonical receipts."""
+    if not isinstance(raw,dict) or raw.get("schema")!="studio.ready-production.cron.1":
+        return {"status":"not_observed","postReleaseEntries":0,"newlyArmedWithinTarget":0}
+    rows=raw.get("recent_canonical_admissions")
+    if rows is None:return {"status":"not_observed","postReleaseEntries":0,"newlyArmedWithinTarget":0}
+    if not isinstance(rows,list) or len(rows)>16:return {"status":"unverified"}
+    from decimal import Decimal
+    def instant(v):
+        if not isinstance(v,str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)",v):return None
+        try:return datetime.fromisoformat(v.replace("Z","+00:00"))
+        except ValueError:return None
+    seen={k:set() for k in ("idea_id","request_id","content_item_id")}
+    verified=[]
+    epoch=datetime(1970,1,1,tzinfo=timezone.utc)
+    observed=epoch+timedelta(milliseconds=now)
+    release=epoch+timedelta(milliseconds=release_at)
+    for row in rows:
+        if not isinstance(row,dict) or any(not isinstance(row.get(k),str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}",row[k]) or row[k] in ids for k,ids in seen.items()):
+            return {"status":"unverified"}
+        for k,ids in seen.items():ids.add(row[k])
+        armed=instant(row.get("fully_armed_at"));entry=instant(row.get("entered_production_at"))
+        if armed is None or entry is None or not armed<=entry<=observed or not integer(row.get("output_count")) or not 1<=row["output_count"]<=20:
+            return {"status":"unverified"}
+        duration=entry-armed
+        us=(duration.days*86400+duration.seconds)*1000000+duration.microseconds
+        elapsed=Decimal(us)/1000
+        fast=us<60000000
+        supplied=row.get("armed_to_production_ms")
+        if type(supplied) not in (int,float) or Decimal(str(supplied))!=elapsed or row.get("armed_fast_target_status")!=("within_target" if fast else "late"):
+            return {"status":"unverified"}
+        if entry>=release:
+            verified.append({k:row[k] for k in ("idea_id","request_id","content_item_id","fully_armed_at","entered_production_at","armed_to_production_ms","armed_fast_target_status","output_count")}|{"newlyArmedAfterRelease":armed>=release})
+    fresh=[r for r in verified if r["newlyArmedAfterRelease"]]
+    within=sum(r["armed_fast_target_status"]=="within_target" for r in fresh)
+    return {"status":"observed" if verified else "no_post_release_receipt_observed","retainedUniqueIdeas":len(rows),
+            "postReleaseEntries":len(verified),"newlyArmedEntries":len(fresh),"newlyArmedWithinTarget":within,
+            "newlyArmedLate":len(fresh)-within,"tenNewlyArmedDistinctSuccessesObserved":within>=10,
+            "receipts":verified,"scope":"bounded_retained_canonical_receipts_only"}
+
+
 def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
         return v if integer(v) and 0<v<=now else None
@@ -1705,6 +1746,7 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
             coordinator={"status":"recorded_actual_coordinator_health","capturedAt":captured,"afterRelease":captured>=release_at,"agents":rows,"freshAgents":sum(a["fresh"] for a in rows)}
     projection=factory_projection_snapshot(records.get("factory_projection"),now,release_at,tracked_factory_ids)
     return {"sourceNativeActivity":source,"quality":quality,"factory":factory,"factoryTerminalRecovery":terminal,"factoryProjection":projection,"overdue":overdue,"readyQueue":ready,"capacityRetryHint":capacity,
+            "canonicalAdmissionSla":canonical_admission_snapshot(run,now,release_at),
             "handoffEntryProof":handoff_entry_snapshot(records.get("handoff_proof"),now,release_at),
             "retainedHandoffEntryProof":handoff_entry_snapshot(records.get("handoff_proof"),now,0),
             "coordinatorHealth":coordinator,"targetDurableObjectHeartbeatVerified":coordinator.get("freshAgents")==len(ACTIVITY_LANES),"supabaseReads":0,"providerWrites":0}
@@ -2687,6 +2729,30 @@ class FactoryDiagnosticReadbackTests(unittest.TestCase):
         self.assertEqual(factory_supplement_snapshot(ledger,now)["status"],"receipt_conflict")
         ledger["entries"][0]["profileId"]="recAAAAAAAAAAAAAA"
         self.assertEqual(factory_supplement_snapshot(ledger,now)["status"],"identity_conflict")
+
+class CanonicalAdmissionObserverTests(unittest.TestCase):
+    def test_ten_distinct_actual_shape_and_exact_boundary(self):
+        release=int(datetime.fromisoformat("2026-12-30T21:00:00+00:00").timestamp()*1000)
+        rows=[{"idea_id":f"rec{i:014d}","request_id":f"rec{i+100:014d}","content_item_id":f"rec{i+200:014d}",
+               "fully_armed_at":"2026-12-30T21:00:00.000500Z","entered_production_at":"2026-12-30T21:01:00.000000Z",
+               "armed_to_production_ms":59999.5,"armed_fast_target_status":"within_target","output_count":6} for i in range(10)]
+        raw={"schema":"studio.ready-production.cron.1","recent_canonical_admissions":rows}
+        result=canonical_admission_snapshot(raw,release+120000,release)
+        self.assertTrue(result["tenNewlyArmedDistinctSuccessesObserved"])
+        self.assertEqual(result["newlyArmedWithinTarget"],10)
+        rows[0].update(fully_armed_at="2026-12-30T21:00:00.000Z",armed_to_production_ms=60000,armed_fast_target_status="late")
+        result=canonical_admission_snapshot(raw,release+120000,release)
+        self.assertEqual(result["newlyArmedWithinTarget"],9)
+        self.assertFalse(result["tenNewlyArmedDistinctSuccessesObserved"])
+        rows[0].update(fully_armed_at="2026-12-30T20:59:59.999Z",armed_to_production_ms=60001)
+        self.assertEqual(canonical_admission_snapshot(raw,release+120000,release)["newlyArmedEntries"],9)
+        rows[1]["request_id"]=rows[0]["request_id"]
+        self.assertEqual(canonical_admission_snapshot(raw,release+120000,release)["status"],"unverified")
+        rows[1]["request_id"]="rec00000000000101"
+        rows[1]["armed_to_production_ms"]=100
+        self.assertEqual(canonical_admission_snapshot(raw,release+120000,release)["status"],"unverified")
+        self.assertEqual(canonical_admission_snapshot({},release+120000,release)["status"],"not_observed")
+
 
 if __name__=="__main__":
     if sys.argv[1:]==["--self-test"]:
