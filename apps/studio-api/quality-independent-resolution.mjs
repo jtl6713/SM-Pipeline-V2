@@ -1,0 +1,144 @@
+// Independent receipt consumer for the existing Quality cycle. No SQL,
+// provider request, publishing, approval, renderer, or additional scheduler.
+const REC=/^rec[A-Za-z0-9]{14}$/;
+const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const REASON=/^[a-z0-9_]{1,80}$/;
+const PREFIX="studio/state/recovery-4874/overdue-resolutions-v1/";
+const PLATFORMS=["Facebook","Instagram","TikTok","YouTube"];
+const MAX_VERIFIED=80,MAX_RETRY=16,MAX_MILESTONES=32;
+const stamp=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now;
+const positive=v=>Number.isSafeInteger(v)&&v>0;
+const unique=a=>new Set(a).size===a.length;
+const fullIdentity=r=>REC.test(r?.id||"")&&REC.test(r?.profileId||"")&&PLATFORMS.includes(r.platform);
+const validDisposition=r=>r?.disposition==="published"||(r?.disposition==="delivered_to_inbox"&&r.platform==="TikTok");
+const validReceiptClock=(r,now)=>stamp(r?.firstSeen,now)&&stamp(r.checkedAt,now)&&r.checkedAt>=r.firstSeen&&stamp(r.resolvedAt,now)&&r.resolvedAt>=r.checkedAt;
+const publishedClock=r=>r.disposition!=="published" ? r.publishedAt==null : stamp(r.publishedAt,r.checkedAt);
+// A provider receipt is NOT a status label, retirement, or retry return.
+function validSummary(r,now){
+ return fullIdentity(r)&&validDisposition(r)&&validReceiptClock(r,now)&&publishedClock(r)&&
+   typeof r.remoteId==="string"&&r.remoteId.length>0&&r.remoteId.length<=200&&REASON.test(r.evidence||"");
+}
+function resolutionKey(r){return PREFIX+r.id+"/"+r.checkedAt+".json";}
+function sameImmutable(r,proof){
+ return proof?.schema===1&&["id","profileId","platform","disposition","remoteId","evidence","checkedAt","firstSeen"].every(k=>proof[k]===r[k])&&
+   (proof.publishedAt??null)===(r.publishedAt??null);
+}
+function selectedSummaries(ledger,now){
+ if(!Array.isArray(ledger?.entries)||!Array.isArray(ledger?.resolved))return [];
+ const active=new Set(ledger.entries.map(r=>r.id));
+ const groups=new Map();
+ for(const r of [...ledger.resolved,...(ledger.factoryReceiptCohortResolved??[]),...(ledger.factoryReceiptSupplementResolved??[])]){
+  if(!validSummary(r,now)||active.has(r.id))continue;
+  const key=r.id+":"+r.checkedAt;
+  const old=groups.get(key);
+  if(old===undefined)groups.set(key,r);
+  else if(old!==null&&(!sameImmutable(old,{schema:1,...r})||old.resolvedAt!==r.resolvedAt))groups.set(key,null);
+ }
+ // Count one current resolution per output. A conflicting/newer receipt is
+ // never substituted by an older confirmed version of the same output.
+ const latest=new Map();
+ const blocked=new Set([...groups].filter(([,r])=>r===null).map(([k])=>k.split(":")[0]));
+ for(const r of groups.values())if(r&&!blocked.has(r.id)&&(!latest.has(r.id)||latest.get(r.id).checkedAt<r.checkedAt))latest.set(r.id,r);
+ return [...latest.values()].sort((a,b)=>a.checkedAt-b.checkedAt||a.id.localeCompare(b.id));
+}
+export async function verifyIndependentPublication({ledger,prior,bucket,now}){
+ const confirmed=new Map((prior?.verified??[]).map(r=>[r.id,r]));
+ const retry=new Map((prior?.retry??[]).filter(r=>r.retryAfter>now).map(r=>[r.id,r]));
+ const summaries=selectedSummaries(ledger,now);
+ const outstanding=summaries.filter(r=>!confirmed.has(r.id)||confirmed.get(r.id).checkedAt<r.checkedAt);
+ const target=outstanding.find(r=>(!retry.has(r.id)||retry.get(r.id).checkedAt!==r.checkedAt)&&(confirmed.has(r.id)||confirmed.size<MAX_VERIFIED));
+ let status=ledger?"no_new_receipt":"source_unavailable",verifiedThisCycle=0,attempted=0;
+ let capacityLimited=outstanding.some(r=>!confirmed.has(r.id)&&confirmed.size>=MAX_VERIFIED);
+ if(target){
+  attempted=1;
+  let proof;
+  try{const object=await bucket.get(resolutionKey(target));proof=object?await object.json():null;}
+  catch{status="receipt_unavailable";}
+  if(sameImmutable(target,proof)){
+    // The independent consumer compares the durable canonical/provider
+    // evidence and immutable receipt, but performs no new provider lookup.
+    confirmed.set(target.id,{id:target.id,profileId:target.profileId,platform:target.platform,disposition:target.disposition,
+      checkedAt:target.checkedAt,firstSeen:target.firstSeen,resolvedAt:target.resolvedAt,verifiedAt:now});
+    retry.delete(target.id);verifiedThisCycle=1;status="independently_verified";
+  }else{
+    if(status!=="receipt_unavailable")status="missing_or_mismatched_receipt";
+    if(retry.size<MAX_RETRY||retry.has(target.id))retry.set(target.id,{id:target.id,checkedAt:target.checkedAt,retryAfter:now+15*60000});
+    else capacityLimited=true;
+  }
+ }else if(outstanding.length)status=capacityLimited?"capacity_limited":"awaiting_retry";
+ const verified=[...confirmed.values()];
+ return {source:"independent_immutable_publication_receipt",status,attempted,verifiedThisCycle,
+  distinctSourceOutputs:summaries.length,remainingDistinctOutputs:outstanding.length-verifiedThisCycle,
+  verified,retry:[...retry.values()],capacityLimited,providerLookupPerformed:false,
+  published:verified.filter(v=>v.disposition==="published").length,
+  deliveredToInbox:verified.filter(v=>v.disposition==="delivered_to_inbox").length};
+}
+const validPublicationProof=(r,now)=>fullIdentity(r)&&validDisposition(r)&&validReceiptClock(r,now)&&stamp(r.verifiedAt,now)&&r.verifiedAt>=r.resolvedAt;
+export function validIndependentPublication(v,now){
+ return v?.source==="independent_immutable_publication_receipt"&&v.providerLookupPerformed===false&&
+  ["no_new_receipt","source_unavailable","independently_verified","receipt_unavailable","missing_or_mismatched_receipt","capacity_limited","awaiting_retry"].includes(v.status)&&
+  [0,1].includes(v.attempted)&&[0,1].includes(v.verifiedThisCycle)&&v.verifiedThisCycle<=v.attempted&&
+  Number.isSafeInteger(v.distinctSourceOutputs)&&v.distinctSourceOutputs>=0&&Number.isSafeInteger(v.remainingDistinctOutputs)&&v.remainingDistinctOutputs>=0&&v.remainingDistinctOutputs<=v.distinctSourceOutputs&&
+  Array.isArray(v.verified)&&v.verified.length<=MAX_VERIFIED&&v.verified.every(r=>validPublicationProof(r,now))&&unique(v.verified.map(r=>r.id))&&
+  Array.isArray(v.retry)&&v.retry.length<=MAX_RETRY&&unique(v.retry.map(r=>r.id))&&v.retry.every(r=>REC.test(r.id)&&stamp(r.checkedAt,now)&&Number.isSafeInteger(r.retryAfter)&&r.retryAfter>r.checkedAt)&&
+  typeof v.capacityLimited==="boolean"&&v.published===v.verified.filter(r=>r.disposition==="published").length&&v.deliveredToInbox===v.verified.filter(r=>r.disposition==="delivered_to_inbox").length;
+}
+// Current fully reciprocal typed plan from an independent existing Quality
+// query. Require same request, content and complete exact output identities;
+// a saved-plan receipt alone or merely a count never certifies a handoff.
+export function compactFanoutObservation(request,outputs,destinations,report){
+ if(request?.output_plan?.schema_version!=="item4.output-plan.1"||!REC.test(request.airtable_record_id||"")||
+    !UUID.test(request.id||"")||!UUID.test(request.promoted_content_item_id||"")||!Array.isArray(request.output_plan.items)||
+    !Array.isArray(outputs)||!Array.isArray(destinations))return null;
+ const plan=request.output_plan.items.filter(x=>x?.enabled!==false).map(x=>(x?.platform||"")+":"+(x?.output_type||x?.studio_output_type||""));
+ if(!plan.length||plan.length>20||!unique(plan)||!plan.every(k=>/^[A-Za-z0-9 _-]{1,30}:[A-Za-z0-9 _-]{1,40}$/.test(k)))return null;
+ const intended=plan.sort().join("|");
+ const links=destinations.filter(r=>r?.enabled===true);
+ const actual=outputs.filter(r=>!r.test_run_id);
+ const complete=report?.expected_count===plan.length&&report.actual_count===plan.length&&report.linked_count===plan.length&&
+  links.length===plan.length&&actual.length===plan.length&&unique(actual.map(r=>r.id))&&unique(actual.map(r=>r.airtable_record_id))&&
+  links.every(r=>r.production_request_id===request.id&&r.content_item_id===request.promoted_content_item_id&&
+    actual.some(o=>UUID.test(o.id||"")&&REC.test(o.airtable_record_id||"")&&positive(o.output_number)&&o.content_item_id===r.content_item_id&&o.id===r.platform_output_id&&o.platform===r.platform&&o.studio_output_type===r.output_type))&&
+  unique(links.map(r=>r.platform+":"+r.output_type))&&links.every(r=>plan.includes(r.platform+":"+r.output_type))&&
+  Array.isArray(report.findings)&&!report.findings.some(r=>r.stage==="plan"||r.stage==="fanout");
+ return {requestId:request.airtable_record_id,contentId:request.promoted_content_item_id,plan:intended,
+  complete,outputs:complete?actual.map(r=>({id:r.airtable_record_id,number:r.output_number})):[]};
+}
+export async function fingerprintFanoutObservations(observations){
+ return Promise.all(observations.map(async o=>{
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(o.plan));
+  return {...o,plan:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")};
+ }));
+}
+export function verifyIndependentFactory({observations,prior,boundary,projection,qualityState,now}){
+ const milestones=new Map((prior?.milestones??[]).map(r=>[r.requestId,r]));
+ let capacityLimited=prior?.capacityLimited===true,verifiedThisCycle=0,distinctCurrent=0;
+ for(const obs of Array.isArray(observations)?observations:[]){
+  if(!obs?.complete||!Array.isArray(obs.outputs)||!obs.outputs.length||obs.outputs.length>20||!unique(obs.outputs.map(r=>r.id)))continue;
+  const ids=obs.outputs.map(r=>r.id).sort();
+  const proof=boundary?.proofs?.find(r=>r.requestId===obs.requestId);
+  if(!proof||!stamp(proof.verifiedAt,now)||!Array.isArray(proof.outputIds)||proof.outputIds.length!==ids.length||[...proof.outputIds].sort().join(",")!==ids.join(","))continue;
+  // Current canonical query + independently re-read complete saved plan.
+  // A positive authenticated Factory projection must include every exact
+  // output and request, not just the count. Human review remains separate.
+  const visible=projection?.schema===1&&projection.source==="authenticated_factory_desk_needs_eyes"&&stamp(projection.observedAt,now)&&now-projection.observedAt<600000&&
+    Number.isSafeInteger(projection.positiveCount)&&projection.positiveCount>=0&&Array.isArray(projection.sample)&&projection.sample.length===Math.min(projection.positiveCount,64)&&unique(projection.sample.map(p=>p.recordId))&&obs.outputs.every(o=>projection.sample.some(p=>p.recordId===o.id&&p.requestId===obs.requestId&&p.outputNumber===o.number));
+  const blocking=(qualityState?.cases??[]).find(c=>c.requestId===obs.requestId&&c.contentId===obs.contentId&&c.lastBlockingStage==="fanout"&&c.planIdentity===obs.plan);
+  const fanoutResolution=!!blocking&&stamp(blocking.lastBlockingAt,proof.verifiedAt)&&proof.verifiedAt>blocking.lastBlockingAt;
+  distinctCurrent++;
+  const old=milestones.get(obs.requestId);
+  if(old&&old.contentId===obs.contentId&&old.boundaryAt>=proof.verifiedAt&&(!visible||old.factoryVisibilityVerified)&&(!fanoutResolution||old.fanoutResolutionVerified))continue;
+  if(!old&&milestones.size>=MAX_MILESTONES){capacityLimited=true;continue;}
+  milestones.set(obs.requestId,{requestId:obs.requestId,contentId:obs.contentId,outputCount:ids.length,boundaryAt:proof.verifiedAt,verifiedAt:now,
+    factoryVisibilityVerified:!!visible,fanoutResolutionVerified:fanoutResolution});
+  verifiedThisCycle++;
+ }
+ return {source:"independent_canonical_plan_and_saved_boundary",milestones:[...milestones.values()],distinctCurrent,verifiedThisCycle,
+  capacityLimited,creativeClearance:false};
+}
+export function validIndependentFactory(v,now){
+ return v?.source==="independent_canonical_plan_and_saved_boundary"&&v.creativeClearance===false&&
+ Array.isArray(v.milestones)&&v.milestones.length<=MAX_MILESTONES&&unique(v.milestones.map(r=>r.requestId))&&
+ v.milestones.every(r=>REC.test(r.requestId)&&UUID.test(r.contentId)&&positive(r.outputCount)&&r.outputCount<=20&&stamp(r.boundaryAt,now)&&stamp(r.verifiedAt,now)&&r.verifiedAt>=r.boundaryAt&&typeof r.factoryVisibilityVerified==="boolean"&&typeof r.fanoutResolutionVerified==="boolean")&&
+ Number.isSafeInteger(v.distinctCurrent)&&v.distinctCurrent>=0&&v.distinctCurrent<=8&&Number.isSafeInteger(v.verifiedThisCycle)&&v.verifiedThisCycle>=0&&v.verifiedThisCycle<=v.distinctCurrent&&typeof v.capacityLimited==="boolean";
+}
