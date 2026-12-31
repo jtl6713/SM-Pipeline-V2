@@ -63,18 +63,18 @@ jobs:
           source=Path('repair/scripts/issue4874-c2857-revision-recovery.py').read_text()
           start=source.index('        if "--self-test" in sys.argv: # SELFTEST_START')
           end=source.index('        else:main() # SELFTEST_END',start)+len('        else:main() # SELFTEST_END')
-          source=(source[:start]+'        main()'+source[end:]).encode()
+          source=(source[source.index('import hashlib'):start]+'        main()'+source[end:]).encode()
           packed=base64.b64encode(gzip.compress(source,compresslevel=9)).decode()
           expected=hashlib.sha256(source).hexdigest()
           command=r"""$ErrorActionPreference='Stop';
-          $r='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service';$t=Join-Path $env:TEMP ([guid]::NewGuid().ToString()+'.py')
+          $r='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service';$t=Join-Path $env:TEMP ('c2857-'+[guid]::NewGuid()+'.py')
           try {
           $m=[IO.MemoryStream]::new([Convert]::FromBase64String('@@PACKED@@'));$z=[IO.Compression.GzipStream]::new($m,[IO.Compression.CompressionMode]::Decompress);$f=[IO.File]::Create($t)
           try {$z.CopyTo($f)} finally {$f.Dispose();$z.Dispose();$m.Dispose()}
-          if ((Get-FileHash $t).Hash.ToLowerInvariant() -ne '@@HASH@@'){throw 'source_hash_mismatch'}
+          if ((Get-FileHash $t).Hash.ToLowerInvariant() -ne '@@HASH@@'){throw 'hash'}
           $env:PYTHONPATH=$r;$env:PYTHONDONTWRITEBYTECODE='1';cd $r
           & "$r\.venv\Scripts\python.exe" $t
-          if ($LASTEXITCODE -ne 0){throw 'recovery_failed'}
+          if ($LASTEXITCODE -ne 0){throw 'failed'}
           } finally {Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue}"""
           command='\n'.join(line.strip() for line in command.splitlines()).replace("@@PACKED@@",packed).replace("@@HASH@@",expected)
           assert len(command)<8000,"Ops command size"

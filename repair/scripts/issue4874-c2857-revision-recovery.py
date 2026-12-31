@@ -82,7 +82,14 @@ def main():
         w=get("http://127.0.0.1:3350/admin/workload","local",local)
         need(h.get("ok") and h.get("studio_write_source")=="supabase" and h.get("supabase_pipeline_writes") and h.get("workload_governor_enabled") and h.get("i1_durable_jobs") and not h.get("recovery_read_only") and w.get("ok") and w.get("enabled") and w.get("database_circuit_phase")=="closed" and not w.get("admission_paused") and not w.get("smv1_maintenance_active"),"runner_health_fence")
     gates()
+    from config import load_settings
+    try:settings=load_settings()
+    except ValueError:
+        need(not re.fullmatch(r"[0-9]+",os.environ.get("PORT","3350").strip()),"settings_error")
+        os.environ["PORT"]="3350"; settings=load_settings()
+    need(settings["supabase_url"]==PROJECT,"settings_project_gate")
     from studio_produce import workload_governor as gov
+    mark("SETTINGS_READY")
     need(gov.database_path().resolve(strict=True)==path.resolve(strict=True),"governor_path_changed")
     token=str(uuid.uuid4())
     for n in range(5):
