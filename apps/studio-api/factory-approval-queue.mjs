@@ -1294,20 +1294,46 @@ export async function factoryBatchRecordTerminalActivity(bucket, { item, outcome
     if (prior.entries.some(row => row.outputId === outputId && row.at >= nowMs)) return false;
     const entries = [...prior.entries.filter(row => row.outputId !== outputId), { outputId, outcome, at: nowMs }]
       .sort((a,b) => b.at-a.at || a.outputId-b.outputId).slice(0, TERMINAL_ACTIVITY_LIMIT);
-    const next = { schema: 1, entries };
+    const next = { ...prior, schema: 1, entries };
     if (old ? await putMatch(bucket, FACTORY_TERMINAL_ACTIVITY_KEY, next, old.etag) :
       await putAbsent(bucket, FACTORY_TERMINAL_ACTIVITY_KEY, next)) return true;
   }
   return false;
+}
+// Natural Factory recovery settles even when it has no work. Record that
+// invocation separately from terminal outcomes: idle cannot clear history.
+const factoryInvocationCount=v=>Number.isSafeInteger(v)&&v>=0&&v<=2000;
+const factoryInvocationTime=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now;
+const factoryInvocationValid=(v,now)=>v?.source==="natural_factory_cron"&&
+  factoryInvocationTime(v.startedAt,v.settledAt)&&factoryInvocationTime(v.settledAt,now)&&
+  ["returned","degraded","disabled","unavailable"].includes(v.status)&&
+  ["indexedJobs","historicalJobs","dispatchedProfiles","receiptChecks","terminalAttempts","terminalReturns","errors"].every(k=>factoryInvocationCount(v[k]))&&
+  v.dispatchedProfiles<=5&&v.terminalAttempts<=4&&v.terminalReturns<=v.terminalAttempts;
+export async function recordFactoryRecoveryInvocation(bucket, invocation, now=Date.now()){
+  if(!bucket?.get||!bucket?.put||!factoryInvocationValid(invocation,now))return "unavailable";
+  for(let attempt=0;attempt<2;attempt++){
+    const old=await get(bucket,FACTORY_TERMINAL_ACTIVITY_KEY);
+    const prior=old?.value??{schema:1,entries:[]};
+    if(prior.schema!==1||!Array.isArray(prior.entries)||prior.entries.length>TERMINAL_ACTIVITY_LIMIT||
+      (prior.lastInvocation!==undefined&&!factoryInvocationValid(prior.lastInvocation,now)))return "invalid_prior";
+    if(prior.lastInvocation?.startedAt>=invocation.startedAt)return "stale";
+    const next={...prior,lastInvocation:invocation};
+    if(old?await putMatch(bucket,FACTORY_TERMINAL_ACTIVITY_KEY,next,old.etag):await putAbsent(bucket,FACTORY_TERMINAL_ACTIVITY_KEY,next))return "recorded";
+  }
+  return "contended";
 }
 export async function readFactoryTerminalActivity(bucket, nowMs = Date.now()) {
   const state = (await get(bucket, FACTORY_TERMINAL_ACTIVITY_KEY))?.value;
   if (state?.schema !== 1 || !Array.isArray(state.entries) || state.entries.length > TERMINAL_ACTIVITY_LIMIT) return null;
   const entries = state.entries.filter(row => Number.isSafeInteger(row.outputId) && row.outputId > 0 &&
     Number.isSafeInteger(row.at) && row.at > 0 && row.at <= nowMs && terminalProbeResultCodes.has(row.outcome));
-  if (!entries.length || new Set(entries.map(row=>row.outputId)).size !== entries.length) return null;
-  const latestAt = Math.max(...entries.map(row=>row.at));
-  return { latestAt, fresh: nowMs-latestAt < 10*60000, uniqueOutputIds: entries.length,
+  if (entries.length!==state.entries.length || new Set(entries.map(row=>row.outputId)).size !== entries.length) return null;
+  const invocation=state.lastInvocation;
+  if(invocation!==undefined&&!factoryInvocationValid(invocation,nowMs))return null;
+  if(!entries.length&&!invocation)return null;
+  const latestAt = entries.length?Math.max(...entries.map(row=>row.at)):null;
+  return { latestAt, fresh: latestAt!==null&&nowMs-latestAt < 10*60000, uniqueOutputIds: entries.length,
+    ...(invocation?{invocation:{...invocation,fresh:nowMs-invocation.settledAt<10*60000}}:{}),
     verifiedPriorDisposition: entries.filter(row=>terminalVerified.has(row.outcome)).length,
     retryQueued: entries.filter(row=>terminalQueued.has(row.outcome)).length,
     unresolvedOrRouted: entries.filter(row=>!terminalVerified.has(row.outcome)&&!terminalQueued.has(row.outcome)).length,
