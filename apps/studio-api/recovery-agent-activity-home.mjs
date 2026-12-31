@@ -103,9 +103,9 @@ export async function readHomeAgentActivity(bucket,profiles,filters,now=Date.now
  const qualityPaused=qWatch?.status==="paused"&&(!q?.lastSettledAt||q.lastSettledAt<=qWatch.changedAt);
  const qHealth=heartbeatIncidentForLane(watch,"quality",classifyQualityHeartbeat(q,{disabled:qualityPaused,unavailable:quality?.unavailable===true}));
  const b=summarizeFactoryBoundaryActivity(boundary?.state,quality?.state,now);
- lanes.push({id:"quality",label:"Independent Quality Agent (scheduled scan)",owner:q?"quality_agent":null,status:q?.status??"live_activity_unavailable",
+ lanes.push({id:"quality",label:"Independent Quality Agent (scheduled lifecycle governance)",owner:q?"quality_agent":null,status:q?.status??"live_activity_unavailable",
    lastSettledAt:q?.lastSettledAt??null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,lastInvocation:q?.lastInvocation??{},
-   sourceVersion:q?.sourceVersion??null,heartbeatAt:qHealth.heartbeatAt,heartbeatHealth:qHealth,currentCaseOwnership:null,observedRequestCases:q?.retainedCases??null,technicalEvidence:q?.retainedTechnicalEvidence??null},
+   sourceVersion:q?.sourceVersion??null,heartbeatAt:qHealth.heartbeatAt,heartbeatHealth:qHealth,currentCaseOwnership:null,observedRequestCases:q?.retainedCases??null,technicalEvidence:q?.retainedTechnicalEvidence??null,governance:q?.governance??null},
    {id:"factory",label:"Factory Exception & Handoff (existing recovery)",owner:terminal?"factory_approval_recovery":null,
     status:terminal?(terminal.fresh?"native_recovery_observed":"native_recovery_stale"):"separate_responsibility_not_verified",lastSettledAt:terminal?.latestAt??null,currentCaseOwnership:null,terminalRecovery:terminal,
     observedBy:q?"quality_agent":null,lastSuccessfulScanAt:q?.lastSuccessfulScanAt??null,verifiedBoundary:b});
@@ -145,6 +145,14 @@ export function attachHomeAgentActivity(data,activity){
     metric("Factory: requests observed past review in latest Quality sample (not independent QA clearance)",count(n.priorFactoryReview)),
     metric("Latest successful Quality/Factory sample: "+iso(quality.lastSuccessfulScanAt)));
   }
+  const governance=quality?.governance;
+  if(governance) {
+   extras.push(metric("Overall Quality governance — "+(governance.fresh?"scheduled observation":"stale; current execution unverified")+" · "+iso(governance.checkedAt)));
+   for(const stage of governance.stages)extras.push(metric("Quality oversight: "+stage.id.replaceAll("_"," ")+" — "+stage.status.replaceAll("_"," ")+"; "+stage.owner.replaceAll("_"," ")+"; "+stage.coverage.replaceAll("_"," "),
+      governance.fresh?stage.count:null,stage.status==="observed_no_exception_in_scope"?"gray":"amber"));
+   extras.push(metric("Quality: Facebook saved-session source — "+governance.savedFinish.status.replaceAll("_"," ")+"; actual source "+iso(governance.savedFinish.sourceCheckedAt),
+      governance.fresh?governance.savedFinish.pending.length:null,"amber"));
+  }
   const technical=quality?.technicalEvidence;
   if(technical)extras.push(metric("Quality: distinct retained output IDs with independent render-byte evidence (not creative clearance)",technical.uniqueOutputIds),
     metric("Quality: current sampled output IDs matching independent render-byte evidence",count(quality.lastInvocation?.currentSampleTechnicalOutputIds)));
@@ -164,5 +172,6 @@ export function attachHomeAgentActivity(data,activity){
   return {...panel,title:"Individual Agent Activity",note:panel.note+" Separate latest operational evidence below is all four authorized profiles. Coordinator heartbeats are independent of native settlements; Quality uses only its actual scheduled scan settlement. Missing or stale heartbeat never authorizes native work replay; and queued or repaired work is not independently verified downstream completion. Quality findings retain request identity across samples; technical exit proof is not yet connected and native Factory recovery evidence is distinct from a separately verified coordinator runtime.",extras,agentActivity:activity};
  })};
 }
+
 
 
