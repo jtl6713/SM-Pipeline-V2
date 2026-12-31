@@ -665,23 +665,25 @@ export function auditFactoryCardProjection(sourceRows,needsEyesCards){
  * This sampler never runs from an untrusted public browser.
  */
 export async function scanRecentProductionFactoryHandoffs({
-  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",onTechnicalCandidates=null,onFanoutObservations=null,
+  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",retainedTargets=[],onTechnicalCandidates=null,onFanoutObservations=null,
 }={}) {
   if(typeof read!=="function") throw Error("authoritative Supabase read required");
   const n=Math.max(1,Math.min(8,Number(limit)||4));
   const failureScope=scope==="unresolved_oldest"||scope==="unresolved_newest";
   const recoveredScope=scope==="recovered_oldest"||scope==="recovered_newest";
   const fanoutScope=scope==="fanout_recovered_oldest"||scope==="fanout_recovered_newest";
-  if(scope!=="recent"&&!failureScope&&!recoveredScope&&!fanoutScope)throw Error("unknown handoff scan scope");
-  const scopeName=fanoutScope?"completed_automatic_library_fanout_recoveries":recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
-  const requests=await read("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
+  const retainedScope=scope==="retained_cases";
+  if(scope!=="recent"&&!failureScope&&!recoveredScope&&!fanoutScope&&!retainedScope)throw Error("unknown handoff scan scope");
+  if(retainedScope&&(!Array.isArray(retainedTargets)||!retainedTargets.length||retainedTargets.length>n||new Set(retainedTargets).size!==retainedTargets.length||!retainedTargets.every(id=>/^rec[A-Za-z0-9]{14}$/.test(id))))throw Error("invalid exact retained Quality targets");
+  const scopeName=retainedScope?"exact_retained_quality_cases":fanoutScope?"completed_automatic_library_fanout_recoveries":recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
+  const requests=await read(retainedScope?("production_requests?airtable_record_id=in.("+retainedTargets.join(",")+")&select=id,airtable_record_id,promoted_content_item_id,request_status,production_notes,output_plan,production_job,updated_at&limit="+n):("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
     // Every stalled I3/I4 photo-sequence handoff is a Quality candidate, not only library cited-trend jobs.
     // Miami 2026-12-12: the ordinary origin=autonomous request had 6 enabled destinations but only 3 links.
     +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
     +"&select=id,airtable_record_id,promoted_content_item_id,"
     +"request_status,production_notes,output_plan,production_job,updated_at"
-    +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
-  if(!Array.isArray(requests)||requests.length>n)throw Error("handoff request inventory unavailable");
+    +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n));
+  if(!Array.isArray(requests)||requests.length>n||retainedScope&&(requests.some(r=>!retainedTargets.includes(r.airtable_record_id))||new Set(requests.map(r=>r.airtable_record_id)).size!==requests.length))throw Error("handoff request inventory unavailable");
   const ids=[...new Set(requests.map(r=>str(r.promoted_content_item_id)).filter(x=>
     /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(x)))];
   if(!ids.length) {

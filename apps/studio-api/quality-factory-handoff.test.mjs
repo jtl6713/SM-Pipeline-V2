@@ -645,3 +645,13 @@ test("canonical unreviewed statuses match formal Factory visibility without auto
     assert.ok(result.findings.some(f=>f.reason==="review_handoff_status_mismatch"));
   }
 });
+
+test("retained Quality lookup is exact ID indexed and bounded, with no status exclusion or broad scan",async()=>{
+ const ids=["recAAAAAAAAAAAAAA","recBBBBBBBBBBBBBB"],calls=[];
+ const r=await scanRecentProductionFactoryHandoffs({read:async path=>{calls.push(path);return [];},scope:"retained_cases",retainedTargets:ids,limit:4});
+ assert.equal(r.scope,"exact_retained_quality_cases");assert.equal(calls.length,1);
+ assert.match(calls[0],/^production_requests\?airtable_record_id=in\.\(recAAAAAAAAAAAAAA,recBBBBBBBBBBBBBB\)/);
+ assert.doesNotMatch(calls[0],/request_status=/);assert.match(calls[0],/&limit=4$/);
+ await assert.rejects(scanRecentProductionFactoryHandoffs({read:async()=>[],scope:"retained_cases",retainedTargets:[ids[0],ids[0]],limit:4}));
+ await assert.rejects(scanRecentProductionFactoryHandoffs({read:async()=>[],scope:"retained_cases",retainedTargets:["malformed"],limit:4}));
+});

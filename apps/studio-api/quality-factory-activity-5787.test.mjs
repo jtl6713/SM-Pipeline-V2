@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {QUALITY_ACTIVITY_KEY,recordQualityFactoryActivity,readQualityFactoryActivity,mergeQualityFactoryActivity,summarizeQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
+import {QUALITY_ACTIVITY_KEY,recordQualityFactoryActivity,readQualityFactoryActivity,mergeQualityFactoryActivity,summarizeQualityFactoryActivity,selectRetainedQualityCases} from "./quality-factory-activity-5787.mjs";
 const at=Date.parse("2026-12-28T01:00:00Z"),id="recAAAAAAAAAAAAAA",other="recBBBBBBBBBBBBBB",contentId="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const item=(request_id=id,status="repair_required",stage="factory")=>({request_id,content_item_id:contentId,status,stage});
 const obs=(rows,startedAt=at-10,settledAt=at,checked=true)=>({startedAt,settledAt,report:{status:"ok",checked_at:new Date(startedAt+1).toISOString(),scanned:rows.length,reports:rows,
@@ -81,4 +81,31 @@ test("last blocking observation survives subsequent healthy scans but a renewed 
  assert.equal(recurring.cases[0].lastBlockingStage,"media");
  const old=structuredClone(first);delete old.cases[0].lastBlockingAt;delete old.cases[0].lastBlockingStage;
  assert.equal(mergeQualityFactoryActivity(old,obs([item(id,"past_factory_review","complete")],at+10,at+20),at+20).cases[0].lastBlockingAt,at-9);
+});
+
+test("retained exact case inspections walk the durable inventory, preserve absent and progressed cases",()=>{
+ const s=mergeQualityFactoryActivity(null,obs([item(),item(other)]),at);
+ const targets=selectRetainedQualityCases(s,1);assert.equal(targets[0].requestId,id);
+ const next=mergeQualityFactoryActivity(s,{...obs([item(id,"past_factory_review","complete")],at+10,at+20),
+   report:{...obs([item(id,"past_factory_review","complete")],at+10,at+20).report,scope:"exact_retained_quality_cases"},retainedTargets:targets},at+20);
+ assert.equal(next.cases.length,2);assert.equal(next.cases[0].reinspectionStatus,"progress_requires_independent_proof");
+ assert.equal(selectRetainedQualityCases(next,1)[0].requestId,other);
+ const absent=obs([],at+30,at+40);
+ const end=mergeQualityFactoryActivity(next,{...absent,report:{...absent.report,scope:"exact_retained_quality_cases"},retainedTargets:selectRetainedQualityCases(next,1)},at+40);
+ assert.equal(end.cases[1].reinspectionStatus,"exact_identity_unverified");
+ assert.equal(end.cases.length,2);assert.equal(summarizeQualityFactoryActivity(end,at+40).retainedCases.exactReinspectionRemaining,0);
+ assert.equal(selectRetainedQualityCases(end,1)[0].requestId,id);
+});
+test("fair complete sweep covers 81 distinct retained cases without expanding per-tick budget",()=>{
+ let s=null;
+ for(let i=0;i<81;i+=8){const rows=Array.from({length:Math.min(8,81-i)},(_,j)=>item("rec"+String(i+j).padStart(14,"0")));
+  s=mergeQualityFactoryActivity(s,obs(rows,at+i*100,at+i*100+20),at+i*100+20);}
+ let observed=new Set();
+ for(let i=0;i<14&&observed.size<81;i++){
+  const targets=selectRetainedQualityCases(s,i%2===0?4:8);
+  targets.forEach(t=>observed.add(t.requestId));const invocation=obs(targets.map(t=>item(t.requestId)),at+10000+i*100,at+10020+i*100);
+  s=mergeQualityFactoryActivity(s,{...invocation,report:{...invocation.report,scope:"exact_retained_quality_cases"},retainedTargets:targets},at+10020+i*100);
+ }
+ assert.equal(observed.size,81);assert.equal(s.cases.length,81);
+ assert.equal(summarizeQualityFactoryActivity(s,at+12000).retainedCases.exactReinspectionRemaining,0);
 });
