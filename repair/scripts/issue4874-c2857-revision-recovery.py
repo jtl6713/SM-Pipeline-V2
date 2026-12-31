@@ -6,7 +6,7 @@ import hashlib,json,os,re,sqlite3,sys,time,uuid
 from pathlib import Path
 from datetime import datetime,timezone
 from urllib.parse import unquote
-ROOT=Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
+ROOT=Path.cwd()
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
 P="be7e0f6e-75b0-4bbc-a8ab-0ef61e7ba8c1"
 R="552ec6c8-1f1c-4010-b279-b8daa26bcc11"
@@ -42,7 +42,16 @@ def proof(h,voice,script,sub,now):
     return {"old_provider_history_id":HIST,"old_provider_request_id":REQ,"old_provider_script_sha256":sha(t),"old_provider_timestamp":1798669996,"included_credit_headroom_at_check":limit-used,"overage_extension":ext,"credit_reset":reset}
 def scope(o,d,c):
     need(len(o)==len(d)==6 and {x["id"] for x in o}==set(IDS) and {x["platform_output_id"] for x in d}==set(IDS) and len({(x["platform"],x["studio_output_type"]) for x in o})==6 and not c,"family_or_claim_changed")
-    need(all(x["output_number"]==IDS[x["id"]] and x["output_status"]=="In Production" and x["render_status"] in (None,"Ready for Render") and x["review_status"] in (None,"Pending Review") and not any(x.get(k) for k in ("do_not_publish","test_run_id","published_at","platform_post_url","remotion_job_id","production_approved_at","studio_scheduled_at","youtube_scheduled_publish_at","final_file_url","studio_preview_url")) and (not x.get("publish_hold_set_at") or (x.get("publish_hold_released_at") and x["publish_hold_released_at"]>=x["publish_hold_set_at"])) for x in o),"output_state_changed")
+    dest={x["platform_output_id"]:x for x in d}
+    for x in o:
+        bad=[k for k in ("do_not_publish","test_run_id","published_at","platform_post_url","remotion_job_id","production_approved_at","youtube_scheduled_publish_at","final_file_url","studio_preview_url","publish_status","youtube_stage") if x.get(k)]
+        if x.get("studio_scheduled_at"):
+            a=x["studio_scheduled_at"]; b=dest[x["id"]].get("scheduled_at")
+            if not b or datetime.fromisoformat(a.replace("Z","+00:00"))!=datetime.fromisoformat(b.replace("Z","+00:00")):bad.append("studio_scheduled_at")
+        if x.get("publish_hold_set_at") and not (x.get("publish_hold_released_at") and x["publish_hold_released_at"]>=x["publish_hold_set_at"]):bad.append("hold")
+        if x["output_number"]!=IDS[x["id"]] or x["output_status"]!="In Production" or x["render_status"] not in (None,"Ready for Render") or x["review_status"] not in (None,"Pending Review"):bad.append("status")
+        if bad:
+            mark("OUTPUT_GATE",json.dumps({"output":x["output_number"],"fields":bad},separators=(",",":")));raise RuntimeError("output_state_changed")
 def ownerless(path,token=""):
     with sqlite3.connect(path.resolve(strict=True).as_uri()+"?mode=ro",uri=True,timeout=3) as db:
         db.execute("PRAGMA query_only=ON")
@@ -72,7 +81,7 @@ def main():
     def one(table,id,select):
         rec=rows(table,{"id":"eq."+id,"select":select});need(len(rec)==1,"identity_not_unique");return rec[0]
     def family():
-        o=rows("platform_outputs",{"content_item_id":"eq."+P,"select":"id,output_number,platform,studio_output_type,output_status,render_status,review_status,do_not_publish,test_run_id,published_at,platform_post_url,remotion_job_id,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,publish_hold_set_at,publish_hold_released_at,updated_at"})
+        o=rows("platform_outputs",{"content_item_id":"eq."+P,"select":"id,output_number,platform,studio_output_type,output_status,render_status,review_status,do_not_publish,test_run_id,published_at,platform_post_url,publish_status,youtube_stage,remotion_job_id,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,final_file_url,studio_preview_url,publish_hold_set_at,publish_hold_released_at,updated_at"})
         d=rows("production_request_outputs",{"production_request_id":"eq."+R,"enabled":"eq.true","select":"id,platform_output_id,scheduled_at,updated_at"})
         c=rows("studio_render_claims_4403",{"output_id":"in.("+",".join(IDS)+")","state":"in.(claimed,attached)","select":"output_id"})
         scope(o,d,c)
@@ -89,7 +98,6 @@ def main():
         os.environ["PORT"]="3350"; settings=load_settings()
     need(settings["supabase_url"]==PROJECT,"settings_project_gate")
     from studio_produce import workload_governor as gov
-    mark("SETTINGS_READY")
     need(gov.database_path().resolve(strict=True)==path.resolve(strict=True),"governor_path_changed")
     token=str(uuid.uuid4())
     for n in range(5):
