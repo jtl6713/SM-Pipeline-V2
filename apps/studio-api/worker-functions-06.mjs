@@ -1724,7 +1724,12 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
         return { waiting: true, waiting_reason: "awaiting_i4", production_request_id: requestId, idea_id: idea.id };
       }
     }
-    const promotionOptions=scheduledPhotoPromotionOptions(options.readyAdmissionTurn,photoReadyRoute);
+    // The selected-VO timeline and manifest already passed the canonical
+    // automatic-mode and bridge gates. Only a verified machine-library
+    // arming clock authorizes this shorter handoff, never a human acceptance.
+    const promotionOptions=scheduledPhotoPromotionOptions(options.readyAdmissionTurn,photoReadyRoute,
+      ideaHandoffClock(idea,current),
+      selectedVoReady(idea,current,timedScriptFromNotes(f(current,"Production_Notes")),item4AssetManifest(current)));
     if (!resent) await promoteProductionRequestViaI3I4(promoteCall.request, env, promoteCall.url, authorization, ctx,null,promotionOptions);
     let after = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
     if (String(f(after, "Request_Status") || "").trim() === "Submitted" && (!promotionOptions.deferPendingReadback || resent)) {

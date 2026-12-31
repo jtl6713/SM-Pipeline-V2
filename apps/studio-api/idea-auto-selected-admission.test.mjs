@@ -362,3 +362,13 @@ test("native selected photo qualification batches exact catalog identities and r
  enabled=false;assert.equal((await qualifyAutomaticSelection({},idea,admission,deps)).status,"profile_auto_produce_disabled");
  assert.equal(batch,4);assert.equal(singles,0);
 });
+
+test("spare exact Factory monitor never launches another producer or advances incomplete outputs",async()=>{
+ const request={id:"recPlan",fields:{Studio_Output_Plan_Status:"Ready",Studio_Output_Plan_JSON:JSON.stringify({schema_version:"item4.output-plan.1",production_request_record_id:"recPlan",items:[{platform:"Instagram",output_type:"Carousel"},{platform:"TikTok",output_type:"Multi-Photo"}]})}};
+ let reads=0;
+ const deps={f:(r,k)=>r.fields[k],listStudioContinuationCandidates:async()=>{reads++;return [{id:"recIg",fields:{Platform:"Instagram",Studio_Output_Type:"Carousel"}}];},
+  readyProductionOutputsAwaitingFinalApproval:()=>true,productionNotesRevisionOpen:()=>false,parseStudioProductionJob:()=>({step:"blocked"}),
+  enqueueStudioProductionJob:async()=>assert.fail("no enqueue"),advanceStudioProductionOutputs:async()=>assert.fail("no advance")};
+ const partial=await monitorReadyProductionRequest({},request,{...deps,observeOnly:true});
+ assert.equal(partial.complete,false);assert.equal(reads,1);assert.deepEqual(partial.missing_output_routes,["TikTok / Multi-Photo"]);
+});
