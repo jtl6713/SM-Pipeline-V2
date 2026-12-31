@@ -1713,6 +1713,43 @@ def canonical_admission_snapshot(raw, now, release_at):
             "receipts":verified,"scope":"bounded_retained_canonical_receipts_only"}
 
 
+def quality_governance_snapshot(q, now, release_at):
+    """Read the existing Quality CAS receipt, not another production query."""
+    g=q.get("governance")
+    stages=("asset_arming","idea_to_production","production","factory_review","factory_approval","approved_unscheduled","past_due","publishing_in_flight","failed","delivery_verification","publication_hold","owner_handoff")
+    owners=("asset_ready_ideas","stuck_production","failed","past_due")
+    statuses=("observed_no_exception_in_scope","attention_required","verification_required")
+    sf_states=("unverified","stale","visibility_escalation_required","fresh_no_candidate_observed","fresh_candidate_or_unresolved")
+    def at(v):
+        return v if integer(v) and 0<v<=now else None
+    def n(v):
+        return v if integer(v) and v>=0 else None
+    def rows(v, ids, allowed):
+        return isinstance(v,list) and len(v)==len(ids) and all(isinstance(r,dict) and r.get("id") in ids and r.get("status") in allowed for r in v) and {r["id"] for r in v}==set(ids)
+    unavailable={"status":"not_observed"}
+    if not isinstance(g,dict) or g.get("schema")!=1 or g.get("owner")!="quality_agent" or g.get("status")!="governance_observed_not_clearance" or g.get("scope")!="all_four_profiles" or g.get("coverageComplete") is not False or g.get("mutationAuthority") is not False:
+        return unavailable
+    checked=at(g.get("checkedAt"));attempt=q.get("lastAttempt",{})
+    settled=at(attempt.get("settledAt"))
+    if checked is None or settled is None or checked>settled or not rows(g.get("stages"),stages,statuses) or not rows(g.get("agents"),owners,("observed","attention_required")):
+        return unavailable
+    budget=g.get("budget");saved=g.get("savedFinish")
+    if not isinstance(budget,dict) or n(budget.get("r2Reads")) is None or budget["r2Reads"]>15 or n(budget.get("r2Bytes")) is None or budget.get("supabaseReads")!=0 or budget.get("providerWrites")!=0:
+        return unavailable
+    if not isinstance(saved,dict) or saved.get("status") not in sf_states or saved.get("providerCompletionVerified") is not False or not isinstance(saved.get("pending"),list) or len(saved["pending"])>32:
+        return unavailable
+    pending=saved["pending"]
+    if any(not isinstance(p,dict) or n(p.get("outputNumber")) in (None,0) for p in pending) or len({p["outputNumber"] for p in pending})!=len(pending):
+        return unavailable
+    return {"status":"observed_not_clearance","checkedAt":checked,"afterRelease":checked>=release_at,
+            "fresh":now-checked<600000,"currentInvocation":at(attempt.get("startedAt")) is not None and attempt["startedAt"]<=checked<=settled,
+            "stageCount":len(stages),"stages":{r["id"]:{"status":r["status"],"count":n(r.get("count")),"evidenceAt":at(r.get("evidenceAt"))} for r in g["stages"]},
+            "owners":{r["id"]:{"status":r["status"],"settledAt":at(r.get("settledAt")),"heartbeatAt":at(r.get("heartbeatAt"))} for r in g["agents"]},
+            "savedFinish":{"status":saved["status"],"sourceCheckedAt":at(saved.get("sourceCheckedAt")),"sourceScheduledAt":at(saved.get("sourceScheduledAt")),"distinctPendingSignals":len(pending),"providerCompletionVerified":False},
+            "r2Reads":budget["r2Reads"],"r2Bytes":budget["r2Bytes"],"supabaseReads":0,"providerWrites":0,
+            "coverageComplete":False,"mutationAuthority":False}
+
+
 def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
         return v if integer(v) and 0<v<=now else None
@@ -1758,6 +1795,7 @@ def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
             quality={"status":attempt["status"],"settledAt":settled,"afterRelease":settled>=release_at,
                      "fresh":now-settled<600000,"lastSuccessfulScanAt":scan_time,"distinctRetainedRequestIds":len(ids),
                      "coverageLimited":q.get("coverageLimited") is True,"independentExitProofConnected":False}
+            quality["governance"]=quality_governance_snapshot(q,now,release_at)
             if attempt["status"]=="checked" and scan_time is not None and started<=scan_time<=settled:
                 quality["sampleCounts"]={k:metric(scan.get(k)) for k in ("scanned","repairRequired","verificationRequired","findings","priorFactoryReview","independentlyReadyForApproval")}
     f=records.get("factory"); factory={"status":"not_observed"}
