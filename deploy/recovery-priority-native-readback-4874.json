@@ -5,21 +5,12 @@
   "required_cycles": 1,
   "expected_worker_version": "c79f3239-e854-4279-90d5-dad383c25cea",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "52771697857",
-  "source_release_sha": "d3b8502c31b1c879ea754da8bfaa062e057f1adb",
-  "source_artifact_id": "18249447116",
-  "source_artifact_digest": "sha256:31f95a8b92819ea373e32de32ef9b99a45a9fcc12ccd1f3c2b93328f208b0e7e",
-  "source_min_observed_at": "2026-12-30T14:38:53Z",
+  "source_release_run": "52896939462",
+  "source_release_sha": "63527277ce5d1360387c837b68a2020b73b9de65",
+  "source_artifact_id": "18301378165",
+  "source_artifact_digest": "sha256:56be3e86380b4e97459200577af793d8e91243fa251f98ca1bd44ac71efd7f5a",
+  "source_min_observed_at": "2026-12-31T03:10:03Z",
   "previous_idea_slot": 29977355,
-  "verify_exact_idea_queue_only": true,
-  "tracked_idea_ids": [
-    "recxnwXRzySAHhOVt",
-    "recXFgzomP5WMd4Mf",
-    "recpYdldMdfuzqaXU",
-    "reclhaUipQ7XSFBYr",
-    "rec5jICIhBiC7AE9b"
-  ],
-  "verify_exact_priority_owners": true,
-  "verify_exact_idea_queue_heartbeat": true,
-  "verify_bounded_dispatcher_outcomes": true
+  "verify_agent_activity_snapshot_only": true,
+  "wait_for_handoff_entry_seconds": 0
 }

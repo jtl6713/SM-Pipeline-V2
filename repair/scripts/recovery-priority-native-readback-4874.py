@@ -1391,7 +1391,7 @@ def factory_supplement_snapshot(ledger,now):
     else:result["status"]="not_retained"
     return result
 
-def factory_diagnostic_snapshot(ledger,now):
+def factory_diagnostic_snapshot(ledger,now,retirement_scope=None):
     # Reuse the already-read private ledger; never query the DB or infer
     # owner authorization from a disabled flag, reason or timestamp.
     rows=ledger.get("factoryDiagnosticObservations") if isinstance(ledger,dict) else None
@@ -1408,12 +1408,25 @@ def factory_diagnostic_snapshot(ledger,now):
         p=r.get("receipt")
         return isinstance(p,dict) and all(integer(p.get(k)) for k in ("publishedAt","checkedAt","resolvedAt")) and 0<p["publishedAt"]<=p["checkedAt"]<=p["resolvedAt"]<=now and isinstance(p.get("remoteId"),str) and 0<len(p["remoteId"])<=200 and isinstance(p.get("evidence"),str) and re.fullmatch(r"[a-z0-9_]{1,80}",p["evidence"])
     verified_public=sum(r["id"] not in owned and bool(published_proof(r)) for r in registered)
+    # Owner retirement is a distinct audited disposition, never provider proof.
+    # Merely disappearing from the visible Factory count does not settle the ledger.
+    retired=0
+    if retirement_scope is not None:
+        for row in registered:
+            expected=retirement_scope.get(row["id"])
+            proof=row.get("ownerRetirement")
+            if (row["id"] not in owned and not row.get("receipt") and expected and
+                isinstance(proof,dict) and row["number"]==expected["number"] and
+                proof.get("kind")=="owner_retired_facebook_story" and
+                all(proof.get(k)==expected[k] for k in ("holdSetAt","eventAt","auditedAt")) and
+                integer(proof.get("checkedAt")) and expected["auditedAt"]<=proof["checkedAt"]<=now):
+                retired+=1
     fence_numbers=(2886,11012,13122,13265)
     fence_registered=[r for r in held_checked if r["number"] in fence_numbers and r.get("verificationRegistered") is True]
     fence_open=sum(r["id"] in owned for r in fence_registered)
     fence_verified=sum(r["id"] not in owned and bool(published_proof(r)) for r in fence_registered)
     return {"status":"bounded_diagnostic_observation","storyRoster":84,"storyObserved":len(stories),"storyRegistered":len(registered),
-            "storyStillOwned":sum(r["id"] in owned for r in registered),"storyVerifiedPublic":verified_public,"storyRemainingUnregistered":84-len(registered),
+            "storyStillOwned":sum(r["id"] in owned for r in registered),"storyVerifiedPublic":verified_public,"storyVerifiedOwnerRetired":retired,"storyRemainingWithoutPublicOrRetirementProof":84-verified_public-retired,"storyRemainingUnregistered":84-len(registered),
             "holdRoster":23,"holdObserved":len(holds),"holdIdentityVerified":len(held_checked),
             "holdCurrentlyDisabled":sum(r.get("disabled") is True or r.get("holdReasonPresent") is True for r in held_checked),
             "holdUserAuthorizationVerified":0,"holdAuthorizationUnknown":len(held_checked),
@@ -1421,6 +1434,23 @@ def factory_diagnostic_snapshot(ledger,now):
             "holdVerificationStillOwned":fence_open,"holdVerificationVerifiedPublic":fence_verified,
             "holdVerificationMissingOwnerOrProof":len(fence_numbers)-fence_open-fence_verified,
             "providerPublicationProof":verified_public+fence_verified>0}
+
+def audited_story_retirement_scope(source):
+    # The repository's already-protected audit receipt pins 84 exact IDs and
+    # microsecond hold generations. No new database or R2 reads.
+    at=re.search(r'FACEBOOK_STORY_RETIREMENT_AUDITED_AT = Date.parse\("([^"]+)"\)',source)
+    entries=re.search(r"const data = \[\s*([\s\S]+?)\n\];",source)
+    if not at or not entries:raise ValueError("retirement_scope_unverified")
+    audited=int(datetime.fromisoformat(at.group(1).replace("Z","+00:00")).timestamp()*1000)
+    result={}
+    for line in entries.group(1).splitlines():
+        if not line.strip():continue
+        v=json.loads(line.strip().rstrip(","))
+        if len(v)!=8 or not integer(v[0]) or v[0]<=0 or not IDEA_ID.fullmatch(v[1]) or v[1] in result:
+            raise ValueError("retirement_scope_unverified")
+        result[v[1]]={"number":v[0],"holdSetAt":v[4],"eventAt":v[5],"auditedAt":audited}
+    if len(result)!=84 or len({x["number"] for x in result.values()})!=84:raise ValueError("retirement_scope_unverified")
+    return result
 
 def ap1c_cursor_snapshot(cursor,now):
     if not isinstance(cursor,dict) or cursor.get("schema")!=1 or not integer(cursor.get("last")):
@@ -2227,6 +2257,8 @@ def main():
 
         from pathlib import Path
         source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
+        retirement_scope=audited_story_retirement_scope((source_dir/"factory-facebook-story-retirement-proof.mjs").read_text(encoding="utf-8"))
+        report["factoryDiagnosticCohort"]=factory_diagnostic_snapshot(records.get("overdue"),observed,retirement_scope)
         frozen=(source_dir/"fb-story-owner-resend-cohort.mjs").read_text(encoding="utf-8")
         owner=(source_dir/"fb-story-owner-resend.mjs").read_text(encoding="utf-8")
         frozen_match=re.search(r"new Set\(\x60([\s\S]+?)\x60\.trim\(\)\.split",frozen)
@@ -2327,6 +2359,8 @@ def main():
         result["factoryDiagnosticCohort"]=factory_diagnostic_snapshot(records.get("overdue"),observed)
         from pathlib import Path
         source_dir=Path(__file__).resolve().parents[2]/"apps"/"studio-api"
+        retirement_scope=audited_story_retirement_scope((source_dir/"factory-facebook-story-retirement-proof.mjs").read_text(encoding="utf-8"))
+        result["factoryDiagnosticCohort"]=factory_diagnostic_snapshot(records.get("overdue"),observed,retirement_scope)
         frozen=(source_dir/"fb-story-owner-resend-cohort.mjs").read_text(encoding="utf-8")
         owner=(source_dir/"fb-story-owner-resend.mjs").read_text(encoding="utf-8")
         frozen_match=re.search(r"new Set\(\x60([\s\S]+?)\x60\.trim\(\)\.split",frozen)
@@ -2731,6 +2765,21 @@ class FactoryDiagnosticReadbackTests(unittest.TestCase):
         self.assertEqual(factory_supplement_snapshot(ledger,now)["status"],"identity_conflict")
 
 class CanonicalAdmissionObserverTests(unittest.TestCase):
+    def test_retirement_is_exact_distinct_and_not_publication(self):
+        ident="rec00000000000001";now=1798689200000
+        expected={"number":1929,"holdSetAt":"2026-12-27T16:53:59.962483+00:00","eventAt":"2026-12-27T16:54:00.039487+00:00","auditedAt":1798640013182}
+        row={"number":1929,"id":ident,"kind":"story","status":"story_registered","checkedAt":now-1000,
+             "ownerRetirement":{**expected,"kind":"owner_retired_facebook_story","checkedAt":now-100}}
+        ledger={"factoryDiagnosticObservations":[row],"entries":[],"resolved":[]}
+        result=factory_diagnostic_snapshot(ledger,now,{ident:expected})
+        self.assertEqual(result["storyVerifiedOwnerRetired"],1)
+        self.assertEqual(result["storyVerifiedPublic"],0)
+        self.assertEqual(result["storyRemainingWithoutPublicOrRetirementProof"],83)
+        ledger["entries"]=[{"id":ident}]
+        self.assertEqual(factory_diagnostic_snapshot(ledger,now,{ident:expected})["storyVerifiedOwnerRetired"],0)
+        ledger["entries"]=[];row["ownerRetirement"]["eventAt"]="not_exact"
+        self.assertEqual(factory_diagnostic_snapshot(ledger,now,{ident:expected})["storyVerifiedOwnerRetired"],0)
+
     def test_ten_distinct_actual_shape_and_exact_boundary(self):
         release=int(datetime.fromisoformat("2026-12-30T21:00:00+00:00").timestamp()*1000)
         rows=[{"idea_id":f"rec{i:014d}","request_id":f"rec{i+100:014d}","content_item_id":f"rec{i+200:014d}",
