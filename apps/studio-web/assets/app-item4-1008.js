@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1250-web-photo-place";
+  const BUILD_ID = "item4-0.6.1251-manual-web-photo-names";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4151,8 +4151,30 @@
     if (ids.length < 2 || ids.length > 10 || !["", "Not Needed", "Waiting", "Ready"].includes(wait)) return null;
     return {route:"selected-vo", ids, resume:true, releasePhotoWait: wait === "Waiting" || wait === "Ready"};
   }
-  const ideaWebPhotos = { ideaId: "", query: "", page: 1, photos: [], selected: new Set(), errors: new Map(), busy: false, sequence: 0 };
+  const ideaWebPhotos = { ideaId: "", query: "", page: 1, photos: [], selected: new Set(), names: new Map(), errors: new Map(), busy: false, sequence: 0 };
   function candidateMediaUiAllowed(idea) { return idea?.candidate_media_editable === true && !ideaHasProductionRequest(idea); }
+  // A manual Idea with its own Draft uses the existing Production attachment
+  // policy, not the candidate-only media writer. Never create a new request.
+  function ideaWebPhotoMode(idea) {
+    if (!idea?.id || ideaIsPromoted(idea) || idea.selected_vo_pending?.status === "queued") return "";
+    if (candidateMediaUiAllowed(idea)) return "candidate";
+    if (idea.is_on_hold || selectedVoOwnsSelection(idea) || idea.production_mode !== "manual" || idea.production_source !== "idea") return "";
+    const links = Array.isArray(idea.production_request_links) ? idea.production_request_links : [];
+    const id = links.length === 1 ? ideaLinkId(links[0]) : null;
+    if (!id || (ideaLinkId(idea.production_request_id) && ideaLinkId(idea.production_request_id) !== id)) return "";
+    return "draft";
+  }
+  function ideaWebPhotoName(photo) {
+    return ideaWebPhotos.names.get(photo.key) ?? photo.suggested_asset_name ?? photo.title ?? "";
+  }
+  function verifiedManualWebPhotoDraft(idea, record) {
+    return ideaWebPhotoMode(idea) === "draft" &&
+      ideaLinkId(idea.production_request_links[0]) === record?.id &&
+      ideaIdFromRequest(record) === idea.id && record.status === "Draft" &&
+      record.active !== false && Array.isArray(record.idea_candidate_links) &&
+      record.idea_candidate_links.length === 1 && ideaLinkId(record.idea_candidate_links[0]) === idea.id &&
+      !(record.promoted_content_item_links || []).length;
+  }
   let candidateMediaBusy = false;
   const selectedVoInFlight = new Set();
   const prepareReviewInFlight = new Set();
@@ -4525,8 +4547,8 @@
     const webPhotosButton = $("ideaWebPhotosButton");
     if (webPhotosButton) {
       webPhotosButton.hidden = promoted;
-      webPhotosButton.disabled = !candidateMediaUiAllowed(idea) || idea?.selected_vo_pending?.status === "queued";
-      webPhotosButton.title = candidateMediaUiAllowed(idea) ? "" : "Web photos can be added before the idea goes to Production.";
+      webPhotosButton.disabled = !ideaWebPhotoMode(idea);
+      webPhotosButton.title = ideaWebPhotoMode(idea) ? "" : "Web photos require an editable idea or a released Manual Production draft.";
     }
     if ($("ideaWebPhotos") && ideaWebPhotos.ideaId !== idea?.id) resetIdeaWebPhotos();
     const timelineButton = $("createIdeaTimelineButton");
@@ -18393,6 +18415,7 @@ function timedScriptAssetLabel(asset, index) {
     ideaWebPhotos.sequence += 1;
     Object.assign(ideaWebPhotos, { ideaId: "", query: "", page: 1, photos: [], busy: false });
     ideaWebPhotos.selected.clear();
+    ideaWebPhotos.names.clear();
     ideaWebPhotos.errors.clear();
     const panel = $("ideaWebPhotos");
     if (panel) panel.hidden = true;
@@ -18416,8 +18439,8 @@ function timedScriptAssetLabel(asset, index) {
     grid.innerHTML = photos.length ? `<div class="idea-library-cards">${photos.map((photo) => {
       const checked = selected.has(photo.key);
       const error = errors.get(photo.key);
-      return `<label class="idea-library-card" data-selected="${checked}">
-        <input type="checkbox" data-web-photo="${escapeHtml(photo.key)}"${checked ? " checked" : ""}${busy ? " disabled" : ""}>
+      return `<div class="idea-library-card" data-selected="${checked}">
+        <label><input type="checkbox" data-web-photo="${escapeHtml(photo.key)}"${checked ? " checked" : ""}${busy ? " disabled" : ""}> Select photo</label>
         <img src="${escapeHtml(webPhotoLink(photo.thumbnail_url))}" alt="${escapeHtml(photo.title)}" loading="lazy" referrerpolicy="no-referrer">
         ${photo.place_notice ? `<strong class="error-text idea-web-photo-place">${escapeHtml(photo.place_notice)}</strong>` : ""}
         <span title="${escapeHtml(photo.title)}">${escapeHtml(photo.title)}</span>
@@ -18426,8 +18449,9 @@ function timedScriptAssetLabel(asset, index) {
         <span>${escapeHtml(photo.credit)}</span>
         ${photo.notice ? `<span class="error-text">${escapeHtml(photo.notice)}</span>` : ""}
         <a href="${escapeHtml(webPhotoLink(photo.page_url))}" target="_blank" rel="noopener noreferrer">View original</a>
+        ${checked ? `<label class="form-field"><span>Studio asset name</span><input type="text" data-web-photo-name="${escapeHtml(photo.key)}" maxlength="120" value="${escapeHtml(ideaWebPhotoName(photo))}"${busy ? " disabled" : ""}></label>` : ""}
         ${error ? `<span class="error-text">${escapeHtml(error)}</span>` : ""}
-      </label>`;
+      </div>`;
     }).join("")}</div>` : "";
     const credit = $("ideaWebPhotosCredit");
     if (credit) {
@@ -18479,6 +18503,7 @@ function timedScriptAssetLabel(asset, index) {
     if (!more) {
       Object.assign(ideaWebPhotos, { photos: [], query: "" });
       ideaWebPhotos.selected.clear();
+      ideaWebPhotos.names.clear();
       ideaWebPhotos.errors.clear();
     }
     renderIdeaWebPhotos();
@@ -18506,31 +18531,74 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function saveIdeaWebPhotos() {
-    if (!activeIdea?.id || ideaWebPhotos.busy || !ideaWebPhotos.selected.size || !candidateMediaUiAllowed(activeIdea)) return;
-    const ideaId = activeIdea.id, profileId = String(activeIdea.content_profile_links?.[0] || "");
+    const mode = ideaWebPhotoMode(activeIdea);
+    if (!activeIdea?.id || ideaWebPhotos.busy || !ideaWebPhotos.selected.size || !mode) return;
+    const idea = activeIdea;
+    const ideaId = idea.id, profileId = String(idea.content_profile_links?.[0] || "");
     const picked = ideaWebPhotos.photos.filter((photo) => ideaWebPhotos.selected.has(photo.key));
+    const invalid = picked.filter(photo => !ideaWebPhotoName(photo).trim() || /[\\/\0]/.test(ideaWebPhotoName(photo)));
+    if (invalid.length) {
+      for (const photo of invalid) ideaWebPhotos.errors.set(photo.key, "Enter a Studio asset name without path characters.");
+      renderIdeaWebPhotos();
+      setIdeaWebPhotosStatus("Correct the marked asset names before saving.");
+      return;
+    }
     const elsewhere = picked.filter((photo) => photo.place_notice);
     if (elsewhere.length && !window.confirm(`${elsewhere.length} of these photos may show a different place:\n\n${elsewhere.map((photo) => `${photo.title}\n${photo.place_notice}`).join("\n\n")}\n\nAdd them anyway?`)) return;
     const sequence = ++ideaWebPhotos.sequence;
     const batchId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${String(Math.random()).slice(2)}`;
     const base = `/api/ideas/${encodeURIComponent(ideaId)}`;
     const current = () => sequence === ideaWebPhotos.sequence && activeIdea?.id === ideaId;
-    let linked = 0;
+    let linked = 0, libraryOnly = 0;
+    const libraryNames = [];
     ideaWebPhotos.busy = true;
     ideaWebPhotos.errors.clear();
     renderIdeaWebPhotos();
+    let requestId = null;
+    if (mode === "draft") {
+      try {
+        const fresh = await api(`${base}`, { timeoutMs: 30000, retries: 0 });
+        const currentIdea = fresh?.record;
+        if (!current() || currentIdea?.id !== ideaId || ideaWebPhotoMode(currentIdea) !== "draft" ||
+            ideaLinkId(currentIdea.production_request_links[0]) !== ideaLinkId(idea.production_request_links[0]))
+          throw new Error("The Manual Production idea changed. Reopen Manage.");
+        const record = await fetchFullProductionRequest(ideaLinkId(currentIdea.production_request_links[0]));
+        if (!current() || !verifiedManualWebPhotoDraft(currentIdea, record))
+          throw new Error("The existing Manual Production request is no longer an editable Draft. Reopen Manage.");
+        requestId = record.id;
+      } catch (error) {
+        if (current()) {
+          ideaWebPhotos.busy = false;
+          setIdeaWebPhotosStatus(String(error?.message || error));
+          renderIdeaWebPhotos();
+        }
+        return;
+      }
+    }
     for (let index = 0; index < picked.length; index += 1) {
+      if (!current() || ideaWebPhotoMode(activeIdea) !== mode) break;
       const photo = picked[index];
       if (current()) setIdeaWebPhotosStatus(`Saving ${index + 1} of ${picked.length}…`);
       let saved = [];
       try {
         // No automatic retry: a second request could store the photo twice.
         const receipt = await api(`${base}/web-photos`, { method: "POST", timeoutMs: 180000, retries: 0,
-          body: JSON.stringify({ provider: photo.provider, id: photo.id, content_profile_id: profileId, ...(photo.place_notice ? { place_confirmed: true } : {}) }) });
+          body: JSON.stringify({ provider: photo.provider, id: photo.id, content_profile_id: profileId, asset_name: ideaWebPhotoName(photo).trim(), ...(photo.place_notice ? { place_confirmed: true } : {}) }) });
         saved = collectLibraryClassifyIds(receipt);
         if (!saved.length) throw new Error("The save was not confirmed.");
-        await api(`${base}/uploaded-assets`, { method: "POST", timeoutMs: 45000, retries: 1,
-          body: JSON.stringify({ batch_id: batchId, media_asset_ids: saved, complete: index === picked.length - 1, candidate_only: true, content_profile_id: profileId }) });
+        if (!current() || ideaWebPhotoMode(activeIdea) !== mode) throw new Error("The idea changed while saving.");
+        if (mode === "draft") {
+          // Exact receipt IDs only; leave existing masters and lifecycle state intact.
+          const attached = await api(`/api/production-requests/${encodeURIComponent(requestId)}/assets/library`, {
+            method: "POST", timeoutMs: 45000, retries: 0,
+            body: JSON.stringify({ media_asset_ids: saved, allow_video: false, allow_low_quality: false }),
+          });
+          const confirmed = new Set((attached?.assets || []).map(asset => asset.media_asset_record_id));
+          if (!saved.every(id => confirmed.has(id))) throw new Error("Draft attachment was not confirmed.");
+        } else {
+          await api(`${base}/uploaded-assets`, { method: "POST", timeoutMs: 45000, retries: 1,
+            body: JSON.stringify({ batch_id: batchId, media_asset_ids: saved, complete: index === picked.length - 1, candidate_only: true, content_profile_id: profileId }) });
+        }
         linked += 1;
         if (current()) {
           ideaWebPhotos.selected.delete(photo.key);
@@ -18538,8 +18606,15 @@ function timedScriptAssetLabel(asset, index) {
         }
       } catch (error) {
         const message = String(error?.message || error);
-        if (current()) ideaWebPhotos.errors.set(photo.key, saved.length
-          ? `Saved to your library but not added to this idea: ${message} Use “Use existing” to add it.` : message);
+        if (current()) {
+          if (saved.length && mode === "draft") {
+            libraryOnly += 1;
+            libraryNames.push(ideaWebPhotoName(photo));
+            ideaWebPhotos.selected.delete(photo.key);
+            ideaWebPhotos.errors.set(photo.key, `Saved to your library; draft attachment was not confirmed: ${message} Use “Use existing” to check or add it.`);
+          } else ideaWebPhotos.errors.set(photo.key, saved.length
+            ? `Saved to your library but not added to this idea: ${message} Use “Use existing” to add it.` : message);
+        }
       }
       if (current()) renderIdeaWebPhotos();
     }
@@ -18547,13 +18622,13 @@ function timedScriptAssetLabel(asset, index) {
     if (linked) await refreshIdeaAfterPhotoMatch(ideaId).catch(() => null);
     if (!current()) return;
     ideaWebPhotos.busy = false;
-    setIdeaWebPhotosStatus(`Added ${linked} of ${picked.length} photo${picked.length === 1 ? "" : "s"} to this idea.${linked < picked.length ? " The others are still ticked, with the reason shown." : " Nothing was sent to Production."}`);
+    setIdeaWebPhotosStatus(`Added ${linked} of ${picked.length} photo${picked.length === 1 ? "" : "s"} to ${mode === "draft" ? "the existing draft" : "this idea"}.${libraryOnly ? ` ${libraryOnly} saved to your library without confirmed attachment: ${libraryNames.join(", ")}. Check “Use existing”.` : ""}${linked + libraryOnly < picked.length ? " The remaining photos were not added; check the reason shown." : ""} Nothing was submitted for production or publishing.`);
     renderIdeaWebPhotos();
   }
 
   $("ideaWebPhotosButton")?.addEventListener("click", () => {
     const panel = $("ideaWebPhotos");
-    if (!panel || !activeIdea?.id) return;
+    if (!panel || !activeIdea?.id || !ideaWebPhotoMode(activeIdea)) return;
     panel.hidden = !panel.hidden;
     if (panel.hidden) return;
     ideaWebPhotos.ideaId = activeIdea.id;
@@ -18568,6 +18643,10 @@ function timedScriptAssetLabel(asset, index) {
   $("ideaWebPhotosSaveButton")?.addEventListener("click", () => saveIdeaWebPhotos());
   $("ideaWebPhotosSearch")?.addEventListener("keydown", (event) => {
     if (event.key === "Enter") { event.preventDefault(); searchIdeaWebPhotos(); }
+  });
+  $("ideaWebPhotosGrid")?.addEventListener("input", (event) => {
+    const key = event.target?.dataset?.webPhotoName;
+    if (key && !ideaWebPhotos.busy) ideaWebPhotos.names.set(key, event.target.value);
   });
   $("ideaWebPhotosGrid")?.addEventListener("change", (event) => {
     const key = event.target?.dataset?.webPhoto;

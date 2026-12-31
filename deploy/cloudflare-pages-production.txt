@@ -47,3 +47,5 @@
 2026-12-30 CT — 0.6.1249-web-photo-commons-search: The Wikimedia text search runs in the operator browser because Wikimedia limits searches from cloud servers.
 
 2026-12-31 CT — 0.6.1250-web-photo-place: The web photos panel shows the source description and a different-place warning, and asks before adding a flagged photo.
+
+2026-12-31 CT — 0.6.1251-manual-web-photo-names: Enable Web Photos on released manual Ideas with an existing Draft; per-photo Studio asset name; verify Worker 0.10.1572 first.

@@ -3,7 +3,7 @@ import {
   respond, f, loadAuthorizedIdea, assertIdeaUnpromoted, resolveWorkingContentProfile,
 } from "./worker-functions-01.mjs";
 import { uploadAssetLibraryItems } from "./worker-functions-03.mjs";
-import { firstLinkedRecordId } from "./asset-library.mjs";
+import { firstLinkedRecordId, sanitizeLibraryAssetName } from "./asset-library.mjs";
 import { supabaseRest } from "./supabase-pipeline-reads.mjs";
 import { placeMismatch, webPhotoAssetName } from "./web-photo-place.mjs";
 import { downloadWebPhoto, readWebPhoto, searchWebPhotos, webPhotoReceipt } from "./web-photo-search.mjs";
@@ -37,7 +37,7 @@ export async function searchIdeaWebPhotos(request, env, url, authorization, deps
     // The browser needs no download address; saving re-reads the provider.
     const checked = await withPlaceNotice(env, authorization, idea, found.photos, deps);
     const photos = [...checked.filter(photo => !photo.place_notice), ...checked.filter(photo => photo.place_notice)]
-      .map(({ download_url, categories, ...photo }) => photo);
+      .map(({ download_url, categories, ...photo }) => ({ ...photo, suggested_asset_name: webPhotoAssetName({ ...photo, categories }) }));
     return respond(request, env, { ok: true, idea_id: id, ...found, photos });
   } catch (error) { throw asHttp(error); }
 }
@@ -50,6 +50,13 @@ export async function saveIdeaWebPhoto(request, env, url, authorization, ctx, de
   assertIdeaUnpromoted(idea, "Adding photos");
   const profileId = firstLinkedRecordId(f(idea, "Content_Profile"));
   if (!profileId || String(body?.content_profile_id || "") !== profileId) throw new HttpError(403, "Idea profile mismatch");
+  let assetName = null;
+  if (Object.hasOwn(body || {}, "asset_name")) {
+    if (typeof body.asset_name !== "string") throw new HttpError(400, "Asset name must be text");
+    const checked = sanitizeLibraryAssetName(body.asset_name);
+    if (!checked.ok) throw new HttpError(400, checked.error);
+    assetName = body.asset_name;
+  }
   try {
     const read = await (deps.read || readWebPhoto)(env, String(body?.provider || ""), body?.id);
     const [photo] = await withPlaceNotice(env, authorization, idea, [read], deps);
@@ -66,7 +73,8 @@ export async function saveIdeaWebPhoto(request, env, url, authorization, ctx, de
     const form = new FormData();
     form.append("files", file, file.name);
     form.append("content_profile_id", profileId);
-    form.append("batch_name", webPhotoAssetName(photo));
+    if (assetName) form.append("asset_name", assetName);
+    else form.append("batch_name", webPhotoAssetName(photo));
     form.append("description", `${[photo.title, photo.description].filter(Boolean).join("\n")}\n${photo.credit}. ${photo.license}: ${photo.page_url}`);
     const upload = new Request(new URL("/api/asset-library", url.origin), { method: "POST", body: form });
     const origin = request.headers.get("Origin");
