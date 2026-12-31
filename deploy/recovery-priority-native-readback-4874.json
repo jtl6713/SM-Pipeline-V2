@@ -5,104 +5,12 @@
   "required_cycles": 1,
   "expected_worker_version": "c79f3239-e854-4279-90d5-dad383c25cea",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "52911918972",
-  "source_release_sha": "500768d660f581897b5e9238055737bc5b5a58d3",
-  "source_artifact_id": "18306958932",
-  "source_artifact_digest": "sha256:5baca8ceaec0dc6d2cbaff3e17a6de33dd477b49f9df06551606c649f8647618",
-  "source_min_observed_at": "2026-12-31T05:56:29Z",
+  "source_release_run": "52919167256",
+  "source_release_sha": "a36c389274736e0fc9e2aee3896b69b0dedbdef9",
+  "source_artifact_id": "18310163087",
+  "source_artifact_digest": "sha256:6f517499a2331ada09b7192237e7d1cba5ec3754b415731d326ea1cda8d1c7fd",
+  "source_min_observed_at": "2026-12-31T06:54:41Z",
   "previous_idea_slot": 29978250,
   "verify_agent_activity_snapshot_only": true,
-  "wait_for_handoff_entry_seconds": 0,
-  "tracked_publication_cohort": [
-    {
-      "id": "rec0tpRfm4wjlCRBo",
-      "number": 976,
-      "platform": "Instagram"
-    },
-    {
-      "id": "reclzIZkun5Mj4WFT",
-      "number": 1256,
-      "platform": "Instagram"
-    },
-    {
-      "id": "rec1vzRBecoCSPQYS",
-      "number": 3218,
-      "platform": "Instagram"
-    },
-    {
-      "id": "recfsogRwjTt6DQ37",
-      "number": 3230,
-      "platform": "Instagram"
-    },
-    {
-      "id": "recQcE9A2LdM4oUsq",
-      "number": 3315,
-      "platform": "Instagram"
-    },
-    {
-      "id": "recqX08bBrb1ub4ap",
-      "number": 4123,
-      "platform": "Instagram"
-    },
-    {
-      "id": "recKFcUJ8W16Pqxrg",
-      "number": 4928,
-      "platform": "Instagram"
-    },
-    {
-      "id": "recARfalxM25191R4",
-      "number": 5201,
-      "platform": "YouTube"
-    },
-    {
-      "id": "rec9FFAi9EAZ1gZ7w",
-      "number": 5244,
-      "platform": "Instagram"
-    },
-    {
-      "id": "recO926Yqtl6Ohcjc",
-      "number": 5317,
-      "platform": "Facebook"
-    },
-    {
-      "id": "rec5HzmR2ENCivIzK",
-      "number": 5394,
-      "platform": "Instagram"
-    },
-    {
-      "id": "recwhICXp1gI90Vv7",
-      "number": 5398,
-      "platform": "TikTok"
-    },
-    {
-      "id": "recOEiTqfiBNFrpAq",
-      "number": 5458,
-      "platform": "Instagram"
-    },
-    {
-      "id": "recKTPcPFXYbMok0U",
-      "number": 8991,
-      "platform": "Instagram"
-    },
-    {
-      "id": "rec1w3EcKKpqwJ20j",
-      "number": 9014,
-      "platform": "Facebook"
-    },
-    {
-      "id": "recyZjlAVJ1WoliiA",
-      "number": 10698,
-      "platform": "Facebook"
-    },
-    {
-      "id": "recnf9HqYgEERO6OI",
-      "number": 11611,
-      "platform": "Facebook"
-    },
-    {
-      "id": "recgAIHDyECK8j7Pt",
-      "number": 12876,
-      "platform": "Instagram"
-    }
-  ]
+  "wait_for_handoff_entry_seconds": 0
 }
