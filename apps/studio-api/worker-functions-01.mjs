@@ -1,4 +1,6 @@
 import { buildDirectUploadAcceptance } from "./direct-production-handoff-sla.mjs";
+import { manualDraftSelectionInput, assertManualDraftOwner, exactManualDraftManifest, manualDraftMediaIds, sameManualMediaIds } from "./manual-draft-library-selection.mjs";
+import { photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { publicationSeason, inSeason } from "./seasonal-schedule.mjs";
 import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
 import { producerOwnsMetaGallery4522, completedMetaGallery4522, legacyOwnedGalleryPendingReview4522 } from "./native-gallery-lifecycle-4522.mjs";
@@ -4891,6 +4893,14 @@ export async function updateIdea(request, env, url, authorization) {
     delete productionFields.Studio_Matched_Media_Assets;
     delete productionFields.Studio_Photo_Match_JSON;
     delete productionFields.Studio_Photo_Wait_Status;
+  } else if (f(record, "Studio_Production_Mode") === "manual" && f(record, "Studio_Production_Source") === "idea" &&
+      !Object.hasOwn(payload, "library_asset_ids") &&
+      (arrayOrEmpty(f(record, "Production Requests")).length || arrayOrEmpty(f(record, "Production_Request")).length)) {
+    // A settings-only form save cannot re-arm matching or replace the
+    // exact manual Draft selection. The scoped media writer owns both.
+    delete productionFields.Studio_Matched_Media_Assets;
+    delete productionFields.Studio_Photo_Match_JSON;
+    delete productionFields.Studio_Photo_Wait_Status;
   } else if (candidateMediaEligible(record.fields) &&
       !Object.hasOwn(payload, "library_asset_ids") &&
       !arrayOrEmpty(f(record, "Production Requests")).length &&
@@ -8644,8 +8654,25 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
   const ids = [...new Set((Array.isArray(payload?.media_asset_ids) ? payload.media_asset_ids : [])
     .map((id) => String(id || "").trim())
     .filter((id) => /^rec[A-Za-z0-9]+$/.test(id)))];
-  if (!ids.length) throw new HttpError(400, "Choose at least one library item");
+  let scope = null;
+  if (Object.hasOwn(payload || {}, "manual_idea_selection")) {
+    try { scope = manualDraftSelectionInput(payload); } catch (error) { throw new HttpError(400, error.message); }
+    if (studioWriteSource(env) !== "supabase" || studioPhase6WriteSource(env) !== "supabase")
+      throw new HttpError(503, "Manual draft selection requires canonical Studio storage.");
+    requirePermission(authorization, "ideas_edit");
+  }
+  if (!scope && !ids.length) throw new HttpError(400, "Choose at least one library item");
   const existing = item4AssetManifest(record);
+  const verifyManualOwner = async (idea, parent) => {
+    try { assertManualDraftOwner(idea, parent, item4AssetManifest(parent), scope); }
+    catch (error) { throw new HttpError(409, error.message); }
+    if (Object.keys(parseStudioProductionJob(parent) || {}).length || selectedVoIntentOwnsSelection(idea.fields) ||
+        studioIsVibeCut(parent) || studioIsAzFinishedVideo(parent))
+      throw new HttpError(409, "This draft is already owned by a production workflow.");
+  };
+  if (scope) {
+    await verifyManualOwner(await loadAuthorizedIdea(env, scope.ideaId, authorization), record);
+  }
   const allowVideo = Boolean(payload?.allow_video)
     || item4IsClipInputKind(item4ParseEzOrigin(record).inputKind)
     || item4HasVideoMasters(existing)
@@ -8656,7 +8683,7 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
   const allowLowQuality = payload?.allow_low_quality === true;
   const already = new Set(existing.map((asset) => String(asset?.media_asset_record_id || "").trim()).filter(Boolean));
   const incoming = ids.filter((id) => !already.has(id));
-  if (!incoming.length) {
+  if (!scope && !incoming.length) {
     return respond(request, env, {
       ok: true,
       attached: 0,
@@ -8670,6 +8697,10 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
   const appended = [];
   for (const mediaId of incoming) {
     let media = await airtableFetch(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, mediaId);
+    if (scope && (!Array.isArray(f(media, "Content_Profile")) || f(media, "Content_Profile").length !== 1 ||
+        firstLinkedRecordId(f(media, "Content_Profile")) !== scope.profileId ||
+        !["owned", "licensed", "public domain", "cleared"].includes(String(f(media, "Rights_Status") || "").trim().toLowerCase())))
+      throw new HttpError(403, "Selected media must have cleared rights in this exact Idea profile.");
     // Reject every other exclusion BEFORE invoking the watermark runner.
     const preflight = ideaLibraryRejectReason(media, { allowVideo, allowLowQuality });
     if (preflight) throw new HttpError(409, preflight);
@@ -8712,7 +8743,7 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
     });
     already.add(media.id);
   }
-  if (!appended.length) {
+  if (!scope && !appended.length) {
     return respond(request, env, {
       ok: true,
       attached: 0,
@@ -8723,7 +8754,22 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
       message: "Selected library stills were already attached.",
     });
   }
-  const assets = [...existing, ...appended];
+  let assets;
+  if (scope) {
+    try { assets = exactManualDraftManifest(existing, appended, scope.selected); }
+    catch (error) { throw new HttpError(409, error.message); }
+    // Slow watermark work must never overwrite a newer operator selection,
+    // promotion, active production job or materialized outputs.
+    const current = await loadAuthorizedProductionRequest(env, recordId, authorization);
+    const currentIdea = await loadAuthorizedIdea(env, scope.ideaId, authorization);
+    await verifyManualOwner(currentIdea, current);
+    if (JSON.stringify(item4AssetManifest(current)) !== JSON.stringify(existing))
+      throw new HttpError(409, "The draft changed during validation. Reopen Manage; no images were removed.");
+    const rows = await outputRowsForProductionRequest(env, recordId, { includeInactive: true });
+    if (!photoReadyUnmaterializedPlanRows(rows, recordId))
+      throw new HttpError(409, "Draft outputs have already materialized or cannot be verified.");
+    record = current;
+  } else assets = [...existing, ...appended];
   const allReady = assets.length > 0 && assets.every((asset) =>
     String(asset?.google_drive_file_id || "").trim() && String(asset?.media_asset_record_id || "").trim()
   );
@@ -8734,7 +8780,9 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
   const updated = await item4UpdateRequestState(env, recordId, {
     Studio_Master_Assets_JSON: JSON.stringify(assets),
     Studio_Master_Asset_Count: assets.length,
-    ...(clipNotes ? { Production_Notes: clipNotes } : {}),
+    ...(scope ? { Production_Notes: withProductionPhotoWaitManual(clipNotes || f(record, "Production_Notes"),
+      manualDraftMediaIds(existing).filter(id => !scope.selected.includes(id))) }
+      : clipNotes ? { Production_Notes: clipNotes } : {}),
     Studio_Master_Asset_Status: allReady ? "Ready" : (assets.length ? "Uploading" : "None"),
     Studio_Master_Media_Assets: mediaAssetIds,
     Studio_Output_Plan_Status: "Needs Plan",
@@ -8743,8 +8791,37 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
     Studio_Variant_Status: "None",
     Studio_Variant_Updated_At: null,
     Studio_Variant_Error: null,
+    ...(scope ? { Studio_Platform_Variant_Assets: [] } : {}),
     Studio_Item4_State: allReady ? "Assets Ready" : (assets.length ? "Draft" : "Draft"),
   });
+  if (scope) {
+    // Confirm the authoritative manifest before updating the Idea's media
+    // projection. An uncertain response is not permission to retry blindly.
+    const confirmed = await loadAuthorizedProductionRequest(env, recordId, authorization);
+    if (!sameManualMediaIds(manualDraftMediaIds(item4AssetManifest(confirmed)), scope.selected))
+      throw new HttpError(409, "Draft media save was not confirmed. Reopen Manage.");
+    const idea = await loadAuthorizedIdea(env, scope.ideaId, authorization);
+    await verifyManualOwner(idea, confirmed);
+    let saved;
+    try {
+      saved = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
+        method: "PATCH",
+        body: JSON.stringify({ fields: {
+          Studio_Matched_Media_Assets: scope.selected,
+          Studio_Photo_Match_JSON: null,
+          Studio_Photo_Wait_Status: "Not Needed",
+          Production_Config_Notes: mergeIdeaProductionNotes(f(idea, "Production_Config_Notes"), undefined, scope.selected),
+        }, typecast: true }),
+      });
+    } catch (error) {
+      throw new HttpError(503, "Draft media saved, but Idea media links were not confirmed. Reopen Manage and save again.");
+    }
+    const mapped = (await enrichIdeaAssignedMediaKinds(env, [mapIdea(saved)]))[0];
+    if (!sameManualMediaIds(mapped.library_asset_ids, scope.selected))
+      throw new HttpError(409, "Draft saved but Idea media links differ. Reopen Manage and save again.");
+    return respond(request, env, { ok: true, manual_draft_media_saved: true,
+      assets: item4AssetManifest(confirmed), record: mapProductionRequest(confirmed), idea: mapped });
+  }
   return respond(request, env, {
     ok: true,
     attached: appended.length,
