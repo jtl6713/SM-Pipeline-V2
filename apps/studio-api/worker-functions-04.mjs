@@ -8064,6 +8064,7 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation 
       count: retired.rows.length, rows:retired.rows, items,
       raw_diagnostic_count:visible.rawCount,
       independently_verified_publication_exits:{status:visible.status,count:visible.verifiedOutputNumbers.length,output_numbers:visible.verifiedOutputNumbers},
+      independently_verified_inbox_exits:{status:visible.status,count:(visible.inboxOutputNumbers??[]).length,output_numbers:visible.inboxOutputNumbers??[],public_publication_verified:false},
       verified_retirement_exits:{count:retired.exits.length+(visible.retiredOutputNumbers??[]).length,output_numbers:[...retired.exits.map(x=>x.number),...(visible.retiredOutputNumbers??[])],dispositions:[...retired.exits,...(visible.retiredOutputNumbers??[]).map(number=>({kind:"owner_authorized_retired_unverified",number}))]},
       owner_authorized_unverified_retirement_exits:{count:(visible.retiredOutputNumbers??[]).length,output_numbers:visible.retiredOutputNumbers??[]},
       home_inventory_parity: homeInventoryParity,
@@ -15230,6 +15231,7 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
           ...(Number.isSafeInteger(snapshot.raw_diagnostic_count)&&snapshot.independently_verified_publication_exits
             ? {raw_diagnostic_count:snapshot.raw_diagnostic_count,
                 independently_verified_publication_exits:snapshot.independently_verified_publication_exits,
+                independently_verified_inbox_exits:snapshot.independently_verified_inbox_exits,
                 verified_retirement_exits:snapshot.verified_retirement_exits} : {}),
           verification_recovery: snapshot.verification_recovery };
         approvedPastDue = snapshot.approved_past_due;

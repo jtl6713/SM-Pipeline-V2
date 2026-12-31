@@ -7,6 +7,7 @@ import { overdueProviderIdentity } from './recovery-overdue-receipt-reconciliati
 import { savedPublicReceiptMatchesProvider } from './exception-recovery-actions.mjs';
 import {authorizedPublicationRetirement,validAuthorizedRetirement,matchesAuthorizedRetirementReceipt,AUTHORIZED_RETIREMENT_PREFIX} from './recovery-authorized-publication-retirement.mjs';
 import { historicalStoryReceipt } from './recovery-historical-story-proof-5787.mjs';
+import { isTikTokEmailedManualHandoff,normalizeTikTokDraftStatus } from './tiktok-emailed-handoff.mjs';
 const REC=/^rec[A-Za-z0-9]{14}$/;
 const REASON=/^[a-z0-9_]{1,80}$/;
 const MAX_RECEIPTS=68, MAX_CACHE=128, MAX_RECEIPT_BYTES=8192;
@@ -78,6 +79,45 @@ function sameSummary(summary,record,candidate,now){
    time(summary.checkedAt,now)&&time(summary.resolvedAt,now)&&summary.resolvedAt>=summary.checkedAt&&
    time(summary.publishedAt,summary.checkedAt)&&REASON.test(summary.evidence||'');
 }
+// Owner inbox delivery is an independently verified automated handoff, never
+// proof of public posting. A manually completed row may retain an unrelated
+// historical diagnostic (e.g. a Facebook finalization error on TikTok). Keep
+// this separate from publication exits and leave manual-action visibility,
+// raw evidence, schedules, approvals, and all holds untouched.
+function canonicalInboxCandidate(record,now){
+ const f=record?.fields||{},profile=one(f.Content_Profile),number=Number(f.Output_ID);
+ const draft=normalizeTikTokDraftStatus(f.TikTok_Draft_Status);
+ const manual=f.Output_Status==='Approved for Publishing'&&f.Publish_Status==='Manual Publish Required'&&draft==='Draft Delivered - Manual Action Required';
+ const completed=f.Output_Status==='Published'&&f.Publish_Status==='Published'&&draft==='Manual Completion Received';
+ if(!REC.test(record?.id||'')||!REC.test(profile||'')||!Number.isSafeInteger(number)||number<1||f.Platform!=='TikTok'||
+    !(manual||completed)||!isTikTokEmailedManualHandoff(record)||f.Review_Status!=='Approved'||
+    !['Rendered','Native Photo Route'].includes(f.Render_Status)||f.Publish_Retry_Eligible!==false||f.Do_Not_Publish!==false||
+    f.Test_Run_ID||!Object.hasOwn(f,'Publish_Hold_Reason')||f.Publish_Hold_Reason||f.Publish_Locked_By||
+    f.Studio_Render_Review_Hold_Active===true||f.Factory_Review_Handoff_Safety_Hold_At||f.SM_Creative_QA_Hold||f.SM_Creative_QA_Hold_2593||
+    f.Manual_Fallback_Required===true||!Number.isFinite(timestamp(f.Scheduled_Post_Date)))return null;
+ if(completed?!time(timestamp(f.Published_At),now):Boolean(f.Published_At||f.Platform_Post_URL||f.Platform_Post_ID||f.Manual_Published_URL))return null;
+ const identity=overdueProviderIdentity({platform:f.Platform,platform_output_type:f.Platform_Output_Type,error_messages:f});
+ if(identity?.kind!=='tiktok_draft'||!identity.remoteId||identity.session!==identity.remoteId)return null;
+ const proofTimes=[f.TikTok_Draft_Email_Sent_At,f.TikTok_Draft_Delivered_At].filter(Boolean).map(timestamp);
+ if(!proofTimes.length||proofTimes.some(t=>!time(t,now)))return null;
+ const orphanLockAt=f.Publish_Locked_At?timestamp(f.Publish_Locked_At):null;
+ if(f.Publish_Locked_At&&(!time(orphanLockAt,now)||orphanLockAt>now-DAY))return null;
+ return {f,profile,number,identity,proofTimes,orphanLockAt};
+}
+function sameInboxSummary(summary,record,c,now){
+ return summary?.id===record.id&&summary.profileId===c.profile&&summary.platform==='TikTok'&&summary.disposition==='delivered_to_inbox'&&
+   summary.evidence==='tiktok_exact_publish_id_inbox_delivery'&&summary.remoteId===c.identity.remoteId&&summary.publishedAt==null&&
+   time(summary.checkedAt,now)&&time(summary.resolvedAt,now)&&summary.resolvedAt>=summary.checkedAt&&
+   c.proofTimes.every(t=>t<=summary.checkedAt)&&(c.orphanLockAt===null||summary.checkedAt>c.orphanLockAt);
+}
+export function factoryInboxReceiptMatchesCanonical(record,summary,receipt,now=Date.now()){
+ const c=canonicalInboxCandidate(record,now);if(!c||!sameInboxSummary(summary,record,c,now))return false;
+ const f=c.f;
+ return Boolean(receipt?.schema===1&&['id','profileId','platform','disposition','remoteId','evidence','checkedAt','source'].every(k=>receipt[k]===summary[k])&&
+   receipt.kind==='tiktok_draft'&&receipt.session===c.identity.session&&receipt.publishedAt==null&&receipt.postId==null&&receipt.permalink==null&&
+   (f.Published_At?timestamp(receipt.canonicalPublishedAt)===timestamp(f.Published_At)&&timestamp(f.Published_At)<=receipt.checkedAt:receipt.canonicalPublishedAt==null)&&
+   (receipt.observedScheduleAt??receipt.dueAt)===timestamp(f.Scheduled_Post_Date));
+}
 export function factoryReceiptMatchesCanonical(record,summary,receipt,now=Date.now()){
  const c=canonicalCandidate(record,now);if(!c||!sameSummary(summary,record,c,now))return false;
  const f=c.f,id=c.identity;
@@ -116,8 +156,8 @@ async function exactReceipt(bucket,key){
  cache.set(key,r);return r;
 }
 export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.now()){
- const unchanged={rows,rawCount:rows.length,verifiedOutputNumbers:[],retiredOutputNumbers:[],status:'not_required'};
- if(!bucket?.get||!rows.some(row=>canonicalCandidate(row,now)||authorizedPublicationRetirement(row.id)))return unchanged;
+ const unchanged={rows,rawCount:rows.length,verifiedOutputNumbers:[],retiredOutputNumbers:[],inboxOutputNumbers:[],status:'not_required'};
+ if(!bucket?.get||!rows.some(row=>canonicalCandidate(row,now)||canonicalInboxCandidate(row,now)||authorizedPublicationRetirement(row.id)))return unchanged;
  try{
   const {ledger}=await readOverdueLedger(bucket,now);if(!ledger)return {...unchanged,status:'unavailable'};
   const open=new Set(ledger.entries.map(e=>e.id)),summaries=new Map(),conflicts=new Set();
@@ -126,7 +166,7 @@ export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.no
    if(p&&p.checkedAt===r.checkedAt&&['profileId','platform','remoteId','disposition','evidence','publishedAt','resolvedAt','source'].some(k=>p[k]!==r[k]))conflicts.add(r.id);
    if(!p||r.checkedAt>p.checkedAt)summaries.set(r.id,r);
   }
-  const verified=new Set(),numbers=[],retiredNumbers=[];let checked=0;
+  const verified=new Set(),numbers=[],retiredNumbers=[],inboxNumbers=[];let checked=0;
   const retired=new Map((ledger.factoryReceiptCohortRetired??[]).filter(r=>validAuthorizedRetirement(r,now)).map(r=>[r.id,r]));
   for(const row of rows){
    const disposition=retired.get(row.id);
@@ -135,12 +175,18 @@ export async function excludeVerifiedFactoryPublications(rows,bucket,now=Date.no
     let receipt;try{receipt=await exactReceipt(bucket,AUTHORIZED_RETIREMENT_PREFIX+row.id+'/'+disposition.checkedAt+'.json');}catch{continue;}
     if(matchesAuthorizedRetirementReceipt(row,disposition,receipt,now)){verified.add(row.id);retiredNumbers.push(disposition.number);continue;}
    }
-   const c=canonicalCandidate(row,now),summary=summaries.get(row.id);
+   const summary=summaries.get(row.id),inbox=canonicalInboxCandidate(row,now);
+   if(inbox&&summary&&!open.has(row.id)&&!conflicts.has(row.id)&&sameInboxSummary(summary,row,inbox,now)&&checked<MAX_RECEIPTS){
+    checked++;
+    let receipt;try{receipt=await exactReceipt(bucket,PREFIX+row.id+'/'+summary.checkedAt+'.json');}catch{continue;}
+    if(factoryInboxReceiptMatchesCanonical(row,summary,receipt,now)){verified.add(row.id);inboxNumbers.push(inbox.number);continue;}
+   }
+   const c=canonicalCandidate(row,now);
    if(!c||!summary||open.has(row.id)||conflicts.has(row.id)||!sameSummary(summary,row,c,now)||checked>=MAX_RECEIPTS)continue;
    checked++;
    let receipt;try{receipt=await exactReceipt(bucket,PREFIX+row.id+'/'+summary.checkedAt+'.json');}catch{continue;}
    if(factoryReceiptMatchesCanonical(row,summary,receipt,now)){verified.add(row.id);numbers.push(c.number);}
   }
-  return {rows:rows.filter(row=>!verified.has(row.id)),rawCount:rows.length,verifiedOutputNumbers:numbers.sort((a,b)=>a-b),retiredOutputNumbers:retiredNumbers.sort((a,b)=>a-b),status:'checked'};
+  return {rows:rows.filter(row=>!verified.has(row.id)),rawCount:rows.length,verifiedOutputNumbers:numbers.sort((a,b)=>a-b),retiredOutputNumbers:retiredNumbers.sort((a,b)=>a-b),inboxOutputNumbers:inboxNumbers.sort((a,b)=>a-b),status:'checked'};
  }catch{return {...unchanged,status:'unavailable'};}
 }
