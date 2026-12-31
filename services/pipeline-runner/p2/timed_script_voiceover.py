@@ -111,6 +111,7 @@ def synthesize_timed_script_voiceover(
     is_quiet_segment: QuietSpeechFn | None = None,
     probe_segment_volume: ProbeMaxVolumeFn | None = None,
     quiet_tts_attempts: int = QUIET_TTS_ATTEMPTS,
+    balance_segments: Callable[[list[bytes]], list[bytes]] | None = None,
 ) -> tuple[bytes, dict[str, Any], list[float]]:
     """Generate one file per scene, measure each, rewrite windows, concat.
 
@@ -133,6 +134,7 @@ def synthesize_timed_script_voiceover(
     parts: list[bytes] = []
     measured: list[float] = []
     spoken_seconds = 0.0
+    spoken_indices: list[int] = []
     for index, segment in enumerate(segments, start=1):
         text = str(segment.get("voiceover_text") or "").strip()
         if _silent_segment(segment):
@@ -169,9 +171,24 @@ def synthesize_timed_script_voiceover(
         seconds = probe_audio_duration_bytes(raw)
         if seconds <= 0:
             raise RuntimeError(f"timed-script scene {index} measured duration was {seconds}")
+        spoken_indices.append(len(parts))
         parts.append(raw)
         measured.append(float(seconds))
         spoken_seconds += float(seconds)
+
+    if balance_segments is not None and spoken_indices:
+        balanced = balance_segments([parts[i] for i in spoken_indices])
+        if len(balanced) != len(spoken_indices) or any(not raw for raw in balanced):
+            raise RuntimeError("Timed-script scene balancing returned an invalid scene set")
+        for position, raw in zip(spoken_indices, balanced):
+            if raw == parts[position]:
+                continue
+            parts[position] = raw
+            seconds = probe_audio_duration_bytes(raw)
+            if seconds <= 0:
+                raise RuntimeError("Balanced timed-script scene has invalid duration")
+            measured[position] = float(seconds)
+        spoken_seconds = sum(measured[i] for i in spoken_indices)
 
     if spoken_seconds + 1e-9 < MIN_VOICEOVER_SECONDS:
         raise VoiceoverTooShort(

@@ -536,6 +536,7 @@ def process_request(
             # Per-scene TTS + measured durations. One pass per scene, then the
             # file is saved before any later thumbnail or duration work.
             scene_normalization_payloads: list[dict[str, Any]] = []
+            balanced_scene_lufs: list[float] | None = None
 
             def _normalize_timed_scene(raw: bytes, scene_index: int, _text: str) -> bytes:
                 payload, leveled = normalize_voiceover(
@@ -546,11 +547,27 @@ def process_request(
                 scene_normalization_payloads.append(payload)
                 return leveled
 
+            def _balance_timed_scenes(parts: list[bytes]) -> list[bytes]:
+                nonlocal balanced_scene_lufs
+                levels = [float(payload["metrics"]["output_integrated_lufs"])
+                          for payload in scene_normalization_payloads]
+                if len(levels) != len(parts) or not all(math.isfinite(level) for level in levels):
+                    raise RuntimeError("Timed-script normalization metrics incomplete")
+                if max(levels) - min(levels) <= 6.0:
+                    return parts
+                # The ordinary normalizer may preserve an excessive scene-to-scene
+                # spread even after its per-scene pass. Correct already-generated
+                # clips only, independently remeasure them, and retain the QA gate.
+                from p2.scene_loudness_balance import balance_original_scenes
+                balanced, balanced_scene_lufs, _ = balance_original_scenes(parts)
+                return balanced
+
             raw_mp3, measured_timeline, segment_seconds = synthesize_timed_script_voiceover(
                 timeline,
                 voice_id=voice_id,
                 synthesize=synthesize_current,
                 normalize_segment=_normalize_timed_scene,
+                balance_segments=_balance_timed_scenes,
             )
             norm_payload, normalized_mp3 = normalize_voiceover(
                 raw_mp3,
@@ -593,15 +610,6 @@ def process_request(
             from studio_produce.timed_script import apply_measured_durations
 
             measured_timeline = apply_measured_durations(measured_timeline or timeline, scaled) or measured_timeline
-            assert_current_voice_claim()
-            _persist_measured_timed_script(
-                client,
-                item=item,
-                request=request,
-                timeline=measured_timeline,
-                measured_seconds=measured_seconds,
-            )
-            expected_timeline_hash = timeline_hash(measured_timeline)
             scene_detail = ",".join(f"{seconds:.2f}" for seconds in scaled)
             scene_lufs = []
             for payload in scene_normalization_payloads:
@@ -611,6 +619,8 @@ def process_request(
                     scene_lufs.append(float(value))
                 except (TypeError, ValueError):
                     continue
+            if balanced_scene_lufs is not None:
+                scene_lufs = balanced_scene_lufs
             if len(scene_lufs) >= 2:
                 spread = max(scene_lufs) - min(scene_lufs)
                 if spread > 6.0:
@@ -650,7 +660,22 @@ def process_request(
         # failure must not leave Voiceover_URL blank, or the next pass buys
         # the same sentence again.
         voice_link = voice_file.get("webContentLink") or drive_voiceover_url(voice_file, voice_file.get("id") or "")
+        if not voice_file.get("id") or not voice_link:
+            raise RuntimeError("Narration Drive upload did not return a durable file identity")
         assert_current_voice_claim()
+        # An audio-quality refusal or a failed upload must not publish provisional
+        # measured scene windows to the canonical request or its destinations.
+        # The original lease remains the duplicate-paid-generation fence.
+        if measured_timeline and segment_seconds:
+            _persist_measured_timed_script(
+                client,
+                item=item,
+                request=request,
+                timeline=measured_timeline,
+                measured_seconds=measured_seconds,
+            )
+            expected_timeline_hash = timeline_hash(measured_timeline)
+            assert_current_voice_claim()
         final_timeline = measured_timeline or timeline
         norm_details = encode_receipt(norm_details,
             narration_identity(item["id"], profile_id, voice_id, spoken_script, final_timeline),
