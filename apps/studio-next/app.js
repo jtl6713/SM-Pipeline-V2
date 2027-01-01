@@ -233,6 +233,15 @@ async function call(path, options = {}, fetcher = fetch) {
 export const getHome = fetcher => call("/api/next/home", {}, fetcher);
 export const send = (method, path, body, fetcher) => call("/api/next/" + path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, fetcher);
 
+/** True when a newer page has been released than the one that is open. Any doubt means no. */
+export async function isOutdated(mine, fetcher = fetch) {
+  try {
+    const response = await fetcher("./", { credentials: "same-origin", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(8000) });
+    const live = response.ok && /app\.js\?v=([\d.]+)"/.exec(await response.text())?.[1];
+    return Boolean(mine && live && live !== mine);
+  } catch { return false; }
+}
+
 /** Runs every item, three at a time. One failure never hides what did work. */
 export async function each(items, run) {
   const queue = [...items], failed = [];
@@ -327,7 +336,18 @@ if (typeof document !== "undefined") {
     }
     if (running().length) watching = setTimeout(() => watch(false), 6000);
   };
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && state.data && running().length) watch(false); });
+  // A page left open, or kept by the iPhone home screen, would miss new releases.
+  // It reloads when the user comes back, but never over something in progress.
+  const mine = new URL(import.meta.url).searchParams.get("v");
+  let checked = Date.now();
+  const idle = () => !state.draft && !state.find && !state.ticked.size && !state.busy;
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden || !state.data) return;
+    if (running().length) watch(false);
+    if (Date.now() - checked < 60000 || !idle()) return;
+    checked = Date.now();
+    if (await isOutdated(mine) && idle()) location.reload();
+  });
   const act = {
     picked,
     pick(id) { state.pick = id; if (state.find && !picked().can_refresh) state.find.mode = "new"; draw(); },
@@ -343,7 +363,7 @@ if (typeof document !== "undefined") {
     section(id) { state.section = id; state.find = null; state.note = null; draw(); scrollTo(0, 0); tabs.querySelector("[aria-current]").focus({ preventScroll: true }); },
     offer() { state.offer = !state.offer; draw(); },
     view(practice) { state.practice = practice; state.find = null; state.ticked.clear(); state.note = null; state.asking = false; draw(); },
-    reload: () => work(async () => { state.loading = true; state.note = null; draw(); await fresh(); }),
+    reload: () => work(async () => { state.loading = true; state.note = null; draw(); if (await isOutdated(mine)) return location.reload(); await fresh(); }),
     tick(ids, on) { for (const id of ids) on ? state.ticked.add(id) : state.ticked.delete(id); state.asking = false; state.note = null; draw(); },
     ask(on) { state.asking = on; draw(); },
     write(idea) { state.pick = idea?.profile_id || ""; state.draft = { id: idea?.id || null, text: idea?.text || "" }; state.note = null; draw(); scrollTo(0, 0); main.querySelector("textarea").focus(); },

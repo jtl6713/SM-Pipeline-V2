@@ -77,3 +77,5 @@
 2027-01-01 CT — 0.6.1264-studio-next-210-6221: New Studio 2.1.0: Let Studio find ideas on the practice profile. Current Studio screens unchanged. Requires Worker 0.10.1614.
 
 2027-01-01 CT — 0.6.1265-studio-next-220-6221: New Studio 2.2.0: real profiles can be opened one at a time; Refresh pipeline button; Auto approve. Current Studio screens unchanged. Requires Worker 0.10.1615.
+
+2027-01-01 CT — 0.6.1266-studio-next-221-6221: New Studio 2.2.1: an open page loads a newer release by itself. Current Studio screens unchanged.

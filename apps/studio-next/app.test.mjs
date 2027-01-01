@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { askFor, each, getHome, groupIdeas, jarView, needed, outcome, promise, searchResult, send } from "./app.js";
+import { askFor, each, getHome, groupIdeas, isOutdated, jarView, needed, outcome, promise, searchResult, send } from "./app.js";
 
 const profile = (count, target = 400) => ({ count, target, in_production: 0, ready_for_approval: 0, scheduled: count });
 test("status follows fill against the target", () => {
@@ -69,4 +69,12 @@ test("what skips the tick is said before and after a search", () => {
   assert.match(promise(5, 10, true), /New ideas wait for your tick/);
   assert.equal(searchResult({ requested: 10, found: 10, auto: 10 }).text, "Studio found 10 ideas. They went straight into production.");
   assert.equal(searchResult({ requested: 10, found: 10, auto: 5 }).text, "Studio found 10 ideas. 5 went straight into production. Tick the ones you want.");
+});
+test("an open page notices a newer release, and never reloads on doubt", async () => {
+  const page = (text, ok = true) => async () => ({ ok, text: async () => text });
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8"), live = /app\.js\?v=([\d.]+)"/.exec(html)[1];
+  assert.equal(await isOutdated("0.0.1", page(html)), true);
+  assert.equal(await isOutdated(live, page(html)), false);
+  for (const fetcher of [page("sign in"), page(html, false), async () => { throw new Error("offline"); }]) assert.equal(await isOutdated("0.0.1", fetcher), false);
+  assert.equal(await isOutdated(null, page(html)), false);
 });
