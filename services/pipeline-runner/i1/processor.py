@@ -67,10 +67,12 @@ def _candidate_fields(
     profile: dict | None = None,
     accepted_index: int = 0,
     requested_count: int = 1,
+    wait_for_tick: bool = False,
 ) -> dict[str, Any]:
     automatic = production_mode_capture_enabled()
-    # Set on the profile by the server, never by the model or the request.
-    waits_for_tick = automatic and bool(profile) and field(profile, "Ideas_Wait_For_Approval") is True
+    # Set by the server on this search or on the profile, never by the model.
+    waits_for_tick = automatic and (wait_for_tick is True or (
+        bool(profile) and field(profile, "Ideas_Wait_For_Approval") is True))
     profile_platforms = field(profile, "Default_Platforms") if profile else None
     profile_formats = field(profile, "Default_Formats") if profile else None
     use_route_policy = (automatic and profile and field(profile, "Active") is True
@@ -212,6 +214,7 @@ def process_request(
     trigger_i2: bool = True,
     excluded_titles: tuple[str, ...] = (),
     exclude_titles: list[str] | None = None,
+    wait_for_tick: bool = False,
 ) -> dict[str, Any]:
     preview = {
         "make_scenario_id": MAKE_SCENARIO_ID,
@@ -358,6 +361,7 @@ def process_request(
                     profile=profile,
                     accepted_index=len(created_ids),
                     requested_count=remaining,
+                    wait_for_tick=wait_for_tick,
                 )
             except (ValueError, TypeError, AttributeError):
                 invalid_idea_entries += 1
