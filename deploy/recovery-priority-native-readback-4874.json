@@ -5,29 +5,13 @@
   "required_cycles": 1,
   "expected_worker_version": "c79f3239-e854-4279-90d5-dad383c25cea",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "53037762674",
-  "source_release_sha": "b76cfa07a3443dcd5a7f6e5641608aea645d61bc",
-  "source_artifact_id": "18359384678",
-  "source_artifact_digest": "sha256:00e4cf585d4f983ba5baf71fb2209021d26331e57bae3c8049a717a9198838f1",
-  "source_min_observed_at": "2026-12-31T21:03:53Z",
+  "source_release_run": "53094836235",
+  "source_release_sha": "3f6ca5f03645bd9b6a8ac172a57c664a1f23804e",
+  "source_artifact_id": "18384505068",
+  "source_artifact_digest": "sha256:c830f53364a71616de35b2c02869856de7b4e9d51cd2fea478f359bbb988166f",
+  "source_min_observed_at": "2027-01-01T05:31:45Z",
   "previous_idea_slot": 29979183,
   "verify_agent_activity_snapshot_only": true,
   "wait_for_handoff_entry_seconds": 0,
-  "tracked_publication_cohort": [
-    {
-      "id": "recyrlFYgkpTmZACf",
-      "number": 4967,
-      "platform": "Facebook"
-    },
-    {
-      "id": "recxMNaEzwHL7v017",
-      "number": 13439,
-      "platform": "Instagram"
-    },
-    {
-      "id": "recmTwwHcre307LU4",
-      "number": 14272,
-      "platform": "Instagram"
-    }
-  ]
+  "tracked_publication_cohort": []
 }
