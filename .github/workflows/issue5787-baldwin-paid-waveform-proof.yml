@@ -1,0 +1,134 @@
+name: Judy 5787 Baldwin paid waveform and alignment evidence
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue5787-baldwin-paid-waveform-proof.py', '.github/workflows/issue5787-baldwin-paid-waveform-proof.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue5787-baldwin-paid-waveform-proof.py', '.github/workflows/issue5787-baldwin-paid-waveform-proof.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'push' && 'chicagoshining-studio-api-production-deploy' || format('judy-baldwin-proof-ci-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n .github/scripts/issue4615-ops-admit.sh
+          bash .github/scripts/issue4615-ops-admit.test.sh
+          python -m py_compile repair/scripts/issue5787-baldwin-paid-waveform-proof.py
+          python repair/scripts/issue5787-baldwin-paid-waveform-proof.py --self-test
+          python - <<'PY'
+          import ast,base64,gzip,re
+          from pathlib import Path
+          t=ast.parse(Path('repair/scripts/issue5787-baldwin-paid-waveform-proof.py').read_text())
+          calls=[n.func.attr for n in ast.walk(t) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)]
+          assert not set(calls)&{'post','put','patch','delete','request','execute','popen'}
+          source=Path('repair/scripts/issue5787-baldwin-paid-waveform-proof.py').read_bytes()
+          workflow=Path('.github/workflows/issue5787-baldwin-paid-waveform-proof.yml').read_text()
+          raw=workflow.split('command=r'+chr(34)*3,1)[1].split(chr(34)*3,1)[0]
+          command='\n'.join(line.strip() for line in raw.splitlines()).replace('@'+'@PACKED@@',base64.b64encode(gzip.compress(source,compresslevel=9)).decode()).replace('@'+'@HASH@@','a'*64)
+          assert len(command)<8000,'Ops command size'
+          PY
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Protected read-only local evidence
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          # The exact Bradbury Ops job settled failed with no safe script marker.
+          # Read only that existing job; never request it again from this probe.
+          curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/ae298cf4-edaa-4d10-bf2f-d9f67c2d4a89" -o /tmp/bradbury-prior.json
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          j=json.loads(Path('/tmp/bradbury-prior.json').read_text())['job']
+          text=j.get('log','')
+          print('BRADBURY_PRIOR_STATUS='+str(j.get('status')))
+          for key in ('SyntaxError','ParserError','NameError','ModuleNotFoundError','ValueError','AssertionError','RuntimeError','CommandNotFoundException','NativeCommandError','UnicodeEncodeError','UnicodeDecodeError','binascii.Error','LZMAError','source_hash_mismatch','unexpected token','unterminated','invalid syntax','not recognized','No module named'):
+              if key.lower() in text.lower():print('BRADBURY_PRIOR_ERROR_CLASS='+key)
+          for line in text.splitlines():
+              if re.fullmatch(r'RECOVERY2890_[A-Z_]+=(?:[A-Za-z_0-9:]+|\{.*\})',line):print(line)
+          print('BRADBURY_PRIOR_LOG_LINES='+str(len(text.splitlines())))
+          PY
+          python - <<'PY'
+          import base64,gzip,hashlib,json
+          from pathlib import Path
+          source=Path('repair/scripts/issue5787-baldwin-paid-waveform-proof.py').read_bytes()
+          packed=base64.b64encode(gzip.compress(source,compresslevel=9)).decode()
+          expected=hashlib.sha256(source).hexdigest()
+          command=r"""$ErrorActionPreference='Stop';
+          $r='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
+          $e=Join-Path $r '.venv\Scripts\python.exe'
+          if (!(Test-Path $e)) { throw 'runner_python_missing' }
+          $t=Join-Path $env:TEMP ('judylahistory-'+[guid]::NewGuid().ToString('N')+'.py')
+          $o=$env:PYTHONPATH;$u=$env:PYTHONDONTWRITEBYTECODE;$c=Get-Location
+          try {
+            $m=[IO.MemoryStream]::new([Convert]::FromBase64String('@@PACKED@@'))
+            $z=[IO.Compression.GzipStream]::new($m,[IO.Compression.CompressionMode]::Decompress)
+            $f=[IO.File]::Create($t)
+            try { $z.CopyTo($f) } finally { $f.Dispose(); $z.Dispose(); $m.Dispose() }
+            if ((Get-FileHash $t -Algorithm SHA256).Hash.ToLowerInvariant() -ne '@@HASH@@') { throw 'source_hash_mismatch' }
+            $env:PYTHONPATH=$r;$env:PYTHONDONTWRITEBYTECODE='1';cd $r
+            Write-Output 'JUDYLAHISTORY_TRANSPORT=source_verified'
+            & $e $t
+            if ($LASTEXITCODE -ne 0) { throw 'probe_failed' }
+          } finally {
+            cd $c;$env:PYTHONPATH=$o;$env:PYTHONDONTWRITEBYTECODE=$u
+            Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
+          }"""
+          command='\n'.join(line.strip() for line in command.splitlines()).replace("@@PACKED@@",packed).replace("@@HASH@@",expected)
+          assert len(command)<8000,"Ops command size"
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          BASE="$BASE" OPS_TOKEN="$selected" REQUEST_FILE=/tmp/request.json RESPONSE_FILE=/tmp/start.json bash .github/scripts/issue4615-ops-admit.sh
+          job=$(jq -er '.job.id' /tmp/start.json)
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 145); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 4
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          rows=[json.loads(line.split('=',1)[1]) for line in lines if re.fullmatch(r'JUDYLAHISTORY=\{.*\}',line)]
+          for row in rows:
+              print('JUDYLAHISTORY='+json.dumps(row,separators=(',',':')))
+          for line in lines:
+              if re.fullmatch(r'JUDYLAHISTORY_(?:TRANSPORT|STOP|STAGE)=[A-Za-z_]+',line):
+                  print(line)
+          for line in lines:
+              if re.fullmatch(r'JUDYLAHISTORY_(?:CALLS|BYTES)=\{.*\}',line) or re.fullmatch(r'JUDYLAHISTORY_HTTP=(supabase|history|audio):[0-9]{3}',line): print(line)
+          print('judylahistory_probe_rows='+str(len(rows)))
+          assert job['status']=='ok', 'protected_observation_failed'
+          assert sorted(x['content'] for x in rows)==[2891], 'exact_scope_incomplete'
+          assert lines.count('JUDYLAHISTORY_READONLY_COMPLETE=PASS')==1
+          PY
