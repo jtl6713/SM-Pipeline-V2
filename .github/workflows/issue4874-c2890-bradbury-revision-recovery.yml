@@ -35,7 +35,8 @@ jobs:
           source=Path('repair/scripts/issue4874-c2890-bradbury-revision-recovery.py').read_text()
           start=source.index('        if "--self-test" in sys.argv: # SELFTEST_START')
           end=source.index('        else:main() # SELFTEST_END',start)+len('        else:main() # SELFTEST_END')
-          source=(source[source.index('import hashlib'):start]+'        main()'+source[end:]).encode()
+          source=source[source.index('import hashlib'):start]+'        main()'+source[end:]
+          source='\n'.join(line for line in source.splitlines() if line.strip() and not line.lstrip().startswith('#')).encode()
           packed=base64.b85encode(lzma.compress(source,preset=9)).decode()
           workflow=Path('.github/workflows/issue4874-c2890-bradbury-revision-recovery.yml').read_text()
           raw=workflow.split('command=r'+chr(34)*3,1)[1].split(chr(34)*3,1)[0]
@@ -72,7 +73,8 @@ jobs:
           source=Path('repair/scripts/issue4874-c2890-bradbury-revision-recovery.py').read_text()
           start=source.index('        if "--self-test" in sys.argv: # SELFTEST_START')
           end=source.index('        else:main() # SELFTEST_END',start)+len('        else:main() # SELFTEST_END')
-          source=(source[source.index('import hashlib'):start]+'        main()'+source[end:]).encode()
+          source=source[source.index('import hashlib'):start]+'        main()'+source[end:]
+          source='\n'.join(line for line in source.splitlines() if line.strip() and not line.lstrip().startswith('#')).encode()
           packed=base64.b85encode(lzma.compress(source,preset=9)).decode()
           expected=hashlib.sha256(source).hexdigest()
           command=r"""$ErrorActionPreference='Stop';
