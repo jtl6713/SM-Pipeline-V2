@@ -110,18 +110,42 @@ test("unstarted preflight returns to preparation only after exact broker release
 
 test("pending-source canary requires Runner capability and restricted to exact ordered six-video source scope",async()=>{
   const {pendingVariantAdmissionScope,pendingVariantAdmissionEnabled}=await import("./canonical-admission-batch.mjs");
-  const j=job(1); j.handoff_clock.source="selected_vo_acceptance";
-  j.handoff_clock.automatic_library_arming={status:"verified"};
-  const idea={id:j.idea_id,fields:{Candidate_Status:"Approved"}};
-  const request={id:j.production_request_id,fields:{Studio_Variant_Status:"Preparing",Production_Notes:"origin=autonomous"}};
+  const {selectedVoReceiptDiscoveryClock}=await import("./idea-production-handoff-sla.mjs");
+  const j=job(1), selected=j.handoff_clock.selected_ids;
+  const armed=j.handoff_clock.armed_at, revision=j.handoff_clock.selection_revision;
+  const idea={id:j.idea_id,fields:{Candidate_Status:"Approved",Approved_At:armed,
+    Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Content_Profile:[j.profile_id],
+    Studio_Photo_Wait_Status:"Not Needed",Studio_Matched_Media_Assets:selected,
+    Studio_Candidate_Auto_Assigned_Ids:selected,Verified_Library_Asset_IDs:selected,
+    Studio_Idea_Arming_Receipt:{schema:"studio.idea-arming.1",source:"library_selection_ready",
+      idea_id:j.idea_id,profile_id:j.profile_id,request_id:null,selection_revision:revision,
+      selected_ids:selected,armed_at:armed},
+    Studio_Automatic_Selected_VO_Source:{schema:"studio.automatic-selected-vo-source.1",intent_id:revision,
+      selected_ids:selected,collected_ids:selected,excluded_ids:[],required:2,
+      selection_policy:"eligible-distinct-originals-quality-first-stable-order",source_revision:armed},
+    Studio_Selected_VO_Receipt:{schema:"studio.selected-vo.1",request_id:j.production_request_id,
+      actor_id:rec(900),selection_revision:revision,selected_ids:selected,accepted_at:armed}}};
+  j.selected_photo_revision=revision;
+  j.handoff_clock=selectedVoReceiptDiscoveryClock(idea);
+  assert.equal(j.handoff_clock.automatic_library_arming.status,"verified");
+  assert.equal(j.handoff_clock.selected_ids,undefined);
+  const request={id:j.production_request_id,fields:{Request_Status:"Draft",Active:true,
+    Idea_Candidate:[j.idea_id],Master_Content_Type:"Vertical Short Video",Studio_Master_Asset_Status:"Ready",
+    Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Preparing",Production_Notes:"origin=autonomous"}};
   const plan={items:[["Facebook","Reel"],["Facebook","Story"],["Instagram","Reel"],["Instagram","Story"],["TikTok","Video Draft"],["YouTube","Short"]].map(([platform,output_type])=>({platform,output_type,aspect_ratio:"9:16"}))};
-  const masters=j.handoff_clock.selected_ids.map(id=>({media_asset_record_id:id,google_drive_file_id:"drive"+id,mime_type:"image/jpeg"}));
+  const masters=selected.map(id=>({media_asset_record_id:id,google_drive_file_id:"drive"+id,mime_type:"image/jpeg"}));
   assert.equal(pendingVariantAdmissionEnabled({}),false);
   assert.equal(pendingVariantAdmissionEnabled({STUDIO_PENDING_VARIANT_ADMISSION_ENABLED:"true"}),false);
   assert.equal(pendingVariantAdmissionEnabled({},true),true);
   assert.equal(pendingVariantAdmissionEnabled({STUDIO_PENDING_VARIANT_ADMISSION_ENABLED:"false"},true),false);
   const qualify=(a=idea,b=request,c=plan,d=masters,k=j)=>pendingVariantAdmissionScope(k,a,b,c,d);
   assert.equal(qualify(),true);
+  assert.equal(selectCanonicalAdmissionBatch([j],now).length,1);
+  for(const patch of [{Studio_Hold_At:armed},{Studio_Matched_Media_Assets:[...selected].reverse()},
+    {Studio_Selected_VO_Receipt:{...idea.fields.Studio_Selected_VO_Receipt,selection_revision:randomUUID()}}])
+    assert.equal(qualify({...idea,fields:{...idea.fields,...patch}}),false);
+  assert.equal(qualify(idea,{...request,id:rec(999)}),false);
+  assert.equal(qualify(idea,request,plan,[masters[0],{...masters[1],google_drive_file_id:masters[0].google_drive_file_id}]),false);
   assert.equal(qualify(idea,request,plan,[...masters].reverse()),false);
   assert.equal(qualify(idea,request,{items:plan.items.slice(1)},masters),false);
   assert.equal(qualify(idea,request,{items:[...plan.items.slice(1),plan.items[1]]},masters),false);

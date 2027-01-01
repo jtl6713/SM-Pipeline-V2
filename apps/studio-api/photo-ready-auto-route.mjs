@@ -38,7 +38,10 @@ export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = D
   const assets = list(masters);
   const min = Math.max(1,Number(idea.Production_Carousel_Slide_Count_Min)||1);
   const max = Math.max(min,Number(idea.Production_Carousel_Slide_Count_Max)||min);
-  if (ids.length<min || ids.length>max || new Set(ids).size!==ids.length ||
+  // A creative range is not a hard stop for an otherwise verified,
+  // supported package. Preserve the existing bounds for larger routes.
+  if (ids.length<min || ids.length>Math.max(max,10) ||
+      (idea.Production_Carousel_Slide_Count_Mode==="Exact" && ids.length!==Number(idea.Production_Carousel_Slide_Count)) || new Set(ids).size!==ids.length ||
       !same(ids,assets.map(a=>a?.media_asset_record_id)) ||
       assets.some(a=>a?.source!=="idea_photo_wait" || a?.media_kind!=="photo" ||
         !/^image\//.test(text(a?.mime_type)) || !a?.google_drive_file_id)) {

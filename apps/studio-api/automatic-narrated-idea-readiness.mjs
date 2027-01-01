@@ -52,14 +52,15 @@ export function automaticNarratedCandidate(fields={},now=Date.now()){
       selectedPhotoNarrationCandidate(fields.Production_Include_Voiceover)){
     const mode=fields.Production_Carousel_Slide_Count_Mode,exact=Number(fields.Production_Carousel_Slide_Count);
     const minimum=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Min);
-    // A 1–4 brief permits a narrated sequence of 2–4. Never expand the maximum or an exact count.
+    // A target range is a preference, not a ceiling. Exact remains exact; the
+    // selected-VO contract has a real technical maximum.
     const required=mode==="Target range"&&minimum===1?SELECTED_VO_MIN:minimum;
-    const max=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Max);
+    const configuredMax=mode==="Exact"?exact:Number(fields.Production_Carousel_Slide_Count_Max);
     const matched=list(fields.Studio_Matched_Media_Assets),noted=parseIdeaNotedMediaIds(fields.Production_Config_Notes);
-    if(["Exact","Target range"].includes(mode)&&Number.isInteger(required)&&Number.isInteger(max)&&
-       required>=SELECTED_VO_MIN&&max>=required&&max<=SELECTED_VO_MAX&&matched.length>=required&&matched.length<=50&&
+    if(["Exact","Target range"].includes(mode)&&Number.isInteger(required)&&Number.isInteger(configuredMax)&&
+       required>=SELECTED_VO_MIN&&required<=SELECTED_VO_MAX&&configuredMax>=required&&matched.length>=required&&matched.length<=50&&
        new Set(matched).size===matched.length&&equal(matched,noted)&&matched.every(id=>identity.test(id)))
-      return {ids:matched,required,maximum:max,acquisition:false};
+      return {ids:matched,required,maximum:mode==="Exact"?exact:Math.min(SELECTED_VO_MAX,Math.max(configuredMax,matched.length)),acquisition:false};
     // Invalid or ambiguous explicit route must not fall through to an
     // unrelated historical new-image requirement.
     return null;

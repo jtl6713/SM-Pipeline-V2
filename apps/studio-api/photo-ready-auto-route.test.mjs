@@ -217,3 +217,13 @@ test("owner-restored committed stamp recovers only exact saved six-output family
  assert.equal(restoredCommittedRoute(a,r,masters.map((m,i)=>i===1?{...m,google_drive_file_id:masters[0].google_drive_file_id}:m)),false);
  assert.equal(photoReadyCommittedContinuation(a,mutateRequest({Production_Notes:r.fields.Production_Notes+"\n[factory-revision-open]"}),masters).blocked,true);
 });
+
+test("target max is advisory for a supported exact master family; exact count remains binding",()=>{
+  const selected=Array.from({length:10},(_,n)=>"rec"+String(n).padStart(14,"0"));
+  const media=selected.map(id=>({...masters[0],media_asset_record_id:id,google_drive_file_id:id}));
+  const draft={...idea,Studio_Matched_Media_Assets:selected,Production_Carousel_Slide_Count_Mode:"Target range",
+    Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:8};
+  assert.deepEqual(route(draft,request,media).ids,selected);
+  assert.throws(()=>route({...draft,Production_Carousel_Slide_Count_Mode:"Exact",Production_Carousel_Slide_Count:8},request,media),/selection changed/);
+  assert.throws(()=>route(draft,request,media.slice(1)),/selection changed/);
+});

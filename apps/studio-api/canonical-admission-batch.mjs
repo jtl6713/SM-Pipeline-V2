@@ -1,6 +1,6 @@
 // Separate, bounded metadata lane. A queue hint selects work, but never
 // grants canonical authorization or substitutes for a committed fanout.
-import {validHandoffClock,restoredIdeaReceiptDiscoveryClock,genericHandoffRequestMatches} from "./idea-production-handoff-sla.mjs";
+import {validHandoffClock,restoredIdeaReceiptDiscoveryClock,selectedVoReceiptDiscoveryClock,genericHandoffRequestMatches} from "./idea-production-handoff-sla.mjs";
 import {ideaManagePhotoPauseActive} from "./idea-photo-wait.mjs";
 // Queue data is only a hint. Independently check the fresh authoritative
 // Idea and request before permitting a metadata-only canonical transaction.
@@ -15,7 +15,11 @@ export function pendingVariantAdmissionScope(job,idea,request,plan,masters,{rest
   const expected=["Facebook/Reel/9:16","Facebook/Story/9:16","Instagram/Reel/9:16","Instagram/Story/9:16","TikTok/Video Draft/9:16","YouTube/Short/9:16"].sort();
   const rows=Array.isArray(plan?.items)?plan.items:[];
   const actual=rows.map(x=>[x.platform,x.output_type,x.aspect_ratio].join("/")).sort();
-  const selected=c?.selected_ids;
+  // Selected-VO clocks deliberately do not embed media IDs. Bind the exact
+  // fresh canonical receipt and its independently reproduced clock instead.
+  // Queue hints alone cannot authorize a different source revision.
+  const selected=c?.source==="selected_vo_acceptance"
+    ? i.Studio_Selected_VO_Receipt?.selected_ids : c?.selected_ids;
   // Legacy requests have no separate profile FK. The current authorized
   // Idea receipt supplies that profile only for an exactly bound request;
   // the caller and Runner independently verify the typed sole-owner FK.
@@ -39,7 +43,18 @@ export function pendingVariantAdmissionScope(job,idea,request,plan,masters,{rest
     /(?:^|\s)origin=prepare-to-review(?:\s|$)/.test(String(r.Production_Notes||"")) &&
     !ideaManagePhotoPauseActive(i.Production_Config_Notes) &&
     new Set((Array.isArray(masters)?masters:[]).map(a=>String(a?.google_drive_file_id||"").trim())).size===selected?.length;
-  const machineSelected=c?.source==="selected_vo_acceptance" && c.automatic_library_arming?.status==="verified";
+  const machineSelected=c?.source==="selected_vo_acceptance" &&
+    c.automatic_library_arming?.status==="verified" &&
+    validHandoffClock(c,job) && request?.id===c.request_id &&
+    JSON.stringify(selectedVoReceiptDiscoveryClock(idea))===JSON.stringify(c) &&
+    r.Active===true && !r.Test_Run_ID && ["Draft","Ready"].includes(r.Request_Status) &&
+    Array.isArray(r.Idea_Candidate)&&r.Idea_Candidate.length===1&&r.Idea_Candidate[0]===idea.id &&
+    !(r.Promoted_Content_Item||[]).length && !r.Studio_Production_Handoff_Receipt &&
+    emptyJob() && r.Master_Content_Type==="Vertical Short Video" &&
+    r.Studio_Master_Asset_Status==="Ready" && r.Studio_Output_Plan_Status==="Ready" &&
+    /(?:^|\s)origin=(?:autonomous|prepare-to-review)(?:\s|$)/.test(String(r.Production_Notes||"")) &&
+    !ideaManagePhotoPauseActive(i.Production_Config_Notes) &&
+    new Set((Array.isArray(masters)?masters:[]).map(a=>String(a?.google_drive_file_id||"").trim())).size===selected?.length;
   return (restored||machineSelected) &&
     i.Candidate_Status==="Approved" && ["None","Preparing","Not Started",""].includes(String(r.Studio_Variant_Status||"")) &&
     actual.length===6 && actual.every((x,n)=>x===expected[n]) &&

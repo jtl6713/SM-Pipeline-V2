@@ -48,9 +48,11 @@ export function automaticSelectedIdeaAdmission(fields = {}, now = Date.now()) {
     const mode=fields.Production_Carousel_Slide_Count_Mode;
     const count=Number(fields.Production_Carousel_Slide_Count),max=Number(fields.Production_Carousel_Slide_Count_Max);
     if (mode==="Exact" && (!Number.isInteger(count) || count<1 || ids.length!==count)) return null;
+    // The ordinary supported ten-photo package is not blocked by a lower
+    // creative target. Existing larger explicitly configured routes are unchanged.
     if (mode==="Target range") {
       const min=Number(fields.Production_Carousel_Slide_Count_Min);
-      if (!Number.isInteger(min) || min<1 || !Number.isInteger(max) || max<minimum || ids.length>max) return null;
+      if (!Number.isInteger(min) || min<1 || !Number.isInteger(max) || max<minimum || ids.length>Math.max(max,10)) return null;
     }
   }
   // The candidate editor explicitly clears the auto-assigned receipt on a

@@ -212,7 +212,7 @@ test("ordinary inherited voiceover qualifies exact and range selections instead 
   const idea={id:ideas,fields:f};let reads=0;
   const deps={authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>instant,readProfile:async()=>({id:profile,fields:profileFields}),openRequests:async()=>[],readAsset:async(_e,id)=>{reads++;return asset(id,profile,{Asset_Role:"Raw Photo"});}};
   const result=await qualifyAutomaticNarratedSelection(env,row,idea,deps);
-  assert.equal(result.status,"ready",name);assert.deepEqual(result.chosen,chosen.slice(0,mode==="Exact"?exact:max));assert.deepEqual(result.route.platforms,targets);assert.equal(reads,count);
+  assert.equal(result.status,"ready",name);assert.deepEqual(result.chosen,chosen.slice(0,mode==="Exact"?exact:10));assert.deepEqual(result.route.platforms,targets);assert.equal(reads,count);
   reads=0;
   const denied=await qualifyAutomaticNarratedSelection(env,row,idea,{...deps,readProfile:async()=>({id:profile,fields:{...profileFields,Include_Voiceover:false}})});
   assert.equal(denied.status,"route_unavailable");assert.equal(denied.reason,"profile_voiceover_disabled_or_unverified");assert.equal(reads,0);
@@ -228,7 +228,9 @@ test("narrated ranges still require two eligible photos and a compatible upper b
     Production_Carousel_Slide_Count_Mode:mode,Production_Carousel_Slide_Count:1,
     Production_Carousel_Slide_Count_Min:min,Production_Carousel_Slide_Count_Max:max});
   assert.equal(candidate(1,4).required,2);
-  for(const args of [[1,1],[0,4],[1,4,1],[1,4,2,"Exact"],[1,11]])assert.equal(candidate(...args),null);
+  assert.equal(candidate(1,4,10).maximum,10);
+  assert.equal(candidate(1,99,10).maximum,10);
+  for(const args of [[1,1],[0,4],[1,4,1],[1,4,2,"Exact"],[11,12]])assert.equal(candidate(...args),null);
 });
 
 test('#4874 restricted post-cancel Ideas performs only exact indexed lookup and excludes old or wrong identity before native qualification',async()=>{
