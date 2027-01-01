@@ -14,7 +14,7 @@ OLD_SHA="724aa151a61c19469f1a7724dc1df24d22eaf1b132f26c6c2ac6cc58ba14d013"
 SCRIPT="30cf3752df65448204f3dca2a66db84ba574af7bd44a87f4988df2c604e5d068"
 NOTES="73ba6b1cc0295b6c74afa3be7fbdf8204d1561f448539110f933b7f0866845ac"
 HIST="Idgn286xoYZCCNfz0cto"; REQ="HgR2Vzvgtxzoo6gDrJiQ"
-KEY="studio_c2890_narration_revision_recovery_v1"; LEASE="Voiceover_Normalization_Details"
+KEY="studio_narration_prior_revision_recovery_5787"; LEASE="Voiceover_Normalization_Details"
 IDS=dict(zip(("98fa95d1-5fb8-40dc-a8ce-f3c6db457aab","b5c7a4e1-ad7f-4d68-a2ed-c57542ed43ba","64a626a6-f71e-4be0-b416-25f367c9b245","1d605366-01dc-498c-b0fd-dfb0b082921c","07c5e1af-d579-4964-9a2e-2232c6ccd5d1","97f3b880-4ba3-489c-9d92-ccc31350e2ca"),range(15219,15225)))
 def need(ok,why):
     if not ok:raise RuntimeError(why)
@@ -142,15 +142,8 @@ def main():
         need(gov.renew_worker_heavy(IR,token) and ownerless(path,token) and not gov.admission_paused() and not gov.circuit_open(),"ownership_lost")
         need(family()==before and one("production_requests",R,"id,airtable_record_id,idea_candidate_id,promoted_content_item_id,request_status,production_notes,production_job")==r and one("idea_candidates",I,"id,status,content_profile_id,hold:payload->>Studio_Hold_At")==idea and one("content_profiles",PROFILE,"id,voice:platform_setup->>Default_Narration_Voice_ID")["voice"]==voice,"precommit_family_changed")
         marker={**receipt,"state":"old_revision_reconciled","source_job":J,"parent_id":P,"request_id":R,"idea_id":I,"profile_id":PROFILE,"original_lease":old,"canonical_script_sha256":SCRIPT,"canonical_notes_sha256":NOTES,"scene_count":8,"committed_at":datetime.now(timezone.utc).isoformat()}
-        new={**e,KEY:marker,LEASE:"reconciled_prior_script:"+HIST}
-        url=PROJECT+"/rest/v1/content_items"
-        params={"id":"eq."+P,"updated_at":"eq."+p["updated_at"],"voiceover_status":"eq.Ready","extras":"eq."+json.dumps(e,separators=(",",":"),ensure_ascii=False),"select":"id"}
-        prepared=requests.Request("PATCH",url,params=params).prepare()
-        if len(prepared.url)>7800:
-            mark("CAS_URL_BYTES",len(prepared.url));mark("STATE","atomic_sql_required")
-            return
-        answer=pack(s.patch(url,params=params,headers={**headers,"Prefer":"return=representation"},json={"extras":new},timeout=(5,20),allow_redirects=False,stream=True),"supabase",4096)
-        need(answer==[{"id":P}],"atomic_cas_not_committed")
+        answer=pack(s.post(PROJECT+"/rest/v1/rpc/studio_reconcile_prior_voiceover_revision_5787",headers=headers,json={"p_parent":P,"p_request":R,"p_profile":PROFILE,"p_idea":I,"p_expected_updated_at":p["updated_at"],"p_expected_extras":e,"p_expected_job":j,"p_output_revisions":before[0],"p_destination_revisions":before[1],"p_receipt":marker},timeout=(5,20),allow_redirects=False,stream=True),"supabase",4096)
+        need(answer is True,"atomic_cas_not_committed")
         got=one("content_items",P,"id,receipt:extras->"+KEY+",lease:extras->>"+LEASE)
         need(got["receipt"]==marker and got["lease"]!=old,"postcommit_receipt_unverified")
         mark("OLD_REVISION_RECONCILED")

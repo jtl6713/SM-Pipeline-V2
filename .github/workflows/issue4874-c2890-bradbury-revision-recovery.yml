@@ -29,7 +29,7 @@ jobs:
           from pathlib import Path
           t=ast.parse(Path('repair/scripts/issue4874-c2890-bradbury-revision-recovery.py').read_text())
           calls=[n.func.attr for n in ast.walk(t) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)]
-          assert calls.count('patch')==1 and calls.count('post')==1
+          assert calls.count('patch')==0 and calls.count('post')==2
           assert not set(calls)&{'put','delete','request','popen'}
           assert calls.count('get')>=1
           source=Path('repair/scripts/issue4874-c2890-bradbury-revision-recovery.py').read_text()
@@ -104,5 +104,5 @@ jobs:
           assert job['status']=='ok','protected_recovery_failed'
           states=[x for x in lines if x.startswith('RECOVERY2890_STATE=')]
           assert len(states)==1,'exact_outcome_missing'
-          assert states[0] in ('RECOVERY2890_STATE=governed_resume_accepted','RECOVERY2890_STATE=existing_producer_owner','RECOVERY2890_STATE=atomic_sql_required')
+          assert states[0] in ('RECOVERY2890_STATE=governed_resume_accepted','RECOVERY2890_STATE=existing_producer_owner')
           PY
