@@ -63,3 +63,5 @@
 2026-12-31 CT — 0.6.1257-idea-lifecycle-reconcile: Exact visible active Idea status batches remove only canonically promoted rows; no idle full-list refresh, no hidden polling or rendering changes.
 
 2026-12-31 CT — 0.6.1258-factory-gallery-repair: Factory Repair & Retry for exact stale native gallery counts; preserve unrelated failures and successful items; require matching Worker deployment.
+
+2027-01-01 CT — 0.6.1259-customer-recovery-5787: customer recovery status dialog and safe Repair & Retry for Pipeline, zero-output content and existing automatic Idea requests. Require successful exact Worker deployment before Pages, no additional polling or republish.
