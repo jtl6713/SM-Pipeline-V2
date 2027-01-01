@@ -1,5 +1,5 @@
 const SERVICE = "chicagoshining-r2-upload";
-const VERSION = "1.3.8-exact-preview-fence";
+const VERSION = "1.3.9-exact-preview-fence";
 const LEGACY_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 const ALLOWED_PREFIXES = ["publish/", "studio/previews/"];
 // Authenticated Studio post-publish release may delete pointed-at production keys.
@@ -46,6 +46,12 @@ const HISTORICAL_FENCE6124_TWENTY = new Set([
   "fae041f06c7ac454ef1fd0655cd81b686104661ab96f7e1b548e4159f57ed972",
 ]);
 const HISTORICAL_FENCE6124_STANDING = new Set([
+  "2e749542a50d5f692e2dafa5c9fd30b32bf2781940f2a929c5cad8b161a0c034",
+  "825fe2ea8bb64d05d98efe74304e12423b8b93632836778e3fb8a8106189a4b5",
+  "8272d3870c9e2ad5f87a8c4a26f2e0a3d1370ba66abe094aecb381f482f1b0df",
+  "b7b180a9a02f6d23fbad4fd0a115584e805f7eff45974c823b0d54e47d6a4155",
+  "bba10746fea9103ac0bf0e0d19a04b1db1583a8ba30e8910ff4936bbe8c76121",
+  "bc237095b0e30eca4ff0c15bbc588bbbe0114e4a4b73190868338e906ae0b462",
   "01bd4622dfaa70415575dba5893f6e73b0b124583b35142056d932eff5d7f88d",
   "0916f34a93eb06408152c5dc0239f7a38eee5c0c4a89d7bcc6203d4f5585781a",
   "0a11e98afe3a078ba8d4a836eef479c219dec7d834d76fa4509aa3802686cfcc",
