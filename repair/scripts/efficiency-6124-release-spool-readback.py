@@ -139,30 +139,69 @@ def claim_projection(jobs,read):
     return dict(scope,state="observed_only",rows=sorted(rows,key=lambda r:r["job_id"]),
         missing_job_ids=sorted(set(jobs)-seen),projected_bytes=n)
 
+def reservation_projection(claims,read):
+    """Use exact paired composite primary keys, never a job-only scan."""
+    from urllib.parse import urlencode
+    pairs={(r["output_id"],r["job_id"]) for r in claims if r["state"]=="settled"}
+    if not pairs:return {"rows":[],"missing_pairs":[],"projected_bytes":0}
+    scope="("+",".join("and(output_id.eq."+o+",job_id.eq."+j+")" for o,j in sorted(pairs))+")"
+    fields="output_id,output_record_id,job_id,status_url,filename,sha256,size_bytes,drive_id"
+    rows=read("studio_r5_final_artifact_reservations?"+urlencode({"or":scope,"select":fields,"limit":"25"}))
+    need(isinstance(rows,list) and len(rows)<=len(pairs),"reservation_scope")
+    n=len(json.dumps(rows,separators=(",",":")).encode())
+    need(n<65536,"reservation_budget")
+    seen=set()
+    for r in rows:
+        need(isinstance(r,dict) and set(r)==set(fields.split(",")),"reservation_fields")
+        pair=(r["output_id"],r["job_id"])
+        need(pair in pairs and pair not in seen
+             and re.fullmatch(r"rec[A-Za-z0-9]{14}",str(r["output_record_id"] or ""))
+             and re.fullmatch(r"[a-f0-9]{64}",str(r["sha256"] or ""))
+             and re.fullmatch(r"[A-Za-z0-9_-]{10,200}",str(r["drive_id"] or ""))
+             and type(r["size_bytes"]) is int and 0<r["size_bytes"]<=2147483648
+             and r["status_url"] in ("https://render.chicagoshining.com/status/"+pair[1],"http://127.0.0.1:3333/status/"+pair[1])
+             and isinstance(r["filename"],str) and 5<=len(r["filename"])<=244 and r["filename"].lower().endswith(".mp4")
+             and not any(c in r["filename"] for c in ("/",chr(92))) and not any(ord(c)<32 for c in r["filename"]),"reservation_identity")
+        seen.add(pair)
+    # Provider identifiers and filenames stay on the host; proof hashes are sufficient.
+    safe_rows=[{"output_id":r["output_id"],"job_id":r["job_id"],"sha256":r["sha256"],
+               "size_bytes":r["size_bytes"],"drive_id_sha256":hashlib.sha256(r["drive_id"].encode()).hexdigest(),
+               "output_record_sha256":hashlib.sha256(r["output_record_id"].encode()).hexdigest(),
+               "filename_sha256":hashlib.sha256(r["filename"].encode()).hexdigest()} for r in rows]
+    return {"rows":sorted(safe_rows,key=lambda r:r["job_id"]),"missing_pairs":sorted(pairs-seen),"projected_bytes":n}
+
 def claim_preflight(root,jobs,observation):
     # No idle DB queries. A missing spool row is NOT release authority.
     scope={"candidate_count":len(jobs),"scope_sha256":hashlib.sha256(
         json.dumps(sorted(jobs),separators=(",",":")).encode()).hexdigest(),
         "last_job_id":max(jobs) if jobs else None}
-    calls=0
+    calls=0; stage="bootstrap"; governor=None
     def stopped(state):
         return dict(scope,state=state,rows=[],missing_job_ids=[],projected_bytes=None,
-                    supabase_calls=calls,release_authority=False)
+                    supabase_calls=calls,release_authority=False,stage=stage)
     if not jobs:return stopped("idle")
     if not observation.get("spool_exists") or not observation.get("cleanup_authorization_configured") or not observation.get("native_private_enabled"):
         return stopped("protected_authority")
     try:
         run=root/"pipeline-runner"/"service"
         sys.path.insert(0,str(run))
+        stage="dotenv_import"
         from dotenv import load_dotenv
+        stage="dotenv_config"
+        need((run/".env").is_file(),"runner_env_missing")
         load_dotenv(run/".env",override=False)
+        stage="runner_import"
         from airtable.client import AirtableClient
         from airtable.constants import PLATFORM_OUTPUTS_TABLE
         from studio_produce import workload_governor as governor
         from supabase_reads import runner_table_read_source
         from supabase_pipeline import _rest
+        stage="governor_config"
         if not governor.enabled():return stopped("protected_governor")
+        if not governor.database_path().is_file():return stopped("protected_governor_store")
+        stage="governor_admission"
         with governor.resource_slot("qa_artifact_release",limit=1,wait_seconds=0):
+            stage="governor_snapshot"
             g=governor.snapshot()
             if (g.get("enabled") is not True or g.get("admission_paused") is not False
                 or g.get("database_circuit_phase")!="closed" or g.get("supabase_quota_cooldown_until") is not None
@@ -171,20 +210,28 @@ def claim_preflight(root,jobs,observation):
                 or type(g.get("combined_heavy_active")) is not int or type(g.get("max_jobs")) is not int
                 or g["combined_heavy_active"]>=g["max_jobs"]):
                 return stopped("deferred_pressure")
+            stage="canonical_settings"
             settings=AirtableClient()._settings
             if (str(settings.get("supabase_url") or "").rstrip("/")!="https://vkwvscgisqsbuwagdvtb.supabase.co"
                 or runner_table_read_source(settings,PLATFORM_OUTPUTS_TABLE)!="supabase"):
                 return stopped("protected_canonical_authority")
             def read(query):
                 nonlocal calls
-                need(calls==0,"claim_query_replay")
+                need(calls<2,"projection_query_budget")
                 calls+=1
                 return _rest(settings,query,"GET")
+            stage="claim_projection"
             result=claim_projection(jobs,read)
-            return dict(result,supabase_calls=calls,release_authority=False)
-    except Exception:
-        # Never emit credentials, URLs, exception bodies or invent an empty result.
-        return stopped("deferred_or_read_failed")
+            stage="reservation_projection"
+            reservations=reservation_projection(result["rows"],read)
+            return dict(result,reservations=reservations,supabase_calls=calls,release_authority=False,stage="observed")
+    except Exception as exc:
+        # Fixed stage and category only; never paths, exception bodies or credentials.
+        if governor is not None and isinstance(exc,governor.AdmissionDeferred):
+            return stopped("deferred_admission")
+        kind=("import" if isinstance(exc,ImportError) else "sqlite" if isinstance(exc,sqlite3.Error)
+              else "filesystem" if isinstance(exc,OSError) else "validation" if isinstance(exc,(ValueError,RuntimeError,TypeError)) else "other")
+        return stopped("preflight_"+kind+"_failed")
 
 def self_test():
     import tempfile
@@ -233,7 +280,15 @@ def self_test():
     try:claim_projection([j2],read)
     except RuntimeError:pass
     else:raise AssertionError("out-of-scope row accepted")
-    print("receipt and indexed claim scope fixtures passed")
+    rc=proof["rows"]; seen=[]
+    def reserve(q):
+        seen.append(q);return [{"output_id":rc[0]["output_id"],"output_record_id":"rec"+"C"*14,
+            "job_id":j1,"status_url":"http://127.0.0.1:3333/status/"+j1,"filename":"file.mp4",
+            "sha256":"d"*64,"size_bytes":123,"drive_id":"A"*12}]
+    assert reservation_projection(rc,reserve)["missing_pairs"]==[] and len(seen)==1
+    assert parse_qs(seen[0].split("?",1)[1])["or"]==["(and(output_id.eq."+rc[0]["output_id"]+",job_id.eq."+j1+"))"]
+    assert not reservation_projection([],reserve)["rows"] and len(seen)==1
+    print("receipt and indexed claim/reservation scope fixtures passed")
 def main():
     if sys.argv[1:]==["--self-test"]:self_test();return
     need(os.name=="nt" and sys.argv[1:] in ([],["--claim-preflight"]),"windows_host_scope")

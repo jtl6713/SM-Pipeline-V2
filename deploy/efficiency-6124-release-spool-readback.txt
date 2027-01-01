@@ -1,3 +1,4 @@
 read-only exact renderer release spool; no mutation
 Jan 1 post-cutover exact completion and absence reconciliation; read-only, no claim or replay.
 missing-spool phase 1; exact indexed job_id; 25 maximum; no release
+Jan 1 exact missing-spool diagnostic plus paired R5 reservation projection; use native Runner venv; two small indexed reads maximum; no release.
