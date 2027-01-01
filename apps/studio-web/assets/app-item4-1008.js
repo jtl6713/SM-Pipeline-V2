@@ -20266,7 +20266,7 @@ function timedScriptAssetLabel(asset, index) {
     const watchMarkup = ideaInlineWatchHtml(r,{showProgress:false,compact:true});
     const progress=typeof studioSession!=="undefined"&&studioSession?.permissions?.tenant_admin&&r.production_mode==="automatic"
       ? `<div class="subtle"><button type="button" class="manage-button" data-idea-diagnostic="${escapeHtml(r.id)}">Check production progress</button><div role="status" aria-live="polite" data-idea-diagnostic-result></div></div>` : "";
-    const customerStatus=r.production_mode==="automatic"?customerRecoveryButton("production-requests",r.production_request_id):"";
+    const customerStatus=r.production_mode==="automatic"&&typeof customerRecoveryButton==="function"?customerRecoveryButton("production-requests",r.production_request_id):"";
     const secondary = deleteAction+promote+timeline+customerStatus;
     const more = secondary ? `<details class="idea-more-actions"><summary aria-label="More actions" title="More actions">⋯</summary><div class="idea-more-panel">${secondary}</div></details>` : "";
     return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="idea-card-meta">${numericId ? `<span>#${numericId}</span>` : ""}<span class="idea-card-status">${badge(ideaStatusLabel(r))}</span></div><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r,{watchMarkup})}${ideaDetailsHtml(r, assetPlan)}${progress}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${findImages}${more}</div></div></td></tr>`;
@@ -20377,7 +20377,7 @@ function timedScriptAssetLabel(asset, index) {
         else expandedIdeaDetails.delete(details.dataset.ideaDetails);
       });
     });
-    bindCustomerRecovery(scope);
+    if(typeof bindCustomerRecovery==="function")bindCustomerRecovery(scope);
     scope.querySelectorAll("[data-idea-diagnostic]").forEach(button => {
       button.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();void checkIdeaProductionProgress(button);});
     });
