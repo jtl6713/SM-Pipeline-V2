@@ -399,3 +399,5 @@
 2026-12-31 CT — 0.10.1596-owner-lifecycle-hold: Explicit authenticated Studio owner-only lifecycle release uses database-verified Cloudflare Access assertion and exact hold revision. DB triggers block implicit release/deletion across profiles; normal held image edits remain allowed. No recurring SQL or renderer restart. Apply migrations before Worker deployment.
 
 2026-12-31 CT — 0.10.1597-armed-draft-recovery: Resume exact untouched reciprocal automatic narrated Draft under the existing selected-VO ownership lease; retain original arming timestamp and selected photos. Add bounded authorized Idea lifecycle status projection. No renderer restart or provider publishing.
+
+2026-12-31 CT — 0.10.1598-judy-armed-draft-triage: Retain exact receipt-bound linked automatic narrated drafts and pending intake as ready-Idea governance cases until canonical Production entry. R2 projection only, no added database queries or renderer changes.
