@@ -29,7 +29,7 @@ def main():
     small=module("small",sys.argv[1]);large=module("large",sys.argv[2]);inv=module("inventory",sys.argv[3])
     root=Path.cwd()/"Deployment Logs"/"Asset Purge Review"
     inputs=[]; blocked={}
-    for q,digest,count,size in ((small,SMALL,3,23486990),(large,LARGE,2,146518701)):
+    for q,digest,count,size in ((large,LARGE,2,146518701),):
         try:
             pairs,dest=load_cohort(q,root,digest,count,size)
             if digest==SMALL:check({keysha(p["candidate"]["key"]) for p in pairs}==KEYS,"key_scope")
@@ -42,14 +42,14 @@ def main():
     check(str(env.get("SUPABASE_URL") or "").rstrip("/")==inv.CANONICAL,"project_mismatch")
     check(urlsplit(str(env.get("R2_UPLOAD_WORKER_URL") or "")).netloc==urlsplit(inv.ORIGIN).netloc,"worker_mismatch")
     ids=sorted({p["owner_id"] for _,_,_,p in inputs})
-    check(len(ids)<=5 and all(re.fullmatch(r"[a-f0-9-]{36}",i) for i in ids),"owner_ids")
+    check(len(ids)<=2 and all(re.fullmatch(r"[a-f0-9-]{36}",i) for i in ids),"owner_ids")
     with requests.Session() as db,requests.Session() as worker,requests.Session() as drive:
         for sess in (db,worker,drive):sess.trust_env=False
         role=str(env.get("SUPABASE_SERVICE_ROLE_KEY") or "");secret=str(env.get("R2_UPLOAD_WORKER_SECRET") or "")
         check(bool(role and secret),"missing_credentials")
         db.headers.update({"apikey":role,"Authorization":"Bearer "+role})
         worker.headers["x-pipeline-secret"]=secret
-        res=db.get(inv.CANONICAL+"/rest/v1/platform_outputs",params={"select":"id,airtable_record_id,studio_preview_url,final_file_url,published_at,platform_post_url,remotion_job_id,output_status,publish_status,review_status","id":"in.("+",".join(ids)+")","limit":5},timeout=12,allow_redirects=False)
+        res=db.get(inv.CANONICAL+"/rest/v1/platform_outputs",params={"select":"id,airtable_record_id,studio_preview_url,final_file_url,published_at,platform_post_url,remotion_job_id,output_status,publish_status,review_status","id":"in.("+",".join(ids)+")","limit":2},timeout=12,allow_redirects=False)
         check(res.status_code==200 and len(res.content)<65536,"canonical_owner_lookup")
         data=res.json();check(isinstance(data,list) and len(data)<=len(ids) and {r["id"] for r in data}<=set(ids),"owner_population")
         owners={x["id"]:x for x in data}

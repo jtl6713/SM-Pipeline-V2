@@ -3,7 +3,7 @@ import datetime as dt, hashlib, importlib.util, json, re, sys, urllib.parse
 from pathlib import Path
 SMALL="74f654300b645018a2019206713d70417d27b4e0b51b70fcb66a922cdca4c48e"
 LARGE="74fcd8b48b0728a0effa08abf219ffdd4a3957bab7117bdd24819b4b716d3259"
-KEYS={"05b7cc036881e25fdf5470a960bee0ea858f04b812371a8fa14cfd03b3995fe8","45818ff623865c9794aaf1f4de1b6291071537d1b01cee960f47aa13d27ba566","68a83e74b0ff26de166c8c569398bb1e6ae7a617fe4415b1d61e8dd2076190f5"}
+KEYS={"27f8b20651d5b60f9ccbe7a7d8873eb20266b2e62c97efd7bdd753f61f0b3235","258f15ec474cdc9e97bc559f274939b8a6a554200e4ff4dc966941a3be02cf00"}
 CAND=re.compile(r"studio/previews/[A-Za-z0-9_-]+/jobs/[A-Za-z0-9_.-]+\.mp4")
 KEEP=re.compile(r"studio/previews/[A-Za-z0-9_-]+/(?:jobs/[A-Za-z0-9_.-]+|current)\.mp4")
 def check(ok,reason):
@@ -13,16 +13,15 @@ def stamp(t):return dt.datetime.fromisoformat(t.replace("Z","+00:00")).timestamp
 def match(row,expected):
     return bool(row and row.get("key")==expected["key"] and row.get("size")==expected["size"] and str(row.get("etag","")).strip('"')==str(expected["etag"]).strip('"') and abs(stamp(row["last_modified"])-stamp(expected["uploaded"]))<0.001)
 def validate(envelope):
-    rows=envelope["verified"];check(isinstance(rows,list) and len(rows)<=5,"scope_count")
-    check(isinstance(envelope["blocked"],dict) and envelope["canonical_calls"]==1 and 0<=envelope["canonical_rows"]<=5 and 0<=envelope["canonical_bytes"]<65536,"canonical_budget")
+    rows=envelope["verified"];check(isinstance(rows,list) and len(rows)<=2,"scope_count")
+    check(isinstance(envelope["blocked"],dict) and envelope["canonical_calls"]==1 and 0<=envelope["canonical_rows"]<=2 and 0<=envelope["canonical_bytes"]<65536,"canonical_budget")
     seen=set();survivors=set();totals={SMALL:0,LARGE:0}; counts={SMALL:0,LARGE:0}
     for p in rows:
-        c,k=p["candidate"],p["retain_preview"];d=p["manifest"];check(d in totals,"unknown_manifest")
+        c,k=p["candidate"],p["retain_preview"];d=p["manifest"];check(d==LARGE,"wrong_manifest_no_first_batch_replay")
         check(CAND.fullmatch(c["key"]) and KEEP.fullmatch(k["key"]) and c["key"].split("/")[2]==k["key"].split("/")[2] and c["key"]!=k["key"],"wrong_key_shape")
         key=sha(c["key"]);check(key not in seen,"duplicate_key");seen.add(key);survivors.add(sha(k["key"]))
         check(type(p["bytes"]) is int and 0<p["bytes"]==c["size"]==k["size"]<=128*1024*1024 and re.fullmatch(r"[a-f0-9]{64}",p["sha256"]),"wrong_bytes")
-        if d==SMALL:check(key in KEYS,"unapproved_small_key")
-        else:check(key not in KEYS,"manifest_overlap")
+        check(key in KEYS,"unapproved_large_key")
         counts[d]+=1;totals[d]+=p["bytes"]
     check(not seen&survivors and counts[SMALL]<=3 and counts[LARGE]<=2 and totals[SMALL]<=23486990 and totals[LARGE]<=146518701,"scope_totals")
     return rows
@@ -30,10 +29,6 @@ def execute(api,envelope,emit):
     rows=validate(envelope);removed=[];deferred=[]
     for p in rows:
         c,k=p["candidate"],p["retain_preview"];key=sha(c["key"])
-        if p["manifest"]==LARGE:
-            # Large manifest is authorized but its keys have not had continuous
-            # application acquisition fencing. Expose only hashes for the next gate.
-            deferred.append({"key_sha256":key,"bytes":p["bytes"],"reason":"current_dependency_fence_required"});continue
         actual,keep=api.exact(c["key"]),api.exact(k["key"])
         if not match(actual,c) or not match(keep,k):
             deferred.append({"key_sha256":key,"bytes":p["bytes"],"reason":"provider_identity_changed"});continue
@@ -42,11 +37,11 @@ def execute(api,envelope,emit):
             deferred.append({"key_sha256":key,"bytes":p["bytes"],"reason":"content_hash_changed"});continue
         if not match(api.exact(c["key"]),c) or not match(api.exact(k["key"]),k):
             deferred.append({"key_sha256":key,"bytes":p["bytes"],"reason":"predelete_identity_changed"});continue
-        emit("INTENT",{"key_sha256":key,"bytes":p["bytes"],"manifest":SMALL})
+        emit("INTENT",{"key_sha256":key,"bytes":p["bytes"],"manifest":LARGE})
         api.delete_exact(c["key"])
         check(api.exact(c["key"]) is None,"provider_absence_unverified")
         check(match(api.exact(k["key"]),k),"survivor_readback_unverified")
-        receipt={"key_sha256":key,"bytes":p["bytes"],"manifest":SMALL,"provider_absence_verified":True,"retained_preview_verified":True,"drive_final_verified":True,"recovery_copy_verified":True}
+        receipt={"key_sha256":key,"bytes":p["bytes"],"manifest":LARGE,"provider_absence_verified":True,"retained_preview_verified":True,"drive_final_verified":True,"recovery_copy_verified":True}
         removed.append(receipt);emit("REMOVED",receipt)
     for p in deferred:emit("DEFERRED",p)
     for k,v in envelope["blocked"].items():emit("BLOCKED",{"scope_sha256":k,"reason":v})
@@ -56,7 +51,7 @@ def self_test():
     # A fake exact fixed allowlist substitution is test-only; never used in production.
     c={"key":"studio/previews/recABCDEFGHIJKLMN/jobs/old.mp4","size":3,"etag":"abcd","uploaded":"2026-12-01T01:02:03Z"}
     k={**c,"key":"studio/previews/recABCDEFGHIJKLMN/jobs/new.mp4","etag":"beef"}
-    pair={"manifest":SMALL,"candidate":c,"retain_preview":k,"sha256":"a"*64,"bytes":3}
+    pair={"manifest":LARGE,"candidate":c,"retain_preview":k,"sha256":"a"*64,"bytes":3}
     env={"verified":[pair],"blocked":{},"canonical_calls":1,"canonical_rows":1,"canonical_bytes":128}
     old=set(KEYS);KEYS.add(sha(c["key"]))
     class Fake:
@@ -71,7 +66,10 @@ def self_test():
         try:execute(fake,bad,lambda *x:None);raise AssertionError("duplicate accepted")
         except RuntimeError:pass
         assert not fake.deleted
-        fake=Fake();large={**pair,"manifest":LARGE};KEYS.remove(sha(c["key"]));execute(fake,{**env,"verified":[large]},lambda *a:None);assert not fake.deleted
+        fake=Fake();wrong={**pair,"manifest":SMALL}
+        try:execute(fake,{**env,"verified":[wrong]},lambda *a:None);raise AssertionError("first manifest replay accepted")
+        except RuntimeError:pass
+        assert not fake.deleted
     finally:KEYS.clear();KEYS.update(old)
     print("4 exact retirement fixtures passed")
 def main():
