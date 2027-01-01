@@ -3,8 +3,8 @@
 \i /tmp/idea-hold-fixtures.sql
 insert into extensions.fixture_keys values(:'keys'::jsonb);
 -- Positive and negative signature fixtures using real RSA signatures.
-select studio_idea_hold_guard.verify_assertion(:'valid',:'keys'::jsonb,'owner@example.invalid',extract(epoch from now())) as valid \gset
-select 1/(case when :'valid'::boolean then 1 else 0 end);
+select studio_idea_hold_guard.verify_assertion(:'valid',:'keys'::jsonb,'owner@example.invalid',extract(epoch from now())) as signature_valid \gset
+select 1/(case when  :'signature_valid'::boolean then 1 else 0 end);
 select not bool_or(studio_idea_hold_guard.verify_assertion(t,:'keys'::jsonb,'owner@example.invalid',extract(epoch from now()))) as denied
 from unnest(array[:'tamper',:'wrongOwner',:'wrongAudience',:'wrongIssuer',:'expired',:'service',:'unsigned']) t \gset
 select 1/(case when :'denied'::boolean then 1 else 0 end);
