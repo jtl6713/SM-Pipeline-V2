@@ -48,7 +48,7 @@ def completion(root,j):
     if not (type(n) is int and 0<=n<=20000 and type(b) is int and 0<=b<=2**53-1 and (n!=0 or b==0)):return None
     if not absent(private):return None
     return {"job_sha256":hashlib.sha256(job.encode()).hexdigest(),"files":n,"bytes":b,"receipt_mtime_ms":p.stat().st_mtime_ns//1000000}
-def inspect(root,h):
+def inspect(root,h,missing_scope=None):
     renderer=root/"Remotion_Renderer"; runner=root/"pipeline-runner"/"service"
     db=runner/"logs"/"remotion-release-3498.sqlite3"
     roots={k:renderer/v for k,v in {"private":"managed-render-temp-v1","ledger":"managed-render-temp-ledger-v1","receipts":"artifact-release-receipts-v1"}.items()}
@@ -69,7 +69,7 @@ def inspect(root,h):
                 r=c.execute("SELECT state,attempts,next_at,lease_until FROM releases WHERE job=?",(j["jobId"],)).fetchone()
                 if r:sp[j["jobId"]]=r
     summary=collections.Counter(); samples=[]; completions=[]; absent_unverified=0
-    for j in managed:
+    for j in sorted(managed,key=lambda j:j["jobId"]):
         job=j["jobId"]; private=roots["private"]/job
         safe(private)
         if absent(private):
@@ -92,6 +92,12 @@ def inspect(root,h):
         elif receipt is not None:reason="invalid_receipt_protected"
         else:reason="missing_receipt_"+state
         summary[reason]+=1
+        if (missing_scope is not None and len(missing_scope)<25 and db.is_file()
+                and reason=="missing_receipt_missing" and owner.get("schema")==1
+                and re.fullmatch(r"[a-f0-9]{32}",str(owner.get("nonce") or ""))
+                and all(absent(p) for p in (roots["ledger"]/(job+".complete.json"),
+                    roots["ledger"]/(job+".intent.json"),roots["receipts"]/(job+".json")))):
+            missing_scope.append(job)
         if len(samples)<25:samples.append({"reason":reason,"spool_state":state})
     # No provider mutation and no attribution to a specific executor: local
     # completion evidence must still be correlated with native/Judy receipts.
@@ -105,6 +111,81 @@ def inspect(root,h):
         "executor_attribution_verified":False}
     cleanup=h.get("cleanup") or {}; sweep=(cleanup.get("lastSweep") or {}).get("privateTempRelease") or {}
     return {"health_ok":True,"physical_completion":physical,"managed_completed":len(managed),"spool_exists":db.is_file(),"spool_counts":dict(counts),"private_owned":dict(summary),"sample_count":len(samples),"sweep":{k:sweep.get(k) for k in ("examined","released","blocked","files_removed","bytes_removed","reasons")},"cleanup_authorization_configured":cleanup.get("cleanupAuthorizationConfigured") is True,"native_private_enabled":cleanup.get("privateRenderTempEnabled") is True,"supabase_calls":0,"mutations":0}
+def claim_projection(jobs,read):
+    """Phase one only: exact unique job_id index, no broad output or reservation scan."""
+    need(isinstance(jobs,list) and len(jobs)<=25 and len(set(jobs))==len(jobs)
+         and all(isinstance(j,str) and JOB.fullmatch(j) for j in jobs),"claim_scope_invalid")
+    jobs=sorted(jobs)
+    scope={"candidate_count":len(jobs),"scope_sha256":hashlib.sha256(
+        json.dumps(jobs,separators=(",",":")).encode()).hexdigest(),
+        "last_job_id":jobs[-1] if jobs else None}
+    if not jobs:return dict(scope,state="idle",rows=[],missing_job_ids=[],projected_bytes=0)
+    # studio_render_claims_4403.job_id is UNIQUE; no filters on JSON or nonindexed fields.
+    from urllib.parse import urlencode
+    query="studio_render_claims_4403?"+urlencode({"job_id":"in.("+",".join(jobs)+")",
+        "select":"job_id,claim_id,output_id,state","limit":"25"})
+    rows=read(query)
+    need(isinstance(rows,list) and len(rows)<=len(jobs),"claim_projection_incomplete")
+    n=len(json.dumps(rows,separators=(",",":")).encode())
+    need(n<65536,"claim_projection_budget")
+    seen=set()
+    uuid_re=r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
+    for r in rows:
+        need(isinstance(r,dict) and set(r)=={"job_id","claim_id","output_id","state"}
+            and r["job_id"] in jobs and r["job_id"] not in seen
+            and all(isinstance(r[k],str) and re.fullmatch(uuid_re,r[k]) for k in ("claim_id","output_id"))
+            and r["state"] in ("attached","settled"),"claim_projection_identity")
+        seen.add(r["job_id"])
+    return dict(scope,state="observed_only",rows=sorted(rows,key=lambda r:r["job_id"]),
+        missing_job_ids=sorted(set(jobs)-seen),projected_bytes=n)
+
+def claim_preflight(root,jobs,observation):
+    # No idle DB queries. A missing spool row is NOT release authority.
+    scope={"candidate_count":len(jobs),"scope_sha256":hashlib.sha256(
+        json.dumps(sorted(jobs),separators=(",",":")).encode()).hexdigest(),
+        "last_job_id":max(jobs) if jobs else None}
+    calls=0
+    def stopped(state):
+        return dict(scope,state=state,rows=[],missing_job_ids=[],projected_bytes=None,
+                    supabase_calls=calls,release_authority=False)
+    if not jobs:return stopped("idle")
+    if not observation.get("spool_exists") or not observation.get("cleanup_authorization_configured") or not observation.get("native_private_enabled"):
+        return stopped("protected_authority")
+    try:
+        run=root/"pipeline-runner"/"service"
+        sys.path.insert(0,str(run))
+        from dotenv import load_dotenv
+        load_dotenv(run/".env",override=False)
+        from airtable.client import AirtableClient
+        from airtable.constants import PLATFORM_OUTPUTS_TABLE
+        from studio_produce import workload_governor as governor
+        from supabase_reads import runner_table_read_source
+        from supabase_pipeline import _rest
+        if not governor.enabled():return stopped("protected_governor")
+        with governor.resource_slot("qa_artifact_release",limit=1,wait_seconds=0):
+            g=governor.snapshot()
+            if (g.get("enabled") is not True or g.get("admission_paused") is not False
+                or g.get("database_circuit_phase")!="closed" or g.get("supabase_quota_cooldown_until") is not None
+                or g.get("smv1_maintenance_active") is not False or g.get("active_exact_preparation")
+                or g.get("exact_preparation_waiter_pending") or g.get("runnable_queued_jobs")
+                or type(g.get("combined_heavy_active")) is not int or type(g.get("max_jobs")) is not int
+                or g["combined_heavy_active"]>=g["max_jobs"]):
+                return stopped("deferred_pressure")
+            settings=AirtableClient()._settings
+            if (str(settings.get("supabase_url") or "").rstrip("/")!="https://vkwvscgisqsbuwagdvtb.supabase.co"
+                or runner_table_read_source(settings,PLATFORM_OUTPUTS_TABLE)!="supabase"):
+                return stopped("protected_canonical_authority")
+            def read(query):
+                nonlocal calls
+                need(calls==0,"claim_query_replay")
+                calls+=1
+                return _rest(settings,query,"GET")
+            result=claim_projection(jobs,read)
+            return dict(result,supabase_calls=calls,release_authority=False)
+    except Exception:
+        # Never emit credentials, URLs, exception bodies or invent an empty result.
+        return stopped("deferred_or_read_failed")
+
 def self_test():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
@@ -131,14 +212,39 @@ def self_test():
         private.rmdir()
         receipt["sha256"]="e"*64;rp.write_text(json.dumps(receipt))
         assert inspect(root,h)["physical_completion"]["unique_completions"]==0
-    print("receipt scope fixtures passed")
+    # Pure fixtures: exact index selector, one read, no idle read, mismatches fail closed.
+    j1="job-20270101010203-12345678-"+"a"*32
+    j2="job-20270101010204-12345678-"+"b"*32
+    calls=[]
+    def read(q):
+        calls.append(q)
+        return [{"job_id":j1,"claim_id":"a"*8+"-aaaa-aaaa-aaaa-"+"a"*12,
+                 "output_id":"b"*8+"-bbbb-bbbb-bbbb-"+"b"*12,"state":"settled"}]
+    from urllib.parse import parse_qs
+    proof=claim_projection([j2,j1],read)
+    assert len(calls)==1 and proof["missing_job_ids"]==[j2] and proof["projected_bytes"]<65536
+    query=parse_qs(calls[0].split("?",1)[1])
+    assert query=={"job_id":["in.("+j1+","+j2+")"],"select":["job_id,claim_id,output_id,state"],"limit":["25"]}
+    assert claim_projection([],read)["state"]=="idle" and len(calls)==1
+    for invalid in ([j1,j1],["bad"]):
+        try:claim_projection(invalid,read)
+        except RuntimeError:pass
+        else:raise AssertionError("invalid scope accepted")
+    try:claim_projection([j2],read)
+    except RuntimeError:pass
+    else:raise AssertionError("out-of-scope row accepted")
+    print("receipt and indexed claim scope fixtures passed")
 def main():
     if sys.argv[1:]==["--self-test"]:self_test();return
-    need(os.name=="nt" and len(sys.argv)==1,"windows_host_scope")
+    need(os.name=="nt" and sys.argv[1:] in ([],["--claim-preflight"]),"windows_host_scope")
     req=urllib.request.Request("http://127.0.0.1:3333/health")
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=15) as r:
         need(r.status==200,"renderer_health");raw=r.read(4*1024*1024+1)
     need(len(raw)<=4*1024*1024,"health_payload_budget")
-    result=inspect(Path.cwd()/"Services",json.loads(raw))
+    root=Path.cwd()/"Services"; missing=[] if sys.argv[1:]==["--claim-preflight"] else None
+    result=inspect(root,json.loads(raw),missing)
+    if missing is not None:
+        result["missing_claim_preflight"]=claim_preflight(root,missing,result)
+        result["supabase_calls"]=result["missing_claim_preflight"]["supabase_calls"]
     print("EFFICIENCY6124_SPOOL="+json.dumps(result,separators=(",",":")),flush=True)
 if __name__=="__main__":main()
