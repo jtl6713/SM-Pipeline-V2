@@ -1,1 +1,3 @@
 native exact pending release drain; maximum eight
+
+Retry only prior zero-claim blocked_auth canary using existing approved credential loader.

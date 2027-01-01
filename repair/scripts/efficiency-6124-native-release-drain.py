@@ -13,6 +13,10 @@ def main():
     sys.path.insert(0,str(run))
     from dotenv import load_dotenv
     load_dotenv(run/".env",override=False)
+    # Same private Windows configuration loader as native Runner startup.
+    # Never print or transfer the credential, never create or rotate it.
+    from quality_agent.housekeeping_config import configure_runner
+    require(configure_runner(run),"persistent_housekeeping_credential_unavailable")
     m=module("exact_release_reviewed",sys.argv[1]);audit=module("exact_audit",sys.argv[2])
     from studio_produce import workload_governor as governor
     require(m.enabled() and governor.enabled() and db.is_file(),"existing_governor_or_spool_unavailable")
