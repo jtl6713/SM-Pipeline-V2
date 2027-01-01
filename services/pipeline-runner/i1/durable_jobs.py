@@ -131,6 +131,28 @@ def status(batch_id: str) -> dict | None:
              "attempts": row["attempts"], "error": row["error"]} if row else None)
 
 
+def forget_deleted_profile(settings: dict, profile_id: str) -> int:
+    """Erase this machine's finished job rows for a profile that no longer exists.
+
+    Refuses while the profile is still in the database or has unfinished work,
+    so it can never drop the history of a live profile (#6221 cleanup).
+    """
+    if not _RECORD.fullmatch(str(profile_id)):
+        raise ValueError("valid profile_record_id is required")
+    from supabase_pipeline import _rest
+
+    rows = _rest(settings, f"content_profiles?airtable_record_id=eq.{profile_id}&select=id&limit=1", "GET")
+    if not isinstance(rows, list):
+        raise RuntimeError("profile lookup unavailable")
+    if rows:
+        raise ValueError("profile still exists")
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM jobs WHERE profile_id=? AND status IN ('queued','running') LIMIT 1", (profile_id,)).fetchone():
+            raise ValueError("profile has unfinished work")
+        return db.execute("DELETE FROM jobs WHERE profile_id=?", (profile_id,)).rowcount
+
+
 def _claim() -> dict | None:
     now = time.time()
     token = uuid.uuid4().hex

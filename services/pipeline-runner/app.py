@@ -14,7 +14,7 @@ from stages import a1p, c3b, i3, r2, rr2, smv1, ttd4
 from stages.registry import STAGE_NAMES, get_handler, is_implemented
 from audio.backfill import process_request as backfill_audio_leading_silence
 from i1.openai_ideas import generate_ideas
-from i1.durable_jobs import enqueue as enqueue_i1_durable, enabled as i1_durable_enabled, start_consumer as start_i1_consumer, status as i1_job_status, resume_confirmed_shortfall as resume_verified_i1_shortfall, TerminalBatchMismatch
+from i1.durable_jobs import enqueue as enqueue_i1_durable, enabled as i1_durable_enabled, start_consumer as start_i1_consumer, status as i1_job_status, resume_confirmed_shortfall as resume_verified_i1_shortfall, forget_deleted_profile as forget_i1_profile, TerminalBatchMismatch
 from carousel.image_gen import build_c2_prompt, generate_carousel_png
 from studio_music.processor import ingest_studio_music, trash_studio_music
 from airtable.egress_monitor import install_airtable_egress_monitor, read_airtable_egress, start_runner_collector_heartbeat
@@ -928,6 +928,29 @@ def resume_durable_i1_verified_shortfall():
     response = jsonify({"ok": True, **result})
     response.headers["Cache-Control"] = "no-store"
     return response, 202
+
+
+@app.post("/jobs/i1-durable/forget-deleted-profile")
+def forget_durable_i1_profile():
+    """Cleanup only: drop finished local job rows of a profile already deleted."""
+    if not settings.get("pipeline_runner_shared_secret", "").strip():
+        return jsonify({"error": "runner authentication not configured"}), 503
+    denied, code = _verify_secret()
+    if denied is not None:
+        return denied, code
+    if not i1_durable_enabled():
+        return jsonify({"error": "I1 durable jobs not enabled on runner"}), 503
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) != {"profile_record_id"}:
+        return jsonify({"error": "exact profile_record_id required"}), 400
+    try:
+        removed = forget_i1_profile(settings, str(body["profile_record_id"]))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 409
+    except (OSError, RuntimeError):
+        logger.exception("I1 profile cleanup unavailable")
+        return jsonify({"error": "cleanup unavailable"}), 503
+    return jsonify({"ok": True, "removed": removed}), 200
 
 
 @app.get("/jobs/i1-durable/<batch_id>")
