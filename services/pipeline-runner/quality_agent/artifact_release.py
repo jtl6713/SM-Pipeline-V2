@@ -166,8 +166,8 @@ def current_due_jobs(path,health,now=None):
     with closing(connection(path)) as db:
         for i in range(0,len(ids),200):
             group=ids[i:i+200]
-            query="SELECT job,created FROM releases WHERE state='pending' AND next_at<=? AND job IN ("+",".join("?" for _ in group)+") ORDER BY created,job LIMIT ?"
-            candidates.extend((r["created"],r["job"]) for r in db.execute(query,[now,*group,MAX_OWNER_SCOPE]))
+            query="SELECT job,created FROM releases WHERE ((state='pending' AND next_at<=?) OR (state='claimed' AND lease_until<=?)) AND job IN ("+",".join("?" for _ in group)+") ORDER BY created,job LIMIT ?"
+            candidates.extend((r["created"],r["job"]) for r in db.execute(query,[now,now,*group,MAX_OWNER_SCOPE]))
     return [j for _,j in sorted(candidates)[:MAX_OWNER_SCOPE]]
 
 def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
@@ -177,7 +177,8 @@ def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT
     from integrations.google_drive import GoogleDriveClient
     from render.remotion_client import RemotionClient
     if eligible_jobs is None:
-        if not snapshot(path).get("pending"):return {"idle":1}
+        status=snapshot(path)
+        if not (status.get("pending") or status.get("claimed")):return {"idle":1}
         eligible_jobs=current_due_jobs(path,RemotionClient("http://127.0.0.1:3333").get_health())
         if not eligible_jobs:return {"no_current_owner":1}
     client=AirtableClient()
@@ -203,7 +204,7 @@ def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT
         counts[state]=counts.get(state,0)+1
         # Pause on transport/authority failure or empty/contended queue.
         if state not in ("recorded","protected"):break
-    LOG.info("QA_ARTIFACT_RELEASE_3498 batch=%s counts=%s deletion_authority=false",counts,snapshot(path))
+    LOG.info("QA_ARTIFACT_RELEASE_3498 owner=Efficiency_Agent batch=%s counts=%s deletion_authority=false",counts,snapshot(path))
     return counts
 
 def start_consumer():
@@ -217,5 +218,5 @@ def start_consumer():
             try:production_tick()
             except Exception:LOG.warning("QA_ARTIFACT_RELEASE_3498 state=unavailable deletion_authority=false")
             time.sleep(INTERVAL)
-    threading.Thread(target=worker,name="qa-artifact-release-3498",daemon=True).start()
+    threading.Thread(target=worker,name="efficiency-artifact-release-6124",daemon=True).start()
 
