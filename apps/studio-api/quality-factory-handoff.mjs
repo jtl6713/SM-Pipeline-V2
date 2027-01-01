@@ -1,3 +1,4 @@
+import {productionIncidentSignal} from "./customer-production-recovery.mjs";
 /**
  * Quality Agent: end-to-end Production -> Factory handoff (issue #2846).
  *
@@ -664,8 +665,30 @@ export function auditFactoryCardProjection(sourceRows,needsEyesCards){
  * 'read' is the existing authenticated server-side Supabase REST adapter.
  * This sampler never runs from an untrusted public browser.
  */
+function observedProductionIncidents(requests,outputs,checkedAt){
+  const now=Date.parse(checkedAt),at=v=>{const n=Date.parse(v);return Number.isSafeInteger(n)&&n>0&&n<=now?n:null;};
+  return requests.flatMap(r=>{
+    const j=r.production_job,h=r.handoff;
+    if(!["Promoted","Submitted"].includes(r.request_status)||r.request_test||!j||j.paused===true||j.heal?.recovery_class==="owner_hold")return [];
+    const current=outputs.filter(o=>o.content_item_id===r.promoted_content_item_id&&!o.test_run_id);
+    const pending=current.filter(o=>["In Production","Ready for Render","Rendering"].includes(o.output_status));
+    const terminal=["blocked","failed","error","escalated"].includes(j.step);
+    // Only a typed matching canonical entry receipt supplies the actual SLA
+    // clock. Output creation is separate age evidence, never an SLA pass.
+    const entered=h?.schema==="studio.idea-production-entry.1"&&h.source==="canonical_promoted_complete_fanout"&&h.request_id===r.airtable_record_id?at(h.entered_production_at):null;
+    if(!terminal&&(!entered||now-entered<30*60000||!pending.length))return [];
+    if(!pending.length&&current.length)return [];
+    const known=current.map(o=>o.output_number).filter(n=>Number.isSafeInteger(n)&&n>0);
+    const times=pending.map(o=>at(o.created_at)).filter(x=>x!==null);
+    const reason=/voiceover.*(?:claim|attempt).*reconciliation|uncertain|receipt/i.test(String(j.error||""))?"side_effect_reconciliation_required":
+      /location|rights|license|media|source/i.test(String(j.error||""))?"media_or_rights_verification_required":terminal?"producer_blocked":"factory_target_exceeded";
+    const signal=productionIncidentSignal({requestId:r.airtable_record_id,job:j,reason,enteredAt:entered,oldestOutputAt:times.length?Math.min(...times):null,
+      outputNumbers:known.length<=20?known:[],now,source:"quality_scan"});
+    return signal?[signal]:[];
+  });
+}
 export async function scanRecentProductionFactoryHandoffs({
-  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",retainedTargets=[],onTechnicalCandidates=null,onFanoutObservations=null,
+  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",retainedTargets=[],onTechnicalCandidates=null,onFanoutObservations=null,onProductionIncidents=null,
 }={}) {
   if(typeof read!=="function") throw Error("authoritative Supabase read required");
   const n=Math.max(1,Math.min(8,Number(limit)||4));
@@ -676,12 +699,12 @@ export async function scanRecentProductionFactoryHandoffs({
   if(scope!=="recent"&&!failureScope&&!recoveredScope&&!fanoutScope&&!retainedScope)throw Error("unknown handoff scan scope");
   if(retainedScope&&(!Array.isArray(retainedTargets)||!retainedTargets.length||retainedTargets.length>n||new Set(retainedTargets).size!==retainedTargets.length||!retainedTargets.every(id=>/^rec[A-Za-z0-9]{14}$/.test(id))))throw Error("invalid exact retained Quality targets");
   const scopeName=retainedScope?"exact_retained_quality_cases":fanoutScope?"completed_automatic_library_fanout_recoveries":recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
-  const requests=await read(retainedScope?("production_requests?airtable_record_id=in.("+retainedTargets.join(",")+")&select=id,airtable_record_id,promoted_content_item_id,request_status,production_notes,output_plan,production_job,updated_at&limit="+n):("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
+  const requests=await read(retainedScope?("production_requests?airtable_record_id=in.("+retainedTargets.join(",")+")&select=id,airtable_record_id,promoted_content_item_id,request_status,production_notes,output_plan,production_job,updated_at,handoff:publish_status->Studio_Production_Handoff_Receipt,request_test:publish_status->>Test_Run_ID&limit="+n):("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
     // Every stalled I3/I4 photo-sequence handoff is a Quality candidate, not only library cited-trend jobs.
     // Miami 2026-12-12: the ordinary origin=autonomous request had 6 enabled destinations but only 3 links.
     +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
     +"&select=id,airtable_record_id,promoted_content_item_id,"
-    +"request_status,production_notes,output_plan,production_job,updated_at"
+    +"request_status,production_notes,output_plan,production_job,updated_at,handoff:publish_status->Studio_Production_Handoff_Receipt,request_test:publish_status->>Test_Run_ID"
     +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n));
   if(!Array.isArray(requests)||requests.length>n||retainedScope&&(requests.some(r=>!retainedTargets.includes(r.airtable_record_id))||new Set(requests.map(r=>r.airtable_record_id)).size!==requests.length))throw Error("handoff request inventory unavailable");
   // Exact historical targets may have been intentionally cancelled or returned
@@ -696,6 +719,7 @@ export async function scanRecentProductionFactoryHandoffs({
   const ids=[...new Set(activeRequests.map(r=>str(r.promoted_content_item_id)).filter(x=>
     /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(x)))];
   if(!ids.length) {
+    if(typeof onProductionIncidents==="function")onProductionIncidents(observedProductionIncidents(activeRequests,[],checkedAt));
     const reports=requests.map(request=>inspect(request,{
       outputs:[],gallerySlides:null,factoryCards:null,checkedAt,
     }));
@@ -739,6 +763,7 @@ export async function scanRecentProductionFactoryHandoffs({
     if(!Array.isArray(requestDestinations)||requestDestinations.length>=proLimit)
       throw Error("PRO inventory unavailable/truncated; no fanout all-clear");
   }
+  if(typeof onProductionIncidents==="function")onProductionIncidents(observedProductionIncidents(activeRequests,outputs,checkedAt));
   const narration=await scanNewStoryNarration(read,outputs,readPreview,checkedAt);
   const narrationFindings=narration.findings;
   const reports=requests.map(request=>inspect(request,{
