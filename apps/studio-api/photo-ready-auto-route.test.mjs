@@ -227,3 +227,23 @@ test("target max is advisory for a supported exact master family; exact count re
   assert.throws(()=>route({...draft,Production_Carousel_Slide_Count_Mode:"Exact",Production_Carousel_Slide_Count:8},request,media),/selection changed/);
   assert.throws(()=>route(draft,request,media.slice(1)),/selection changed/);
 });
+
+test("held operator-selected library photos remain fenced until explicit release and cannot be rematched",()=>{
+  const requestId="recReq000000000001", hold="2027-01-01T02:44:24.193Z";
+  const library=masters.map(a=>({...a,source:"library"}));
+  const receipt={source:"held_operator_selection",request_id:requestId,hold_at:hold,action:"ready",selected:ids.map(id=>({id,confidence:"operator"}))};
+  const held={...idea,Content_Profile:[profile],"Production Requests":[requestId],Studio_Candidate_Manual_Selection:true,
+    Studio_Photo_Match_JSON:JSON.stringify(receipt),Candidate_Status:"On Hold",Studio_Hold_At:hold};
+  const r={...request,Production_Notes:"origin=autonomous\nez-photo-wait=off"};
+  assert.equal(ordinaryPhotoReadyDraft(held,r,library),true);
+  assert.throws(()=>route(held,r,library),/held/);
+  const released={...held,Candidate_Status:"Generated",Studio_Hold_At:null};
+  assert.equal(route(released,r,library).operator,true);
+  assert.throws(()=>route(released,r,[...library].reverse()),/operator selection changed/);
+  assert.throws(()=>route({...released,Studio_Candidate_Manual_Selection:false},r,library),/operator selection changed/);
+  assert.throws(()=>route({...released,Studio_Photo_Match_JSON:JSON.stringify({...receipt,request_id:"recDifferent"})},r,library),/operator selection changed/);
+  const assets=ids.map(id=>({id,fields:{Content_Profile:[profile],Location:"Other subject"}}));
+  assert.equal(verifyPhotoReadyCatalog(route(released,r,library),released,assets,profile,()=>null),true);
+  assert.throws(()=>verifyPhotoReadyCatalog(route(released,r,library),released,assets,profile,()=>"rights"),/needs correction/);
+  assert.equal(photoReadyRematchDecision(released,r,library,assets,profile,()=>null,{ideaId:id,requestId,rows:[],job:{}}),null);
+});

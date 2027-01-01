@@ -29,3 +29,14 @@ test("bottom Save changes uses the exact media save instead of silently assignin
   assert.match(source,/if \(manualDraft && manualDraftPickerDirty\(\)\) \{\s*if \(!await saveManualDraftMedia\(activeIdea\)\) return;/);
   assert.match(source,/manual_idea_selection: \{ idea_id: idea.id, profile_id: profileId, expected_media_ids: ids \}/);
 });
+
+test("3080 held automatic ordinary Draft uses save-only, without switching Production mode",()=>{
+  const held={...idea,production_mode:"automatic",studio_hold_at:"2027-01-01T02:44:24.193Z"};
+  assert.equal(context.manualIdeaDraftId(held),"recDraft");
+  assert.equal(context.verifiedManualIdeaMediaDraft(held,draft),true);
+  assert.equal(context.manualIdeaDraftId({...held,is_on_hold:false}),"");
+  assert.equal(context.manualIdeaDraftId({...held,studio_hold_at:null}),"");
+  assert.equal(context.verifiedManualIdeaMediaDraft(held,{...draft,status:"Submitted"}),false);
+  assert.match(source,/!candidateMediaUiAllowed\(idea\) && !manualIdeaDraftId\(idea\) \? \["useExistingLibraryButton", "ideaLibraryContinueButton"\]/);
+  assert.match(source,/expected_hold_at: idea\.studio_hold_at/);
+});
