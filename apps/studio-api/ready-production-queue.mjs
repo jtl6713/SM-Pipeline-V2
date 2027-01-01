@@ -480,6 +480,43 @@ export async function readyProductionRecoverPhotoReadyRematch(bucket,snapshot,pr
   return {revived:applied&&job?.stage==="verified_photo_rematch_retry",job};
 }
 
+// An operator may correct an exact held, untouched ordinary Draft even when
+// a previous release left an unowned selection-mismatch retry. This is NOT a
+// completed handoff or generic queue retirement. Preserve its original clock,
+// attempts, request and error; do not claim or consume renderer capacity.
+export function heldDraftAdmissionCanPark(job,{ideaId,profileId,requestId,holdAt}) {
+  const heldAt=Date.parse(holdAt||"");
+  const updatedAt=Date.parse(job?.updated_at||"");
+  return Boolean(job && job.schema===READY_PRODUCTION_SCHEMA &&
+    job.idea_id===ideaId && job.profile_id===profileId && job.production_request_id===requestId &&
+    job.status==="retry_wait" && job.stage==="retry" && job.last_error==="Photo-ready operator selection changed or incomplete" &&
+    !job.owner && !job.claim_id && job.lease_expires_ms===0 && job.selected_photo_revision===undefined &&
+    !job.handoff_entry && !job.factory_boundary_receipt && !job.downstream_publication_observation &&
+    !job.completed_reason && !job.expected_output_count && !job.output_count &&
+    Number.isFinite(heldAt) && Number.isFinite(updatedAt) && updatedAt<=heldAt);
+}
+
+// Caller holds the exact Idea media mutex, has just verified the actual hold,
+// reciprocal active Draft and absence of materialized outputs. Never mutate
+// on GET, never take a live owner and never clear the previous failure proof.
+export async function parkHeldDraftAdmission(bucket,snapshot,identity,nowMs=Date.now()) {
+  assertBucket(bucket);
+  if(!heldDraftAdmissionCanPark(snapshot,identity))return false;
+  let applied=false;
+  const job=await cas(bucket,readyProductionJobKey(identity.ideaId),value=>{
+    applied=false;
+    if(!heldDraftAdmissionCanPark(value,identity) || JSON.stringify(value)!==JSON.stringify(snapshot))return null;
+    applied=true;
+    return {...value,status:"blocked",stage:"held_operator_media_curation",
+      completed_reason:"held_operator_media_curation",next_attempt_ms:0,
+      held_media_curation:{hold_at:identity.holdAt,parked_at:new Date(nowMs).toISOString(),
+        prior_updated_at:value.updated_at,prior_next_attempt_ms:value.next_attempt_ms,prior_status:value.status,prior_stage:value.stage},
+      updated_at:new Date(nowMs).toISOString()};
+  });
+  return applied && job?.status==="blocked" && job.stage==="held_operator_media_curation" &&
+    job.held_media_curation?.hold_at===identity.holdAt && !job.owner && job.lease_expires_ms===0;
+}
+
 export async function readyProductionRead(bucket, ideaId) {
   assertBucket(bucket);
   return (await read(bucket, readyProductionJobKey(ideaId)))?.value || null;

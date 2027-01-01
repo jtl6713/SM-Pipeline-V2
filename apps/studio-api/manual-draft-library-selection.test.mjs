@@ -63,8 +63,15 @@ test("3080 held Automatic Production accepts only an exact current ordinary phot
 import fs from "node:fs";
 import vm from "node:vm";
 import { withHeldIdeaDraftMediaLease, acquireOutputApprovalLock, OUTPUT_APPROVAL_LOCK_MS } from "./output-approval-lease.mjs";
+const QUEUE=fs.readFileSync(new URL("./ready-production-queue.mjs",import.meta.url),"utf8");
+const queueStart=QUEUE.indexOf("function assertBucket("), queueEnd=QUEUE.indexOf("function validSelectedPhotoIdentity",queueStart);
+const parkStart=QUEUE.indexOf("export function heldDraftAdmissionCanPark"),parkEnd=QUEUE.indexOf("/**",parkStart);
+const queueContext=vm.createContext({Headers,Date,READY_PRODUCTION_SCHEMA:"studio.ready-production.1",READY_PRODUCTION_PREFIX:"studio/state/ready-production/v1",ID:/^rec[A-Za-z0-9]+$/});
+vm.runInContext((QUEUE.slice(queueStart,queueEnd)+QUEUE.slice(parkStart,parkEnd)).replaceAll("export ",""),queueContext);
+const {heldDraftAdmissionCanPark,parkHeldDraftAdmission,readyProductionRead:realReadyRead}=queueContext;
 class MediaLockR2 {
   constructor(){this.objects=new Map();this.version=0;}
+  async list(){return {objects:[]};}
   async get(key){const old=this.objects.get(key);return old?{etag:old.etag,text:async()=>old.raw}:null;}
   async put(key,raw,{onlyIf}={}){const old=this.objects.get(key);if(onlyIf instanceof Headers && onlyIf.get("If-None-Match")==="*" && old)return null;if(onlyIf?.etagMatches && old?.etag!==onlyIf.etagMatches)return null;const etag=String(++this.version);this.objects.set(key,{etag,raw});return {etag};}
 }
@@ -79,7 +86,7 @@ test("Ideas-only held media route has exact permission/method fences; ordinary e
   assert.match(API_WORKER,/if \(isItem4LibraryAssetsRoute\) \{[\s\S]*?return await attachItem4LibraryAssets\(request, env, url, authorization\)/);
   assert.match(API_WORKER,/if \(heldIdeaDraftMatch\) \{[\s\S]*?return await attachItem4LibraryAssets\(request,env,url,authorization,/);
   assert.match(API_WORKER,/if \(isIdeaRestoreRoute\) \{[\s\S]*?return await restoreIdea\(/);
-  assert.match(HANDLERS,/operatorSelectionMarker\(record.fields\) && !curated/);
+  assert.match(HANDLERS,/operatorSelectionMarker\(record.fields\) && \(!curated \|\| curated.hold_at!==f\(record,"Studio_Hold_At"\)\)/);
   assert.match(HANDLERS,/return withHeldIdeaDraftMediaLease\(env.STUDIO_MEDIA, recordId, restore\)/);
   assert.match(HANDLERS,/withHeldIdeaDraftMediaLease\(env.STUDIO_MEDIA, scope.ideaId, saveSelection\)/);
 });
@@ -103,7 +110,8 @@ test("3080 actual handler reads and saves the held Draft without opening editor 
     assertEditableProductionRequest:()=>{},studioWriteSource:()=>"supabase",studioPhase6WriteSource:()=>"supabase",requirePermission:()=>{},
     manualDraftSelectionInput,assertManualDraftOwner,exactManualDraftManifest,manualDraftMediaIds,sameManualMediaIds,heldAutomaticIdea,automaticDraftPhoto,heldAutomaticSelectionReceipt,heldOperatorSelection,photoReadyUnmaterializedPlanRows,
     item4AssetManifest:row=>JSON.parse(row.fields.Studio_Master_Assets_JSON),parseStudioProductionJob:()=>({}),selectedVoIntentOwnsSelection:()=>false,studioIsVibeCut:()=>false,studioIsAzFinishedVideo:()=>false,
-    modeTransitionJobIdle:x=>!x,readyProductionRead:async()=>job,outputRowsForProductionRequest:async()=>materialized?[{id:"recOutput",fields:{Platform_Output_Exists:true}}]:[],
+    modeTransitionJobIdle:x=>!x||x.status==="blocked"&&!x.owner,readyProductionRead:async()=>job,
+    heldDraftAdmissionCanPark,parkHeldDraftAdmission:async(b,s,id)=>{assert.equal(b,bucket);const parked=await parkHeldDraftAdmission(b,s,id);job=await realReadyRead(b,id.ideaId);return parked;},outputRowsForProductionRequest:async()=>materialized?[{id:"recOutput",fields:{Platform_Output_Exists:true}}]:[],
     respond:(_req,_env,body)=>body,item4IsClipInputKind:()=>false,item4ParseEzOrigin:()=>({}),item4HasVideoMasters:()=>false,
     commitHeldDraftIdeaSelection,airtableShapedIdeaFromSupabase:shape,supabaseRest:async(_env,path,opts)=>{assert.match(path,new RegExp("airtable_record_id=eq."+ideaId));if(!opts)return [canonicalRow()];assert.equal(opts.method,"PATCH");assert.ok(path.includes("updated_at=eq."+encodeURIComponent(i.revision)));assert.ok(path.includes("status=eq.On%20Hold&production_mode=eq.automatic&production_source=eq.idea"));assert.deepEqual(Object.keys(opts.body).sort(),["payload","updated_at"]);writes++;i={id:ideaId,revision:opts.body.updated_at,fields:structuredClone(opts.body.payload)};return [canonicalRow()];},
     withHeldIdeaDraftMediaLease:async(b,id,work)=>{assert.equal(id,ideaId);assert.equal(b,bucket);claims++;return withHeldIdeaDraftMediaLease(b,id,work);},
@@ -147,9 +155,15 @@ test("3080 actual handler reads and saves the held Draft without opening editor 
   // Reconcile a genuine partial save: both projections already contain the six
   // selected photos, but the protected marker was omitted by the generic writer.
   delete i.fields.Studio_Candidate_Manual_Selection;
+  job={schema:"studio.ready-production.1",idea_id:ideaId,profile_id:profileId,production_request_id:requestId,status:"retry_wait",stage:"retry",
+    owner:null,claim_id:null,lease_expires_ms:0,last_error:"Photo-ready operator selection changed or incomplete",updated_at:"2027-01-01T02:43:00Z",attempts:4,next_attempt_ms:1798776358397,
+    handoff_clock:{selected_ids:masterIds}};
+  await bucket.put("studio/state/ready-production/v1/jobs/"+ideaId+".json",JSON.stringify(job));
+  const preflight=await read();assert.equal(preflight.assets.length,6);assert.equal((await realReadyRead(bucket,ideaId)).status,"retry_wait");
   const retried=await context.attachItem4LibraryAssets({method:"POST",json:async()=>full},{STUDIO_MEDIA:bucket},new URL(base),{},{ideaId,requestId});
   assert.equal(retried.manual_draft_media_saved,true);assert.ok(heldOperatorSelection(i.fields,JSON.parse(r.fields.Studio_Master_Assets_JSON)));
   assert.equal(mediaReads,6);assert.equal(writes,6);assert.equal(claims,3);assert.equal(i.fields.Studio_Hold_At,hold);
+  assert.equal(job.status,"blocked");assert.equal(job.stage,"held_operator_media_curation");assert.equal(job.attempts,4);assert.equal(job.production_request_id,requestId);assert.deepEqual(Array.from(job.handoff_clock.selected_ids),masterIds);
 });
 
 test("held Idea save and explicit release contend on the same lightweight R2 key; expiry fences stale commits",async()=>{
@@ -187,4 +201,24 @@ test("exact held Draft selection CAS rejects stale revision, changed hold and a 
   await assert.rejects(run(canonical,async(_row,body)=>{writes++;const payload={...body.payload};delete payload.Studio_Candidate_Manual_Selection;return [{...canonical,payload,updated_at:"next"}];}),/readback did not match/);
   const saved=await run(canonical,async(_row,body)=>{writes++;assert.deepEqual(Object.keys(body).sort(),["payload","updated_at"]);assert.equal(body.payload.untouched,"keep");return [{...canonical,...body}];});
   assert.ok(heldOperatorSelection(saved.fields,[asset]));assert.equal(saved.fields.Studio_Hold_At,"hold");assert.equal(writes,2);assert.equal(owned,2);
+});
+
+test("only an exact unowned pre-hold operator-selection retry can be safely parked",async()=>{
+  const identity={ideaId:"recXTbq1dftD2CsV3",profileId:"recT2rbKX3MF7cVFU",requestId:"recJuHhUBRNeOxz17",holdAt:"2027-01-01T03:39:48.283Z"};
+  const snapshot={schema:"studio.ready-production.1",idea_id:identity.ideaId,profile_id:identity.profileId,production_request_id:identity.requestId,
+    status:"retry_wait",stage:"retry",last_error:"Photo-ready operator selection changed or incomplete",owner:null,claim_id:null,lease_expires_ms:0,
+    updated_at:"2027-01-01T03:35:58.397Z",next_attempt_ms:1798776358397,attempts:4,handoff_clock:{source:"photo_wait_ready"}};
+  assert.equal(heldDraftAdmissionCanPark(snapshot,identity),true);
+  for(const fields of [{owner:"worker"},{claim_id:"claim"},{lease_expires_ms:1},{status:"running"},{production_request_id:"recOther"},{last_error:"network"},{selected_photo_revision:"revision"},{handoff_entry:{}},{output_count:1},{updated_at:"2027-01-01T03:40:00Z"}])
+    assert.equal(heldDraftAdmissionCanPark({...snapshot,...fields},identity),false);
+  const bucket=new MediaLockR2(),key="studio/state/ready-production/v1/jobs/"+identity.ideaId+".json";
+  await bucket.put(key,JSON.stringify({...snapshot,owner:"new-owner",status:"running"}));
+  assert.equal(await parkHeldDraftAdmission(bucket,snapshot,identity),false);
+  assert.equal((await realReadyRead(bucket,identity.ideaId)).owner,"new-owner");
+  await bucket.put(key,JSON.stringify(snapshot));
+  assert.equal(await parkHeldDraftAdmission(bucket,snapshot,identity),true);
+  const result=await realReadyRead(bucket,identity.ideaId);
+  assert.equal(result.status,"blocked");assert.equal(result.attempts,4);assert.equal(result.last_error,snapshot.last_error);
+  assert.deepEqual(structuredClone(result.handoff_clock),snapshot.handoff_clock);
+  assert.equal(result.held_media_curation.prior_next_attempt_ms,snapshot.next_attempt_ms);
 });

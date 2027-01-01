@@ -56,3 +56,13 @@ test("held automatic selection never uses the ordinary editor read or write rout
   assert.equal(calls[1],"/api/production-requests/recDraft");
   assert.match(source,/const path = idea.production_mode === "automatic"\s*\? `\/api\/ideas\/\$\{encodeURIComponent\(idea.id\)\}\/held-draft-media/);
 });
+
+test("a newly held automatic Draft permits explicit confirmation of already-matching photos",()=>{
+  const held={...idea,production_mode:"automatic",studio_hold_at:"new-hold",held_selection_confirmation_required:true};
+  context.ideaLibraryDraftBaseline={ideaId:idea.id,requestId:"recDraft",ids:["recMontrose"]};
+  context.ideaLibrarySelected=new Set(["recMontrose"]);
+  assert.equal(context.manualDraftPickerDirty(held),true);
+  assert.equal(context.manualDraftPickerDirty({...held,held_selection_confirmation_required:false}),false);
+  assert.equal(context.manualDraftPickerDirty({...held,is_on_hold:false}),false);
+  assert.equal(context.manualDraftPickerDirty({...idea,held_selection_confirmation_required:true}),false);
+});
