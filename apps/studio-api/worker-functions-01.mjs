@@ -13454,7 +13454,7 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
     }catch{console.warn("PRODUCTION_SLA_P0","owner_worklist_unavailable");}
   }
   const ownerIds=new Set(accountable.map(t=>t.requestId));
-  const selected=[...ownerIds,...ids.slice(offset,offset+candidateLimit).filter(id=>!ownerIds.has(id))].slice(0,candidateLimit);
+  const selected=[...ownerIds,...ids.slice(offset, offset + candidateLimit).filter(id=>!ownerIds.has(id))].slice(0,candidateLimit);
   const incidentFor=(record,job,diagnosis,source="watchdog",ownerChecked=false)=>{
     const h=f(record,"Studio_Production_Handoff_Receipt");
     const entered=h?.schema==="studio.idea-production-entry.1"&&h.source==="canonical_promoted_complete_fanout"&&h.request_id===record.id?Date.parse(h.entered_production_at):null;
