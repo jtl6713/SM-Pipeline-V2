@@ -2629,6 +2629,33 @@ def main():
         result=activity_snapshot(records,observed,min_at,tracked)
         if m.get("tracked_customer_recovery_cases") is True:
             result["customerRecoveryCases"]=tracked_quality_case_snapshot(records.get("quality"),records.get("factory_projection"),observed,min_at)
+            # One bounded fixed R2 key, no database or worker invocation.
+            try: worklist=get(prefix+quote("studio/recovery/customer-production-5787.v1.json",safe=""),65536)
+            except (ValueError, KeyError, TypeError): worklist=None
+            cases=worklist.get("cases",[]) if isinstance(worklist,dict) and worklist.get("schema")==1 else []
+            if not isinstance(cases,list) or len(cases)>128:cases=[]
+            targets={"recnLOrmi6XyR3F3E":("spj-97cb226282fc",list(range(15219,15225))),"recamF7QNGZWnO8xX":("spj-b5c71a6a3b04",list(range(15225,15231)))}
+            exact=[]
+            for rid,(job,numbers) in targets.items():
+                found=[c for c in cases if isinstance(c,dict) and c.get("requestId")==rid]
+                c=found[0] if len(found)==1 else {}
+                i=c.get("incident") if isinstance(c.get("incident"),dict) else {}
+                good=i.get("jobId")==job
+                def stamp(v):return v if type(v) is int and 0<v<=observed else None
+                checked=stamp(i.get("ownerCheckedAt")) if good else None
+                actual=i.get("outputNumbers") if good and isinstance(i.get("outputNumbers"),list) else []
+                exact.append({"requestId":rid,"worklistRetained":len(found)==1,"exactJob":good,
+                    "state":c.get("state") if c.get("state") in ("open","factory_verified") else None,
+                    "expectedOutputNumbers":numbers,"exactOutputNumbersMatch":actual==numbers,
+                    "observedAt":stamp(i.get("observedAt")) if good else None,
+                    "ownerCheckedAt":checked,"ownerCheckedAfterRelease":checked is not None and checked>=min_at,
+                    "ownerInspectionIsNotExecutionProof":True})
+            q=records.get("quality") or {}
+            a=q.get("productionAccountability") if isinstance(q,dict) else None
+            summary={}
+            if isinstance(a,dict) and a.get("schema")==1:
+                summary={k:a[k] for k in ("checkedAt","openRequests","distinctKnownOutputNumbers","verifiedSlaBreaches","olderOutputEvidenceWithoutEntryClock","ownerInspectionOverdue","executionUnconfirmed","oldestKnownAgeSeconds") if type(a.get(k)) is int and a[k]>=0}
+            result["productionAccountability"]={"summary":summary,"afterRelease":summary.get("checkedAt",0)>=min_at,"tracked":exact,"coverageComplete":False}
         if m.get("track_daily_acceptance_evidence") is True:
             from zoneinfo import ZoneInfo
             today=datetime.fromtimestamp(observed/1000,ZoneInfo("America/Chicago")).date()
