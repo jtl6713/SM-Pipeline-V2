@@ -3,10 +3,11 @@ import {
   scanRecentProductionFactoryHandoffs,
   matchesStaleTikTokReviewSignature,
 } from "./quality-factory-handoff.mjs";
+import {FACTORY_PROJECTION_KEY} from "./factory-projection-observation-5787.mjs";
 import {recordDailyJudyAcceptance} from "./quality-acceptance-ledger-5787.mjs";
 import {retryHeartbeatReceipt} from "./recovery-heartbeat-watchdog.mjs";
 import {readCustomerRecoveryWorklist,selectCustomerRecoveryTargets,settleCustomerRecoverySignals} from "./customer-production-recovery.mjs";
-import {recordQualityFactoryActivity,readQualityFactoryActivity,selectRetainedQualityCases} from "./quality-factory-activity-5787.mjs";
+import {recordQualityFactoryActivity,readQualityFactoryActivity,selectRetainedQualityCases,selectPositiveFactoryProjectionTargets} from "./quality-factory-activity-5787.mjs";
 import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
 import {collectQualityGovernance,GOVERNANCE_PROFILES} from "./quality-lifecycle-governance.mjs";
 import {readHomeAgentActivity} from "./recovery-agent-activity-home.mjs";
@@ -183,7 +184,16 @@ export async function runQualityFactoryHandoffCron({activityBucket,...options}={
       }catch{console.warn("CUSTOMER_RECOVERY_WORKLIST unavailable");}
       // At most two of the existing exact slots. Never grow the Supabase
       // request limit or let new customer cases starve historical inspection.
-      const priority=customerTargets.map(t=>regular.find(r=>r.requestId===t.requestId)||t);
+      // A newly observed positive Factory card is an evidence-driven priority
+      // for the same retained request, not an extra database scan. At most one
+      // extra bounded fixed-key R2 read in these four existing slots.
+      let projected=[];
+      try{
+        const object=await activityBucket.get(FACTORY_PROJECTION_KEY);
+        if(object&&Number.isSafeInteger(object.size)&&object.size<=24576)
+          projected=selectPositiveFactoryProjectionTargets(existing,await object.json(),startedAt);
+      }catch{console.warn("JUDY_POSITIVE_FACTORY_PRIORITY unavailable");}
+      const priority=[...projected,...customerTargets.filter(t=>!projected.some(p=>p.requestId===t.requestId)).map(t=>regular.find(r=>r.requestId===t.requestId)||t)];
       retainedTargets=[...priority,...regular.filter(r=>!priority.some(t=>t.requestId===r.requestId))].slice(0,n);
     }catch{console.warn("QUALITY_RETAINED_CASE_WORKLIST unavailable");}
   }
