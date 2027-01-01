@@ -663,3 +663,20 @@ test("exact retained cancelled and draft requests preserve deliberate inactive d
  assert.equal(calls.length,1);assert.equal(r.reports.length,2);assert.ok(r.reports.every(x=>x.status==="verification_required"&&x.stage==="holds"));
  assert.ok(r.findings.every(x=>x.reason==="retained_request_not_currently_in_production"));
 });
+
+test("existing terminal failure scan emits exact production accountability even after retry cap, no additional database calls",async()=>{
+ const checkedAt="2027-01-01T15:50:00Z",cid="aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",rid="recAAAAAAAAAAAAAA";
+ const req={...request(),airtable_record_id:rid,promoted_content_item_id:cid,
+  production_job:{job_id:"spj-97cb226282fc",step:"escalated",error:"voiceover_claim_or_attempt_reconciliation_required",updated_at:"2027-01-01T14:13:05Z",heal:{resume_count:5}}};
+ const all=source().map((r,i)=>({...r,content_item_id:cid,output_number:15219+i,output_status:"In Production",render_status:"Not Started",created_at:"2027-01-01T07:27:38Z",final_file_url:null}));
+ let got=[],paths=[];
+ await scanRecentProductionFactoryHandoffs({scope:"unresolved_oldest",checkedAt,read:async path=>{
+  paths.push(path);if(path.startsWith("production_requests?"))return [req];
+  if(path.startsWith("platform_outputs?"))return all;
+  throw Error("unexpected extra read "+path);
+ },onProductionIncidents:signals=>{got=signals;}});
+ assert.equal(paths.length,2);assert.equal(got.length,1);assert.equal(got[0].requestId,rid);
+ assert.equal(got[0].incident.reason,"side_effect_reconciliation_required");assert.equal(got[0].incident.resumeCount,5);
+ assert.equal(got[0].incident.enteredAt,null);assert.equal(got[0].incident.oldestOutputAt,Date.parse("2027-01-01T07:27:38Z"));
+ assert.deepEqual(got[0].incident.outputNumbers,[15219,15220,15221,15222]);
+});
