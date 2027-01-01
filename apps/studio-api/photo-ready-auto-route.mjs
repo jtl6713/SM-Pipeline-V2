@@ -69,7 +69,7 @@ export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = D
   const platforms = autonomousItem4Platforms(canonical,{fallback:!explicit.length});
   if (!platforms.length || (explicit.length && platforms.length!==explicit.length))
     throw new Error("Photo-ready production destinations require configuration");
-  return {ids,type,platforms,still:stillTypes.has(type),...(operator ? {operator:true} : {})};
+  return {ids,type,platforms,still:stillTypes.has(type),...(operator ? {operator:true,allowLowQuality:operator.allow_low_quality===true} : {})};
 }
 
 export function photoReadyRoutePlan(route) {
@@ -176,7 +176,9 @@ export function verifyPhotoReadyCatalog(route,ideaFields,assets,profileId,reject
   for (let i=0;i<route.ids.length;i++) {
     const asset=assets[i],fields=asset?.fields||{};
     if(asset?.id!==route.ids[i] || !same(list(fields.Content_Profile),[profileId]) ||
-       rejectReason(asset) || (!route.operator && !acquisitionPhotoLocationMatches(ideaFields,fields)))
+       (route.operator && !["owned","licensed","public domain","cleared"].includes(text(fields.Rights_Status).toLowerCase())) ||
+       (route.operator ? rejectReason(asset,{allowLowQuality:route.allowLowQuality===true}) : rejectReason(asset)) ||
+       (!route.operator && !acquisitionPhotoLocationMatches(ideaFields,fields)))
       throw new Error("Photo-ready media needs correction: "+route.ids[i]);
   }
   return true;

@@ -29,13 +29,13 @@ export function automaticDraftPhoto(asset) {
   return ["idea_photo_wait", "library"].includes(asset?.source) && asset?.media_kind === "photo" &&
     /^image\//i.test(text(asset?.mime_type)) && Boolean(text(asset?.google_drive_file_id)) && !asset.r2_key;
 }
-export function heldAutomaticSelectionReceipt(idea, requestId, ids, now = new Date().toISOString()) {
+export function heldAutomaticSelectionReceipt(idea, requestId, ids, now = new Date().toISOString(), allowLowQuality = false) {
   const min = Math.max(1, Number(idea.Production_Carousel_Slide_Count_Min) || 1);
   const max = Math.max(min, Number(idea.Production_Carousel_Slide_Count_Max) || min);
   const ready = ids.length >= min && ids.length <= Math.max(max, 10) &&
     (idea.Production_Carousel_Slide_Count_Mode !== "Exact" || ids.length === Number(idea.Production_Carousel_Slide_Count));
   return { source: "held_operator_selection", request_id: requestId, hold_at: idea.Studio_Hold_At,
-    action: ready ? "ready" : "wait", selected: ids.map(id => ({id, confidence:"operator"})), evaluated_at: now };
+    action: ready ? "ready" : "wait", allow_low_quality: allowLowQuality === true, selected: ids.map(id => ({id, confidence:"operator"})), evaluated_at: now };
 }
 export function operatorSelectionMarker(idea) {
   let receipt;

@@ -8839,7 +8839,7 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
       throw new HttpError(409, "Draft media save was not confirmed. Reopen Manage.");
     const idea = await loadAuthorizedIdea(env, scope.ideaId, authorization);
     await verifyManualOwner(idea, confirmed);
-    const operatorReceipt = scope.expectedHoldAt ? heldAutomaticSelectionReceipt(idea.fields, recordId, scope.selected) : null;
+    const operatorReceipt = scope.expectedHoldAt ? heldAutomaticSelectionReceipt(idea.fields, recordId, scope.selected, new Date().toISOString(), allowLowQuality) : null;
     if (assertOwned) await assertOwned();
     let saved;
     try {
