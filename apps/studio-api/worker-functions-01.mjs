@@ -5,6 +5,7 @@ import { manualDraftSelectionInput, assertManualDraftOwner, exactManualDraftMani
 import { photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { publicationSeason, inSeason } from "./seasonal-schedule.mjs";
 import { promotionReadAttempts, reserveRecoveredSelectedPhotoProducerWake } from "./submitted-approval-recovery.mjs";
+import {classifyCustomerRecovery,recordCustomerRecoverySignals} from "./customer-production-recovery.mjs";
 import { producerOwnsMetaGallery4522, completedMetaGallery4522, legacyOwnedGalleryPendingReview4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { automaticIdeaRouteDefaults } from "./idea-auto-selected-admission.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
@@ -13431,7 +13432,7 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
       return age(a.job) - age(b.job) || a.id.localeCompare(b.id);
     })
     .map(({ id }) => id))];
-  const pulses = [];
+  const pulses = [], customerSignals=[];
   const now = Date.now();
   const staleAfter = Number(options.staleAfterMs || 180000);
   const queueControls = await readOpsQueueControls(env);
@@ -13462,6 +13463,15 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
         continue;
       }
 
+      // Reuse this exact already-read row. Record an escalation only after
+      // a stage deadline or a real blocker, never for a normal capacity wait.
+      if(env.STUDIO_MEDIA&&typeof classifyCustomerRecovery==="function"){
+        const diagnosis=classifyCustomerRecovery({request:record,job,now});
+        if(diagnosis.status==="system_attention")customerSignals.push({
+          requestId,stage:diagnosis.stage,source:"watchdog",
+          progressAt:Date.parse(diagnosis.last_progress_at||"")||null,
+        });
+      }
       const blockError = String(job?.error || "");
       const heal = studioProduceHealState(job);
       const isBlocked = step === "blocked";
@@ -13618,6 +13628,10 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+  if(customerSignals.length&&typeof recordCustomerRecoverySignals==="function"){
+    try{await recordCustomerRecoverySignals(env.STUDIO_MEDIA,customerSignals,{now});}
+    catch{console.warn("JUDY_PRODUCTION_ESCALATION_5787 unavailable");}
   }
   if (pulses.length) console.log("Studio produce watchdog", JSON.stringify({ count: pulses.length, pulses }));
   return pulses;

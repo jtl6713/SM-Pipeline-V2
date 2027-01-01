@@ -2459,7 +2459,7 @@ export async function listSupabasePipelineContentPage(env, {
   const planProgressByRequest = new Map();
   if (requestIds.length) {
     const requestRows = await supabaseRest(withSupabaseEgressLane(env, "lean_content_page"),
-      `production_requests?id=in.(${requestIds.join(",")})&select=id,request_status,production_job&limit=${requestIds.length}`);
+      `production_requests?id=in.(${requestIds.join(",")})&select=id,request_status,production_job,airtable_record_id&limit=${requestIds.length}`);
     for (const row of requestRows || []) requestById.set(row.id, row);
     const planRows = await supabaseRest(withSupabaseEgressLane(env, "lean_content_page"),
       `production_request_outputs?production_request_id=in.(${requestIds.join(",")})&enabled=eq.true`
@@ -2506,6 +2506,7 @@ export async function listSupabasePipelineContentPage(env, {
         ? "Created" : ["blocked","escalated"].includes(step) ? "Blocked" : "Creating";
       return { id: c.airtable_record_id || c.id,
         content_id: c.content_number, title: c.content_title, created_at: c.created_at,
+        production_request_record_id: request?.airtable_record_id || null,
         platform_output_progress: { ...progress, state, job_step:step || null,
           error:String(request?.production_job?.error || "").trim() || null } };
     }),
@@ -2671,6 +2672,7 @@ function pipelineSearchContentGroupFromRow(c, requestById = new Map(), planProgr
     content_id: c.content_number,
     title: c.content_title,
     created_at: c.created_at,
+    production_request_record_id: request?.airtable_record_id || null,
     platform_output_progress: {
       ...progress,
       state,
@@ -2773,7 +2775,7 @@ export async function listSupabasePipelineGlobalSearch(env, {
   const planProgressByRequest = new Map();
   if (requestIds.length) {
     const requestRows = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
-      `production_requests?id=in.(${requestIds.join(",")})&select=id,request_status,production_job&limit=${requestIds.length}`);
+      `production_requests?id=in.(${requestIds.join(",")})&select=id,request_status,production_job,airtable_record_id&limit=${requestIds.length}`);
     for (const row of requestRows || []) requestById.set(row.id, row);
     const planRows = await supabaseRest(withSupabaseEgressLane(env, "lean_global_search"),
       `production_request_outputs?production_request_id=in.(${requestIds.join(",")})&enabled=eq.true`

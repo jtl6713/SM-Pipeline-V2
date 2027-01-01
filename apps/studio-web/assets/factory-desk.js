@@ -3615,6 +3615,9 @@
       }
       if (!isProductionRecoveryHold(card, { includeFanout: false })) actions.push(`<button type="button" class="secondary-button" data-factory-send-back="${esc(card.id)}">Request Changes</button>`);
     }
+    if (!candidate && (attentionOutput || isProductionRecoveryHold(card)) && /^rec[A-Za-z0-9]{14}$/.test(String(card.id||""))) {
+      actions.push(`<button type="button" class="secondary-button" data-factory-customer-recovery="${esc(card.id)}">Recovery status</button>`);
+    }
     if (attentionOutput && !isProductionRecoveryHold(card)) {
       actions.push(`<button type="button" class="primary-button" data-factory-make-ready="${esc(card.id)}" title="Open the exact output in Pipeline to correct its blocking condition. Does not bypass holds or approve publishing.">Fix / Make Ready</button>`);
     }
@@ -5103,6 +5106,13 @@
             setStatus(message, true);
             window.alert(`Factory Approve failed:\n${message}`);
           });
+      });
+    });
+    root.querySelectorAll("[data-factory-customer-recovery]").forEach(button=>{
+      button.addEventListener("click",event=>{
+        event.preventDefault();event.stopPropagation();
+        if(window.StudioCustomerRecovery?.open)window.StudioCustomerRecovery.open("outputs",button.dataset.factoryCustomerRecovery);
+        else {button.textContent="Recovery unavailable — refresh Studio";button.disabled=true;}
       });
     });
     root.querySelectorAll("[data-factory-send-back]").forEach((button) => {

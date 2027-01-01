@@ -4,6 +4,7 @@ import {
   matchesStaleTikTokReviewSignature,
 } from "./quality-factory-handoff.mjs";
 import {retryHeartbeatReceipt} from "./recovery-heartbeat-watchdog.mjs";
+import {readCustomerRecoveryWorklist,selectCustomerRecoveryTargets,settleCustomerRecoverySignals} from "./customer-production-recovery.mjs";
 import {recordQualityFactoryActivity,readQualityFactoryActivity,selectRetainedQualityCases} from "./quality-factory-activity-5787.mjs";
 import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
 import {collectQualityGovernance,GOVERNANCE_PROFILES} from "./quality-lifecycle-governance.mjs";
@@ -167,12 +168,23 @@ async function runQualityFactoryHandoffCronImpl({
 export async function runQualityFactoryHandoffCron({activityBucket,...options}={}) {
   if(!activityBucket)return runQualityFactoryHandoffCronImpl(options);
   const startedAt=Date.now();
-  let report=null,receipt=null,technicalObservation=null,technicalCandidates=null,fanoutObservations=null,retainedTargets=[];
+  let report=null,receipt=null,technicalObservation=null,technicalCandidates=null,fanoutObservations=null,retainedTargets=[],customerTargets=[];
   // Replace four existing bounded slots; do not add Supabase queries or a schedule.
   // The small fixed R2 activity receipt provides a fair exact-ID worklist.
   if([2,7,32,37].includes(options.minute)){
-    try{retainedTargets=selectRetainedQualityCases((await readQualityFactoryActivity(activityBucket,startedAt))?.state,options.minute===7||options.minute===37?8:4,{now:startedAt,minReinspectionAge:24*60*60_000,uninspectedOnly:options.minute===7||options.minute===37});}
-    catch{console.warn("QUALITY_RETAINED_CASE_WORKLIST unavailable");}
+    try{
+      const n=options.minute===7||options.minute===37?8:4;
+      const existing=(await readQualityFactoryActivity(activityBucket,startedAt))?.state;
+      const regular=selectRetainedQualityCases(existing,n,{now:startedAt,minReinspectionAge:24*60*60_000,uninspectedOnly:options.minute===7||options.minute===37});
+      try{
+        const worklist=await readCustomerRecoveryWorklist(activityBucket,startedAt);
+        customerTargets=selectCustomerRecoveryTargets(worklist.cases,2,startedAt);
+      }catch{console.warn("CUSTOMER_RECOVERY_WORKLIST unavailable");}
+      // At most two of the existing exact slots. Never grow the Supabase
+      // request limit or let new customer cases starve historical inspection.
+      const priority=customerTargets.map(t=>regular.find(r=>r.requestId===t.requestId)||t);
+      retainedTargets=[...priority,...regular.filter(r=>!priority.some(t=>t.requestId===r.requestId))].slice(0,n);
+    }catch{console.warn("QUALITY_RETAINED_CASE_WORKLIST unavailable");}
   }
   try {
     receipt=await runQualityFactoryHandoffCronImpl({...options,retainedTargets,onObservation:value=>{report=value;},onTechnicalObservation:value=>{technicalObservation=value;},onTechnicalCandidates:value=>{technicalCandidates=value;},onFanoutObservations:value=>{fanoutObservations=value;}});
@@ -194,6 +206,12 @@ export async function runQualityFactoryHandoffCron({activityBucket,...options}={
       const observation={startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations,retainedTargets};
       const status=await retryHeartbeatReceipt(()=>recordQualityFactoryActivity(activityBucket,observation),outcome=>console.info("QA_HEARTBEAT_RETRY_5787",JSON.stringify(outcome)));
       if(status!=="recorded")console.warn("QA_FACTORY_ACTIVITY_5787",status);
+      else if(customerTargets.length){
+        try{
+          const results=await settleCustomerRecoverySignals(activityBucket,{targets:customerTargets,report,observations:fanoutObservations,governance});
+          console.info("JUDY_CUSTOMER_RECOVERY_5787",JSON.stringify(results));
+        }catch{console.warn("JUDY_CUSTOMER_RECOVERY_5787 unavailable");}
+      }
     } catch { console.warn("QA_FACTORY_ACTIVITY_5787","unavailable"); }
   }
 }

@@ -7,7 +7,10 @@ import {observeAgentHeartbeats} from "./recovery-heartbeat-watchdog.mjs";
 import {correctiveRemixOptions,prepareCorrectiveRemix,acceptCorrectiveRemix,correctiveRemixReleaseEnabled} from "./factory-corrective-remix-2593.mjs";
 import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
-import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-functions-01.mjs";
+import {resolveWorkingContentProfile as scopedAuthorizeProfile,parseStudioProductionJob as customerRecoveryJob} from "./worker-functions-01.mjs";
+import {studioReadOutputRecord as customerRecoveryOutput} from "./worker-functions-03.mjs";
+import {OPS_QUEUE_CONTROLS_KEY as CUSTOMER_OPS_KEY,normalizeOpsQueueControls as customerOpsControls} from "./ops-queue.mjs";
+import {classifyCustomerRecovery,loadCustomerRecoveryContext,readCustomerRecoveryWorklist,recordCustomerRecoverySignals} from "./customer-production-recovery.mjs";
 import {airtableShapedOutputFromSupabase as scopedShape} from "./supabase-pipeline-reads.mjs";
 import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
@@ -1157,6 +1160,7 @@ export default {
       const isScriptedShortAcceptRoute = url.pathname === "/api/scripted-short/accept";
       const storyboardHandoffMatch = /^\/api\/ideas\/(rec[A-Za-z0-9]{14})\/storyboard-handoff$/.exec(url.pathname);
       const isIdeaGenerateStatusRoute = /^\/api\/ideas\/generate\/rec[A-Za-z0-9]+$/.test(url.pathname);
+      const customerRecoveryRoute=/^\/api\/(production-requests|outputs)\/(rec[A-Za-z0-9]{14})\/recovery$/.exec(url.pathname);
       const isProductionRequestRecordRoute = /^\/api\/production-requests\/rec[A-Za-z0-9]+$/.test(url.pathname);
       const isProducerConversationRoute = /^\/api\/production-requests\/rec[A-Za-z0-9]+\/producer-conversation$/.test(url.pathname);
       const isProductionRequestPromoteRoute = /^\/api\/production-requests\/rec[A-Za-z0-9]+\/promote$/.test(url.pathname);
@@ -1410,6 +1414,7 @@ export default {
         url.pathname === "/api/internal/factory/zoo3093-resume";
       const allowedMethod =
         isExactZooFactoryResumePost ||
+        (customerRecoveryRoute && request.method === "POST") ||
         (isAdminMediaEligibilityRoute && request.method === "POST") ||
         isNativeGalleryControlledPost ||
         isChicagoReviewPost ||
@@ -1651,7 +1656,7 @@ export default {
           // Previous release: 0.10.1572-manual-web-photo-names
           // Previous release: 0.10.1573-manual-draft-media-save
           // Previous release: 0.10.1577-temporary-manual-release-5787
-          version: "0.10.1604-recovered-selected-producer-wake",
+          version: "0.10.1605-customer-recovery-5787",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -2583,6 +2588,66 @@ export default {
       }
       if (!authorization.authorized) {
         throw new HttpError(403, authorization.authorization_error || "Studio membership required");
+      }
+
+
+      // Customer repair is an exact, profile-authorized request to existing
+      // owners. Never approve, publish, change the selection or bypass holds.
+      if(customerRecoveryRoute){
+        if(!["GET","POST"].includes(request.method))throw new HttpError(405,"Method not allowed");
+        requirePermission(authorization,"production_configure");
+        if(request.method==="POST"){
+          assertWriteRequest(request,env);
+          if(!/^application\/json(?:\s*;|$)/i.test(String(request.headers.get("Content-Type")||"")))throw new HttpError(415,"JSON required");
+          if(Number(request.headers.get("Content-Length")||0)>128)throw new HttpError(413,"Recovery request too large");
+          const raw=await request.text();
+          if(raw.length>128)throw new HttpError(413,"Recovery request too large");
+          if(raw!=='{"action":"request_recovery"}')throw new HttpError(400,"Exact recovery request required");
+        }
+        if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env)||!env.STUDIO_MEDIA)
+          throw new HttpError(503,"Authoritative recovery unavailable; no work was replayed");
+        const target=await loadCustomerRecoveryContext({kind:customerRecoveryRoute[1],id:customerRecoveryRoute[2],
+          loadOutput:id=>customerRecoveryOutput(env,id),
+          loadParent:id=>airtableFetch(env,env.AIRTABLE_CONTENT_TABLE_ID,id),
+          loadRequest:id=>loadAuthorizedProductionRequest(env,id,authorization),
+          authorizeProfile:async id=>Boolean(await scopedAuthorizeProfile(env,authorization,id))});
+        if(!target)throw new HttpError(403,"Exact authorized production ownership could not be verified");
+        const job=customerRecoveryJob(target.production);
+        let controls=null,controlsUnknown=false;
+        try{
+          const object=await env.STUDIO_MEDIA.get(CUSTOMER_OPS_KEY);
+          if(object&&object.size>65536)throw Error("oversize");
+          const raw=object?await object.json():{};
+          if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("invalid controls");
+          controls=customerOpsControls(raw);
+        }catch{controlsUnknown=true;}
+        const opsPaused=jobIsOpsPaused(job)||isProducePaused(controls,target.requestId)||
+          Boolean(target.output&&controls?.render_paused?.[target.output.id]);
+        const progress=classifyCustomerRecovery({request:target.production,job,output:target.output,opsPaused});
+        const before=await readCustomerRecoveryWorklist(env.STUDIO_MEDIA);
+        const existing=before.cases.find(c=>c.requestId===target.requestId);
+        const project=c=>c?{state:c.state,first_seen_at:new Date(c.firstSeen).toISOString(),
+          checked_at:c.checkedAt?new Date(c.checkedAt).toISOString():null,observation:c.observation||null,
+          verified_output_count:c.outputCount??null}:null;
+        if(request.method==="GET")return respond(request,env,{ok:true,progress,case:project(existing),publishing_authorized:false});
+        if(!progress.can_request_recovery)return respond(request,env,{ok:true,progress,case:project(existing),
+          recovery_status:"not_needed_or_protected",publishing_authorized:false});
+        const [signal]=await recordCustomerRecoverySignals(env.STUDIO_MEDIA,[{
+          requestId:target.requestId,outputId:target.output?.id||null,stage:progress.stage,
+          nudge:target.reciprocal&&!controlsUnknown&&progress.can_safely_nudge===true,
+        }]);
+        if(signal.status!=="retained")throw new HttpError(503,"Recovery worklist is full; no retry was started");
+        let delivery="existing_recovery_owner";
+        if(signal.nudge){
+          // The normal delivery adapter rechecks the canonical job, existing
+          // ops holds and Runner admission. Never force or call explicit resume.
+          try{
+            const outcome=await enqueueStudioProductionJob(env,target.requestId,{resume:false});
+            delivery=outcome?.payload?.accepted===true||outcome?.accepted===true?"runner_accepted":"owner_reconciliation_pending";
+          }catch{delivery="delivery_unverified_reconciliation_pending";}
+        }
+        return respond(request,env,{ok:true,progress,recovery_status:"retained_for_judy",
+          first_seen_at:new Date(signal.firstSeen).toISOString(),delivery,publishing_authorized:false});
       }
 
       if (url.pathname === "/api/production-mode/capabilities") {

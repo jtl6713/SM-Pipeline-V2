@@ -1087,6 +1087,29 @@ jobs:
           export default {
             async fetch(request, env) {
               const url = new URL(request.url);
+              // #5787: one authorization-aware exact read; invalid action is a no-write negative probe.
+              if (url.pathname === "/$TOKEN/customer-recovery-5787" && request.method === "GET") {
+                const path="https://studio.chicagoshining.com/api/production-requests/recoLfW7vGrOuHI6P/recovery";
+                const headers={"Cf-Access-Authenticated-User-Email":"joseph.t.logan@gmail.com","Origin":"https://studio.chicagoshining.com","Accept":"application/json","Content-Type":"application/json"};
+                const positive=await env.STUDIO_API.fetch(new Request(path,{method:"GET",headers}));
+                const data=await positive.json().catch(()=>({}));
+                const negative=await env.STUDIO_API.fetch(new Request(path,{method:"POST",headers,body:'{"action":"publish"}'}));
+                const ok=positive.status===200&&data.ok===true&&typeof data.progress?.status==="string"&&data.publishing_authorized===false&&negative.status===400;
+                // Independently read Judy's existing bounded receipt, not the producer's success label.
+                let judy={status:"unverified"};
+                try{
+                  const object=await env.STUDIO_MEDIA.get("studio/recovery/quality-factory-activity-5787.v1.json");
+                  if(object&&object.size<=98304){
+                    const q=await object.json();
+                    const m=q.governance?.independentVerification?.factory?.milestones?.find(v=>v.requestId==="recoLfW7vGrOuHI6P");
+                    const c=q.cases?.find(v=>v.requestId==="recoLfW7vGrOuHI6P");
+                    judy={status:m?.factoryVisibilityVerified===true&&m.outputCount===6?"exact_factory_membership_verified":"independent_acceptance_pending",
+                      governance_checked_at:q.governance?.checkedAt||null,retained_case:!!c,
+                      output_count:m?.outputCount||null,factory_visibility_verified:m?.factoryVisibilityVerified===true,verified_at:m?.verifiedAt||null};
+                  }
+                }catch{}
+                return Response.json({ok,read_status:positive.status,invalid_action_status:negative.status,stage:data.progress?.stage||null,publishing_authorized:data.publishing_authorized===false?false:null,judy},{status:ok?200:502});
+              }
               // #4632: bounded GET-only projection canary for the four owner profiles.
               if (url.pathname === "/$TOKEN/ideas-handoff-4632" && request.method === "GET") {
                 const ids=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"];
@@ -1607,6 +1630,28 @@ jobs:
           if [[ "${{ steps.rendering_review_http.outcome }}" != "success" ]]; then
             echo '::warning::Rendering Review pilot read-only migration incomplete (#2564); no fabricated empty list or PASS. Core Worker, publishing and Factory acceptance remain enforced.'
           fi
+
+      - name: Verify customer recovery status before dependent Pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq '0.10.1605-customer-recovery-5787' apps/studio-api/worker.js; then exit 0; fi
+          SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain.json)
+          TOKEN=$(cat /tmp/verify-token.txt)
+          URL="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN/customer-recovery-5787"
+          for attempt in 1 2 3; do
+            code=$(curl -sS --max-time 40 -o /tmp/customer-recovery-5787.json -w '%{http_code}' "$URL" || true)
+            if [[ "$code" == "200" ]] && jq -e '.ok==true and .read_status==200 and .invalid_action_status==400 and .publishing_authorized==false' /tmp/customer-recovery-5787.json; then
+              echo "customer_recovery_authenticated_read_and_no_write_fence=PASS"
+              jq -c '{stage,judy}' /tmp/customer-recovery-5787.json
+              exit 0
+            fi
+            # No retry of an application-level denial or uncertain write. Retry only bridge transport.
+            if [[ "$code" != "404" && "$code" != "000" ]]; then break; fi
+            sleep 3
+          done
+          echo "Customer recovery exact read/no-write fence not verified" >&2
+          exit 1
 
       - name: Verify four authenticated Ideas handoff projections before dependent Pages
         if: ${{ hashFiles('apps/studio-api/autonomous-handoff-health-4632.mjs') != '' }}
