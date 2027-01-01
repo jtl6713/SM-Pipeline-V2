@@ -63,11 +63,18 @@ def main():
         db.headers.update({"apikey":role,"Authorization":"Bearer "+role});worker.headers["x-pipeline-secret"]=secret
         # Exact families only, no broad delivery or preview census. No canonical read if no alternate.
         candidates=[];listed=0;families=0;reasons=collections.Counter()
+        # The report's envelope follows current Worker version, not the old
+        # historical inventory module constant. Verify live service identity.
+        health=worker.get(inv.ORIGIN+"/health",timeout=15,allow_redirects=False)
+        check(health.status_code==200,"worker_health")
+        hv=health.json();version=hv.get("version")
+        check(hv.get("ok") is True and hv.get("bucket_configured") is True
+              and version=="1.3.9-exact-preview-fence","worker_version_unverified")
         for c in approved:
             prefix="publish/platform-output-"+str(c["output_number"])+"/"
             res=worker.get(inv.ORIGIN+"/lifecycle/report",params={"prefix":prefix,"cursor":""},timeout=15,allow_redirects=False)
             check(res.status_code==200,"family_list_unavailable")
-            n,complete,found=family_alternates(c,res.json(),inv.VERSION);listed+=n
+            n,complete,found=family_alternates(c,res.json(),version);listed+=n
             if not complete:reasons["family_incomplete"]+=1;continue
             families+=1;candidates.extend(found)
         if not candidates:
