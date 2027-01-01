@@ -407,6 +407,27 @@ def test_exact_storage_scope_excludes_all_four_approved_siblings(monkeypatch):
         steps._verified_story_recovery_scope(ctx)
 
 
+def test_released_storage_stories_leave_the_audited_route():
+    from studio_produce import steps, story_voiceover
+
+    rid = "recKEr3ODsfNktfRr"
+    job, parent_id, targets, siblings = steps._EXACT_3159_STORAGE_SCOPES[rid]
+    stories = [_output(id=i, Content_Item=[parent_id], Studio_Output_Type="Story",
+                       Output_Status="In Production", Render_Status="Ready for Render",
+                       Do_Not_Publish=False, Publish_Status="Not Ready") for i in sorted(targets)]
+    ctx = {"request_id": rid, "job": {"job_id": job}, "parent": _output(id=parent_id), "outputs": stories}
+    assert not any(story_voiceover.still_held_storage(row) for row in stories)
+    assert steps._verified_story_recovery_scope(ctx) is None
+    # One Story still on hold, or a missing one, keeps the audited route.
+    stories[0]["fields"]["Do_Not_Publish"] = True
+    assert steps._storage_stories_still_held(ctx)
+    stories[0]["fields"].update(Do_Not_Publish=False, Publish_Hold_Reason="Owner hold")
+    assert steps._storage_stories_still_held(ctx)
+    stories[0]["fields"]["Publish_Hold_Reason"] = ""
+    assert steps._storage_stories_still_held({**ctx, "outputs": stories[1:]})
+    assert not story_voiceover.still_held_storage(_output(id="recOther", Do_Not_Publish=True))
+
+
 def test_admitted_job_never_becomes_a_shared_sibling_and_is_polled_first():
     from studio_produce.shared_render import sort_outputs_for_shared_render
 
