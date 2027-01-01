@@ -65,6 +65,9 @@ def connection(path=DB):
         db.execute("CREATE TABLE IF NOT EXISTS release_outcomes(job TEXT PRIMARY KEY, reason TEXT NOT NULL, updated REAL NOT NULL)")
         # Insert-only provenance for NEW enrollments, never reconstructed from mutable outcomes.
         db.execute("CREATE TABLE IF NOT EXISTS release_enrollment_origin(job TEXT PRIMARY KEY, origin TEXT NOT NULL, identity_sha256 TEXT NOT NULL, created REAL NOT NULL)")
+        # Record-only acknowledgements from the in-process scheduled consumer.
+        # Never infer these from a legacy row or treat them as physical deletion.
+        db.execute("CREATE TABLE IF NOT EXISTS release_native_ack(job TEXT PRIMARY KEY, identity_sha256 TEXT NOT NULL, claimed_at REAL NOT NULL, recorded_at REAL NOT NULL, attempts INTEGER NOT NULL)")
         return db
     except BaseException:
         db.close()
@@ -114,17 +117,21 @@ def claim(path=DB,now=None,eligible_jobs=None):
         db.execute("UPDATE releases SET state='claimed',attempts=attempts+1,token=?,lease_until=?,updated=? WHERE job=?",(token,now+LEASE,now,row["job"]))
         return (row["job"],token,row["attempts"]+1,json.loads(row["payload"]))
 
-def settle(job,token,attempts,state,path=DB,now=None,confirmed=None,reason="unspecified"):
+def settle(job,token,attempts,state,path=DB,now=None,confirmed=None,reason="unspecified",*,native_ack=False):
     now=time.time() if now is None else now
     if state not in ("recorded","protected","pending"):raise ValueError("invalid_release_state")
+    if native_ack and (state!="recorded" or confirmed is None or reason!="receipt_recorded"):
+        raise ValueError("invalid_native_ack")
     retry=now+min(21600,RETRY_INTERVAL*2**min(max(attempts-1,0),5))
     with closing(connection(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if confirmed is not None:
             if state!="recorded" or not valid(confirmed) or confirmed.get("precommit") or confirmed["job_id"]!=job:
                 raise ValueError("invalid_confirmed_release")
-            row=db.execute("SELECT payload FROM releases WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(job,token,now)).fetchone()
+            row=db.execute("SELECT payload,updated,attempts FROM releases WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(job,token,now)).fetchone()
             if not row:return False
+            if native_ack and (row["attempts"]!=attempts or not 0<row["updated"]<=now):
+                raise RuntimeError("invalid_native_claim_window")
             if confirmed_payload(json.loads(row["payload"]))!=confirmed:
                 raise RuntimeError("conflicting_release_identity")
             raw=json.dumps(confirmed,sort_keys=True,separators=(",",":"))
@@ -132,6 +139,10 @@ def settle(job,token,attempts,state,path=DB,now=None,confirmed=None,reason="unsp
         else:
             n=db.execute("UPDATE releases SET state=?,next_at=?,lease_until=0,token=NULL,updated=? WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(state,retry,now,job,token,now)).rowcount
         if n==1:
+            if native_ack:
+                digest=hashlib.sha256(raw.encode("utf-8")).hexdigest()
+                db.execute("INSERT INTO release_native_ack(job,identity_sha256,claimed_at,recorded_at,attempts) VALUES(?,?,?,?,?)",
+                           (job,digest,row["updated"],now,attempts))
             if reason not in ("unspecified","invalid_identity","canonical_pending_commit",
                               "canonical_identity_mismatch","drive_identity_mismatch",
                               "release_unverified","transport_unavailable","receipt_recorded"):
@@ -147,7 +158,7 @@ def snapshot(path=DB):
             if row["state"] in out:out[row["state"]]=row["n"]
         return out
 
-def reconcile_once(verify,release,path=DB,eligible_jobs=None):
+def reconcile_once(verify,release,path=DB,eligible_jobs=None,*,scheduled_consumer=False):
     item=claim(path,eligible_jobs=eligible_jobs)
     if item is None:return "idle"
     job,token,attempts,p=item
@@ -172,9 +183,10 @@ def reconcile_once(verify,release,path=DB,eligible_jobs=None):
     except Exception:
         # Transport failures remain pending with bounded exponential backoff.
         pass
-    return state if settle(job,token,attempts,state,path,confirmed=confirmed,reason=reason) else "claim_expired"
+    return state if settle(job,token,attempts,state,path,confirmed=confirmed,reason=reason,
+                           native_ack=scheduled_consumer and state=="recorded") else "claim_expired"
 
-def production_tick(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
+def production_tick(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT,_scheduled_consumer=False):
     if not enabled() or not path.exists():return {"idle":1}
     if type(max_items) is not int or not 1<=max_items<=MANUAL_LIMIT:raise ValueError("invalid_batch_limit")
     if len(os.getenv("REMOTION_CLEANUP_TOKEN","").strip())<32:
@@ -183,7 +195,7 @@ def production_tick(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
     from studio_produce import workload_governor as governor
     try:
         with governor.resource_slot("qa_artifact_release", limit=1, wait_seconds=0):
-            return _production_tick_admitted(path,eligible_jobs=eligible_jobs,max_items=max_items)
+            return _production_tick_admitted(path,eligible_jobs=eligible_jobs,max_items=max_items,scheduled_consumer=_scheduled_consumer)
     except governor.AdmissionDeferred:
         # Do not claim a spool item while fenced.
         return {"deferred":1}
@@ -243,7 +255,7 @@ def current_due_jobs(path,health,now=None):
             candidates.extend((r["created"],r["job"]) for r in db.execute(query,[now,now,*group,MAX_OWNER_SCOPE]))
     return [j for _,j in sorted(candidates)[:MAX_OWNER_SCOPE]]
 
-def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
+def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT,scheduled_consumer=False):
     # Fresh canonical readback; existing adapter is Supabase-only.
     from airtable.client import AirtableClient
     from airtable.constants import PLATFORM_OUTPUTS_TABLE
@@ -278,7 +290,7 @@ def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT
             # Recheck after the base batch and before each extra exact read.
             from studio_produce import workload_governor as governor
             if not fast_release_allowed(governor.snapshot()):break
-        state=reconcile_once(verify,release,path,eligible_jobs=eligible_jobs)
+        state=reconcile_once(verify,release,path,eligible_jobs=eligible_jobs,scheduled_consumer=scheduled_consumer)
         counts[state]=counts.get(state,0)+1
         # Pause on transport/authority failure or empty/contended queue.
         if state not in ("recorded","protected"):break
@@ -307,7 +319,7 @@ def start_consumer():
                 from studio_produce import workload_governor as governor
                 # No extra database read: snapshot is the existing local SQLite governor.
                 fast=fast_release_allowed(governor.snapshot())
-                result=production_tick(max_items=MANUAL_LIMIT if fast else BATCH_LIMIT)
+                result=production_tick(max_items=MANUAL_LIMIT if fast else BATCH_LIMIT,_scheduled_consumer=True)
                 progressed=result.get("recorded",0)+result.get("protected",0)
                 if fast and progressed==MANUAL_LIMIT and fast_release_allowed(governor.snapshot()):
                     pause=FAST_INTERVAL
