@@ -73,3 +73,5 @@
 2027-01-01 CT — 0.6.1262-studio-next-v2-6221: New Studio 2.0.0 at /next/: idea actions on the practice profile, Studio generated and own ideas separated, Basic/Pro preview toggle. Current Studio screens unchanged. Requires Worker 0.10.1611.
 
 2027-01-01 CT — 0.6.1263-studio-next-201-6221: New Studio 2.0.1: approve sends the idea words the user read. Current Studio screens unchanged. Requires Worker 0.10.1613.
+
+2027-01-01 CT — 0.6.1264-studio-next-210-6221: New Studio 2.1.0: Let Studio find ideas on the practice profile. Current Studio screens unchanged. Requires Worker 0.10.1614.
