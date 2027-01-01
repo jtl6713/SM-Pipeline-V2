@@ -1,0 +1,38 @@
+name: Idea lifecycle hold database regression
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/20270101050100_owner_only_idea_lifecycle_hold.sql'
+      - 'supabase/migrations/20270101050200_owner_hold_rs256_modulus_length.sql'
+      - 'supabase/migrations/20270101050300_owner_hold_minimal_release_receipt.sql'
+      - 'tests/idea-hold-guard/**'
+      - '.github/workflows/idea-owner-hold-guard-ci.yml'
+      - 'apps/studio-api/worker-functions-01.mjs'
+      - 'apps/studio-api/owner-lifecycle-hold.test.mjs'
+jobs:
+  database-guard:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture_password
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGPASSWORD: fixture_password
+    steps:
+      - uses: actions/checkout@v4
+      - name: Worker release route regression
+        run: node --test apps/studio-api/owner-lifecycle-hold.test.mjs
+      - name: Prepare disposable fixtures
+        run: |
+          node tests/idea-hold-guard/fixtures.mjs /tmp/idea-hold-fixtures.sql
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f tests/idea-hold-guard/setup.sql
+      - name: Apply and verify migration
+        run: |
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20270101050100_owner_only_idea_lifecycle_hold.sql
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20270101050200_owner_hold_rs256_modulus_length.sql
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20270101050300_owner_hold_minimal_release_receipt.sql
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f tests/idea-hold-guard/verify.sql

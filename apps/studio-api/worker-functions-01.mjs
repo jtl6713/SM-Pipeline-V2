@@ -5021,6 +5021,13 @@ export async function holdIdea(request, env, url, authorization) {
 export async function restoreIdea(request, env, url, authorization) {
   try { await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
 
+  // Cron actors may resolve to the owner record, but have no independently
+  // signed personal Access assertion. Never fall back to generic PATCH.
+  const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (request.method !== "POST" || authorization?.authorized !== true ||
+      authorization?.user?.record_id !== "recaKAksAFrEv21RO" || !assertion)
+    throw new HttpError(403, "Only the authenticated Studio owner can release lifecycle holds.");
+
   const recordId = ideaRecordIdFromPath(url);
   const initial = await loadAuthorizedIdea(env, recordId, authorization);
   const restore = async (assertOwned) => {
@@ -5055,19 +5062,32 @@ export async function restoreIdea(request, env, url, authorization) {
         Studio_Hold_At: null, Studio_Photo_Wait_Status: "Waiting", Studio_Idea_Arming_Receipt: null }},
       { source:"photo_wait_ready",requestId:curated.request_id,ids:curated.selected.map(x=>x.id) }) : null;
   if (assertOwned) await assertOwned();
-  const updated = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, recordId, {
-    method: "PATCH",
-    body: JSON.stringify({
-      fields: {
-        Candidate_Status: restoredStatus,
-        Studio_PreHold_Status: null,
-        Studio_Hold_At: null,
-        Studio_Hold_By: null,
-        ...(arming ? { Studio_Idea_Arming_Receipt: arming } : {}),
-      },
-      typecast: false,
-    }),
-  });
+  if (!record.revision || !f(record,"Studio_Hold_At"))
+    throw new HttpError(409,"Hold or Idea revision changed. Reopen Manage.");
+  let row;
+  try {
+    row = await supabaseRest(env,"rpc/studio_release_idea_lifecycle_hold",{
+      method:"POST",headers:{Prefer:"return=representation"},
+      body:{p_idea_id:recordId,p_expected_revision:record.revision,
+        p_expected_hold_at:f(record,"Studio_Hold_At"),p_access_assertion:assertion,p_arming:arming},
+    });
+  } catch (error) {
+    if (error?.status===401 || error?.status===403)
+      throw new HttpError(403,"Only the authenticated Studio owner can release lifecycle holds.");
+    if (error?.status===409)
+      throw new HttpError(409,"Hold or saved image selection changed. Reopen Manage.");
+    throw new HttpError(503,"Lifecycle release could not be confirmed. Refresh before retrying.");
+  }
+  studioInvalidateHotReads(env,env.AIRTABLE_IDEA_TABLE_ID,"PATCH");
+  if (row?.airtable_record_id!==recordId || row.status!==restoredStatus || !row.updated_at ||
+      row.hold_at!==null || row.hold_by!==null || row.pre_hold_status!==null ||
+      row.production_mode!==f(record,"Studio_Production_Mode") ||
+      row.production_source!==f(record,"Studio_Production_Source") ||
+      (arming && JSON.stringify(row.arming_receipt?.selected_ids)!==JSON.stringify(arming.selected_ids)))
+    throw new HttpError(503,"Lifecycle release could not be confirmed. Refresh before retrying.");
+  const updated={...record,revision:row.updated_at,fields:{...record.fields,Candidate_Status:row.status,
+    Studio_Hold_At:row.hold_at,Studio_Hold_By:row.hold_by,Studio_PreHold_Status:row.pre_hold_status,
+    ...(arming ? {Studio_Idea_Arming_Receipt:row.arming_receipt} : {})}};
 
   return respond(request, env, {
     ok: true,

@@ -395,3 +395,5 @@
 2026-12-31 CT — 0.10.1594-held-media-selection-cas: Confirm protected operator selection with exact held Idea revision CAS after authoritative Draft save. Generic writer authority protection remains unchanged; incomplete selection blocks lifecycle release. Live six-photo replacement confirmed at both records; operator marker reconciliation follows protected deployment.
 
 2026-12-31 CT — 0.10.1595-held-media-retry-park: Permit exact held untouched Draft selection reconfirmation after the narrowly verified unowned pre-hold operator-selection retry. CAS park the checkpoint only on explicit save, preserve historical accountability, no rendering or promotion.
+
+2026-12-31 CT — 0.10.1596-owner-lifecycle-hold: Explicit authenticated Studio owner-only lifecycle release uses database-verified Cloudflare Access assertion and exact hold revision. DB triggers block implicit release/deletion across profiles; normal held image edits remain allowed. No recurring SQL or renderer restart. Apply migrations before Worker deployment.
