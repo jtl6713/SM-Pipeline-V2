@@ -1,0 +1,1 @@
+Window 1 ordinary R2 rec-owned previews; metadata shortlist and exact recoverable proof only. No new irreversible authorization or provider deletion. Preserve continuation receipt on host.
