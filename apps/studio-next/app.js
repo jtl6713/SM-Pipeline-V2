@@ -95,6 +95,36 @@ function autoApprove(state, act) {
   if (state.pro) return el("button", { type: "button", class: "auto", disabled: "" }, el("i", {}), "Auto approve, coming next");
   return el("button", { type: "button", class: "auto", "aria-expanded": String(state.offer), on: act.offer }, el("i", {}, lock(14, "#10242E")), "Auto approve", badge());
 }
+const MODES = [
+  ["new", "New ideas", "Fresh subjects I have no photos of yet."],
+  ["refresh", "Refresh pipeline", "Ideas from photos I already have."],
+  ["blend", "A blend", "Some of each. I choose how many."],
+];
+/** What a choice asks for. A blend keeps its two numbers separate. */
+export const askFor = ({ mode, fresh, refresh }) => ({ new: mode === "refresh" ? 0 : fresh, refresh: mode === "new" ? 0 : refresh });
+
+function finder(state, act) {
+  const ask = state.find, can = state.shown[0]?.can_refresh !== false, { new: fresh, refresh } = askFor(ask), total = fresh + refresh;
+  const modes = MODES.map(([id, name, hint]) => {
+    const off = id !== "new" && !can, radio = el("input", { type: "radio", name: "find-mode", value: id, ...(ask.mode === id ? { checked: "" } : {}), ...(off ? { disabled: "" } : {}) });
+    radio.addEventListener("change", () => act.find({ mode: id }));
+    return el("label", { class: "mode" + (off ? " off" : "") }, radio, el("span", {}, el("b", {}, name), el("small", {}, off ? "Needs photos first. This profile has none." : hint)));
+  });
+  const counter = (key, label, max) => el("div", { class: "counter", role: "group", "aria-label": label }, el("h2", {}, label), el("div", {},
+    el("button", { type: "button", "aria-label": "Five fewer, " + label, ...(ask[key] <= 5 || state.busy ? { disabled: "" } : {}), on: () => act.find({ [key]: ask[key] - 5 }) }, "\u2212"),
+    el("output", { "aria-live": "polite" }, String(ask[key])),
+    el("button", { type: "button", "aria-label": "Five more, " + label, ...(ask[key] >= max || total >= 50 || state.busy ? { disabled: "" } : {}), on: () => act.find({ [key]: ask[key] + 5 }) }, "+")));
+  const blend = ask.mode === "blend";
+  return [el("section", { class: "find" }, el("h1", {}, "Let Studio find ideas"),
+    state.note ? el("p", { class: "note" + (state.note.bad ? " bad" : ""), role: state.note.bad ? "alert" : "status" }, state.note.text) : null,
+    el("fieldset", {}, el("legend", {}, "What kind?"), ...modes),
+    el("div", { class: "counters" }, ask.mode !== "refresh" ? counter("fresh", blend ? "New ideas" : "How many ideas?", 20) : null, ask.mode !== "new" ? counter("refresh", blend ? "Refresh" : "How many ideas?", 50) : null),
+    el("div", { class: "tiles", "aria-hidden": "true" }, ...Array.from({ length: total }, (_, i) => el("i", { class: i < refresh ? "have" : "" }))),
+    el("p", {}, "They'll wait in Ideas to approve. Nothing is made until you tick it."),
+    el("div", { class: "acts" }, el("button", { type: "button", class: "solid", on: act.search, ...(state.busy ? { disabled: "" } : {}) }, state.busy ? "Starting\u2026" : `Find ${plural(total, "idea")}`),
+      el("button", { type: "button", class: "link", on: act.home }, "Cancel")))];
+}
+
 function script(state, act) {
   const lines = ["Most people score bread too gently.", "Hold the blade almost flat.", "Cut fast, in one go.", "Watch how it opens in the oven.", "Which cut would you try?"];
   return [el("section", { class: "script" }, el("h1", {}, "Say it your way"),
@@ -129,6 +159,7 @@ function writer(state, act) {
 function show(state, act) {
   if (state.section === "script") return script(state, act);
   if (state.draft) return writer(state, act);
+  if (state.find) return finder(state, act);
   const { data, shown, practice } = state, at = new Date(data.generated_at), groups = groupIdeas(state.ideas).filter(g => g.rows.length);
   const more = data.ideas_total - data.ideas.length;
   const tab = (name, on) => el("button", { type: "button", ...(on === practice ? { "aria-current": "page" } : {}), on: () => act.view(on) }, name);
@@ -142,13 +173,17 @@ function show(state, act) {
         : el("p", { class: "card" }, "No active profiles yet.")),
     el("section", { "aria-labelledby": "approve" }, el("h1", { id: "approve" }, "Ideas to approve"),
       state.note ? el("p", { class: "note" + (state.note.bad ? " bad" : ""), role: state.note.bad ? "alert" : "status" }, state.note.text) : null,
+      state.search?.searching && practice ? el("div", { class: "card hunt", role: "status" }, el("b", {}, `Studio is finding ${plural(state.search.requested, "idea")}`),
+        el("progress", { max: state.search.requested, value: state.search.found, "aria-label": "Ideas found" }), el("span", {}, `${state.search.found} so far. You can leave this page.`)) : null,
       ...(groups.length ? [["studio", "Studio generated"], ["you", "Your own"]].flatMap(([by, name]) => {
         const mine = groups.filter(g => g.by === by);
         return mine.length ? [el("div", { class: "maker " + by }, el("h2", {}, maker(by), name), ...mine.map(g => group(g, state, act)))] : [];
-      }) : [el("p", { class: "card" }, practice ? "Nothing is waiting. Add an idea below." : "Nothing is waiting.")]),
+      }) : state.search?.searching && practice ? [] : [el("p", { class: "card" }, practice ? "Nothing is waiting. Add an idea below." : "Nothing is waiting.")]),
       more > 0 ? el("p", { class: "card" }, `Showing the newest ${data.ideas.length} of ${data.ideas_total} ideas.`) : null),
     el("section", { "aria-labelledby": "add" }, el("h1", { id: "add" }, "Add ideas"),
-      el("div", { class: "next" }, el("div", { class: "soon ai" }, el("b", {}, "Let Studio find ideas"), el("span", {}, "Coming next.")),
+      el("div", { class: "next" }, practice
+        ? el("button", { type: "button", class: "soon ai go", on: act.open, ...(state.search?.searching ? { disabled: "" } : {}) }, el("b", {}, "Let Studio find ideas"), el("span", {}, state.search?.searching ? "Finding ideas now." : "Choose how many. Studio does the work."))
+        : el("div", { class: "soon ai" }, el("b", {}, "Let Studio find ideas"), el("span", {}, "Works on the Test brand for now.")),
         practice ? el("button", { type: "button", class: "soon me go", on: () => act.write(null) }, el("b", {}, "Use my own idea"), el("span", {}, "Type it in and save it."))
           : el("div", { class: "soon me" }, el("b", {}, "Use my own idea"), el("span", {}, "Works on the Test brand for now.")))),
   ].filter(Boolean);
@@ -185,11 +220,18 @@ export function outcome(verb, total, failed) {
   return { bad: true, text: `${done ? `${verb} ${plural(done, "idea")}. ` : ""}${failed.length} didn't go through: ${failed[0].error.message.replace(/\.?$/, ".")}` };
 }
 
+/** How a finished search is reported. Fewer than asked is said plainly. */
+export function searchResult({ requested, found, unfinished }) {
+  if (found >= requested && requested) return { text: `Studio found ${plural(found, "idea")}. Tick the ones you want.` };
+  const why = unfinished ? "It's taking longer than usual. Check back later." : "Try again for more.";
+  return { bad: true, text: found ? `Studio found ${found} of ${requested} ideas. ${why}` : `Studio couldn't find any ideas. ${unfinished ? why : "Try again in a few minutes."}` };
+}
+
 if (typeof document !== "undefined") {
   const main = document.getElementById("main"), plan = document.getElementById("plan"), tabs = document.getElementById("tabs");
   const bar = el("div", { class: "bar-pick", hidden: "" });
   main.after(bar);
-  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, section: "ideas", offer: false };
+  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, section: "ideas", offer: false, find: null, search: null };
   // A preview of each plan on this device only. Private windows can refuse storage.
   try { state.pro = localStorage.getItem("studio-plan") === "pro"; } catch {}
   const frame = () => {
@@ -210,7 +252,7 @@ if (typeof document !== "undefined") {
     main.replaceChildren(...show(state, act));
     if (state.kept) [...main.querySelectorAll("button,input,textarea")].find(node => named(node) === state.kept)?.focus({ preventScroll: true });
     if (!state.busy) state.kept = "";
-    bar.hidden = !state.ticked.size || Boolean(state.draft) || state.section !== "ideas";
+    bar.hidden = !state.ticked.size || Boolean(state.draft || state.find) || state.section !== "ideas";
     bar.replaceChildren(...(bar.hidden ? [] : pickBar(state, act)));
     main.setAttribute("aria-busy", String(state.busy));
   };
@@ -237,16 +279,42 @@ if (typeof document !== "undefined") {
     state.note = outcome(verb, chosen.length, failed);
     await fresh();
   });
+  // Progress is read only while a search is running and this page is on screen.
+  let watching = 0;
+  const watch = async () => {
+    clearTimeout(watching);
+    const id = state.data?.profiles.find(p => p.practice)?.id;
+    if (!id) return;
+    if (!document.hidden) {
+      const before = state.search, seen = await call("/api/next/find?profile_id=" + id).catch(() => null);
+      if (seen) {
+        state.search = seen;
+        if (before?.searching && (seen.found !== before.found || !seen.searching)) await fresh().catch(() => {});
+        if (before?.searching && !seen.searching) state.note = searchResult(seen);
+        if (!state.draft && !state.find && state.section === "ideas" && !state.busy && (before?.searching || seen.searching)) draw();
+      }
+    }
+    if (state.search?.searching) watching = setTimeout(watch, 6000);
+  };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && state.search?.searching) watch(); });
   const act = {
+    open() { state.find = { mode: "new", fresh: 10, refresh: 20 }; state.note = null; draw(); scrollTo(0, 0); main.querySelector("input").focus({ preventScroll: true }); },
+    find(change) { Object.assign(state.find, change); state.note = null; draw(); },
+    async search() { await work(async () => {
+      const ask = askFor(state.find), sent = await send("POST", "find", { profile_id: home(), ...ask });
+      state.find = null; state.open.new = true; state.search = { searching: true, requested: sent.requested, found: 0 };
+      if (sent.requested < sent.asked) state.note = { bad: true, text: `Only ${sent.requested} of ${sent.asked} ideas could be started.` };
+      watching = setTimeout(watch, 4000);
+    }); if (!state.find) document.getElementById("approve")?.scrollIntoView(); },
     plan(pro) { state.pro = pro; state.offer = false; try { localStorage.setItem("studio-plan", pro ? "pro" : "basic"); } catch {} draw(); plan.querySelector("[aria-pressed=true]").focus({ preventScroll: true }); },
-    section(id) { state.section = id; state.note = null; draw(); scrollTo(0, 0); tabs.querySelector("[aria-current]").focus({ preventScroll: true }); },
+    section(id) { state.section = id; state.find = null; state.note = null; draw(); scrollTo(0, 0); tabs.querySelector("[aria-current]").focus({ preventScroll: true }); },
     offer() { state.offer = !state.offer; draw(); },
-    view(practice) { state.practice = practice; state.ticked.clear(); state.note = null; state.asking = false; draw(); },
+    view(practice) { state.practice = practice; state.find = null; state.ticked.clear(); state.note = null; state.asking = false; draw(); },
     reload: () => work(async () => { state.loading = true; state.note = null; draw(); await fresh(); }),
     tick(ids, on) { for (const id of ids) on ? state.ticked.add(id) : state.ticked.delete(id); state.asking = false; state.note = null; draw(); },
     ask(on) { state.asking = on; draw(); },
     write(idea) { state.draft = { id: idea?.id || null, text: idea?.text || "" }; state.note = null; draw(); scrollTo(0, 0); main.querySelector("textarea").focus(); },
-    home() { state.draft = null; state.note = null; draw(); },
+    home() { state.draft = null; state.find = null; state.note = null; draw(); },
     save: () => work(async () => {
       const { id, text } = state.draft;
       if (!text.trim()) throw new Error("Type your idea first");
@@ -259,5 +327,5 @@ if (typeof document !== "undefined") {
     remove: () => batch("Deleted", idea => send("DELETE", "ideas/" + idea.id, { profile_id: idea.profile_id })),
     target: target => work(async () => { state.note = null; await send("PUT", "target", { profile_id: home(), target }); await fresh(); }),
   };
-  load();
+  load().then(ok => ok && watch());
 }

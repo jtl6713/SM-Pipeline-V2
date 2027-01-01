@@ -28,7 +28,9 @@ export function shapeNextHome(raw) {
     if (!row?.id || n.includes(null) || n[0] !== n[1] + n[2] + n[3]) throw new Error("Pipeline summary unavailable");
     return { id: row.id, name: String(row.name || "Profile"), count: n[0], in_production: n[1],
       ready_for_approval: n[2], scheduled: n[3], days: daysOfPosts(n[4], n[5]),
-      target: n[6] || NEXT_DEFAULT_TARGET, practice: row.practice === true };
+      target: n[6] || NEXT_DEFAULT_TARGET, practice: row.practice === true,
+      // The practice profile is about a subject, and photos are matched by place.
+      can_refresh: row.practice !== true };
   });
   const known = new Map(profiles.map(row => [row.id, row]));
   const ideas = raw.ideas.filter(row => row?.id && known.has(row.profile_id)).map(row => ({
