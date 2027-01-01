@@ -29,6 +29,22 @@ export function selectRetainedQualityCases(state,limit,{now=Date.now(),minReinsp
  }
  return selected;
 }
+// New positive server membership is an evidence event, not a case exit.
+// Use one existing exact scan slot before the 24-hour history sweep, never
+// infer absence from the bounded sample or consume an unmatched identity.
+export function selectPositiveFactoryProjectionTargets(state,projection,now=Date.now()){
+ if(projection?.schema!==1||projection.source!=="authenticated_factory_desk_needs_eyes"||!time(projection.observedAt,now)||
+  !Number.isSafeInteger(projection.positiveCount)||projection.positiveCount<0||!Array.isArray(projection.sample)||
+  projection.sample.length!==Math.min(projection.positiveCount,64)||new Set(projection.sample.map(r=>r?.recordId)).size!==projection.sample.length||
+  !projection.sample.every(r=>RECORD.test(r?.recordId||"")&&RECORD.test(r.requestId||"")&&Number.isSafeInteger(r.outputNumber)&&r.outputNumber>0&&time(r.rowUpdatedAt,projection.observedAt)))return [];
+ const requestIds=new Set(projection.sample.map(r=>r.requestId));
+ const cases=Array.isArray(state?.cases)?state.cases:[];
+ const candidates=cases.filter(c=>requestIds.has(c.requestId)&&UUID.test(c.contentId||"")&&
+  cases.filter(x=>x.requestId===c.requestId).length===1&&time(c.firstSeen,projection.observedAt)&&
+  (!c.lastBlockingAt||c.lastBlockingAt<=projection.observedAt)&&(!c.lastReinspectionAt||c.lastReinspectionAt<projection.observedAt)&&
+  !state.governance?.independentVerification?.factory?.milestones?.some(m=>m.requestId===c.requestId&&m.contentId===c.contentId&&m.factoryVisibilityVerified===true&&m.verifiedAt>=projection.observedAt));
+ return candidates.sort((a,b)=>(a.lastReinspectionAt??0)-(b.lastReinspectionAt??0)||a.firstSeen-b.firstSeen||a.requestId.localeCompare(b.requestId)).slice(0,1).map(c=>({requestId:c.requestId,contentId:c.contentId}));
+}
 function observedCases(report) {
  if(report?.status!=="ok"||!Array.isArray(report.reports)||report.reports.length>8||report.scanned!==report.reports.length)return null;
  const result=[];
