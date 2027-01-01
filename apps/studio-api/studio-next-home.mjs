@@ -29,6 +29,8 @@ export function shapeNextHome(raw) {
     return { id: row.id, name: String(row.name || "Profile"), count: n[0], in_production: n[1],
       ready_for_approval: n[2], scheduled: n[3], days: daysOfPosts(n[4], n[5]),
       target: n[6] || NEXT_DEFAULT_TARGET, practice: row.practice === true,
+      // The server decides what may be changed; the page only follows it.
+      can_edit: row.can_edit === true, auto_approve: row.auto_approve === true,
       // The practice profile is about a subject, and photos are matched by place.
       can_refresh: row.practice !== true };
   });
@@ -36,8 +38,8 @@ export function shapeNextHome(raw) {
   const ideas = raw.ideas.filter(row => row?.id && known.has(row.profile_id)).map(row => ({
     id: row.id, profile_id: row.profile_id, title: String(row.title || "Untitled idea"),
     sentence: ideaSentence(row.summary), type: TYPES.has(row.type) ? row.type : "own", on_hold: row.held === true,
-    // Only practice ideas can be acted on, so only they carry their full text.
-    ...(known.get(row.profile_id).practice ? { text: String(row.summary || row.title || "") } : {}),
+    // Full text is needed only where an idea can be acted on.
+    ...(known.get(row.profile_id).can_edit ? { text: String(row.summary || row.title || "") } : {}),
   }));
   return { ok: true, generated_at: raw.generated_at || null, profiles, ideas,
     ideas_total: whole(raw.ideas_total) ?? ideas.length };
@@ -51,9 +53,10 @@ export async function readNextHome(env, authorization, { rest = supabaseRest } =
   }));
 }
 
-export async function saveNextTarget(env, { organization, profileId, target }, { rest = supabaseRest } = {}) {
-  return rest(env, "rpc/studio_next_set_target", {
-    method: "POST", body: { p_organization: organization, p_profile: profileId, p_target: target }, headers: { Prefer: "return=representation" },
+/** option is "target" or "auto_approve". Returns the saved value, or null if the profile is not open. */
+export async function saveNextOption(env, { organization, profileId, option, value }, { rest = supabaseRest } = {}) {
+  return rest(env, "rpc/studio_next_set_option", {
+    method: "POST", body: { p_organization: organization, p_profile: profileId, p_option: option, p_value: value }, headers: { Prefer: "return=representation" },
   });
 }
 

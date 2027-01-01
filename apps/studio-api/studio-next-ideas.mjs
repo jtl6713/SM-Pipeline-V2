@@ -1,11 +1,11 @@
 /**
- * New Studio idea actions (#6221), for the practice profile only.
+ * New Studio idea actions (#6221).
  *
- * The practice profile is a normal Content Profile row that stays inactive, so
- * every existing job, selector and four-profile recovery check ignores it.
- * These routes verify it, then call the same Idea functions the current Studio
- * uses with a profile list that holds only that row. A real profile can never
- * be reached from here, whatever ID the browser sends.
+ * Real profiles are opened one at a time with Studio_Next_Open on the profile.
+ * The practice profile stays inactive, so every existing job, selector and
+ * four-profile recovery check ignores it. These routes verify the profile, then
+ * call the same Idea functions the current Studio uses with a profile list that
+ * holds only that row, so no other profile can be reached from here.
  */
 import { NEXT_FIND_ROUTE, readSearch, startSearch } from "./studio-next-find.mjs";
 import { transitionIdeaMode } from "./idea-mode-transition.mjs";
@@ -13,10 +13,11 @@ import { transitionIdeaMode } from "./idea-mode-transition.mjs";
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
 export const NEXT_IDEAS_ROUTE = /^\/api\/next\/ideas(?:\/(rec[A-Za-z0-9]{14})(\/approve)?)?$/;
 export const NEXT_TARGET_ROUTE = "/api/next/target";
+export const NEXT_AUTO_ROUTE = "/api/next/auto-approve";
 export const NEXT_IDEA_MAX = 2000;
 
 export function isNextWrite(path, method) {
-  if (path === NEXT_TARGET_ROUTE) return method === "PUT";
+  if (path === NEXT_TARGET_ROUTE || path === NEXT_AUTO_ROUTE) return method === "PUT";
   if (path === NEXT_FIND_ROUTE) return method === "POST";
   const match = NEXT_IDEAS_ROUTE.exec(path);
   if (!match) return false;
@@ -33,10 +34,11 @@ export function ideaFromText(value) {
   return { title: title.replace(/\.$/, ""), summary: text };
 }
 
-export function practiceScope(env, profile, authorization) {
+export function openScope(env, profile, authorization) {
   const fields = profile?.fields;
   const organization = authorization?.organization?.record_id;
-  if (!RECORD.test(profile?.id || "") || fields?.Studio_Next_Practice !== true || fields.Active !== false ||
+  const open = fields?.Active === true ? fields.Studio_Next_Open === true : fields?.Active === false && fields.Studio_Next_Practice === true;
+  if (!RECORD.test(profile?.id || "") || !open ||
       !organization || fields.Organization?.length !== 1 || fields.Organization[0] !== organization) return null;
   return { ...env, __contentProfilesPromise: null, __contentProfilesCache: [{ ...profile, fields: { ...fields, Active: true } }] };
 }
@@ -58,6 +60,8 @@ export async function approveWaitingIdea({ ideaId, profileId, text, actor, load,
     const row = await load(ideaId);
     if (row?.fields?.Studio_Production_Mode !== "manual" || row.fields.Studio_Production_Source !== "idea")
       throw new HttpError(409, "This idea isn't waiting for approval any more. Update to see where it is");
+    if (row.fields.Candidate_Status === "On Hold" || row.fields.Studio_Hold_At)
+      throw new HttpError(409, "This idea is on hold. Release it in the current Studio first");
     if (!text || savedIdeaText(row) !== String(text))
       throw new HttpError(409, "This idea's words changed since you opened the page. Update and check it again");
     try {
@@ -75,12 +79,12 @@ export async function approveWaitingIdea({ ideaId, profileId, text, actor, load,
 export const savedIdeaText = row => String(row?.fields?.Idea_Summary || row?.fields?.Candidate_Title || "").slice(0, NEXT_IDEA_MAX);
 
 export async function handleNextWrite(request, env, url, authorization, ctx, deps) {
-  const { HttpError, requirePermission, readProfile, createIdea, updateIdea, deleteIdea, loadIdea, readJob, commitApproval, saveTarget, respond } = deps;
+  const { HttpError, requirePermission, readProfile, createIdea, updateIdea, deleteIdea, loadIdea, readJob, commitApproval, saveOption, respond } = deps;
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Request body must be valid JSON");
   const profileId = String(body.profile_id || "");
-  const scope = practiceScope(env, RECORD.test(profileId) ? await readProfile(env, profileId) : null, authorization);
-  if (!scope) throw new HttpError(403, "Only the Test brand can be changed from the new Studio for now");
+  const scope = openScope(env, RECORD.test(profileId) ? await readProfile(env, profileId) : null, authorization);
+  if (!scope) throw new HttpError(403, "This profile is view only in the new Studio for now");
   const forward = (method, path, data) => {
     const target = new URL(path, url);
     return [new Request(target, { method, headers: request.headers, body: JSON.stringify(data) }), target];
@@ -88,15 +92,27 @@ export async function handleNextWrite(request, env, url, authorization, ctx, dep
 
   if (url.pathname === NEXT_TARGET_ROUTE) {
     requirePermission(authorization, "production_configure");
-    const target = Number(body.target);
+    const target = typeof body.target === "number" ? body.target : NaN;
     if (!Number.isInteger(target) || target < 50 || target > 1000 || target % 50) throw new HttpError(400, "Target must be 50 to 1,000, in steps of 50");
-    if (await saveTarget(env, { organization: authorization.organization.record_id, profileId, target }) !== target)
+    if (await saveOption(env, { organization: authorization.organization.record_id, profileId, option: "target", value: target }) !== target)
       throw new HttpError(409, "The target could not be confirmed. Update and try again");
     return respond(request, env, { ok: true, target });
+  }
+  if (url.pathname === NEXT_AUTO_ROUTE) {
+    requirePermission(authorization, "production_configure");
+    requirePermission(authorization, "ideas_promote");
+    if (typeof body.on !== "boolean") throw new HttpError(400, "Auto approve must be on or off");
+    if (await saveOption(env, { organization: authorization.organization.record_id, profileId, option: "auto_approve", value: body.on }) !== body.on)
+      throw new HttpError(409, "Auto approve could not be confirmed. Update and try again");
+    return respond(request, env, { ok: true, auto_approve: body.on });
   }
 
   if (url.pathname === NEXT_FIND_ROUTE) {
     requirePermission(authorization, "ideas_create");
+    if (body.auto_approve === true) {
+      requirePermission(authorization, "ideas_promote");
+      requirePermission(authorization, "production_configure");
+    }
     return respond(request, env, await startSearch(scope, { profile: scope.__contentProfilesCache[0], body, authorization },
       { HttpError, createBatch: deps.createBatch, updateBatch: deps.updateBatch }), 202);
   }
@@ -131,6 +147,6 @@ export async function handleNextWrite(request, env, url, authorization, ctx, dep
 /** Progress of the newest search. Read only while one is running on an open page. */
 export async function handleNextFindStatus(request, env, url, authorization, { HttpError, readProfile, respond }) {
   const profileId = String(url.searchParams.get("profile_id") || "");
-  if (!practiceScope(env, RECORD.test(profileId) ? await readProfile(env, profileId) : null, authorization)) throw new HttpError(403, "This profile can't be searched from the new Studio yet");
+  if (!openScope(env, RECORD.test(profileId) ? await readProfile(env, profileId) : null, authorization)) throw new HttpError(403, "This profile can't be searched from the new Studio yet");
   return respond(request, env, await readSearch(env, profileId));
 }

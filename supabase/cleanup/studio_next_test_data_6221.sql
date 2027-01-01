@@ -66,6 +66,7 @@ end $$;
 --    whose name contains one of those IDs or recTestProfile001 (previews, master assets, state).
 -- 2. Call the home PC's POST /jobs/i1-durable/forget-deleted-profile with {"profile_record_id":"recTestProfile001"}.
 --    It erases that machine's own log of test idea searches, and refuses until the profile above is gone.
--- 3. Remove the practice code: the Test brand tab, practiceScope, Studio_Next_Practice, the practice
---    branches in studio_next_home and studio_next_set_target, and this file.
+-- 3. Remove the practice code: the Test brand tab, Studio_Next_Practice, the practice
+--    branches in openScope, studio_next_home and studio_next_set_option, the unused function
+--    studio_next_set_target, and this file.
 -- 4. Confirm /next/ and the current Studio show only real profiles.

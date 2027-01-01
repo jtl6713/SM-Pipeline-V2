@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { askFor, each, getHome, groupIdeas, jarView, outcome, searchResult, send } from "./app.js";
+import { askFor, each, getHome, groupIdeas, jarView, needed, outcome, promise, searchResult, send } from "./app.js";
 
 const profile = (count, target = 400) => ({ count, target, in_production: 0, ready_for_approval: 0, scheduled: count });
 test("status follows fill against the target", () => {
@@ -58,4 +58,15 @@ test("a search that falls short says so", () => {
   assert.match(searchResult({ requested: 10, found: 7 }).text, /^Studio found 7 of 10 ideas\. Try again/);
   assert.equal(searchResult({ requested: 10, found: 0 }).bad, true);
   assert.match(searchResult({ requested: 10, found: 4, unfinished: true }).text, /longer than usual/);
+});
+test("Refresh pipeline starts at what the target still needs, in fives, 50 at most", () => {
+  assert.deepEqual([[368, 400], [395, 400], [400, 400], [500, 400], [10, 400]].map(([count, target]) => needed({ count, target })), [35, 5, 5, 5, 50]);
+});
+test("what skips the tick is said before and after a search", () => {
+  assert.match(promise(5, 10, false), /until you tick it/);
+  assert.match(promise(5, 0, true), /until you tick it/);
+  assert.match(promise(0, 10, true), /without a tick\. Every post still needs your final approval/);
+  assert.match(promise(5, 10, true), /New ideas wait for your tick/);
+  assert.equal(searchResult({ requested: 10, found: 10, auto: 10 }).text, "Studio found 10 ideas. They went straight into production.");
+  assert.equal(searchResult({ requested: 10, found: 10, auto: 5 }).text, "Studio found 10 ideas. 5 went straight into production. Tick the ones you want.");
 });

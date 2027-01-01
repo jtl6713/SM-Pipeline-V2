@@ -8,10 +8,10 @@ const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE
 const city = { id: "recCity0000000001", fields: { Brand_Name: "City" } };
 const baking = { id: "recTest0000000001", fields: { Brand_Name: "Test brand", Subject: "Home baking" } };
 const ok = { status: 202, json: async () => ({ accepted: true }) };
-function setup({ open = [], answers = [] } = {}) {
-  const made = [], sent = [], updates = [];
-  return { made, sent, updates, go: (profile, body) => startSearch(env, { profile, body, authorization: {} }, { HttpError, rest: async () => open,
-    createBatch: async (_e, p, count, _q, _a, mode) => { made.push([p.id, count, mode]); return { id: "recBatch000000000" + made.length }; },
+function setup({ open = [], answers = [], lose = false } = {}) {
+  const marks = [], made = [], sent = [], updates = [];
+  return { marks, made, sent, updates, go: (profile, body) => startSearch(env, { profile, body, authorization: {} }, { HttpError, rest: async () => open,
+    createBatch: async (_e, p, count, _q, _a, mode, extra) => { made.push([p.id, count, mode]); marks.push(extra.Waits_For_Tick === true); return { id: "recBatch000000000" + made.length, fields: lose ? {} : extra }; },
     updateBatch: async (_e, id, fields) => updates.push([id, fields.Status]),
     send: async (url, o) => { sent.push([url, JSON.parse(o.body)]); const a = answers[sent.length - 1] ?? ok; if (a instanceof Error) throw a; return a; } }) };
 }
@@ -60,4 +60,21 @@ test("progress covers the newest request only and a stuck search ends", () => {
 test("finding ideas is a write on its own route", () => {
   assert.equal(isNextWrite("/api/next/find", "POST"), true);
   assert.equal(isNextWrite("/api/next/find", "GET"), false);
+});
+test("every idea waits for the tick unless Auto approve is saved and asked for, and then only refresh ideas skip it", async () => {
+  const pro = { ...city, fields: { ...city.fields, Studio_Next_Auto_Approve: true } };
+  for (const [profile, body, marks] of [[city, {}, [true, true]], [city, { auto_approve: true }, [true, true]], [pro, {}, [true, true]], [pro, { auto_approve: "true" }, [true, true]], [pro, { auto_approve: true }, [false, true]]]) {
+    const s = setup();
+    await s.go(profile, { new: 5, refresh: 5, ...body });
+    assert.deepEqual(s.marks, marks);
+  }
+});
+test("a search whose tick marker was not saved is never queued", async () => {
+  const s = setup({ lose: true });
+  await assert.rejects(s.go(city, { new: 5, refresh: 0 }), e => e.status === 503);
+  assert.deepEqual([s.sent.length, s.updates], [0, [["recBatch0000000001", "Failed"]]]);
+});
+test("progress says how many ideas skipped the tick", () => {
+  const now = Date.now(), at = new Date(now).toISOString();
+  assert.equal(searchProgress([{ status: "Complete", requested_count: 5, generated_count: 5, requested_at: at, waits: null }, { status: "Complete", requested_count: 5, generated_count: 4, requested_at: at, waits: true }], now).auto, 5);
 });
