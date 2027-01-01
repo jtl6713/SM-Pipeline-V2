@@ -27,3 +27,16 @@ test("daily sink uses exact day, conditional private put and no additional work"
  assert.equal(await recordDailyJudyAcceptance(bucket,state(start+1000)),"recorded");
  assert.equal(obj.cycles,2);assert.equal(new Set(calls).size,1);assert.ok(calls[0].endsWith("/2027-01-01.json"));
 });
+
+test("daily request arrivals are unique, disappearance is not a verified exit",()=>{
+ const a=mergeDailyJudyAcceptance(null,state());
+ assert.equal(a.distinctObservedArrivals,0);
+ const next=state(start+1000),other="recDDDDDDDDDDDDDD";
+ next.cases.push({requestId:other,reinspectionStatus:"open_or_blocked"},{requestId:other,reinspectionStatus:"open_or_blocked"});
+ const b=mergeDailyJudyAcceptance(a,next);
+ assert.equal(b.distinctObservedArrivals,1);assert.equal(b.closing.retainedUnique,2);
+ const c=mergeDailyJudyAcceptance(b,state(start+2000));assert.equal(c.distinctObservedArrivals,1);
+ assert.equal(c.disappearedNotVerifiedExits,1);assert.equal(c.wholeRequestClearance,false);
+ const legacy={...a};delete legacy.openingIds;delete legacy.seenIds;delete legacy.closingIds;
+ assert.equal(mergeDailyJudyAcceptance(legacy,next).distinctObservedArrivals,null);
+});
