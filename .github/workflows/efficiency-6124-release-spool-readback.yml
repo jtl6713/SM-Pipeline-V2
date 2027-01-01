@@ -55,7 +55,7 @@ jobs:
           commit=os.environ["GITHUB_SHA"];assert re.fullmatch(r"[0-9a-f]{40}",commit)
           path="repair/scripts/efficiency-6124-release-spool-readback.py";digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
           url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
-          command=f"$ErrorActionPreference='Stop';$proof=Join-Path $env:TEMP ('eff6124-'+[guid]::NewGuid()+'.py');Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $proof -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){{throw 'runner_venv_missing'}};try{{& $runnerPython -B -u $proof;if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue}}"
+          command=f"$ErrorActionPreference='Stop';$proof=Join-Path $env:TEMP ('eff6124-'+[guid]::NewGuid()+'.py');Write-Output 'EFF6124_STAGE=download';Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $proof -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};Write-Output 'EFF6124_STAGE=source_verified';$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){{throw 'runner_venv_missing'}};try{{Write-Output 'EFF6124_STAGE=python_start';& $runnerPython -B -u $proof;if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue}}"
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           for attempt in $(seq 1 40); do
@@ -66,12 +66,36 @@ jobs:
           echo "ops_submit_http=$code"
           [[ "$code" == 200 || "$code" == 202 ]]
           job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+          [[ "$job" =~ ^[0-9a-fA-F-]{36}$ ]]
+          echo "ops_readback_job=$job"
           for tick in $(seq 1 180); do
             if ! curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json; then sleep 5; continue; fi
             state=$(jq -r '.job.status // empty' /tmp/status.json)
             if [[ "$state" == ok || "$state" == failed ]]; then
               echo "ops_terminal=$state"
-              test "$state" == ok
+              if [[ "$state" == failed ]]; then
+                python3 - <<'PY'
+          import json,re
+          from pathlib import Path
+          j=json.loads(Path('/tmp/status.json').read_text()).get('job') or {}
+          log=j.get('log') or ''
+          # Only fixed diagnostic tokens, never raw exception text, paths or credentials.
+          tokens=("source_hash_mismatch","runner_venv_missing","readback_failed",
+                  "windows_host_scope","renderer_health","health_payload_budget",
+                  "health_contract_or_budget","duplicate_job","unsafe_path",
+                  "receipt_too_large","unknown_spool_state","OperationalError",
+                  "database is locked","no such column","no such table",
+                  "PermissionError","FileNotFoundError","JSONDecodeError","TypeError",
+                  "AttributeError","KeyError","ValueError","RuntimeError",
+                  "URLError","HTTPError","TimeoutError","Invoke-WebRequest",
+                  "ParserError","CommandNotFoundException","SyntaxError")
+          print("EFFICIENCY6124_FAILURE="+json.dumps({"exit_code":j.get("exitCode") if type(j.get("exitCode")) is int else None,
+                "categories":[t for t in tokens if t.lower() in log.lower()],
+                "stages":[t for t in ("download","source_verified","python_start") if re.search(r"(?m)^EFF6124_STAGE="+t+r"\s*$",log)],
+                "log_lines":len(log.splitlines())},separators=(",",":")))
+          PY
+                exit 1
+              fi
               break
             fi
             sleep 5
