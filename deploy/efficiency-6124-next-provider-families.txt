@@ -1,0 +1,1 @@
+distinct provider metadata only; no deletion authority
