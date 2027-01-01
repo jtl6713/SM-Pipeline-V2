@@ -1,0 +1,5 @@
+#6091 exact final four-file protected activation
+SQL migrations efficiency_6091_retire4 and efficiency_6091_retire4_generated_mirrors deployed.
+Implementation 2fd6e9f7191cc47b7e82f12356be2c7b1d7ba961, generated mirror fix d26f7d0e823ed60b2cd7e337004ca860447af09f.
+Production source remap committed 365 occurrences in two records, prior manifests retained; all four exact eligibility checks passed.
+25 prior files verified in Trash; four remaining 2,512,667,077 bytes. Recoverable Trash only, same proven provider compare/readback/rollback; no renderer action, single attempt.
