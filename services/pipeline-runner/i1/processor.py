@@ -12,15 +12,15 @@ from airtable.constants import CONTENT_PROFILES_TABLE, CONTENT_ITEMS_TABLE, SOUR
 from carousel.timeutil import chicago_now
 from i1.constants import MAKE_SCENARIO_ID, MAKE_SCENARIO_NAME
 from i1.openai_ideas import generate_ideas
-from i1.production_policy import automatic_profile_route, profile_policy_configured
+from i1.production_policy import VIDEO, VIDEO_PLATFORMS, automatic_profile_route, profile_policy_configured
 from i1.asset_sourcing import (
     sourcing_mode, load_sourcing_context, sourcing_prompt,
-    idea_sourcing_fields, overused_topic, existing_route_supported,
+    idea_sourcing_fields, overused_topic, existing_route_supported, recent_titles,
 )
 from idea.chain import trigger_next
 from idea.constants import DEFAULT_CONTENT_PROFILE_ID
 from idea.mapping import parse_int
-from idea.prompt import build_i1_prompt
+from idea.prompt import build_i1_prompt, build_subject_prompt
 from studio_produce.creative_guidance import SEASONAL_GUIDANCE, load_profile_creative_guidance, creative_prompt_suffix
 from render.fields import field, field_str
 
@@ -69,6 +69,8 @@ def _candidate_fields(
     requested_count: int = 1,
 ) -> dict[str, Any]:
     automatic = production_mode_capture_enabled()
+    # Set on the profile by the server, never by the model or the request.
+    waits_for_tick = automatic and bool(profile) and field(profile, "Ideas_Wait_For_Approval") is True
     profile_platforms = field(profile, "Default_Platforms") if profile else None
     profile_formats = field(profile, "Default_Formats") if profile else None
     use_route_policy = (automatic and profile and field(profile, "Active") is True
@@ -85,6 +87,10 @@ def _candidate_fields(
                    if route else {} if use_route_policy else _auto_photo_listen_fields(idea))
     if route:
         auto_fields["Production_Target_Platforms"] = route[1]
+    elif waits_for_tick and not use_route_policy:
+        # The same short-video defaults as an idea the user types in.
+        auto_fields = _auto_photo_listen_fields(idea, content_type_override=VIDEO)
+        auto_fields["Production_Target_Platforms"] = list(VIDEO_PLATFORMS)
     fields: dict[str, Any] = {
         "Batch_Date": chicago_now().strftime("%Y-%m-%d"),
         "Candidate_Status": "Generated",
@@ -105,7 +111,8 @@ def _candidate_fields(
     }
     if automatic:
         # Internal create marker; model/user JSON cannot choose a mode.
-        fields["Studio_Production_Mode"] = "automatic"
+        # "manual" waits for the user's tick; nothing enters production before it.
+        fields["Studio_Production_Mode"] = "manual" if waits_for_tick else "automatic"
         fields["Studio_Production_Source"] = "idea"
     if sourcing_context is not None:
         fields.update(idea_sourcing_fields(idea, sourcing_context))
@@ -230,17 +237,29 @@ def process_request(
     # A model response containing duplicate titles should not strand 9/10.
     # Ask for bounded alternatives, but save at most the requested shortfall.
     pool_size = min(20, max(remaining + 4, (remaining * 3 + 1) // 2))
-    prompt = build_i1_prompt(profile, remaining_slots=pool_size, quality=quality_mode)
+    subject = field_str(profile, "Subject").strip()
     existing_auto = selected_sourcing == "existing" and production_mode_capture_enabled()
     sourcing_context = load_sourcing_context(
         getattr(client, "_settings", {}), preview["profile_record_id"], selected_sourcing,
         **({"automatic_existing": True} if existing_auto else {}),
     ) if not dry_run else {"mode": selected_sourcing, "available": False, "assets": [], "overused": []}
+    # Photos are matched by place. A subject profile cannot be refreshed from
+    # them yet, and must never be given ideas that only look supported.
+    if subject and selected_sourcing == "existing":
+        return {"processed": False, "reason": "no_eligible_existing_photos", **preview}
     if existing_auto and not dry_run and not sourcing_context.get("assets"):
         return {"processed": False, "reason": ("existing_photo_inventory_unavailable"
                 if not sourcing_context.get("available") else "no_eligible_existing_photos"),
                 **preview}
-    prompt += sourcing_prompt(sourcing_context)
+    if subject:
+        # A failed history read must not pass for an empty history.
+        if not dry_run and not sourcing_context.get("available"):
+            return {"processed": False, "reason": "idea_history_unavailable", **preview}
+        prompt = build_subject_prompt(profile, remaining_slots=pool_size, quality=quality_mode,
+                                      recent_titles=recent_titles(sourcing_context))
+    else:
+        prompt = build_i1_prompt(profile, remaining_slots=pool_size, quality=quality_mode)
+        prompt += sourcing_prompt(sourcing_context)
     # Apply owner/global and this profile's every-generation guidance to all
     # I1 paths, including durable retries. The reader uses Supabase settings
     # whenever Studio's Supabase authority is enabled; it never changes output.

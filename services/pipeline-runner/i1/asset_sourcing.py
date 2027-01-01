@@ -105,7 +105,7 @@ def _existing_photo_pool(settings: dict, profile_id: str) -> list[dict]:
 
 def existing_route_supported(fields: dict, context: dict) -> bool:
     """No selection authority. The watcher must still revalidate the actual package."""
-    if context.get("mode") != "existing" or fields.get("Studio_Production_Mode") != "automatic":
+    if context.get("mode") != "existing" or fields.get("Studio_Production_Mode") not in {"automatic", "manual"}:
         return True
     minimum = fields.get("Production_Carousel_Slide_Count_Min")
     if not context.get("available") or type(minimum) is not int or minimum < 1:
@@ -291,6 +291,13 @@ def sourcing_prompt(context: dict) -> str:
           "Use varied exact neighborhoods/landmarks instead of generic city-level locations. "
           "Never reference another profile's media."
     )
+
+
+def recent_titles(context: dict) -> tuple[str, ...]:
+    """Titles this exact profile already has, newest first."""
+    rows = list(context.get("recent") or []) + list(context.get("published") or [])
+    titles = (str(row.get("candidate_title") or row.get("content_title") or "").strip() for row in rows)
+    return tuple(dict.fromkeys(title for title in titles if title))
 
 
 def _checklist(idea: dict) -> list[str]:

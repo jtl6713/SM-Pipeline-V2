@@ -27,7 +27,7 @@ begin
     (select count(*) from public.content_items where content_profile_id is distinct from p),
     (select count(*) from public.production_requests where id <> all(reqs)),
     (select count(*) from public.platform_outputs where content_profile_id is distinct from p),
-    (select count(*) from public.media_assets where not coalesce(metadata->'Content_Profile' = '["recTestProfile001"]'::jsonb, false)));
+    (select count(*) from public.media_assets where not coalesce(metadata->>'content_profile_airtable_id' = 'recTestProfile001', false)));
 
   delete from public.platform_outputs where content_profile_id = p;
   delete from public.production_request_outputs where production_request_id = any(reqs) or brand_id = b;
@@ -38,7 +38,7 @@ begin
   delete from public.idea_candidates where content_profile_id = p;
   delete from public.idea_batches where content_profile_airtable_id = 'recTestProfile001';
   delete from public.studio_exception_observation_rows where profile_record_id = 'recTestProfile001';
-  delete from public.media_assets where metadata->'Content_Profile' = '["recTestProfile001"]'::jsonb;
+  delete from public.media_assets where metadata->>'content_profile_airtable_id' = 'recTestProfile001';
   delete from efficiency_6091_shadow.writer_observed_reference where consumer_key = any(keys);
   delete from efficiency_6091_shadow.writer_capture_gap where consumer_key = any(keys);
   delete from public.content_profiles where id = p;
@@ -64,6 +64,8 @@ end $$;
 -- After this succeeds, also:
 -- 1. Before running, note the idea, request and content record IDs. Then list and delete stored files
 --    whose name contains one of those IDs or recTestProfile001 (previews, master assets, state).
--- 2. Remove the practice code: the Test brand tab, practiceScope, Studio_Next_Practice, the practice
+-- 2. Call the home PC's POST /jobs/i1-durable/forget-deleted-profile with {"profile_record_id":"recTestProfile001"}.
+--    It erases that machine's own log of test idea searches, and refuses until the profile above is gone.
+-- 3. Remove the practice code: the Test brand tab, practiceScope, Studio_Next_Practice, the practice
 --    branches in studio_next_home and studio_next_set_target, and this file.
--- 3. Confirm /next/ and the current Studio show only real profiles.
+-- 4. Confirm /next/ and the current Studio show only real profiles.
