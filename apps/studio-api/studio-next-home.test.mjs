@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { daysOfPosts, ideaSentence, readNextHome, shapeNextHome } from "./studio-next-home.mjs";
 
-const row = (extra = {}) => ({ id: "recA", name: "Chicago", total: 368, producing: 2, approval: 1, scheduled: 365, posts: 1133, next14: 308, ...extra });
+const row = (extra = {}) => ({ id: "recA", name: "Chicago", total: 368, producing: 2, approval: 1, scheduled: 365, posts: 1133, next14: 308, target: 400, ...extra });
 const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "k" };
 
 test("counts content items by stage and estimates days from the calendar pace", () => {
@@ -35,8 +35,9 @@ test("one RPC scoped to the signed-in organization", async () => {
 test("the route sits behind authorization and the function is service-role only and read only", () => {
   const worker = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   assert.ok(worker.indexOf('"/api/next/home"') > worker.indexOf('"Studio membership required"'));
-  const sql = readFileSync(new URL("../../supabase/migrations/20270101183000_studio_next_home_6221.sql", import.meta.url), "utf8");
-  assert.match(sql, /language sql stable/);
+  const sql = readFileSync(new URL("../../supabase/migrations/20270101193000_studio_next_ideas_6221.sql", import.meta.url), "utf8");
+  const home = sql.slice(0, sql.indexOf("-- Saves one number"));
+  assert.match(home, /language sql stable/);
   assert.match(sql, /revoke all on function public\.studio_next_home\(text\) from public, anon, authenticated;/);
-  assert.doesNotMatch(sql, /\b(insert|update|delete)\b (into|from|public)/i);
+  assert.doesNotMatch(home, /\b(insert|update|delete)\b (into|from|public)/i);
 });

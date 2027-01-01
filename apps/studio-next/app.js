@@ -1,9 +1,10 @@
-// New Studio home (#6221). Read only: one request per open or refresh, no polling.
+// New Studio home (#6221). One read per open, update or finished action; no polling.
+// Only the practice profile can be changed. The server refuses every other one.
 export const TYPES = [
-  ["refresh", "Refresh pipeline", "Photos are ready"],
-  ["new", "New ideas", "These will need your photos"],
-  ["own", "My own ideas", "Studio looks for photos first"],
-  ["script", "Scripts", "Written and checked by you"],
+  ["refresh", "Refresh pipeline", "Photos are ready", "studio"],
+  ["new", "New ideas", "Will likely need new assets", "studio"],
+  ["own", "My own ideas", "Studio looks for photos first", "you"],
+  ["script", "Scripts", "Written and checked by you", "you"],
 ];
 const WAVE = "M0 11V5C10-1 20-1 30 5s20 6 30 0 20-6 30 0 20 6 30 0v6z";
 
@@ -21,7 +22,7 @@ export function jarView({ count, target, in_production, ready_for_approval, sche
   return { state, chip, parts, surface: at, top: parts.filter(p => p.n).at(-1)?.color || null };
 }
 
-export const groupIdeas = ideas => TYPES.map(([type, name, hint]) => ({ type, name, hint, rows: ideas.filter(i => i.type === type) }));
+export const groupIdeas = ideas => TYPES.map(([type, name, hint, by]) => ({ type, name, hint, by, rows: ideas.filter(i => i.type === type) }));
 
 const el = (tag, props = {}, ...kids) => {
   const node = document.createElement(tag);
@@ -40,7 +41,7 @@ const svg = (box, d, attrs) => {
   node.append(path); return node;
 };
 
-function jar(profile) {
+function jar(profile, extra = null) {
   const view = jarView(profile), days = profile.days ? `about ${profile.days} days of posts` : "";
   const glass = el("span", { class: "glass" }, ...view.parts.filter(p => p.n).map(p =>
     el("i", { css: { bottom: p.bottom + "%", height: p.height + 0.4 + "%", background: p.color } })));
@@ -55,61 +56,176 @@ function jar(profile) {
       el("span", { class: "beaker", role: "img", "aria-label": `${profile.name}: ${profile.count} of ${profile.target}, ${view.state}${days ? ", " + days : ""}` }, glass, el("span", { class: "rim" })),
       el("div", { class: "figure" }, el("span", { class: "count" }, String(profile.count)), el("span", {}, `of ${profile.target}`),
         profile.days ? el("span", {}, "About ", el("strong", {}, `${profile.days} days`)) : null)),
-    el("ul", { class: "parts" }, ...view.parts.map(p => el("li", {}, el("i", { css: { background: p.color } }), el("span", {}, p.label), el("b", {}, String(p.n))))));
+    el("ul", { class: "parts" }, ...view.parts.map(p => el("li", {}, el("i", { css: { background: p.color } }), el("span", {}, p.label), el("b", {}, String(p.n))))), extra);
 }
 
-function group({ type, name, hint, rows }, profiles) {
-  const list = el("ul", { class: "ideas", id: "ideas-" + type, hidden: "" }, ...rows.map(idea => el("li", { class: "idea" },
-    el("b", {}, idea.title), idea.sentence ? el("span", {}, idea.sentence) : null,
-    el("small", {}, [profiles.length > 1 ? profiles.find(p => p.id === idea.profile_id)?.name : "", idea.on_hold ? "On hold" : ""].filter(Boolean).join(", ")))));
-  const flip = el("button", { type: "button", class: "flip", "aria-expanded": "false", "aria-controls": list.id, on: () => {
-    list.hidden = !list.hidden; flip.setAttribute("aria-expanded", String(!list.hidden)); } },
-    el("span", { class: "num " + type }, String(rows.length)), el("span", { class: "what" }, el("b", {}, name), el("small", {}, hint)),
-    svg("0 0 24 24", "M6 9l6 6 6-6", { width: 24, height: 24, fill: "none", stroke: "currentColor", "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round" }));
-  return el("div", { class: "group" }, flip, list);
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const arrow = () => svg("0 0 24 24", "M6 9l6 6 6-6", { width: 24, height: 24, fill: "none", stroke: "currentColor", "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round" });
+
+function group({ type, name, hint, rows }, state, act) {
+  const names = state.shown.length > 1;
+  const list = el("ul", { class: "ideas", id: "ideas-" + type, ...(state.open[type] ? {} : { hidden: "" }) }, ...rows.map(idea => {
+    const words = [el("b", {}, idea.title), idea.sentence && idea.sentence.replace(/\.$/, "") !== idea.title ? el("span", {}, idea.sentence) : null];
+    const foot = [names ? state.shown.find(p => p.id === idea.profile_id)?.name : "", idea.on_hold ? "On hold" : ""].filter(Boolean).join(", ");
+    if (!state.practice) return el("li", { class: "idea" }, ...words, foot ? el("small", {}, foot) : null);
+    const box = el("input", { type: "checkbox", ...(state.ticked.has(idea.id) ? { checked: "" } : {}) });
+    box.addEventListener("change", () => act.tick([idea.id], box.checked));
+    return el("li", { class: "idea pick" }, el("label", { class: "tick" }, box, el("span", {}, ...words)),
+      type === "own" ? el("button", { type: "button", class: "link", "aria-label": "Edit " + idea.title, on: () => act.write(idea) }, "Edit") : null);
+  }));
+  const flip = el("button", { type: "button", class: "flip", "aria-expanded": String(!list.hidden), "aria-controls": list.id, on: () => {
+    list.hidden = !list.hidden; state.open[type] = !list.hidden; flip.setAttribute("aria-expanded", String(!list.hidden)); } },
+    el("span", { class: "num " + type }, String(rows.length)), el("span", { class: "what" }, el("b", {}, name), el("small", {}, hint)), arrow());
+  if (!state.practice) return el("div", { class: "group" }, flip, list);
+  const all = el("input", { type: "checkbox", "aria-label": "Select all " + name });
+  all.checked = rows.every(row => state.ticked.has(row.id));
+  all.addEventListener("change", () => act.tick(rows.map(row => row.id), all.checked));
+  return el("div", { class: "group" }, el("div", { class: "row" }, flip, el("label", { class: "tick all" }, all, "Select all")), list);
 }
 
-function show(data, load) {
-  const at = new Date(data.generated_at), groups = groupIdeas(data.ideas).filter(g => g.rows.length);
+// A spark for Studio, a person for the user: shape as well as color tells them apart.
+const maker = by => svg("0 0 24 24", by === "studio" ? "M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z" : "M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM2 22a10 9 0 0 1 20 0z", { width: 20, height: 20, fill: "currentColor" });
+
+function goal(profile, state, act) {
+  const step = (by, sign, label) => el("button", { type: "button", "aria-label": label, on: () => act.target(profile.target + by),
+    ...(state.busy || profile.target + by < 50 || profile.target + by > 1000 ? { disabled: "" } : {}) }, sign);
+  return el("div", { class: "goal-set", role: "group", "aria-label": "Target for this profile" }, el("span", {}, "Target"),
+    step(-50, "\u2212", "Lower the target by 50"), el("b", { "aria-live": "polite" }, String(profile.target)), step(50, "+", "Raise the target by 50"));
+}
+
+function writer(state, act) {
+  const area = el("textarea", { id: "idea-text", maxlength: 2000, placeholder: "For example: three ways to score sourdough" });
+  area.value = state.draft.text;
+  const save = el("button", { type: "submit", class: "solid", ...(state.busy ? { disabled: "" } : {}) }, state.busy ? "Saving\u2026" : "Save idea");
+  area.addEventListener("input", () => { state.draft.text = area.value; });
+  const form = el("form", { class: "write" }, el("h1", {}, state.draft.id ? "Edit my idea" : "Use my own idea"),
+    state.note ? el("p", { class: "note" + (state.note.bad ? " bad" : ""), role: state.note.bad ? "alert" : "status" }, state.note.text) : null,
+    el("label", { for: "idea-text" }, "What's the idea?"), area,
+    el("div", { class: "acts" }, save, el("button", { type: "button", class: "link", on: act.home }, "Cancel")));
+  form.addEventListener("submit", event => { event.preventDefault(); act.save(); });
+  return [form];
+}
+
+function show(state, act) {
+  if (state.draft) return writer(state, act);
+  const { data, shown, practice } = state, at = new Date(data.generated_at), groups = groupIdeas(state.ideas).filter(g => g.rows.length);
   const more = data.ideas_total - data.ideas.length;
+  const tab = (name, on) => el("button", { type: "button", ...(on === practice ? { "aria-current": "page" } : {}), on: () => act.view(on) }, name);
   return [
+    data.profiles.some(p => p.practice) ? el("nav", { class: "swap", "aria-label": "Which pipeline" }, tab("My profiles", false), tab("Test brand", true)) : null,
     el("section", { "aria-labelledby": "pipeline" },
       el("div", { class: "head" }, el("h1", { id: "pipeline" }, "Your pipeline"),
         el("span", { class: "fresh" }, Number.isNaN(+at) ? null : "As of " + at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
-          el("button", { type: "button", class: "link", on: load }, "Update"))),
-      data.profiles.length ? el("div", { class: "jars" + (data.profiles.length === 1 ? " single" : "") }, ...data.profiles.map(jar))
+          el("button", { type: "button", class: "link", on: act.reload, ...(state.busy ? { disabled: "" } : {}) }, state.loading ? "Updating\u2026" : "Update"))),
+      shown.length ? el("div", { class: "jars" + (shown.length === 1 ? " single" : "") }, ...shown.map(p => jar(p, practice ? goal(p, state, act) : null)))
         : el("p", { class: "card" }, "No active profiles yet.")),
     el("section", { "aria-labelledby": "approve" }, el("h1", { id: "approve" }, "Ideas to approve"),
-      ...(groups.length ? groups.map(g => group(g, data.profiles)) : [el("p", { class: "card" }, "Nothing is waiting.")]),
+      state.note ? el("p", { class: "note" + (state.note.bad ? " bad" : ""), role: state.note.bad ? "alert" : "status" }, state.note.text) : null,
+      ...(groups.length ? [["studio", "Studio generated"], ["you", "Your own"]].flatMap(([by, name]) => {
+        const mine = groups.filter(g => g.by === by);
+        return mine.length ? [el("div", { class: "maker " + by }, el("h2", {}, maker(by), name), ...mine.map(g => group(g, state, act)))] : [];
+      }) : [el("p", { class: "card" }, practice ? "Nothing is waiting. Add an idea below." : "Nothing is waiting.")]),
       more > 0 ? el("p", { class: "card" }, `Showing the newest ${data.ideas.length} of ${data.ideas_total} ideas.`) : null),
     el("section", { "aria-labelledby": "add" }, el("h1", { id: "add" }, "Add ideas"),
       el("div", { class: "next" }, el("div", { class: "soon ai" }, el("b", {}, "Let Studio find ideas"), el("span", {}, "Coming next.")),
-        el("div", { class: "soon me" }, el("b", {}, "Use my own idea"), el("span", {}, "Coming next.")))),
-  ];
+        practice ? el("button", { type: "button", class: "soon me go", on: () => act.write(null) }, el("b", {}, "Use my own idea"), el("span", {}, "Type it in and save it."))
+          : el("div", { class: "soon me" }, el("b", {}, "Use my own idea"), el("span", {}, "Works on the Test brand for now.")))),
+  ].filter(Boolean);
 }
 
-export async function getHome(fetcher = fetch) {
-  const response = await fetcher("/api/next/home", { credentials: "same-origin", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(20000) });
+function pickBar(state, act) {
+  const n = state.ticked.size, off = state.busy ? { disabled: "" } : {};
+  const button = (text, on, yes) => el("button", { type: "button", ...(yes ? { class: "yes" } : {}), ...off, on }, text);
+  return state.asking
+    ? [el("span", { role: "status" }, `Delete ${plural(n, "idea")} for good?`), button("Keep", () => act.ask(false)), button(state.busy ? "Deleting\u2026" : "Yes, delete", act.remove, true)]
+    : [el("span", { role: "status" }, `${n} selected`), button("Delete", () => act.ask(true)), button(state.busy ? "Approving\u2026" : `Approve ${plural(n, "idea")}`, act.approve, true)];
+}
+
+async function call(path, options = {}, fetcher = fetch) {
+  const response = await fetcher(path, { credentials: "same-origin", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(45000), ...options });
   // The sign-in service answers an expired session with a redirect.
-  if (response.type === "opaqueredirect" || response.status === 401) throw Object.assign(new Error("Your sign-in has expired."), { signIn: true });
+  if (response.type === "opaqueredirect" || response.status === 401) throw Object.assign(new Error("Your sign-in has expired. Reload this page to sign in"), { signIn: true });
   const data = await response.json().catch(() => null);
-  if (!response.ok || data?.ok !== true) throw new Error(typeof data?.error === "string" ? data.error : "Your pipeline numbers can't be loaded right now");
+  if (!response.ok || data?.ok !== true) throw new Error(typeof data?.error === "string" ? data.error : "That didn't work. Try again");
   return data;
+}
+export const getHome = fetcher => call("/api/next/home", {}, fetcher);
+export const send = (method, path, body, fetcher) => call("/api/next/" + path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, fetcher);
+
+/** Runs every item, three at a time. One failure never hides what did work. */
+export async function each(items, run) {
+  const queue = [...items], failed = [];
+  await Promise.all([1, 2, 3].map(async () => { for (let item; (item = queue.shift());) await run(item).catch(error => failed.push({ item, error })); }));
+  return failed;
+}
+export function outcome(verb, total, failed) {
+  const done = total - failed.length;
+  if (!failed.length) return { text: `${verb} ${plural(done, "idea")}.` };
+  return { bad: true, text: `${done ? `${verb} ${plural(done, "idea")}. ` : ""}${failed.length} didn't go through: ${failed[0].error.message.replace(/\.?$/, ".")}` };
 }
 
 if (typeof document !== "undefined") {
-  const main = document.getElementById("main");
-  let busy = false;
-  const load = async () => {
-    if (busy) return;
-    busy = true; main.setAttribute("aria-busy", "true");
-    const button = main.querySelector(".fresh .link");
-    if (button) { button.disabled = true; button.textContent = "Updating…"; }
-    try { main.replaceChildren(...show(await getHome(), load)); }
-    catch (error) {
-      main.replaceChildren(el("div", { class: "card alert", role: "alert" }, el("p", { css: { margin: 0 } }, error.signIn ? error.message : error.message.replace(/\.?$/, ".")),
-        el("button", { type: "button", class: "link", on: () => error.signIn ? location.reload() : load() }, error.signIn ? "Sign in again" : "Try again")));
-    } finally { busy = false; main.setAttribute("aria-busy", "false"); }
+  const main = document.getElementById("main"), tag = document.getElementById("tag");
+  const bar = el("div", { class: "bar-pick", hidden: "" });
+  main.after(bar);
+  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false };
+  const draw = () => {
+    state.shown = state.data.profiles.filter(p => Boolean(p.practice) === state.practice);
+    const ids = new Set(state.shown.map(p => p.id));
+    state.ideas = state.data.ideas.filter(idea => ids.has(idea.profile_id));
+    state.ticked = new Set(state.ideas.filter(idea => state.ticked.has(idea.id)).map(idea => idea.id));
+    tag.hidden = false; tag.textContent = state.practice ? "Nothing goes public" : "Real data, view only";
+    // Redrawing must not lose a keyboard user's place.
+    const named = node => node?.getAttribute?.("aria-label") || node?.closest?.("label")?.textContent || node?.textContent || "";
+    if (main.contains(document.activeElement)) state.kept = named(document.activeElement);
+    main.replaceChildren(...show(state, act));
+    if (state.kept) [...main.querySelectorAll("button,input,textarea")].find(node => named(node) === state.kept)?.focus({ preventScroll: true });
+    if (!state.busy) state.kept = "";
+    bar.hidden = !state.ticked.size || Boolean(state.draft);
+    bar.replaceChildren(...(bar.hidden ? [] : pickBar(state, act)));
+    main.setAttribute("aria-busy", String(state.busy));
+  };
+  const fail = error => {
+    bar.hidden = true;
+    main.replaceChildren(el("div", { class: "card alert", role: "alert" }, el("p", { css: { margin: 0 } }, error.message.replace(/\.?$/, ".")),
+      el("button", { type: "button", class: "link", on: () => error.signIn ? location.reload() : load() }, error.signIn ? "Sign in again" : "Try again")));
+    main.setAttribute("aria-busy", "false");
+  };
+  const load = async () => { try { state.data = await getHome(); draw(); return true; } catch (error) { fail(error); return false; } };
+  const work = async run => {
+    if (state.busy) return;
+    state.busy = true; draw();
+    try { await run(); } catch (error) { state.note = { bad: true, text: error.message.replace(/\.?$/, ".") }; }
+    state.busy = false; state.loading = false;
+    draw();
+  };
+  const fresh = async () => { state.data = await getHome(); };
+  const home = () => state.shown[0]?.id;
+  const batch = (verb, run) => work(async () => {
+    const chosen = state.ideas.filter(idea => state.ticked.has(idea.id));
+    const failed = await each(chosen, run);
+    state.ticked = new Set(failed.map(f => f.item.id)); state.asking = false;
+    state.note = outcome(verb, chosen.length, failed);
+    await fresh();
+  });
+  const act = {
+    view(practice) { state.practice = practice; state.ticked.clear(); state.note = null; state.asking = false; draw(); },
+    reload: () => work(async () => { state.loading = true; state.note = null; draw(); await fresh(); }),
+    tick(ids, on) { for (const id of ids) on ? state.ticked.add(id) : state.ticked.delete(id); state.asking = false; state.note = null; draw(); },
+    ask(on) { state.asking = on; draw(); },
+    write(idea) { state.draft = { id: idea?.id || null, text: idea?.text || "" }; state.note = null; draw(); scrollTo(0, 0); main.querySelector("textarea").focus(); },
+    home() { state.draft = null; state.note = null; draw(); },
+    save: () => work(async () => {
+      const { id, text } = state.draft;
+      if (!text.trim()) throw new Error("Type your idea first");
+      await send(id ? "PATCH" : "POST", id ? "ideas/" + id : "ideas", { profile_id: home(), text });
+      state.draft = null; state.open.own = true;
+      state.note = { text: id ? "Changes saved." : "Idea saved. Tick it when you're ready to make it." };
+      await fresh();
+    }),
+    approve: () => batch("Approved", idea => send("POST", `ideas/${idea.id}/approve`, { profile_id: idea.profile_id, revision: idea.revision })),
+    remove: () => batch("Deleted", idea => send("DELETE", "ideas/" + idea.id, { profile_id: idea.profile_id })),
+    target: target => work(async () => { state.note = null; await send("PUT", "target", { profile_id: home(), target }); await fresh(); }),
   };
   load();
 }

@@ -1,0 +1,87 @@
+/**
+ * New Studio idea actions (#6221), for the practice profile only.
+ *
+ * The practice profile is a normal Content Profile row that stays inactive, so
+ * every existing job, selector and four-profile recovery check ignores it.
+ * These routes verify it, then call the same Idea functions the current Studio
+ * uses with a profile list that holds only that row. A real profile can never
+ * be reached from here, whatever ID the browser sends.
+ */
+const RECORD = /^rec[A-Za-z0-9]{14}$/;
+export const NEXT_IDEAS_ROUTE = /^\/api\/next\/ideas(?:\/(rec[A-Za-z0-9]{14})(\/approve)?)?$/;
+export const NEXT_TARGET_ROUTE = "/api/next/target";
+export const NEXT_IDEA_MAX = 2000;
+
+export function isNextWrite(path, method) {
+  if (path === NEXT_TARGET_ROUTE) return method === "PUT";
+  const match = NEXT_IDEAS_ROUTE.exec(path);
+  if (!match) return false;
+  return !match[1] ? method === "POST" : match[2] ? method === "POST" : method === "PATCH" || method === "DELETE";
+}
+
+/** The idea's own words become its name; the full text is always kept as well. */
+export function ideaFromText(value) {
+  const text = String(value ?? "").replace(/\r\n/g, "\n").trim();
+  if (!text || text.length > NEXT_IDEA_MAX) return null;
+  const line = text.replace(/\s+/g, " ");
+  const first = /^.+?[.!?](?=\s|$)/.exec(line)?.[0] || line;
+  const title = first.length <= 160 ? first : first.slice(0, 157).replace(/\s+\S*$/, "") + "…";
+  return { title: title.replace(/\.$/, ""), summary: text };
+}
+
+export function practiceScope(env, profile, authorization) {
+  const fields = profile?.fields;
+  const organization = authorization?.organization?.record_id;
+  if (!RECORD.test(profile?.id || "") || fields?.Studio_Next_Practice !== true || fields.Active !== false ||
+      !organization || fields.Organization?.length !== 1 || fields.Organization[0] !== organization) return null;
+  return { ...env, __contentProfilesPromise: null, __contentProfilesCache: [{ ...profile, fields: { ...fields, Active: true } }] };
+}
+
+export async function handleNextWrite(request, env, url, authorization, ctx, deps) {
+  const { HttpError, requirePermission, readProfile, createIdea, updateIdea, deleteIdea, saveTarget, respond } = deps;
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Request body must be valid JSON");
+  const profileId = String(body.profile_id || "");
+  const scope = practiceScope(env, RECORD.test(profileId) ? await readProfile(env, profileId) : null, authorization);
+  if (!scope) throw new HttpError(403, "Only the Test brand can be changed from the new Studio for now");
+  const forward = (method, path, data) => {
+    const target = new URL(path, url);
+    return [new Request(target, { method, headers: request.headers, body: JSON.stringify(data) }), target];
+  };
+
+  if (url.pathname === NEXT_TARGET_ROUTE) {
+    requirePermission(authorization, "production_configure");
+    const target = Number(body.target);
+    if (!Number.isInteger(target) || target < 50 || target > 1000 || target % 50) throw new HttpError(400, "Target must be 50 to 1,000, in steps of 50");
+    if (await saveTarget(env, { organization: authorization.organization.record_id, profileId, target }) !== target)
+      throw new HttpError(409, "The target could not be confirmed. Update and try again");
+    return respond(request, env, { ok: true, target });
+  }
+
+  const [, ideaId, approve] = NEXT_IDEAS_ROUTE.exec(url.pathname);
+  if (ideaId && request.method === "DELETE") {
+    requirePermission(authorization, "ideas_delete");
+    const [next, target] = forward("DELETE", "/api/ideas/" + ideaId, {});
+    return deleteIdea(next, scope, target, authorization);
+  }
+  if (approve) {
+    requirePermission(authorization, "ideas_promote");
+    requirePermission(authorization, "production_configure");
+    // The existing revision-checked switch: a second tap cannot approve twice.
+    const [next, target] = forward("PATCH", "/api/ideas/" + ideaId, {
+      content_profile_id: profileId, production_mode: "automatic", expected_revision: String(body.revision || ""),
+    });
+    return updateIdea(next, scope, target, authorization);
+  }
+  const idea = ideaFromText(body.text);
+  if (!idea) throw new HttpError(400, `Write your idea in 1 to ${NEXT_IDEA_MAX.toLocaleString("en-US")} characters`);
+  if (ideaId) {
+    requirePermission(authorization, "ideas_edit");
+    const [next, target] = forward("PATCH", "/api/ideas/" + ideaId, idea);
+    return updateIdea(next, scope, target, authorization);
+  }
+  requirePermission(authorization, "ideas_create");
+  // "manual" means it waits for the tick. Nothing enters production until then.
+  const [next] = forward("POST", "/api/ideas", { ...idea, content_profile_id: profileId, production_mode: "manual" });
+  return createIdea(next, scope, authorization, ctx);
+}

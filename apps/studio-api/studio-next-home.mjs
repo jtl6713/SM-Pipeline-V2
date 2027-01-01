@@ -1,6 +1,6 @@
 /**
- * New Studio home (#6221), read only.
- * Budget: one RPC per page open or manual refresh. No polling, no writes.
+ * New Studio home (#6221).
+ * Budget: one RPC per page open, manual refresh or finished action. No polling.
  * Response is four small rows plus at most 300 short idea rows.
  */
 import { supabaseRest, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
@@ -23,18 +23,21 @@ export function daysOfPosts(posts, next14) {
 export function shapeNextHome(raw) {
   if (!raw || !Array.isArray(raw.profiles) || !Array.isArray(raw.ideas)) throw new Error("Pipeline summary unavailable");
   const profiles = raw.profiles.map((row) => {
-    const n = ["total", "producing", "approval", "scheduled", "posts", "next14"].map(key => whole(row?.[key]));
+    const n = ["total", "producing", "approval", "scheduled", "posts", "next14", "target"].map(key => whole(row?.[key]));
     // A broken count must never be shown as an empty pipeline.
     if (!row?.id || n.includes(null) || n[0] !== n[1] + n[2] + n[3]) throw new Error("Pipeline summary unavailable");
     return { id: row.id, name: String(row.name || "Profile"), count: n[0], in_production: n[1],
-      ready_for_approval: n[2], scheduled: n[3], days: daysOfPosts(n[4], n[5]), target: NEXT_DEFAULT_TARGET };
+      ready_for_approval: n[2], scheduled: n[3], days: daysOfPosts(n[4], n[5]),
+      target: n[6] || NEXT_DEFAULT_TARGET, practice: row.practice === true };
   });
-  const known = new Set(profiles.map(row => row.id));
+  const known = new Map(profiles.map(row => [row.id, row]));
   const ideas = raw.ideas.filter(row => row?.id && known.has(row.profile_id)).map(row => ({
     id: row.id, profile_id: row.profile_id, title: String(row.title || "Untitled idea"),
     sentence: ideaSentence(row.summary), type: TYPES.has(row.type) ? row.type : "own", on_hold: row.held === true,
+    // Only practice ideas can be acted on, so only they carry a version and full text.
+    ...(known.get(row.profile_id).practice ? { revision: row.revision || null, text: String(row.summary || row.title || "") } : {}),
   }));
-  return { ok: true, read_only: true, generated_at: raw.generated_at || null, profiles, ideas,
+  return { ok: true, generated_at: raw.generated_at || null, profiles, ideas,
     ideas_total: whole(raw.ideas_total) ?? ideas.length };
 }
 
@@ -44,4 +47,10 @@ export async function readNextHome(env, authorization, { rest = supabaseRest } =
   return shapeNextHome(await rest(env, "rpc/studio_next_home", {
     method: "POST", body: { p_organization: organization }, headers: { Prefer: "return=representation" },
   }));
+}
+
+export async function saveNextTarget(env, { organization, profileId, target }, { rest = supabaseRest } = {}) {
+  return rest(env, "rpc/studio_next_set_target", {
+    method: "POST", body: { p_organization: organization, p_profile: profileId, p_target: target }, headers: { Prefer: "return=representation" },
+  });
 }
