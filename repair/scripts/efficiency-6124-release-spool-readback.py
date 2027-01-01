@@ -280,6 +280,20 @@ def self_test():
         h={"ok":True,"service":"SM Pipeline V2 Remotion Render Server","remotionJobs":[{"jobId":job,"filename":filename,"status":"completed"}]}
         r=inspect(root,h);assert r["private_owned"]["missing_receipt_missing"]==1 and not r["spool_exists"] and r["mutations"]==0
         assert r["queue_evidence"]=={"pending_current_owners":0,"oldest_pending_age_seconds":None,"protected_current_samples":[],"eligibility_verified":False} and r["supabase_calls"]==0
+        # Exact pending/protected current-owner spool evidence, without any network.
+        db=root/"pipeline-runner"/"service"/"logs"/"remotion-release-3498.sqlite3"
+        db.parent.mkdir(parents=True)
+        with sqlite3.connect(db) as c:
+            c.execute("CREATE TABLE releases(job TEXT PRIMARY KEY,payload TEXT,state TEXT,attempts INTEGER,next_at REAL,lease_until REAL,updated REAL,created REAL)")
+            t=time.time()
+            c.execute("INSERT INTO releases VALUES(?,?,?,?,?,?,?,?)",(job,"{}","pending",1,t,0,t,t-3600))
+        q=inspect(root,h)["queue_evidence"]
+        assert q["pending_current_owners"]==1 and 3599<=q["oldest_pending_age_seconds"]<=3660
+        with sqlite3.connect(db) as c:
+            c.execute("UPDATE releases SET state='protected' WHERE job=?",(job,))
+        q=inspect(root,h)["queue_evidence"]
+        assert q["pending_current_owners"]==0 and q["oldest_pending_age_seconds"] is None
+        assert q["protected_current_samples"]==[{"job_sha256":hashlib.sha256(job.encode()).hexdigest(),"attempts":1,"reason":"protected_spool_no_persisted_cause"}]
         private=p/"managed-render-temp-v1"/job
         assert private.is_dir()
         private.rmdir()
