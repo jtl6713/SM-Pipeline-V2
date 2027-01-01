@@ -38,7 +38,21 @@ def valid(p):
         and re.fullmatch(r"[a-f0-9]{64}",str(p.get("sha256") or "")) is not None
         and re.fullmatch(r"[a-f0-9]{32}",str(p.get("drive_md5") or "")) is not None
         and type(p.get("size_bytes")) is int and p["size_bytes"]>0
-        and p.get("canonical_readback") is True and p.get("drive_readback") is True)
+        and ((p.get("canonical_readback") is True and p.get("drive_readback") is True and "precommit" not in p)
+             or (p.get("precommit") is True and p.get("canonical_readback") is False and p.get("drive_readback") is False)))
+
+def confirmed_payload(p):
+    """Normalize only after fresh canonical and provider verification.
+    Staged identity is not evidence of commitment or release authority.
+    """
+    return {**{k:v for k,v in p.items() if k!="precommit"},
+            "canonical_readback":True,"drive_readback":True}
+
+def stage_enrollment(p,path=DB,now=None):
+    """Durably enroll exact candidate before finalization, without proof flags."""
+    if "precommit" in p or "canonical_readback" in p or "drive_readback" in p:
+        raise ValueError("unexpected_enrollment_proof")
+    enqueue({**p,"precommit":True,"canonical_readback":False,"drive_readback":False},path,now)
 
 def connection(path=DB):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -60,7 +74,12 @@ def enqueue(p,path=DB,now=None):
         db.execute("BEGIN IMMEDIATE")
         db.execute("INSERT OR IGNORE INTO releases VALUES(?,?,'pending',0,?,0,NULL,?,?)",(p["job_id"],raw,now,now,now))
         prior=db.execute("SELECT payload FROM releases WHERE job=?",(p["job_id"],)).fetchone()
-        if prior["payload"]!=raw:raise RuntimeError("conflicting_release_identity")
+        if prior["payload"]!=raw:
+            old=json.loads(prior["payload"])
+            # A retry may encounter the already verified form. Never downgrade
+            # a recorded row or accept a different artifact identity.
+            if not valid(old) or confirmed_payload(old)!=confirmed_payload(p):
+                raise RuntimeError("conflicting_release_identity")
 
 def claim(path=DB,now=None,eligible_jobs=None):
     now=time.time() if now is None else now
@@ -82,13 +101,23 @@ def claim(path=DB,now=None,eligible_jobs=None):
         db.execute("UPDATE releases SET state='claimed',attempts=attempts+1,token=?,lease_until=?,updated=? WHERE job=?",(token,now+LEASE,now,row["job"]))
         return (row["job"],token,row["attempts"]+1,json.loads(row["payload"]))
 
-def settle(job,token,attempts,state,path=DB,now=None):
+def settle(job,token,attempts,state,path=DB,now=None,confirmed=None):
     now=time.time() if now is None else now
     if state not in ("recorded","protected","pending"):raise ValueError("invalid_release_state")
     retry=now+min(21600,RETRY_INTERVAL*2**min(max(attempts-1,0),5))
     with closing(connection(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        n=db.execute("UPDATE releases SET state=?,next_at=?,lease_until=0,token=NULL,updated=? WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(state,retry,now,job,token,now)).rowcount
+        if confirmed is not None:
+            if state!="recorded" or not valid(confirmed) or confirmed.get("precommit") or confirmed["job_id"]!=job:
+                raise ValueError("invalid_confirmed_release")
+            row=db.execute("SELECT payload FROM releases WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(job,token,now)).fetchone()
+            if not row:return False
+            if confirmed_payload(json.loads(row["payload"]))!=confirmed:
+                raise RuntimeError("conflicting_release_identity")
+            raw=json.dumps(confirmed,sort_keys=True,separators=(",",":"))
+            n=db.execute("UPDATE releases SET state=?,payload=?,next_at=?,lease_until=0,token=NULL,updated=? WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(state,raw,retry,now,job,token,now)).rowcount
+        else:
+            n=db.execute("UPDATE releases SET state=?,next_at=?,lease_until=0,token=NULL,updated=? WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(state,retry,now,job,token,now)).rowcount
         return n==1
 
 def snapshot(path=DB):
@@ -104,14 +133,22 @@ def reconcile_once(verify,release,path=DB,eligible_jobs=None):
     if item is None:return "idle"
     job,token,attempts,p=item
     state="pending"
+    confirmed=None
     try:
         if not valid(p):state="protected"
-        elif verify(p) is not True:state="protected"
-        elif release(p) is True:state="recorded"
+        elif verify(p) is not True:
+            # A staged candidate may be observed before the canonical commit.
+            # Never treat that race as a terminal refusal or invoke release.
+            if p.get("precommit") is not True:state="protected"
+        else:
+            proof=confirmed_payload(p)
+            if release(proof) is True:
+                confirmed=proof
+                state="recorded"
     except Exception:
         # Transport failures remain pending with bounded exponential backoff.
         pass
-    return state if settle(job,token,attempts,state,path) else "claim_expired"
+    return state if settle(job,token,attempts,state,path,confirmed=confirmed) else "claim_expired"
 
 def production_tick(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
     if not enabled() or not path.exists():return {"idle":1}

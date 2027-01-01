@@ -1,6 +1,6 @@
-import tempfile,unittest
+import tempfile,unittest,json,sqlite3,time
 from pathlib import Path
-from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches,current_due_jobs,fast_release_allowed
+from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches,current_due_jobs,fast_release_allowed,stage_enrollment
 
 def fixture():
     return {"job_id":"job-fixture","filename":"managed-v1-job-fixture-"+"a"*32+".mp4","output_id":"output","drive_file_id":"fixture-drive-file","preview_key":"studio/previews/fixture/jobs/new.mp4","final_url":"https://drive.google.com/file/d/fixture-drive-file/view","sha256":"b"*64,"drive_md5":"c"*32,"size_bytes":7,"canonical_readback":True,"drive_readback":True}
@@ -73,3 +73,41 @@ class TestReleaseSpool(unittest.TestCase):
                     "runnable_queued_jobs":1,"combined_heavy_active":3,"max_jobs":None}.items():
             self.assertFalse(fast_release_allowed({**g,k:v}),k)
         self.assertFalse(fast_release_allowed({}))
+
+    def test_precommit_enrollment_survives_reopen_and_requires_fresh_proof(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            candidate={k:v for k,v in p.items() if k not in ("canonical_readback","drive_readback")}
+            stage_enrollment(candidate,db,now=1)
+            stage_enrollment(candidate,db,now=2)
+            self.assertEqual(snapshot(db)["pending"],1)
+            with self.assertRaises(RuntimeError):
+                stage_enrollment({**candidate,"size_bytes":8},db)
+            def uncommitted(staged):
+                self.assertTrue(staged["precommit"])
+                self.assertIs(staged["canonical_readback"],False)
+                self.assertIs(staged["drive_readback"],False)
+                return False
+            self.assertEqual(reconcile_once(uncommitted,lambda p:self.fail("uncommitted release"),db),"pending")
+            # Simulate a later tick, after the authoritative finalization readback.
+            with sqlite3.connect(db) as c:
+                c.execute("UPDATE releases SET next_at=0")
+            def verified_release(proof):
+                self.assertEqual(proof,p)
+                return True
+            self.assertEqual(reconcile_once(lambda staged:True,verified_release,db),"recorded")
+            with sqlite3.connect(db) as c:
+                saved=json.loads(c.execute("SELECT payload FROM releases").fetchone()[0])
+            self.assertEqual(saved,p)
+            # Producer retry after a completed consumer must not downgrade proof.
+            stage_enrollment(candidate,db)
+            self.assertEqual(snapshot(db)["recorded"],1)
+            self.assertEqual(reconcile_once(lambda p:self.fail("replayed"),lambda p:False,db),"idle")
+
+    def test_precommit_rejects_caller_supplied_verification(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            with self.assertRaises(ValueError):
+                stage_enrollment(fixture(),db)
+            self.assertFalse(db.exists())
