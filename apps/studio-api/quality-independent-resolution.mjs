@@ -142,7 +142,7 @@ export function compactFanoutObservation(request,outputs,destinations,report){
   unique(links.map(r=>r.platform+":"+r.output_type))&&links.every(r=>plan.includes(r.platform+":"+r.output_type))&&
   Array.isArray(report.findings)&&!report.findings.some(r=>r.stage==="plan"||r.stage==="fanout");
  return {requestId:request.airtable_record_id,contentId:request.promoted_content_item_id,plan:intended,
-  complete,outputs:complete?actual.map(r=>({id:r.airtable_record_id,number:r.output_number})):[]};
+  complete,outputs:complete?actual.map(r=>({id:r.airtable_record_id,number:r.output_number,rowUpdatedAt:Number.isFinite(Date.parse(r.updated_at))?Date.parse(r.updated_at):null})):[]};
 }
 export async function fingerprintFanoutObservations(observations){
  return Promise.all(observations.map(async o=>{
@@ -161,8 +161,14 @@ export function verifyIndependentFactory({observations,prior,boundary,projection
   // Current canonical query + independently re-read complete saved plan.
   // A positive authenticated Factory projection must include every exact
   // output and request, not just the count. Human review remains separate.
-  const visible=projection?.schema===1&&projection.source==="authenticated_factory_desk_needs_eyes"&&stamp(projection.observedAt,now)&&now-projection.observedAt<600000&&
+  const matched=projection?.schema===1&&projection.source==="authenticated_factory_desk_needs_eyes"&&stamp(projection.observedAt,now)&&
     Number.isSafeInteger(projection.positiveCount)&&projection.positiveCount>=0&&Array.isArray(projection.sample)&&projection.sample.length===Math.min(projection.positiveCount,64)&&unique(projection.sample.map(p=>p.recordId))&&obs.outputs.every(o=>projection.sample.some(p=>p.recordId===o.id&&p.requestId===obs.requestId&&p.outputNumber===o.number));
+  const fresh=matched&&now-projection.observedAt<600000;
+  // A historical positive server membership is durable evidence of actual
+  // arrival only if all current canonical output row revisions still match.
+  // This must never be called a fresh projection or used to infer absence.
+  const sameRevision=matched&&obs.outputs.every(o=>stamp(o.rowUpdatedAt,projection.observedAt)&&projection.sample.some(p=>p.recordId===o.id&&p.requestId===obs.requestId&&p.outputNumber===o.number&&p.rowUpdatedAt===o.rowUpdatedAt));
+  const visible=fresh||sameRevision;
   const blocking=(qualityState?.cases??[]).find(c=>c.requestId===obs.requestId&&c.contentId===obs.contentId&&c.lastBlockingStage==="fanout"&&c.planIdentity===obs.plan);
   const fanoutResolution=!!blocking&&stamp(blocking.lastBlockingAt,proof.verifiedAt)&&proof.verifiedAt>blocking.lastBlockingAt;
   distinctCurrent++;
@@ -170,7 +176,7 @@ export function verifyIndependentFactory({observations,prior,boundary,projection
   if(old&&old.contentId===obs.contentId&&old.boundaryAt>=proof.verifiedAt&&(!visible||old.factoryVisibilityVerified)&&(!fanoutResolution||old.fanoutResolutionVerified))continue;
   if(!old&&milestones.size>=MAX_MILESTONES){capacityLimited=true;continue;}
   milestones.set(obs.requestId,{requestId:obs.requestId,contentId:obs.contentId,outputCount:ids.length,boundaryAt:proof.verifiedAt,verifiedAt:now,
-    factoryVisibilityVerified:!!visible,fanoutResolutionVerified:fanoutResolution});
+    factoryVisibilityVerified:!!visible,...(visible?{factoryVisibilityAt:projection.observedAt,factoryVisibilityBasis:fresh?"fresh_positive_projection":"historical_same_row_revision"}:{}),fanoutResolutionVerified:fanoutResolution});
   verifiedThisCycle++;
  }
  return {source:"independent_canonical_plan_and_saved_boundary",milestones:[...milestones.values()],distinctCurrent,verifiedThisCycle,
@@ -179,6 +185,6 @@ export function verifyIndependentFactory({observations,prior,boundary,projection
 export function validIndependentFactory(v,now){
  return v?.source==="independent_canonical_plan_and_saved_boundary"&&v.creativeClearance===false&&
  Array.isArray(v.milestones)&&v.milestones.length<=MAX_MILESTONES&&unique(v.milestones.map(r=>r.requestId))&&
- v.milestones.every(r=>REC.test(r.requestId)&&UUID.test(r.contentId)&&positive(r.outputCount)&&r.outputCount<=20&&stamp(r.boundaryAt,now)&&stamp(r.verifiedAt,now)&&r.verifiedAt>=r.boundaryAt&&typeof r.factoryVisibilityVerified==="boolean"&&typeof r.fanoutResolutionVerified==="boolean")&&
+ v.milestones.every(r=>REC.test(r.requestId)&&UUID.test(r.contentId)&&positive(r.outputCount)&&r.outputCount<=20&&stamp(r.boundaryAt,now)&&stamp(r.verifiedAt,now)&&r.verifiedAt>=r.boundaryAt&&typeof r.factoryVisibilityVerified==="boolean"&&(r.factoryVisibilityAt===undefined&&r.factoryVisibilityBasis===undefined||r.factoryVisibilityVerified===true&&stamp(r.factoryVisibilityAt,r.verifiedAt)&&["fresh_positive_projection","historical_same_row_revision"].includes(r.factoryVisibilityBasis))&&typeof r.fanoutResolutionVerified==="boolean")&&
  Number.isSafeInteger(v.distinctCurrent)&&v.distinctCurrent>=0&&v.distinctCurrent<=8&&Number.isSafeInteger(v.verifiedThisCycle)&&v.verifiedThisCycle>=0&&v.verifiedThisCycle<=v.distinctCurrent&&typeof v.capacityLimited==="boolean";
 }
