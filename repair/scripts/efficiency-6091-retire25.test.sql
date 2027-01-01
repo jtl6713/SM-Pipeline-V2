@@ -11,19 +11,22 @@ SELECT set_config('request.jwt.claims','{"role":"service_role"}',true);
 DO $test$
 DECLARE r jsonb;
 BEGIN
- r:=public.efficiency_6091_retire25('1ukykH7_3QbIzR6PXSUjw2KuhyYJuPyBQ','claim');
+ BEGIN
+  PERFORM public.efficiency_6091_retire25('1ukykH7_3QbIzR6PXSUjw2KuhyYJuPyBQ','claim'); RAISE EXCEPTION 'catalog-referenced candidate accepted';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'6091 exact eligibility changed' THEN RAISE; END IF; END;
+ r:=public.efficiency_6091_retire25('1s_66Z9y9LgWpA46R6jsHZAf5UCqYKU8-','claim');
  IF r->>'state'<>'claimed' THEN RAISE EXCEPTION 'claim fixture'; END IF;
  BEGIN
-  INSERT INTO public.platform_outputs(id,selected_assets) VALUES('55555555-5555-5555-5555-555555555555',jsonb_build_object('id','1ukykH7_3QbIzR6PXSUjw2KuhyYJuPyBQ'));
+  INSERT INTO public.platform_outputs(id,selected_assets) VALUES('55555555-5555-5555-5555-555555555555',jsonb_build_object('id','1s_66Z9y9LgWpA46R6jsHZAf5UCqYKU8-'));
   RAISE EXCEPTION 'fenced write accepted';
  EXCEPTION WHEN check_violation THEN NULL; END;
  INSERT INTO public.platform_outputs(id,selected_assets) VALUES('55555555-5555-5555-5555-555555555556',jsonb_build_object('id','unrelated'));
- r:=public.efficiency_6091_retire25('1ukykH7_3QbIzR6PXSUjw2KuhyYJuPyBQ','intent');
+ r:=public.efficiency_6091_retire25('1s_66Z9y9LgWpA46R6jsHZAf5UCqYKU8-','intent');
  IF r->>'state'<>'intent' THEN RAISE EXCEPTION 'intent fixture'; END IF;
- r:=public.efficiency_6091_retire25('1ukykH7_3QbIzR6PXSUjw2KuhyYJuPyBQ','verified');
+ r:=public.efficiency_6091_retire25('1s_66Z9y9LgWpA46R6jsHZAf5UCqYKU8-','verified');
  IF r->>'state'<>'trashed' THEN RAISE EXCEPTION 'outcome fixture'; END IF;
  BEGIN
-  PERFORM public.efficiency_6091_retire25('1ukykH7_3QbIzR6PXSUjw2KuhyYJuPyBQ','claim'); RAISE EXCEPTION 'replay accepted';
+  PERFORM public.efficiency_6091_retire25('1s_66Z9y9LgWpA46R6jsHZAf5UCqYKU8-','claim'); RAISE EXCEPTION 'replay accepted';
  EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'6091 retirement transition denied' THEN RAISE; END IF; END;
  BEGIN
   PERFORM public.efficiency_6091_retire25('not_approved','claim'); RAISE EXCEPTION 'unapproved accepted';
