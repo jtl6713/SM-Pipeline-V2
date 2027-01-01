@@ -1853,6 +1853,14 @@ _EXACT_3159_STORAGE_SCOPES = {
 }
 
 
+def _storage_stories_still_held(ctx):
+    """Use the audited route unless both Stories are present and released."""
+    from studio_produce.story_voiceover import still_held_storage
+    targets = _EXACT_3159_STORAGE_SCOPES[ctx["request_id"]][2]
+    found = [row for row in ctx.get("outputs") or [] if row.get("id") in targets]
+    return len(found) != len(targets) or any(still_held_storage(row) for row in found)
+
+
 def _exact_3159_storage_scope(ctx):
     from studio_produce.story_voiceover import (
         HELD_STORAGE_RECOVERY, RECEIPT, storage_recovery_error,
@@ -1988,7 +1996,7 @@ def _verified_story_recovery_scope(ctx: dict[str, Any]) -> str | frozenset[str] 
                 raise StepBlocked("Gantry Story source-bound narration proof missing")
         return GANTRY_OUTPUT
 
-    if ctx.get("request_id") in _EXACT_3159_STORAGE_SCOPES:
+    if ctx.get("request_id") in _EXACT_3159_STORAGE_SCOPES and _storage_stories_still_held(ctx):
         return _exact_3159_storage_scope(ctx)
     if ctx.get("request_id") in _EXACT_3159_HISTORY_SCOPES:
         return _exact_3159_history_scope(ctx)

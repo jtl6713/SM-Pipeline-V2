@@ -691,6 +691,16 @@ def storage_recovery_error(output):
     return STORY_STORAGE_GUARD
 
 
+def still_held_storage(output):
+    """The audited recovery covers a listed Story only while its hold is on.
+
+    Once the owner has had the hold lifted, the Story is an ordinary one and
+    may carry new wording; the exact-identity checks no longer describe it.
+    """
+    return (output.get("id") in HELD_STORAGE_RECOVERY
+            and not (field(output, "Do_Not_Publish") is False and not field_str(output, "Publish_Hold_Reason")))
+
+
 def held_storage_identity(output, parent):
     return (HELD_STORAGE_RECOVERY.get(output.get("id"), (None, None))[0] == parent.get("id")
             and bool(parent.get("id"))
@@ -839,7 +849,7 @@ def storage_guard_clear(client, output, parent):
         cap = story_seconds(output)
         voice = resolve_content_voice_id(parent, client=client)
         digest = fingerprint(parent["id"], voice, story_text_for_output(output, parent), cap)
-        if output.get("id") in HELD_STORAGE_RECOVERY and (
+        if still_held_storage(output) and (
                 not held_storage_identity(output, parent)
                 or HELD_STORAGE_RECOVERY[output["id"]] != (parent["id"], digest)):
             return False
@@ -1039,7 +1049,7 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                 or fingerprint(parent["id"],resolve_content_voice_id(live_parent, client=client),
                     story_text_for_output(current,live_parent),cap)!=digest):
             raise StoryVoiceoverError("Story or parent revision changed before narration preparation")
-        if current.get("id") in HELD_STORAGE_RECOVERY and (
+        if still_held_storage(current) and (
                 not held_storage_identity(current, live_parent)
                 or HELD_STORAGE_RECOVERY[current["id"]] != (live_parent["id"], digest)):
             raise StoryVoiceoverError("Audited held storage recovery identity changed")
