@@ -82,9 +82,60 @@ export function classifyCustomerRecovery({request,job,output=null,opsPaused=fals
   }
   return state(stage,"working","producer_progress_observed",at,now);
 }
+// P0 production ownership is separate from provider retry / notification.
+// Actual producer lease execution is not established by a heartbeat or an alert.
+const PRODUCER=/^spj-[a-f0-9]{12}$/;
+const INCIDENT_STEPS=new Set(["blocked","escalated","failed","error","themes","audio","images","ingest","queue_crops","crops","stamp","render","done"]);
+const INCIDENT_REASONS=new Set(["side_effect_reconciliation_required","media_or_rights_verification_required","producer_blocked","factory_target_exceeded","checkpoint_overdue","progress_unverified","capacity_wait_exceeded"]);
+const OWNER_CHECK_MIN=15*MIN;
+const isIncident=(i,now)=>i&&PRODUCER.test(i.jobId||"")&&INCIDENT_STEPS.has(i.step)&&INCIDENT_REASONS.has(i.reason)&&
+  stamp(i.observedAt,now)&&(!i.jobUpdatedAt||stamp(i.jobUpdatedAt,i.observedAt))&&
+  (!i.enteredAt||stamp(i.enteredAt,i.observedAt))&&(!i.oldestOutputAt||stamp(i.oldestOutputAt,i.observedAt))&&
+  Number.isSafeInteger(i.resumeCount)&&i.resumeCount>=0&&i.resumeCount<=1000&&
+  Array.isArray(i.outputNumbers)&&i.outputNumbers.length<=20&&i.outputNumbers.every(n=>Number.isSafeInteger(n)&&n>0)&&new Set(i.outputNumbers).size===i.outputNumbers.length;
+export function productionIncidentSignal({requestId,job,reason,enteredAt=null,oldestOutputAt=null,outputNumbers=[],now=Date.now(),source="watchdog",ownerChecked=false}){
+  if(!ID.test(requestId||"")||job?.paused===true||job?.heal?.recovery_class==="owner_hold")return null;
+  const incident={jobId:job?.job_id,step:job?.step,reason,observedAt:now,jobUpdatedAt:millis(job?.updated_at,now),enteredAt,oldestOutputAt,
+    resumeCount:Math.max(0,Math.min(1000,Math.trunc(Number(job?.heal?.resume_count)||0))),outputNumbers:[...new Set(outputNumbers)].sort((a,b)=>a-b)};
+  if(!isIncident(incident,now))return null;
+  return {requestId,stage:Object.hasOwn(STAGES,job.step)?job.step:"unknown",source,progressAt:incident.jobUpdatedAt,incident,
+    ownerChecked:ownerChecked===true&&source==="production_owner"};
+}
+function incidentMerge(old,signal,now){
+  const i=signal.incident;
+  if(!i||!isIncident(i,now))return old;
+  if(old&&old.observedAt>i.observedAt)return old;
+  const same=old?.jobId===i.jobId;
+  const earliest=(a,b)=>a&&b?Math.min(a,b):a||b||null;
+  return {...i,enteredAt:earliest(old?.enteredAt,i.enteredAt),oldestOutputAt:earliest(old?.oldestOutputAt,i.oldestOutputAt),
+    outputNumbers:i.outputNumbers.length?i.outputNumbers:same?old.outputNumbers:[],
+    ...(signal.ownerChecked?{ownerCheckedAt:now}:same&&old.ownerCheckedAt?{ownerCheckedAt:old.ownerCheckedAt}:{})};
+}
+// The existing production watchdog uses at most two existing exact slots.
+// Terminal protected jobs are inspected, never resumed as a heartbeat.
+export function selectProductionOwnerTargets(cases,limit,now=Date.now()){
+  return cases.filter(c=>c.state==="open"&&c.incident&&isIncident(c.incident,now)&&
+      (!c.incident.ownerCheckedAt||now-c.incident.ownerCheckedAt>=OWNER_CHECK_MIN))
+    .sort((a,b)=>(a.incident.ownerCheckedAt||0)-(b.incident.ownerCheckedAt||0)||a.firstSeen-b.firstSeen||a.requestId.localeCompare(b.requestId))
+    .slice(0,Math.max(0,Math.min(2,limit))).map(c=>({requestId:c.requestId,jobId:c.incident.jobId,reason:c.incident.reason}));
+}
+export function summarizeProductionAccountability(cases,now=Date.now()){
+  const open=cases.filter(c=>c.state==="open"&&c.incident&&isIncident(c.incident,now));
+  const late=open.filter(c=>c.incident.enteredAt&&now-c.incident.enteredAt>=30*MIN);
+  const observedLate=open.filter(c=>!c.incident.enteredAt&&c.incident.oldestOutputAt&&now-c.incident.oldestOutputAt>=30*MIN);
+  const pending=open.filter(c=>!c.incident.ownerCheckedAt||now-c.incident.ownerCheckedAt>=OWNER_CHECK_MIN);
+  // An owner inspection is not a repair claim. Without downstream evidence
+  // these remain P0 requiring action, even when the responsible lane is alive.
+  return {schema:1,checkedAt:now,openRequests:open.length,distinctKnownOutputNumbers:new Set(open.flatMap(c=>c.incident.outputNumbers)).size,
+    verifiedSlaBreaches:late.length,olderOutputEvidenceWithoutEntryClock:observedLate.length,ownerInspectionOverdue:pending.length,
+    executionUnconfirmed:open.length,oldestKnownAgeSeconds:open.length?Math.floor((now-Math.min(...open.map(c=>c.incident.enteredAt||c.incident.oldestOutputAt||c.firstSeen)))/1000):null,
+    nextAction:open.length?"existing_production_owner_reconcile_exact_dependency_and_judy_verify_factory":"await_new_evidence",
+    coverageComplete:false};
+}
 const validCase=(c,now)=>ID.test(c?.requestId||"")&&(!c.outputId||ID.test(c.outputId))&&
   Object.hasOwn(STAGES,c.stage)&&["open","factory_verified"].includes(c.state)&&
   stamp(c.firstSeen,now)&&stamp(c.lastSeen,now)&&c.lastSeen>=c.firstSeen&&
+  (!c.incident||isIncident(c.incident,now)&&(!c.incident.ownerCheckedAt||stamp(c.incident.ownerCheckedAt,now)))&&
   (!c.checkedAt||stamp(c.checkedAt,now))&&(!c.nudgeAt||stamp(c.nudgeAt,now))&&
   (c.state!=="factory_verified"||stamp(c.verifiedAt,now)&&c.verifiedAt>=c.firstSeen&&Number.isInteger(c.outputCount)&&c.outputCount>0&&c.outputCount<=20);
 export async function readCustomerRecoveryWorklist(bucket,now=Date.now()){
@@ -124,25 +175,26 @@ export async function recordCustomerRecoverySignals(bucket,signals,{now=Date.now
         if(discard){cases.delete(discard.requestId);changed=true;}
         else {result.push({requestId:signal.requestId,status:"capacity_limited",nudge:false});continue;}
       }
-      if(c?.state==="factory_verified"&&signal.source==="watchdog"&&(!stamp(signal.progressAt,now)||signal.progressAt<=c.verifiedAt)){
+      if(c?.state==="factory_verified"&&["watchdog","quality_scan","production_owner"].includes(signal.source)&&(!stamp(signal.progressAt,now)||signal.progressAt<=c.verifiedAt)){
         result.push({requestId:signal.requestId,status:"previously_verified",nudge:false});continue;
       }
       const reopen=c?.state==="factory_verified";
+      const incident=incidentMerge(reopen?null:c?.incident,signal,now);
       const nudge=signal.nudge===true&&(!c?.nudgeAt||now-c.nudgeAt>=15*MIN);
-      if(!c||reopen||nudge||c.stage!==signal.stage||now-c.lastSeen>=15*MIN){
+      if(!c||reopen||nudge||c.stage!==signal.stage||incident!==c.incident||now-c.lastSeen>=15*MIN){
         c={requestId:signal.requestId,outputId:signal.outputId||c?.outputId||null,stage:signal.stage,state:"open",
-          firstSeen:reopen?now:c?.firstSeen??now,lastSeen:now,...(nudge?{nudgeAt:now}:c?.nudgeAt?{nudgeAt:c.nudgeAt}:{}),
+          firstSeen:reopen?now:c?.firstSeen??now,lastSeen:now,...(incident?{incident}:{}),...(nudge?{nudgeAt:now}:c?.nudgeAt?{nudgeAt:c.nudgeAt}:{}),
           ...(!reopen&&c?.checkedAt?{checkedAt:c.checkedAt}:{}),...(!reopen&&c?.observation?{observation:c.observation}:{})};
         cases.set(c.requestId,c);changed=true;
       }
-      result.push({requestId:signal.requestId,status:"retained",nudge,firstSeen:c.firstSeen});
+      result.push({requestId:signal.requestId,status:"retained",nudge,firstSeen:c.firstSeen,...(c.incident?{incidentJobId:c.incident.jobId}:{})});
     }
     return {changed,cases:[...cases.values()],result};
   },now);
 }
 export function selectCustomerRecoveryTargets(cases,limit,now=Date.now()){
-  return cases.filter(c=>c.state==="open"&&(!c.checkedAt||now-c.checkedAt>=30*MIN))
-    .sort((a,b)=>(a.checkedAt||0)-(b.checkedAt||0)||a.firstSeen-b.firstSeen||a.requestId.localeCompare(b.requestId))
+  return cases.filter(c=>c.state==="open"&&(!c.checkedAt||now-c.checkedAt>=(c.incident?15:30)*MIN))
+    .sort((a,b)=>Number(!!b.incident)-Number(!!a.incident)||(a.checkedAt||0)-(b.checkedAt||0)||a.firstSeen-b.firstSeen||a.requestId.localeCompare(b.requestId))
     .slice(0,Math.max(0,Math.min(2,limit))).map(c=>({requestId:c.requestId,contentId:null}));
 }
 // Current independent exact typed plan + authenticated positive Factory proof.
@@ -164,7 +216,8 @@ export async function settleCustomerRecoverySignals(bucket,{targets,report,obser
         obs?.complete===true&&Array.isArray(obs.outputs)&&obs.outputs.length===row.expected_count&&
         new Set(obs.outputs.map(o=>o.id)).size===row.expected_count&&(!c.outputId||obs.outputs.some(o=>o.id===c.outputId))&&
         milestone?.factoryVisibilityVerified===true&&milestone.outputCount===row.expected_count&&
-        milestone.verifiedAt>=checkedAt&&milestone.boundaryAt>=c.firstSeen;
+        milestone.verifiedAt>=checkedAt&&milestone.boundaryAt>=c.firstSeen&&
+        (!c.incident?.outputNumbers.length||c.incident.outputNumbers.every(n=>obs.outputs.some(o=>o.number===n)));
       const next={...c,checkedAt:now,observation:safe?"factory_verified":row?"still_requires_proof":"exact_read_unavailable",
         ...(safe?{state:"factory_verified",verifiedAt:now,outputCount:row.expected_count}:{})};
       changed=true;result.push({requestId:c.requestId,state:next.state,observation:next.observation});return next;
