@@ -5,8 +5,8 @@ import {guardedReadyDispatchOptions,boundedFirstClaimRecovery} from "./ready-pro
 const now=Date.parse("2026-12-22T17:20:52Z");
 const profile_id="rec00000000000001";
 const job=idea_id=>({idea_id,profile_id,status:"queued",stage:"discovered",attempts:0,owner:null,lease_expires_ms:0,next_attempt_ms:0});
-test("guarded minute cadence retains discovery twice and drains R2 without discovery three times",()=>{
-  for(let i=0;i<60;i++)assert.deepEqual(guardedReadyDispatchOptions(i),{queueOnly:i%5>=2,maxScan:100});
+test("guarded minute cadence retains discovery twice and drains R2 without broad discovery three times",()=>{
+  for(let i=0;i<60;i++)assert.deepEqual(guardedReadyDispatchOptions(i),{queueOnly:i%5>=2,maxScan:100,restoreDiscovery:true});
   assert.equal(guardedReadyDispatchOptions(undefined).queueOnly,false);
 });
 test("incident recovery only reads the two protected, existing, unclaimed due NYC queue keys",async()=>{
@@ -27,6 +27,8 @@ test("queue-only dispatch remains on original canonical claim path and skips idl
   const source=await readFile(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
   const dispatcher=source.slice(source.indexOf("async function studioReadyProductionCronResume("),source.indexOf("export { studioReadyProductionCronResume };"));
   assert.match(worker,/studioReadyProductionCronResume\(env, ctx, guardedReadyDispatchOptions\(collectorMinute\)\)/);
+  assert.match(dispatcher,/exactWake \|\| \(queueOnly && options.restoreDiscovery!==true\)/);
+  assert.match(dispatcher,/canonicalAdmissionLease\(e,action,id,token/);
   assert.match(dispatcher,/const discovered = queueOnly \? \[\] : await discoverReadyProductionIdeas/);
   assert.match(dispatcher,/const draftDiscovered = queueOnly \? \[\] : await Promise\.allSettled/);
   assert.match(dispatcher,/if\(selected.length&&!authorization\)\{[\s\S]*?authorization=await resolveStudioCronAuthorization\(env\)/);

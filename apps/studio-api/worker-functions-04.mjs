@@ -12528,8 +12528,17 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   let authorization = options.authorization?.user?.record_id ? options.authorization : null;
   if(!queueOnly&&!authorization)authorization=await resolveStudioCronAuthorization(env);
   if(!queueOnly){stage = "discovery";await recordRun("running");}
-  const temporaryReleases = queueOnly ? [] : await temporaryManualBatchDiscovery(env,authorization,{
-    rest:supabaseRest,lease:runnerWorkerLease,
+  // Historical authorized restoration is metadata-only, not rendering. Its
+  // exact four-reference probe runs each scheduled minute, never on an exact
+  // accepted wake. No broad discovery or authorization read on an idle tick.
+  const temporaryReleases = (exactWake || (queueOnly && options.restoreDiscovery!==true)) ? [] : await temporaryManualBatchDiscovery(env,authorization,{
+    rest:supabaseRest,
+    resolveAuthorization:async()=>authorization=await resolveStudioCronAuthorization(env),
+    lease:async(e,action,id,token)=>{
+      let supported=false;
+      const granted=await canonicalAdmissionLease(e,action,id,token,{onCapabilities:(_ok,restored)=>supported=restored});
+      return {admitted:granted&&supported,released:action==="release"&&granted};
+    },
     readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
     readIdea:id=>airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,id),
     report:status=>console.info("TEMPORARY_MANUAL_RELEASE_5787",status),
