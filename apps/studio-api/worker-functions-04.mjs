@@ -111,7 +111,7 @@ import {
   publishProfilesOverviewGeneration,
 } from "./profiles-overview-refresh.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
-import { advanceFactoryMae10694, MAE_ADVANCE_PROFILE } from "./factory-mae-advance-10694.mjs";
+import { runFactoryMaeQualitySweep } from "./factory-mae-quality-sweep.mjs";
 import {notifyStudioProfileSummary} from "./profile-summary-controller.mjs";
 import {studioInvalidateHotReads,membershipAllowsBrand} from "./worker-functions-01.mjs";
 import { reconcileCreativeMasterAtFactoryApproval } from "./creative-master-factory-guard.mjs";
@@ -16725,16 +16725,17 @@ export async function factoryBatchCronResume(env, ctx = null) {
     await factoryBatchProcess(env, candidate.profileId, candidate.requestId, ctx, { scheduled: true });
     activity.dispatchedProfiles++;
   }
-  // One bounded, exact owner-authorized booking repair, only within the
-  // existing cron capacity and while the profile is not being approved.
-  if (activity.dispatchedProfiles < 5 && !dispatchedProfiles.has(MAE_ADVANCE_PROFILE)
-      && !selected.some(candidate=>candidate.profileId===MAE_ADVANCE_PROFILE)) {
+  // Owner-authorized finite pre-fix Quality sweep shares the existing
+  // profile/output/MAE leases. It never displaces active Factory approvals.
+  if (activity.dispatchedProfiles < 5) {
     try {
-      const outcome=await advanceFactoryMae10694(env);
-      if (["committed","retained"].includes(outcome)) activity.dispatchedProfiles++;
+      const outcome=await runFactoryMaeQualitySweep(env,{
+        busyProfiles:[...dispatchedProfiles,...selected.map(candidate=>candidate.profileId)],
+      });
+      if (!["inactive","idle","complete","busy"].includes(outcome)) activity.dispatchedProfiles++;
     } catch (error) {
       activity.errors++;
-      console.warn("Factory earlier MAE booking deferred",String(error?.message||error).slice(0,140));
+      console.warn("Factory distant MAE Quality sweep deferred",String(error?.message||error).slice(0,140));
     }
   }
   // Do not let completed-with-failures accumulate forever on the active desk.
