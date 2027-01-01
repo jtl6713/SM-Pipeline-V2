@@ -44,6 +44,7 @@ export function factoryBatchFailureRouted(item) {
     typeof audit.reason === "string" && audit.reason.length > 0 &&
     Number.isFinite(Date.parse(audit.at));
 }
+export const isNativeGalleryCountFailure = error => String(error || "") === "Native gallery readiness count disagrees with verified final slides";
 /** One explicitly requested retry of a terminal failed row; no broad replay. */
 export function factoryBatchRetryEligible(item) {
   return item?.status === "failed" && !factoryBatchFailureRouted(item) &&
@@ -638,16 +639,18 @@ export async function factoryBatchDrain(bucket, options) {
     await factoryBatchUnlock(bucket, profileId, owner);
   }
 }
-export async function factoryBatchRetry(bucket, profileId, requestId) {
+export async function factoryBatchRetry(bucket, profileId, requestId, {repairOnly=false}={}) {
   assertBucket(bucket);
   const key = factoryBatchKey(profileId, requestId);
   return cas(bucket, key, job => {
     if (["queued", "running"].includes(job.status)) return null;
-    if (!job.items.some(factoryBatchRetryEligible)) return null;
+    const eligible = item => factoryBatchRetryEligible(item) && (!repairOnly || isNativeGalleryCountFailure(item.error));
+    if (!job.items.some(eligible)) return null;
     return {
       ...job, status: "queued", updated_at: new Date().toISOString(),
-      items: job.items.map(item => factoryBatchRetryEligible(item)
+      items: job.items.map(item => eligible(item)
         ? { ...item, status: "pending", error: null, attempts: 0,
+          ...(isNativeGalleryCountFailure(item.error) ? {gallery_count_repair:true} : {}),
           manual_retry_count: Number(item.manual_retry_count || 0) + 1,
           failure_history: [...(item.failure_history || []), {
             at: new Date().toISOString(), error: item.error || null,
@@ -710,7 +713,7 @@ export async function factoryBatchRetryTransientOnce(bucket, {
  * request or accepted time. No human decision or provider action here.
  */
 export async function factoryBatchRetryOriginalIntentOnce(bucket, {
-  profileId, requestId, recordId, outputId, verifyOriginalIntent,
+  profileId, requestId, recordId, outputId, verifyOriginalIntent, galleryCountRepair=false,
 } = {}) {
   assertBucket(bucket);
   if (!ID.test(String(recordId || "")) || !Number.isSafeInteger(Number(outputId)) ||
@@ -718,7 +721,8 @@ export async function factoryBatchRetryOriginalIntentOnce(bucket, {
   const snapshot = await factoryBatchRead(bucket, profileId, requestId);
   const eligible = item => item?.status === "failed" && !factoryBatchFailureRouted(item) &&
     Number(item.auto_retry_count || 0) === 0 && Number(item.manual_retry_count || 0) === 0 &&
-    String(item.error || "").includes("Native gallery final approval requires a new authenticated Factory submitter and request AFTER the owner hold release");
+    (galleryCountRepair ? isNativeGalleryCountFailure(item.error) :
+      String(item.error || "").includes("Native gallery final approval requires a new authenticated Factory submitter and request AFTER the owner hold release"));
   if (!["completed", "failed"].includes(snapshot?.status) ||
       factoryBatchCounts(snapshot).pending_count) return snapshot;
   const exact = snapshot.items.filter(i => i.id === recordId && Number(i.output_id) === Number(outputId));
@@ -733,10 +737,10 @@ export async function factoryBatchRetryOriginalIntentOnce(bucket, {
     const at = new Date().toISOString();
     return {...job,status:"queued",updated_at:at,items:job.items.map(i=>i.id===recordId ? {
       ...i,status:"pending",error:null,attempts:0,auto_retry_count:1,next_attempt_ms:0,
-      original_intent_recovery:true,
+      ...(galleryCountRepair ? {gallery_count_repair:true} : {original_intent_recovery:true}),
       failure_history:[...(i.failure_history||[]),{at,error:i.error}].slice(-10),
       timeline:[...(i.timeline||[]),{state:"pending",at,attempt:i.total_attempts||0,
-        reason:"verified_original_authenticated_intent_retry"}].slice(-180),
+        reason:galleryCountRepair ? "quality_verified_native_gallery_count_retry" : "verified_original_authenticated_intent_retry"}].slice(-180),
     }:i)};
   });
 }
@@ -852,6 +856,8 @@ export function factoryBatchQualitySignals(job, nowMs = Date.now(), claim = null
   if ((job.items || []).some(item => item.status === "failed" && !factoryBatchFailureRouted(item))) {
     const intentFailures = job.items.filter(item => item.status === "failed" && !factoryBatchFailureRouted(item) && String(item.error || "").includes("Native gallery final approval requires a new authenticated Factory submitter and request AFTER the owner hold release"));
     if (intentFailures.length) signals.push({code:"QA-FACTORY-ORIGINAL-INTENT-2915",safe_auto_recover:true,detail:"Recover only original authenticated post-release consent when current gallery revision is independently unchanged; otherwise fresh human review",output_ids:intentFailures.map(i=>i.output_id)});
+    const countFailures=job.items.filter(item=>factoryBatchRetryEligible(item)&&isNativeGalleryCountFailure(item.error));
+    if(countFailures.length)signals.push({code:"QA-FACTORY-NATIVE-GALLERY-COUNT",safe_auto_recover:true,detail:"Repair only verified final gallery readiness counts and resume original authenticated intent; unchanged media required",output_ids:countFailures.map(i=>i.output_id)});
     signals.push({ code: "QA-FACTORY-BATCH-FAILED-ITEM", safe_auto_recover: false,
       detail: "Failed outputs require inspection or Retry Failed; never retry successful rows" });
     // A Factory item may fail before Airtable has any Platform Output row.
@@ -1226,11 +1232,13 @@ export function factoryBatchTerminalProbeDue(item, nowMs = Date.now()) {
 export function factoryBatchSelectTerminalFailure(job, nowMs = Date.now()) {
   if (!["completed", "failed"].includes(job?.status) || factoryBatchCounts(job).pending_count) return null;
   const due = (job.items || []).filter(item => factoryBatchTerminalProbeDue(item, nowMs));
-  return due.length ? due[Math.floor(nowMs / 60000) % due.length] : null;
+  const repairs = due.filter(i=>factoryBatchRetryEligible(i)&&isNativeGalleryCountFailure(i.error));
+  const pool = repairs.length ? repairs : due;
+  return pool.length ? pool[Math.floor(nowMs / 60000) % pool.length] : null;
 }
 const terminalProbeResultCodes = new Set([
   "invalid_identity", "profile_busy", "state_changed", "ordinary", "authoritative_output_removed",
-  "already_authoritative_success", "verified_supabase_outage_retry_queued", "verified_original_intent_retry_queued",
+  "already_authoritative_success", "verified_supabase_outage_retry_queued", "verified_original_intent_retry_queued", "verified_gallery_count_retry_queued",
   "supabase_retirement_readback_unverified", "supabase_failure_evidence_unavailable", "supabase_failure_identity_unverified",
   "supabase_legacy_failure_identity_unverified", "supabase_failure_requires_fresh_review",
   "supabase_failure_requires_manual_review", "supabase_failure_awaiting_schedule_reconciliation",
@@ -1282,7 +1290,7 @@ export async function factoryBatchFinishTerminalProbe(bucket, { profileId, reque
 export const FACTORY_TERMINAL_ACTIVITY_KEY = "studio/state/recovery-4874/factory-terminal-recovery-5787.v1.json";
 const TERMINAL_ACTIVITY_LIMIT = 24;
 const terminalVerified = new Set(["already_authoritative_success", "authoritative_output_removed"]);
-const terminalQueued = new Set(["one_bounded_retry_queued", "verified_supabase_outage_retry_queued", "verified_original_intent_retry_queued"]);
+const terminalQueued = new Set(["one_bounded_retry_queued", "verified_supabase_outage_retry_queued", "verified_original_intent_retry_queued", "verified_gallery_count_retry_queued"]);
 export async function factoryBatchRecordTerminalActivity(bucket, { item, outcome, nowMs = Date.now() }) {
   const outputId = Number(item?.output_id);
   if (!Number.isSafeInteger(outputId) || outputId <= 0 || !Number.isSafeInteger(nowMs) ||
@@ -1353,8 +1361,11 @@ export function factoryBatchTerminalRecoveryCandidates(jobs, nowMs = Date.now())
     const offset=Math.floor(nowMs/60000)%sorted.length;
     return [...sorted.slice(offset),...sorted.slice(0,offset)];
   };
-  const outage=rotate(eligible.filter(recent)), ordinary=rotate(eligible.filter(c=>!recent(c)));
-  return [...outage.slice(0,3),...ordinary,...outage.slice(3)].slice(0,4);
+  const repair=c=>factoryBatchSelectTerminalFailure(c.job,nowMs) && isNativeGalleryCountFailure(factoryBatchSelectTerminalFailure(c.job,nowMs).error) && factoryBatchRetryEligible(factoryBatchSelectTerminalFailure(c.job,nowMs));
+  const repairs=rotate(eligible.filter(repair));
+  const ordinary=rotate(eligible.filter(c=>!recent(c)&&!repair(c)));
+  const outage=rotate(eligible.filter(c=>recent(c)&&!repair(c)));
+  return [...outage.slice(0,3),...repairs.slice(0,1),...ordinary,...repairs.slice(1),...outage.slice(3)].slice(0,4);
 }
 
 

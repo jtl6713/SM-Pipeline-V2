@@ -403,3 +403,5 @@
 2026-12-31 CT — 0.10.1598-judy-armed-draft-triage: Retain exact receipt-bound linked automatic narrated drafts and pending intake as ready-Idea governance cases until canonical Production entry. R2 projection only, no added database queries or renderer changes.
 
 2026-12-31 CT — 0.10.1599-event-driven-idea-admission: Wake exact committed automatic library/selected-VO and photo-ready admission immediately under existing queue, Runner and authorization fences. Judy independently joins original arming revisions to canonical entry receipts using two fixed bounded R2 reads; no new inventory polling or renderer change.
+
+2026-12-31 CT — 0.10.1600-factory-gallery-repair: Verified final-gallery count reconciliation within existing Factory approval CAS; exact one-shot original-intent Quality retry, no new database discovery, provider dispatch, renderer or Runner restart. Require unchanged source and final slide revision for retries and exact canonical readback.

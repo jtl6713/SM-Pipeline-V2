@@ -655,8 +655,8 @@ export function nativeGalleryInitialReadiness(row, proof) {
   if (hasEvidence || !["", initial, notSelected].includes(current))
     throw Error("Native gallery has prior provider evidence or a progressed stage; reconcile before approval");
   for (const k of ["image_count", "assets_ready_count"]) {
-    if (row[k] != null && row[k] !== 0 && row[k] !== count)
-      throw Error("Native gallery readiness count disagrees with verified final slides");
+    if (row[k] != null && (!Number.isSafeInteger(row[k]) || row[k] < 0))
+      throw Error("Native gallery readiness count is invalid; manual reconciliation required");
   }
   return {image_count:count, assets_ready_count:count, [key]:initial,
     ...(key==="fb_publish_status" ? {image_output_selected:true} : {})};
@@ -665,7 +665,7 @@ export function nativeGalleryInitialReadiness(row, proof) {
 export async function factorySupabaseApproveOutput(env, id, profileId, {
   requestId = "", policy = null, pilotRollout = null,
   approvedByUserRecordId = null, submittedAt = null, originalIntentRecovery = false,
-  supabaseOutageRecovery = false, supabaseOutageWait = false, creativeReview = null,
+  supabaseOutageRecovery = false, supabaseOutageWait = false, galleryCountRepair = false, creativeReview = null,
   verifyImages = verifyReviewImages, reviewCopy = reviewFactoryOutputCopy, onStage = async () => {}, onTiming = async () => {},
 } = {}) {
   // These exact awaited checkpoints are observational only; the canonical
@@ -745,9 +745,13 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   let galleryProof = null;
   if (!pendingHumanReview?.pending) {
     await onTiming("gallery_package_started");
-    galleryProof = await assertSupabaseNativeGalleryPublicationPackage(env, entry.row);
+    galleryProof = await assertSupabaseNativeGalleryPublicationPackage(env, entry.row,{requireRevision:galleryCountRepair});
     await onTiming("gallery_package_finished");
   }
+  if (galleryCountRepair && (!originalIntentCoversSupabaseOutage({requestId,approvedByUserRecordId,submittedAt},entry.row) ||
+      galleryProof?.applicable !== true || galleryProof?.eligible !== true ||
+      !Number.isFinite(galleryProof.latest_slide_updated_ms) || galleryProof.latest_slide_updated_ms > Date.parse(submittedAt)))
+    throw Error("Native gallery Repair & Retry requires unchanged original authenticated review; fresh review required");
   await onTiming("review_media_started");
   const verified = await verifyImages(state.readiness);
   await onTiming("review_media_finished");
@@ -807,6 +811,11 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     ...(row.platform==="TikTok"&&!originalIntentRecovery&&RECORD_ID.test(String(approvedByUserRecordId||""))?{tiktok_forward_schedule:"ordinary-tiktok-v1"}:{}),
   };
   const galleryReadiness = nativeGalleryInitialReadiness(row, galleryProof);
+  const countRepair = Object.hasOwn(galleryReadiness,"image_count") &&
+    ["image_count","assets_ready_count"].some(k=>row[k]!=null && row[k]!==0 && row[k]!==galleryReadiness[k])
+    ? {request_id:requestId, output_number:row.output_number, output_record_id:id,
+      previous_image_count:row.image_count, previous_assets_ready_count:row.assets_ready_count,
+      verified_slide_count:galleryReadiness.image_count, at:stamp, authority:"verified_final_gallery"} : null;
   const fields = {
     ...galleryReadiness,
     output_status: "Approved for Publishing",
@@ -822,6 +831,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
       ...(row.error_messages && typeof row.error_messages === "object" && !Array.isArray(row.error_messages)
         ? row.error_messages : {}),
       ...(entry.keyDate ? {Studio_Key_Date:entry.keyDate.date} : {}),
+      ...(countRepair ? {SM_Quality_Native_Gallery_Count_Reconciliation_v1:countRepair} : {}),
       Review_Decision_At: stamp,
       SM_Factory_Supabase_Approval_Receipt: receipt,
     },
@@ -867,6 +877,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     || Date.parse(String(check.row.scheduled_post_date || "")) !== Date.parse(scheduled.iso)
     || Date.parse(String(check.row.studio_scheduled_at || "")) !== Date.parse(scheduled.iso)
     || Object.entries(galleryReadiness).some(([key,value])=>check.row[key]!==value)
+    || (countRepair && check.row.error_messages?.SM_Quality_Native_Gallery_Count_Reconciliation_v1?.request_id !== requestId)
     || check.row.published_at
     || check.row.error_messages?.SM_Factory_Supabase_Approval_Receipt?.request_id !== requestId
     || check.row.error_messages?.SM_Factory_Supabase_Approval_Receipt?.scheduled !== true) {

@@ -148,7 +148,7 @@ import {
   factoryBatchSelectTerminalFailure, factoryBatchClaimTerminalProbe, factoryBatchFinishTerminalProbe, factoryBatchRecordTerminalActivity, recordFactoryRecoveryInvocation,
   factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied, factoryBatchRecoverExactRetirement,
   factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce, factoryBatchRetryOriginalIntentOnce,
-  factoryBatchRetrySupabaseOutageOnce,
+  factoryBatchRetrySupabaseOutageOnce, isNativeGalleryCountFailure,
   factoryBatchReconcileSupabaseApprovalReceipts,
   factoryBatchLock, factoryBatchUnlock,
   factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
@@ -15589,6 +15589,7 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
                 approvedByUserRecordId: intent?.approvedByUserRecordId || null,
                 submittedAt: intent?.submittedAt || null,
                 originalIntentRecovery: recoveryItem?.original_intent_recovery === true,
+                galleryCountRepair: recoveryItem?.gallery_count_repair === true,
                 supabaseOutageRecovery: recoveryItem?.supabase_outage_recovered === true,
                  supabaseOutageWait: recoveryItem?.supabase_outage_wait === true,
                 creativeReview: originalParent?.records?.find(row=>row.id===id)?.creative_review || null,
@@ -15736,7 +15737,7 @@ export async function factoryBatchSubmitRoute(request, env, authorization, ctx =
     if (!previous || !factoryBatchRolloutAcceptsIds(rollout, previous.items.map(item => item.id))) {
       throw new HttpError(409, "This batch is outside the current rollout and cannot be retried");
     }
-    const job = await factoryBatchRetry(env.STUDIO_MEDIA, profile.id, requestId);
+    const job = await factoryBatchRetry(env.STUDIO_MEDIA, profile.id, requestId,{repairOnly:payload.repair_only===true});
     await factoryBatchProcess(env, profile.id, requestId, ctx);
     return respond(request, env, { ...factoryBatchSummary(job), accepted: true });
   }
@@ -15956,7 +15957,7 @@ async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ct
       const allowed=await resolveWorkingContentProfile(env,authorization,profileId);
       if (allowed?.id!==profileId) throw new HttpError(403,"Profile access is required");
     }
-    const updated=await factoryApprovalGroupRetryFailures(env.STUDIO_MEDIA,requestId);
+    const updated=await factoryApprovalGroupRetryFailures(env.STUDIO_MEDIA,requestId,{repairOnly:payload.repair_only===true});
     for (const child of updated.children.filter(row=>row.failed_count || row.pending_count)) {
       await factoryBatchProcess(env,child.profile_id,child.request_id,ctx);
     }
@@ -16381,6 +16382,19 @@ async function factoryBatchRecoverTerminalFailureImpl(env, profileId, requestId,
         return "supabase_failure_awaiting_schedule_reconciliation";
       if (entry.row.do_not_publish === true) return "supabase_failure_publishing_hold";
       if (!status.eligible) return "supabase_failure_awaiting_system_repair";
+      if (isNativeGalleryCountFailure(item.error)) {
+        const retried=await factoryBatchRetryOriginalIntentOnce(env.STUDIO_MEDIA,{
+          profileId,requestId,recordId:item.id,outputId:item.output_id,galleryCountRepair:true,
+          verifyOriginalIntent:async (job,exact)=>{
+            const parent=job.group_request_id ? await factoryApprovalGroupRead(env.STUDIO_MEDIA,job.group_request_id) : null;
+            const intent=originalFactoryIntent(job,parent);
+            return !!intent && exact.id===entry.row.airtable_record_id &&
+              Number(exact.output_id)===outputId && originalIntentCoversSupabaseOutage(intent,entry.row);
+          },
+        });
+        return retried?.items?.find(row=>row.id===item.id)?.status==="pending"
+          ? "verified_gallery_count_retry_queued" : "supabase_failure_requires_fresh_review";
+      }
       if (!isOriginalIntentFailure(item.error)) return "supabase_failure_requires_manual_review";
       const retried = await factoryBatchRetryOriginalIntentOnce(env.STUDIO_MEDIA,{
         profileId,requestId,recordId:item.id,outputId:item.output_id,
@@ -16636,7 +16650,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
             const job = await factoryBatchRead(env.STUDIO_MEDIA, profileId, requestId);
             if (job && (["queued", "running"].includes(job.status) ||
                 job.items.some(row=>row.status==="failed" && !factoryBatchFailureRouted(row) &&
-                  factoryBatchFailure(new Error(row.error || "")).supabaseOutage))
+                  (factoryBatchFailure(new Error(row.error || "")).supabaseOutage || isNativeGalleryCountFailure(row.error))))
                 && !factoryBatchQualitySignals(job).some(s => s.code === "QA-FACTORY-BATCH-DUPLICATE-ITEM")) {
               candidates.push({ profileId, requestId, job });
             }
@@ -16725,7 +16739,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
       const result = await factoryBatchRecoverTerminalFailure(
         env,candidate.profileId,candidate.requestId,job);
       activity.terminalReturns++;
-      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","verified_supabase_outage_retry_queued","verified_original_intent_retry_queued","already_authoritative_success"].includes(result)) {
+      if (["exception_routed","authoritative_output_removed","one_bounded_retry_queued","verified_supabase_outage_retry_queued","verified_original_intent_retry_queued","verified_gallery_count_retry_queued","already_authoritative_success"].includes(result)) {
         recoveredFailures++;
         console.log("Factory failed approval recovery", candidate.requestId, result);
       }

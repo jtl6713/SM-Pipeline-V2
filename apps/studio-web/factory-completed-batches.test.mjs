@@ -295,3 +295,18 @@ test("a completed retry remains readable until returning to Factory", () => {
   render({view:"active",batches:[batch]});
   assert.equal(nodes.factoryBatchOverallProgress.hidden,true);
 });
+
+
+test("Factory shows Repair & Retry only for a still-repairable native gallery count failure", () => {
+ const {nodes,render}=viewHarness();
+ const item={id:"recTestOutputAAA",output_id:10694,title:"Rainy Day: Frost Science",status:"failed",error:"Native gallery readiness count disagrees with verified final slides"};
+ const batch={...job("fg_galleryRepair","Gallery"),failed_count:1,approved_count:23,can_retry:true,items:[item]};
+ render({view:"active",batches:[batch],totals:{batches:1,failed:1}});
+ assert.equal(nodes.factoryBatchRetry.textContent,"Repair & Retry");
+ assert.match(nodes.factoryBatchDetails.innerHTML,/verifies final slides and reconciles counts/);
+ render({view:"active",batches:[{...batch,items:[{...item,auto_retry_count:1}],can_retry:false}],totals:{batches:1,failed:1}});
+ assert.equal(nodes.factoryBatchRetry.hidden,true);
+ render({view:"active",batches:[{...batch,items:[{...item,error:"Other failure"}]}],totals:{batches:1,failed:1}});
+ assert.equal(nodes.factoryBatchRetry.textContent,"Retry Failed");
+ assert.match(source,/\(repairOnly \? \{repair_only:true\} : \{\}\)/);
+});

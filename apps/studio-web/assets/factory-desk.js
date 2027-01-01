@@ -1837,6 +1837,11 @@
     renderFactoryBatchActivity(state.batch);
   }
 
+  function factoryGalleryRepairEligible(item) {
+    return item?.status === "failed" && item.error === "Native gallery readiness count disagrees with verified final slides" &&
+      Number(item.manual_retry_count || 0) + Number(item.auto_retry_count || 0) < 1;
+  }
+
   function renderFactoryBatchActivity(batch) {
     const previousRows = state.batch?.batches || [];
     const snapshot = factoryBatchActivityEnvelope(batch);
@@ -2059,7 +2064,7 @@
       const resume = factoryPendingGroupResumePayload(latest);
       retry.hidden = listCollapsed || !(resume || (latest?.failed_count > 0 && latest?.can_retry));
       retry.disabled = state.submittingBatch;
-      retry.textContent = state.submittingBatch ? "Checking request…" : resume ? "Resume Pending" : "Retry Failed";
+      retry.textContent = state.submittingBatch ? "Checking request…" : resume ? "Resume Pending" : (latest?.items || []).some(factoryGalleryRepairEligible) ? "Repair & Retry" : "Retry Failed";
     }
     details.hidden = listCollapsed || !state.batchDetailsOpen || !latest;
     const items = Array.isArray(latest?.items) ? latest.items : [];
@@ -2087,6 +2092,7 @@
         failedItems.map(item => '<li><strong>' + esc(item.title || "Output " + item.output_id) + '</strong> · ' +
           esc(factoryProfileLabel(item.profile_id)) + ' · Output ' + esc(item.output_id || item.id) +
           '<p>' + esc(item.error || "No error details were returned.") + '</p>' +
+          (factoryGalleryRepairEligible(item) ? '<small>Repair &amp; Retry verifies final slides and reconciles counts using the original approval. Changed media requires fresh review.</small>' : '') +
           (item.previous_failure_error ? '<small>Previous failure: ' + esc(item.previous_failure_error) + '</small>' : '') +
           '</li>').join('') + '</ul><p>Retry only after checking the failure. A retry is not proof of success.</p></section>' : ""}
       ${retryItems.length ? '<section role="status"><strong>Queued for automatic retry (' + retryItems.length + ')</strong><ul>' +
@@ -3383,7 +3389,8 @@
     }
     // Expose the exact failed outputs before issuing a potentially expensive
     // recovery request. The server maintains the original group/request IDs.
-    const beforeFailed = (batch.items || []).filter(item => item.status === "failed");
+    const repairOnly = (batch.items || []).some(factoryGalleryRepairEligible);
+    const beforeFailed = (batch.items || []).filter(item => repairOnly ? factoryGalleryRepairEligible(item) : item.status === "failed");
     state.inspectedBatchKey = batch.job_id;
     state.batchDetailsOpen = true;
     state.retryBatchNotice = { job_id: batch.job_id,
@@ -3397,6 +3404,7 @@
         method: "POST",
         body: JSON.stringify({
           action: batch.group ? "retry_group" : "retry", request_id: batch.request_id,
+          ...(repairOnly ? {repair_only:true} : {}),
           ...(!batch.group ? {content_profile_id: batch.profile_id} : {}),
         }),
       });

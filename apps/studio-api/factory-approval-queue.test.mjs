@@ -1355,3 +1355,33 @@ test("Factory natural invocation preserves terminal history and rejects stale in
  assert.equal(await recordFactoryRecoveryInvocation(b,{...invocation,startedAt:now+2,settledAt:now+3},now+3),"recorded");
  d=await readFactoryTerminalActivity(b,now+4);assert.equal(d.invocation.settledAt,now+3);assert.equal(d.unresolvedOrRouted,1);
 });
+
+
+test("Quality native gallery repair is exact, one-shot and preserves all other outcomes",async()=>{
+ const bucket=new FakeR2(), message="Native gallery readiness count disagrees with verified final slides";
+ await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,3),submittedBy:"recAuthUser123456"});
+ await factoryBatchDrain(bucket,{profileId,requestId,approve:async id=>{if(id===records[0].id)throw Error(message);if(id===records[1].id)throw Error("other failure");}});
+ const retry={profileId,requestId,recordId:records[0].id,outputId:records[0].output_id,galleryCountRepair:true};
+ const denied=await factoryBatchRetryOriginalIntentOnce(bucket,{...retry,verifyOriginalIntent:async()=>false});
+ assert.equal(denied.items[0].status,"failed");
+ const queued=await factoryBatchRetryOriginalIntentOnce(bucket,{...retry,verifyOriginalIntent:async()=>true});
+ assert.equal(queued.items[0].gallery_count_repair,true);
+ assert.equal(queued.items[0].failure_history.at(-1).error,message);
+ assert.equal(queued.items[1].status,"failed");
+ assert.equal(queued.items[2].status,"approved");
+ assert.equal(queued.submitted_by,"recAuthUser123456");
+ await factoryBatchDrain(bucket,{profileId,requestId,approve:async()=>{throw Error(message);}});
+ const again=await factoryBatchRetryOriginalIntentOnce(bucket,{...retry,verifyOriginalIntent:async()=>true});
+ assert.equal(again.items[0].status,"failed");
+ assert.equal(again.items[0].auto_retry_count,1);
+});
+test("manual Repair & Retry queues only count failures in a mixed original batch",async()=>{
+ const bucket=new FakeR2(), message="Native gallery readiness count disagrees with verified final slides";
+ await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,3)});
+ await factoryBatchDrain(bucket,{profileId,requestId,approve:async id=>{if(id===records[0].id)throw Error(message);if(id===records[1].id)throw Error("other failure");}});
+ const queued=await factoryBatchRetry(bucket,profileId,requestId,{repairOnly:true});
+ assert.equal(queued.items[0].gallery_count_repair,true);
+ assert.equal(queued.items[0].status,"pending");
+ assert.equal(queued.items[1].status,"failed");
+ assert.equal(queued.items[2].status,"approved");
+});
