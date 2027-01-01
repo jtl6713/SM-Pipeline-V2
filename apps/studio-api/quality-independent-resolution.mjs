@@ -58,7 +58,7 @@ export async function archiveIndependentPublication(bucket,proof,now){
   if(!existing||!Number.isSafeInteger(existing.size)||existing.size>4096)return false;
   const saved=await existing.json();
   return saved?.schema===1&&saved.source===record.source&&validPublicationProof(saved.proof,now)&&
-   ["id","profileId","platform","disposition","checkedAt","firstSeen","resolvedAt","verifiedAt"].every(k=>saved.proof[k]===proof[k]);
+   ["id","profileId","platform","disposition","checkedAt","firstSeen","resolvedAt"].every(k=>saved.proof[k]===proof[k]);
  }catch{return false;}
 }
 export async function verifyIndependentPublication({ledger,prior,bucket,archive,now}){
