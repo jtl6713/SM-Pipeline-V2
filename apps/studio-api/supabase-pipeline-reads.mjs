@@ -6528,6 +6528,8 @@ export function mapAirtableProfileToSupabase(record, { organizationId = null, br
     Default_Hashtags: profileText(f("Default_Hashtags")),
     TikTok_Handle: profileText(f("TikTok_Handle")),
     Profile_Key: profileText(f("Profile_Key")),
+    // New Studio settings (#6221) must survive a profile save from the current Studio.
+    ...Object.fromEntries(Object.entries(record?.fields || {}).filter(([key]) => key.startsWith("Studio_Next_"))),
   };
   return {
     airtable_record_id: record.id,

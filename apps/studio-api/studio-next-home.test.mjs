@@ -35,9 +35,15 @@ test("one RPC scoped to the signed-in organization", async () => {
 test("the route sits behind authorization and the function is service-role only and read only", () => {
   const worker = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   assert.ok(worker.indexOf('"/api/next/home"') > worker.indexOf('"Studio membership required"'));
-  const sql = readFileSync(new URL("../../supabase/migrations/20270101193000_studio_next_ideas_6221.sql", import.meta.url), "utf8");
-  const home = sql.slice(0, sql.indexOf("-- Saves one number"));
+  const sql = readFileSync(new URL("../../supabase/migrations/20270101230000_studio_next_open_profiles_6221.sql", import.meta.url), "utf8");
+  const home = sql.slice(0, sql.indexOf("-- Saves one of two"));
   assert.match(home, /language sql stable/);
   assert.match(sql, /revoke all on function public\.studio_next_home\(text\) from public, anon, authenticated;/);
   assert.doesNotMatch(home, /\b(insert|update|delete)\b (into|from|public)/i);
+});
+test("only a profile the server opened can be changed, and only its ideas carry full text", () => {
+  const idea = id => ({ id: "r" + id, profile_id: id, title: "T", summary: "One. Two." });
+  const home = shapeNextHome({ profiles: [row({ can_edit: true, auto_approve: true }), row({ id: "recB" }), row({ id: "recC", can_edit: "true" })], ideas: [idea("recA"), idea("recB"), idea("recC")] });
+  assert.deepEqual(home.profiles.map(p => [p.can_edit, p.auto_approve]), [[true, true], [false, false], [false, false]]);
+  assert.deepEqual(home.ideas.map(i => i.text), ["One. Two.", undefined, undefined]);
 });

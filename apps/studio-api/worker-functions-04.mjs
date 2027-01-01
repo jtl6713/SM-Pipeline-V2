@@ -7180,7 +7180,7 @@ export async function studioIdeaEnabledProfile(env, authorization, profileId) {
 }
 /*__STUDIO_WORKER_END:studioIdeaEnabledProfile__*/
 
-export async function studioIdeaCreateBatch(env, profile, count, quality, authorization, sourcingMode = "balanced") {
+export async function studioIdeaCreateBatch(env, profile, count, quality, authorization, sourcingMode = "balanced", extraFields = {}) {
   const stamp = new Date().toISOString();
   const random = crypto.randomUUID().split("-")[0].toUpperCase();
   const batchId = `IDEAS-${stamp.slice(0, 10).replace(/-/g, "")}-${random}`;
@@ -7197,6 +7197,7 @@ export async function studioIdeaCreateBatch(env, profile, count, quality, author
         Requested_At: stamp,
         Requested_By: authorization?.email || null,
         Content_Profile: [profile.id],
+        ...extraFields,
       }}],
       typecast: true,
     }),

@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { handleNextWrite, ideaFromText, isNextWrite, practiceScope } from "./studio-next-ideas.mjs";
+import { handleNextWrite, ideaFromText, isNextWrite, openScope } from "./studio-next-ideas.mjs";
 import { resolveAuthorizedContentProfiles } from "./worker-functions-01.mjs";
 
 const PRACTICE = "recPractice000001", REAL = "recT2rbKX3MF7cVFU", IDEA = "recIdea0000000001";
+let realFields = {};
 const auth = { authorized: true, organization: { record_id: "recOrg00000000001" }, permissions: {} };
 const profile = (extra = {}) => ({ id: PRACTICE, fields: { Studio_Next_Practice: true, Active: false, Organization: ["recOrg00000000001"], ...extra } });
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -12,32 +13,36 @@ function setup(found = profile()) {
   const calls = [];
   const record = name => async (request, env, url) => { calls.push([name, request.method, new URL(request.url).pathname, await request.json(), env.__contentProfilesCache.map(p => p.id), url?.pathname]); return "ok"; };
   return { calls, deps: { HttpError, requirePermission: (_a, p) => calls.push(["need", p]), respond: (_r, _e, data) => data,
-    readProfile: async (_e, id) => (id === found?.id ? found : id === REAL ? { id: REAL, fields: { Active: true, Organization: ["recOrg00000000001"] } } : null),
+    readProfile: async (_e, id) => (id === found?.id ? found : id === REAL ? { id: REAL, fields: { Active: true, ...realFields, Organization: ["recOrg00000000001"] } } : null),
     createIdea: async (request, env) => record("create")(request, env), updateIdea: record("update"), deleteIdea: record("delete"),
-    saveTarget: async (_e, input) => { calls.push(["target", input]); return input.target; } } };
+    saveOption: async (_e, input) => { calls.push([input.option, input.profileId, input.value]); return input.value; } } };
 }
 const run = (method, path, body, s) => {
   const url = new URL("https://studio.test" + path);
   return handleNextWrite(new Request(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), { A: 1 }, url, auth, null, s.deps);
 };
 
-test("a real profile can never be changed, whatever ID the browser sends", async () => {
+test("a real profile that is not open can never be changed, whatever ID the browser sends", async () => {
   for (const id of [REAL, "recUnknown0000001", "", "x"]) {
     const s = setup();
-    for (const [method, path] of [["POST", "/api/next/ideas"], ["POST", `/api/next/ideas/${IDEA}/approve`], ["DELETE", "/api/next/ideas/" + IDEA], ["PUT", "/api/next/target"]])
-      await assert.rejects(run(method, path, { profile_id: id, text: "x", target: 400 }, s), e => e.status === 403);
+    for (const [method, path] of [["POST", "/api/next/ideas"], ["POST", `/api/next/ideas/${IDEA}/approve`], ["DELETE", "/api/next/ideas/" + IDEA], ["PUT", "/api/next/target"], ["PUT", "/api/next/auto-approve"], ["POST", "/api/next/find"]])
+      await assert.rejects(run(method, path, { profile_id: id, text: "x", target: 400, on: true, new: 5, refresh: 0 }, s), e => e.status === 403);
     assert.deepEqual(s.calls, []);
   }
 });
-test("the practice scope refuses an active, unmarked or foreign profile", () => {
-  assert.equal(practiceScope({}, profile({ Active: true }), auth), null);
-  assert.equal(practiceScope({}, profile({ Studio_Next_Practice: "true" }), auth), null);
-  assert.equal(practiceScope({}, profile({ Organization: ["recOther000000001"] }), auth), null);
-  assert.equal(practiceScope({}, profile(), {}), null);
+test("only the inactive practice profile or an opened active profile of this organization is reachable", () => {
+  assert.equal(openScope({}, profile({ Active: true }), auth), null);
+  assert.equal(openScope({}, profile({ Studio_Next_Practice: "true" }), auth), null);
+  assert.equal(openScope({}, profile({ Organization: ["recOther000000001"] }), auth), null);
+  assert.equal(openScope({}, profile(), {}), null);
+  // An open flag on an inactive profile, or a practice flag on an active one, opens nothing.
+  assert.equal(openScope({}, profile({ Studio_Next_Practice: undefined, Studio_Next_Open: true }), auth), null);
+  for (const value of ["true", 1, undefined]) assert.equal(openScope({}, profile({ Active: true, Studio_Next_Open: value }), auth), null);
+  assert.equal(openScope({}, profile({ Active: true, Studio_Next_Open: true }), auth).__contentProfilesCache.length, 1);
 });
 test("the existing authorization sees only the practice profile, and the shared env is untouched", async () => {
   const env = { A: 1 };
-  const scope = practiceScope(env, profile(), auth);
+  const scope = openScope(env, profile(), auth);
   assert.deepEqual((await resolveAuthorizedContentProfiles(scope, auth)).map(p => p.id), [PRACTICE]);
   assert.deepEqual(env, { A: 1 });
 });
@@ -101,6 +106,24 @@ test("only the intended methods are writes, behind sign-in and the origin check"
   const at = worker.indexOf("handleNextWrite(request");
   assert.ok(at > worker.indexOf('"Studio membership required"'));
   assert.match(worker.slice(at - 200, at), /assertWriteRequest\(request, env\)/);
-  const sql = readFileSync(new URL("../../supabase/migrations/20270101193000_studio_next_ideas_6221.sql", import.meta.url), "utf8");
-  assert.match(sql, /and not p\.active and p\.platform_setup->'Studio_Next_Practice' = 'true'::jsonb/);
+  const sql = readFileSync(new URL("../../supabase/migrations/20270101230000_studio_next_open_profiles_6221.sql", import.meta.url), "utf8");
+  assert.match(sql, /case when p\.active then p\.platform_setup->'Studio_Next_Open' = 'true'::jsonb\s+else p\.platform_setup->'Studio_Next_Practice' = 'true'::jsonb end/);
+  assert.match(sql, /revoke all on function public\.studio_next_set_option\(text, text, text, jsonb\) from public, anon, authenticated;/);
+});
+test("an opened real profile can be used, and only that one is in reach", async () => {
+  realFields = { Studio_Next_Open: true };
+  try {
+    const s = setup();
+    await run("POST", "/api/next/ideas", { profile_id: REAL, text: "The river at dusk" }, s);
+    assert.deepEqual([s.calls[1][3].content_profile_id, s.calls[1][3].production_mode, s.calls[1][4]], [REAL, "manual", [REAL]]);
+  } finally { realFields = {}; }
+});
+test("auto approve is saved as an exact on or off, by someone who may approve", async () => {
+  const s = setup();
+  assert.deepEqual(await run("PUT", "/api/next/auto-approve", { profile_id: PRACTICE, on: true }, s), { ok: true, auto_approve: true });
+  assert.deepEqual(s.calls, [["need", "production_configure"], ["need", "ideas_promote"], ["auto_approve", PRACTICE, true]]);
+  for (const on of ["true", 1, null, undefined]) await assert.rejects(run("PUT", "/api/next/auto-approve", { profile_id: PRACTICE, on }, setup()), e => e.status === 400);
+});
+test("an idea on hold says so", async () => {
+  await assert.rejects(approval({ row: waiting({ Candidate_Status: "On Hold" }) }).go(), e => e.status === 409 && /on hold/.test(e.message));
 });

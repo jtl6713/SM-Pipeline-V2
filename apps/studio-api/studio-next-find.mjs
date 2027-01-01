@@ -1,5 +1,5 @@
 /**
- * New Studio "Let Studio find ideas" (#6221), practice profile only.
+ * New Studio "Let Studio find ideas" (#6221).
  *
  * Uses the existing idea batch records and the existing durable queue on the
  * production machine. That queue takes at most 10 ideas per job and runs one
@@ -27,13 +27,15 @@ export function searchProgress(rows, now = Date.now()) {
   const run = dated.filter(row => newest - row.at <= 60_000);
   const sum = key => run.reduce((total, row) => total + (Number(row[key]) || 0), 0);
   const open = run.filter(row => ["Pending", "Running"].includes(row.status));
-  return { ok: true, started_at: newest ? new Date(newest).toISOString() : null, requested: sum("requested_count"), found: sum("generated_count"),
+  // Ideas from a search without the marker went straight into production.
+  const auto = run.filter(row => row.waits !== true).reduce((total, row) => total + (Number(row.generated_count) || 0), 0);
+  return { ok: true, auto, started_at: newest ? new Date(newest).toISOString() : null, requested: sum("requested_count"), found: sum("generated_count"),
     searching: open.length > 0 && now - newest < OPEN_MS, unfinished: open.length > 0 && now - newest >= OPEN_MS };
 }
 
 const readRuns = (env, profileId, rest) => rest(env,
   `idea_batches?content_profile_airtable_id=eq.${encodeURIComponent(profileId)}&requested_at=gte.${encodeURIComponent(new Date(Date.now() - 60 * 60 * 1000).toISOString())}`
-  + "&select=status,requested_count,generated_count,requested_at&order=requested_at.desc&limit=10");
+  + "&select=status,requested_count,generated_count,requested_at,waits:fields->Waits_For_Tick&order=requested_at.desc&limit=10");
 
 export async function readSearch(env, profileId, { rest = supabaseRest } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Search status unavailable");
@@ -65,9 +67,18 @@ export async function startSearch(env, { profile, body, authorization }, { HttpE
   if (body.refresh > 0 && String(profile.fields.Subject || "").trim()) throw new HttpError(409, `${name} has no photos to refresh from yet. Choose New ideas`);
   if (!/^https:\/\//.test(String(env.PIPELINE_RUNNER_URL || "")) || !env.PIPELINE_RUNNER_SHARED_SECRET) throw new HttpError(503, "Studio can't look for ideas right now");
   if ((await readSearch(env, profile.id, { rest })).searching) throw new HttpError(409, "Studio is already finding ideas. Wait for it to finish");
+  // Every idea waits for the user's tick. Auto approve skips it for refresh
+  // ideas only, and only when this request asks and the profile has it saved.
+  const auto = body.auto_approve === true && profile.fields.Studio_Next_Auto_Approve === true;
   let queued = 0;
   for (const job of plan) {
-    const batch = await createBatch(env, profile, job.count, "Highest Quality", authorization, job.mode);
+    const waits = !(auto && job.mode === "existing");
+    const batch = await createBatch(env, profile, job.count, "Highest Quality", authorization, job.mode, waits ? { Waits_For_Tick: true } : {});
+    // Without the saved marker these ideas would go straight into production.
+    if (waits && batch?.fields?.Waits_For_Tick !== true) {
+      await updateBatch(env, batch.id, { Status: "Failed", Completed_At: new Date().toISOString(), Error: "The tick marker was not saved" }).catch(() => {});
+      break;
+    }
     const result = await queueJob(env, batch, profile.id, job, send);
     if (result !== "refused") { queued += job.count; continue; }
     await updateBatch(env, batch.id, { Status: "Failed", Completed_At: new Date().toISOString(), Error: "The idea queue refused this request" }).catch(() => {});
