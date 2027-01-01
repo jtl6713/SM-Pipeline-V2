@@ -1,5 +1,5 @@
 import {IDEA_ARMING_EVENTS_KEY,HANDOFF_PROOF_KEY,verifyIdeaAdmissionEvents} from "./idea-admission-event-evidence.mjs";
-import {MAX_PUBLICATION_RECEIPT_READS,verifyIndependentPublication,validIndependentPublication,verifyIndependentFactory,validIndependentFactory} from "./quality-independent-resolution.mjs";
+import {MAX_PUBLICATION_RECEIPT_READS,archiveIndependentPublication,verifyIndependentPublication,validIndependentPublication,verifyIndependentFactory,validIndependentFactory} from "./quality-independent-resolution.mjs";
 // Independent Quality Agent governance; only existing R2 evidence. No native
 // admission, publishing, DB reads, media download, lease change or extra cron.
 export const GOVERNANCE_PROFILES=Object.freeze(["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recpNlNn6U6eq0M9r","recgtK8Z7eNADNtVy"].sort());
@@ -154,7 +154,7 @@ export async function collectQualityGovernance(bucket,{readActivity,readHome,rep
   safe(()=>boundedObject(bounded,READY)),safe(()=>boundedObject(bounded,SAVED)),safe(()=>boundedObject(bounded,PROJECTION)),safe(()=>boundedObject(bounded,IDEA_ARMING_EVENTS_KEY)),safe(()=>boundedObject(bounded,HANDOFF_PROOF_KEY))
  ]);
  const at=clock(),prior=sources.qualityState?.governance?.independentVerification;
- const publicationVerification=await verifyIndependentPublication({ledger:sources.ledger,prior:prior?.publication,bucket:bounded,now:at});
+ const publicationVerification=await verifyIndependentPublication({ledger:sources.ledger,prior:prior?.publication,bucket:bounded,archive:proof=>archiveIndependentPublication(bucket,proof,at),now:at});
  const factoryVerification=verifyIndependentFactory({observations:fanoutObservations,prior:prior?.factory,boundary:sources.boundary,
   projection,qualityState:sources.qualityState,now:at});
  return evaluateQualityGovernance({activity,head,ready,saved,projection,report,receipt,budget:bounded.budget(),publicationVerification,factoryVerification,armingEvents,handoffProof},clock());
@@ -166,7 +166,11 @@ function retainIndependentEvidence(previous,next){
  if(!previous?.independentVerification)return next.independentVerification;
  const old=previous.independentVerification,p=next.independentVerification.publication,f=next.independentVerification.factory;
  const verified=new Map(old.publication.verified.map(r=>[r.id,r]));
- let publicationCapacity=old.publication.capacityLimited||p.capacityLimited;
+ let publicationCapacity=p.capacityLimited;
+ // The current invocation only removes exact historical revisions for which
+ // immutable archive acknowledgement was obtained; do not resurrect them
+ // from the older CAS state or remove a concurrently newer proof.
+ for(const r of p.archived??[]){const prior=verified.get(r.id);if(prior?.checkedAt===r.checkedAt&&prior.verifiedAt===r.verifiedAt)verified.delete(r.id);}
  for(const r of p.verified){const prior=verified.get(r.id);if(prior?.checkedAt>=r.checkedAt)continue;
   if(!prior&&verified.size>=80){publicationCapacity=true;continue;}verified.set(r.id,r);}
  const publication=[...verified.values()];
