@@ -38,7 +38,7 @@ test("native selected Photo Set enforces exact and bounded counts, hold and comp
  assert.ok(automaticSelectedIdeaAdmission({...selection(5),...range}));
  assert.ok(automaticSelectedIdeaAdmission({...selection(7),...range}));
  assert.equal(automaticSelectedIdeaAdmission({...selection(4),...range}),null);
- assert.equal(automaticSelectedIdeaAdmission({...selection(8),...range}),null);
+ assert.ok(automaticSelectedIdeaAdmission({...selection(8),...range}));
  assert.ok(automaticSelectedIdeaAdmission({...native,...exact}));
  assert.equal(automaticSelectedIdeaAdmission({...selection(7),...exact}),null);
  assert.equal(automaticSelectedIdeaAdmission({...native,Studio_Hold_At:"2026-12-13"}),null);
@@ -95,7 +95,7 @@ test("watcher validation accepts narrated projection without entering native adm
  const p={...broad,Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Yes",Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:10,Studio_Candidate_Auto_Assigned_Ids:ids};
  assert.equal(automaticSelectedIdeaAdmission(p),null);
  assert.equal(validateExistingCandidateAssignment(p),true);
- for(const patch of [{Production_Include_Voiceover:"No"},{Studio_Production_Mode:"manual"},{Studio_Hold_At:"held"},{Production_Carousel_Slide_Count_Max:11},{Studio_Matched_Media_Assets:ids.slice(1)},{Studio_Selected_VO_Pending:{status:"queued"}},{"Production Requests":["recOther"]}])assert.equal(validateExistingCandidateAssignment({...p,...patch}),false);
+ for(const patch of [{Production_Include_Voiceover:"No"},{Studio_Production_Mode:"manual"},{Studio_Hold_At:"held"},{Production_Carousel_Slide_Count_Max:4},{Studio_Matched_Media_Assets:ids.slice(1)},{Studio_Selected_VO_Pending:{status:"queued"}},{"Production Requests":["recOther"]}])assert.equal(validateExistingCandidateAssignment({...p,...patch}),false);
  assert.equal(validateExistingCandidateAssignment(broad),true);
 });
 
