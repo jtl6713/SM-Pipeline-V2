@@ -4,3 +4,5 @@ Source implementation e6f58998c81cd1e9cdbcc755560ae3e97d3ecf82
 Ready 25 / 10,170,277,639 bytes; 24 canonical writer fences; service role RPC only.
 Operator: Efficiency Agent; owner approved exact 25, exclude remaining four.
 Recoverable Drive Trash only; conditional provider canary; no renderer operations; single attempt.
+
+Revision 2: run 53073025208 stopped prior to claim/physical mutation; production readback 25 ready. Exact prior journal must have no individual intents. Use previously approved #3498 compare/readback/rollback for this specific owner-approved historical batch; canonical writer fences retained. No conditional-support claim.
