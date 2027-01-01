@@ -37,7 +37,7 @@ jobs:
           end=source.index('        else:main() # SELFTEST_END',start)+len('        else:main() # SELFTEST_END')
           source=source[source.index('import hashlib'):start]+'        main()'+source[end:]
           source='\n'.join(line for line in source.splitlines() if line.strip() and not line.lstrip().startswith('#')).encode()
-          packed=base64.b85encode(lzma.compress(source,preset=9)).decode()
+          packed=base64.b85encode(lzma.compress(source,format=lzma.FORMAT_ALONE,filters=[{'id':lzma.FILTER_LZMA1,'dict_size':65536,'lc':3,'lp':0,'pb':0,'mode':lzma.MODE_NORMAL,'nice_len':273,'mf':lzma.MF_BT4,'depth':512}])).decode()
           workflow=Path('.github/workflows/issue4874-c2890-bradbury-revision-recovery.yml').read_text()
           raw=workflow.split('command=r'+chr(34)*3,1)[1].split(chr(34)*3,1)[0]
           command='\n'.join(line.strip() for line in raw.splitlines()).replace('@'+'@PACKED@@',packed).replace('@'+'@HASH@@','a'*64)
@@ -75,13 +75,12 @@ jobs:
           end=source.index('        else:main() # SELFTEST_END',start)+len('        else:main() # SELFTEST_END')
           source=source[source.index('import hashlib'):start]+'        main()'+source[end:]
           source='\n'.join(line for line in source.splitlines() if line.strip() and not line.lstrip().startswith('#')).encode()
-          packed=base64.b85encode(lzma.compress(source,preset=9)).decode()
+          packed=base64.b85encode(lzma.compress(source,format=lzma.FORMAT_ALONE,filters=[{'id':lzma.FILTER_LZMA1,'dict_size':65536,'lc':3,'lp':0,'pb':0,'mode':lzma.MODE_NORMAL,'nice_len':273,'mf':lzma.MF_BT4,'depth':512}])).decode()
           expected=hashlib.sha256(source).hexdigest()
-          command=r"""$ErrorActionPreference='Stop';
-          cd 'D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
-          $env:PYTHONPATH="$pwd";$env:PYTHONDONTWRITEBYTECODE='1'
-          & .\.venv\Scripts\python.exe -c 'import lzma,base64,hashlib,sys;b=lzma.decompress(base64.b85decode(sys.argv[1]));assert hashlib.sha256(b).hexdigest()==sys.argv[2];exec(b)' '@@PACKED@@' '@@HASH@@'
-          if ($LASTEXITCODE -ne 0){throw 'failed'}"""
+          command=r"""cd 'D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service' -ErrorAction Stop
+          $env:PYTHONPATH=$pwd
+          & .\.venv\Scripts\python.exe -B -c 'import lzma,base64,hashlib,sys;b=lzma.decompress(base64.b85decode(sys.argv[1]));assert hashlib.sha256(b).hexdigest()==sys.argv[2];exec(b)' '@@PACKED@@' '@@HASH@@'
+          exit $LASTEXITCODE"""
           command='\n'.join(line.strip() for line in command.splitlines()).replace("@@PACKED@@",packed).replace("@@HASH@@",expected)
           assert len(command)<8000,"Ops command size"
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
