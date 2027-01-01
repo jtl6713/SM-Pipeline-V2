@@ -10943,7 +10943,12 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         ? await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx,
             {recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true,
               resumeExistingProducerOnly:photoWaitRecovery || nativeSelectedRecovery})
-        : await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx);
+        : guardedSelectedPhotoOnly && selectedPhotoReviewFanout(f(latest,"Production_Notes"),"Submitted")
+          // All six destinations can already exist, so routed_count can be
+          // zero. Resume the original job immediately after canonical readback;
+          // do not run P2/P3 again beside its selected-photo producer.
+          ? await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx,{resumeExistingProducerOnly:true})
+          : await finalizeProductionRequestPromotion(env, latest.id, currentIdea, ctx);
       if (String(f(finalized?.requestRecord, "Request_Status") || "") === "Promoted") {
         if(agentEvaluation)agentEvaluation.confirmedPromoted++;
         // Only a confirmed Promoted readback clears the recovery error.
@@ -10959,7 +10964,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         }).catch((diagnosticError) => console.warn("Studio approval recovery success diagnostic failed", latest.id, diagnosticError));
         // I4 already exists. Resume only the existing, now-linked production
         // request; never create another content item or replay I3.
-        if (!photoWaitRecovery && !nativeSelectedRecovery && (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0)) {
+        if (!photoWaitRecovery && !nativeSelectedRecovery && !(guardedSelectedPhotoOnly && selectedPhotoReviewFanout(f(latest,"Production_Notes"),"Submitted")) && (libraryRecovery || Number(finalized.outputFanout?.routed_count || 0) > 0)) {
           try { await enqueueStudioProductionJob(env, latest.id, { resume: true }); } catch {}
         }
         console.info("Studio Submitted approval independently recovered", latest.id, currentParent.id, {
