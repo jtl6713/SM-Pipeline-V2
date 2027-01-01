@@ -13593,10 +13593,12 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
       // Explicit resume resets the Runner governor's queued backoff/paused
       // streak; do not use it as a heartbeat for every stale request.
       // Existing bounded blocked-job recovery still needs terminal resume.
-      const recoveredSelectedWake=!isBlocked&&currentStatus==="Promoted"&&studioPhase6WriteSource(env)==="supabase"
+      const recoveredSelectedWake=!isBlocked&&step==="stamp"&&currentStatus==="Promoted"&&env.STUDIO_MEDIA&&studioPhase6WriteSource(env)==="supabase"
         ? await reserveRecoveredSelectedPhotoProducerWake(env.STUDIO_MEDIA,record,job,now).catch(()=>false)
         : false;
-      const payload = await enqueueStudioProductionJob(env, requestId, { resume: isBlocked || recoveredSelectedWake });
+      const payload = recoveredSelectedWake
+        ? await enqueueStudioProductionJob(env, requestId, { resume: true })
+        : await enqueueStudioProductionJob(env, requestId, { resume: isBlocked });
       const accepted = payload?.payload?.accepted === true || payload?.accepted === true;
       pulses.push({
         key: "STUDIO_PRODUCE",
