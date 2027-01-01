@@ -495,3 +495,16 @@ test("#3096 dense MAE planning remains deterministic across DST, cache churn and
     assert.ok(elapsed<3000,"dense 90-day planner exceeded 3s CPU budget");
   }
 });
+
+
+test("Factory booking fills a verified early MAE closing before a distant opening; bulk spread remains unchanged", () => {
+  const zone = "America/New_York", now = new Date("2027-01-01T06:17:00Z");
+  const occupied = fillMaeHorizon(zone, {year:2027,month:1,day:1}, 89);
+  const base = {timeZone:zone, now, occupiedMs:occupied, horizonDays:90};
+  assert.equal(dayOf(maeScheduleNextSlot(base).iso,zone),"2027-03-31");
+  assert.equal(maeScheduleNextSlot({...base,preferEarlierMaeDay:true}).iso,"2027-01-01T12:00:00.000Z");
+  // An actual occupied closing cannot be reused, including cross-output type platform occupancy.
+  const first = Date.parse("2027-01-01T12:00:00Z");
+  assert.equal(maeScheduleNextSlot({...base,platformOccupiedMs:[...occupied,first],preferEarlierMaeDay:true}).iso,"2027-01-01T18:00:00.000Z");
+  assert.equal(maeScheduleNextSlot({...base,preferEarlierMaeDay:true,leadMs:6*3600000}).iso,"2027-01-01T18:00:00.000Z");
+});

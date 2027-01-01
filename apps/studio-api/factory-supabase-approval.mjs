@@ -537,7 +537,7 @@ export function keyDateMetaInterlaneSlot({zone, now, row, reservations}) {
   return best ? new Date(best.ms).toISOString() : "";
 }
 
-async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () => {}) {
+export async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () => {}, {durableOccupiedMs=[], leadMs=MAE_SUGGEST_LEAD_MS, includePreviousGap=false}={}) {
   const row = entry.row;
   if (!entry.profileUuid || !UUID.test(entry.profileUuid)) {
     throw Error("Cannot approve: source profile identity unavailable for scheduling");
@@ -559,7 +559,7 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
     : seasonalWindow(row, zone, horizon, clock);
   const now = window.now || clock;
   const days = window.horizonDays ?? horizon;
-  const occupancy = [];
+  const occupancy = durableOccupiedMs.filter(Number.isFinite).slice();
   const reservations = [];
   const eventMeta = Boolean(entry.keyDate) && ["Instagram", "Facebook"].includes(row.platform)
     && ["reel", "story"].includes(String(row.studio_output_type || "").trim().toLowerCase());
@@ -590,11 +590,11 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
     await onTiming("mae_occupancy_finished");
   }
   let until = new Date(now.getTime() + (days + 2) * 86400000);
-  await readRange(now, until);
+  await readRange(includePreviousGap ? new Date(now.getTime()-MAE_SCHEDULE_GAP_MS) : now, until);
   await onTiming("mae_slot_calculation_started");
   let slot = maeScheduleNextSlot({
     timeZone: zone, now, occupiedMs: occupancy, platformOccupiedMs: occupancy,
-    horizonDays: days,
+    horizonDays: days, leadMs, preferEarlierMaeDay: !entry.keyDate,
   });
   // Exhaust standard and balanced overflow first. Then check each additional
   // local day in order so a distant standard slot cannot outrank tomorrow's gap.
@@ -613,7 +613,7 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
       }
       slot = maeScheduleNextSlot({
         timeZone: zone, now: midnight, occupiedMs: occupancy, platformOccupiedMs: occupancy,
-        horizonDays: 1,
+        horizonDays: 1, leadMs, preferEarlierMaeDay: true,
       });
     }
   }

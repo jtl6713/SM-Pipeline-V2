@@ -111,6 +111,7 @@ import {
   publishProfilesOverviewGeneration,
 } from "./profiles-overview-refresh.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
+import { advanceFactoryMae10694, MAE_ADVANCE_PROFILE } from "./factory-mae-advance-10694.mjs";
 import {notifyStudioProfileSummary} from "./profile-summary-controller.mjs";
 import {studioInvalidateHotReads,membershipAllowsBrand} from "./worker-functions-01.mjs";
 import { reconcileCreativeMasterAtFactoryApproval } from "./creative-master-factory-guard.mjs";
@@ -16723,6 +16724,18 @@ export async function factoryBatchCronResume(env, ctx = null) {
     if (exact?.job) await factoryBatchIndexRemember(env.STUDIO_MEDIA, exact.job, { refresh: false });
     await factoryBatchProcess(env, candidate.profileId, candidate.requestId, ctx, { scheduled: true });
     activity.dispatchedProfiles++;
+  }
+  // One bounded, exact owner-authorized booking repair, only within the
+  // existing cron capacity and while the profile is not being approved.
+  if (activity.dispatchedProfiles < 5 && !dispatchedProfiles.has(MAE_ADVANCE_PROFILE)
+      && !selected.some(candidate=>candidate.profileId===MAE_ADVANCE_PROFILE)) {
+    try {
+      const outcome=await advanceFactoryMae10694(env);
+      if (["committed","retained"].includes(outcome)) activity.dispatchedProfiles++;
+    } catch (error) {
+      activity.errors++;
+      console.warn("Factory earlier MAE booking deferred",String(error?.message||error).slice(0,140));
+    }
   }
   // Do not let completed-with-failures accumulate forever on the active desk.
   // Bounded at four exact failed rows per minute; each decision requires fresh
