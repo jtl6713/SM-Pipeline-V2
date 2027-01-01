@@ -1,6 +1,6 @@
 import tempfile,unittest
 from pathlib import Path
-from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once
+from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches
 
 def fixture():
     return {"job_id":"job-fixture","filename":"managed-v1-job-fixture-"+"a"*32+".mp4","output_id":"output","drive_file_id":"fixture-drive-file","preview_key":"studio/previews/fixture/jobs/new.mp4","final_url":"https://drive.google.com/file/d/fixture-drive-file/view","sha256":"b"*64,"drive_md5":"c"*32,"size_bytes":7,"canonical_readback":True,"drive_readback":True}
@@ -36,3 +36,18 @@ class TestReleaseSpool(unittest.TestCase):
             db=Path(root)/"spool.db"
             with self.assertRaises(ValueError):enqueue({**fixture(),"filename":"shared.mp4"},db)
             self.assertFalse(db.exists())
+
+    def test_exact_scope_and_batch_projection(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db";a=fixture();b={**a,"job_id":"job-other","filename":"managed-v1-job-other-"+"a"*32+".mp4"}
+            enqueue(a,db,now=100);enqueue(b,db,now=101)
+            got=claim(db,now=102,eligible_jobs=["job-other"])
+            self.assertEqual(got[0],"job-other")
+            self.assertIsNone(claim(db,now=103,eligible_jobs=["job-fixture"]))
+            self.assertTrue(settle(got[0],got[1],got[2],"recorded",db,now=104))
+        r={"airtable_record_id":a["output_id"],"remotion_job_id":a["job_id"],"final_file_url":a["final_url"],"final_file_storage_status":"Uploaded","studio_preview_url":"https://media.chicagoshining.com/"+a["preview_key"],"drive_id":a["drive_file_id"],"preview_key":a["preview_key"]}
+        def rest(query):
+            self.assertIn("airtable_record_id=eq.output",query);self.assertIn("limit=1",query);self.assertNotIn("*",query);return [r]
+        self.assertTrue(projected_release_matches(a,rest))
+        self.assertFalse(projected_release_matches(a,lambda q:[{**r,"studio_preview_url":"changed"}]))
+        with self.assertRaises(RuntimeError):projected_release_matches(a,lambda q:[{}])
