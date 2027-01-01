@@ -9,7 +9,10 @@ const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "asset
 const start = source.indexOf("  function factoryPendingGroupResumePayload(batch)");
 const end = source.indexOf("  function renderCard(", start);
 assert.ok(start >= 0 && end > start, "retry function is present");
-const code = source.slice(start, end);
+const helperStart=source.indexOf("  function factoryGalleryRepairEligible(item)");
+const helperEnd=source.indexOf("  function renderFactoryBatchActivity(batch)",helperStart);
+assert.ok(helperStart>=0&&helperEnd>helperStart,"real repair classifier is present");
+const code = source.slice(helperStart,helperEnd)+"\n"+source.slice(start, end);
 
 function harness({ completedOpen, inspectedBatchKey, active, completed }) {
   const calls = [];
@@ -70,4 +73,14 @@ test("Resume Pending reuses the original accepted group and all its IDs", async 
   assert.deepEqual(calls[0].payload,{action:"start_group",request_id:"original-batch-123",record_ids:["recApproved","recPending"]});
   assert.match(h.calls.find(x=>x.message)?.message,/Original batch resume accepted/);
   assert.equal(h.state.submittingBatch,false);
+});
+
+
+test("Repair & Retry sends the original mixed batch with repair-only scope",async()=>{
+ const repair={...failed,items:[{id:"recRepair",output_id:10694,status:"failed",error:"Native gallery readiness count disagrees with verified final slides"},{id:"recOther",status:"failed",error:"Other failure"},{id:"recSuccess",status:"approved"}]};
+ const h=harness({completedOpen:false,inspectedBatchKey:repair.job_id,active:{batches:[repair]},completed:{batches:[]}});
+ await h.retry();
+ const calls=h.calls.filter(x=>x.payload);
+ assert.equal(calls.length,1);
+ assert.deepEqual(calls[0].payload,{action:"retry_group",request_id:"failed",repair_only:true});
 });
