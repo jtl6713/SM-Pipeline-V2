@@ -129,6 +129,31 @@ export function ideaLibraryNamedPlaceKeys(text) {
   return [...new Set(keys)];
 }
 
+/**
+ * The exact place an Idea's own text names as "Primary location: X.".
+ * Ideas saved without the structured Primary_Location field still state it
+ * here; an empty field is never permission to use photos of another place (#6221).
+ */
+export function ideaStatedPlace(summary) {
+  return (/\bprimary location:\s*([^.\n]+)/i.exec(String(summary || ""))?.[1] || "").trim();
+}
+
+/** The brief asks for photos the library does not have yet. */
+export function ideaAwaitsNewPhotos(summary) {
+  return /\bawait owner-(?:supplied|selected)\b/i.test(String(summary || ""));
+}
+
+// Every meaningful word of the stated place must be in the photo's own name
+// or Location. Shared scenery words (park, river, views) are not evidence.
+export function statedPlacePhotoMatches(place, assetFields = {}) {
+  const norm = value => String(value || "").normalize("NFKD").replace(/\p{M}/gu, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const words = norm(place).split(" ").filter(word =>
+    word && !["the", "a", "an", "of", "at", "in", "and"].includes(word));
+  const evidence = norm(`${assetFields["Asset Name"] || ""} ${assetFields.Location || ""}`);
+  return words.length > 0 && words.every(word => ideaLibraryHasToken(evidence, word));
+}
+
 // A structured neighborhood is evidence, not an item in a hard-coded landmark list.
 export function ideaLibraryNeighborhoodContext(primaryLocation, neighborhood, title, summary) {
   const normalize = value => String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -161,7 +186,8 @@ export function ideaLibraryNeighborhoodAnchor({ neighborhoodKey, neighborhoodSub
     || ideaLibraryFieldHits(normalize(haystack), subjectKeys).length > 0);
 }
 
-export function buildIdeaLibraryKeys({ primaryLocation = "", neighborhood = "", title = "", summary = "", query = "" } = {}) {
+export function buildIdeaLibraryKeys({ primaryLocation: structuredLocation = "", neighborhood = "", title = "", summary = "", query = "" } = {}) {
+  const primaryLocation = ideaStatedPlace(summary) || structuredLocation;
   // A generic city-wide brief is not a named place: do not search for the
   // literal word "citywide" and discard the actual seasonal/topic photos.
   // Preserve any real city or neighborhood tokens in the same location field.
@@ -509,6 +535,10 @@ export function existingNarratedPhotoLocationMatches(ideaFields = {}, assetField
 }
 
 export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
+  const stated = ideaStatedPlace(ideaFields.Idea_Summary);
+  if (stated) return statedPlacePhotoMatches(stated, assetFields);
+  // New photos were requested but no place was named: the owner assigns them.
+  if (ideaAwaitsNewPhotos(ideaFields.Idea_Summary)) return false;
   const norm = value => String(value || "").normalize("NFKD").replace(/\p{M}/gu,"")
     .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
   const target = norm(String(ideaFields.Primary_Location || "").split(",")[0]);

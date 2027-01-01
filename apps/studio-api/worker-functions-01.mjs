@@ -333,7 +333,7 @@ import {
   summarizeObservations,
   youtubePublishedAfterIso,
 } from "./autonomous-produce.mjs";
-import { acquisitionPhotoLocationMatches, ideaLibraryNeighborhoodContext, ideaLibraryNeighborhoodAnchor, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual, ideaLibraryAssetIdsFromPayload } from "./idea-photo-wait.mjs";
+import { acquisitionPhotoLocationMatches, ideaStatedPlace, ideaLibraryNeighborhoodContext, ideaLibraryNeighborhoodAnchor, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual, ideaLibraryAssetIdsFromPayload } from "./idea-photo-wait.mjs";
 import {
   STUDIO_PUBLISH_RECONCILE_SCHEDULE_FORMULA,
   STUDIO_TIKTOK_INBOX_DUE_FORMULA,
@@ -7860,9 +7860,9 @@ export function ideaLibraryNamedPlaceKeys(text) {
 /*__STUDIO_WORKER_END:ideaLibraryNamedPlaceKeys__*/
 
 export function ideaLibraryMatchKeys(idea, query = "") {
-  const primaryLocation = f(idea, "Primary_Location");
   const title = f(idea, "Candidate_Title");
   const summary = f(idea, "Idea_Summary");
+  const primaryLocation = ideaStatedPlace(summary) || f(idea, "Primary_Location");
   // A generic city-wide brief is not a named place: do not search for the
   // literal word "citywide" and discard the actual seasonal/topic photos.
   // Preserve any real city or neighborhood tokens in the same location field.
