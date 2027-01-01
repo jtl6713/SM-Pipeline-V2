@@ -38,8 +38,8 @@ export function mergeDailyJudyAcceptance(previous,state){
  const admitted=boundedMap(old?.admission,admission,admissionKey);
  const iv=g.independentVerification||{},f=iv.factory||{},pub=iv.publication||{};
  const factory=(f.milestones||[]).filter(r=>record(r.requestId)&&r.factoryVisibilityVerified===true&&time(r.verifiedAt)&&day(r.verifiedAt)===date)
-  .map(r=>{const entry=admitted.rows.find(x=>x.requestId===r.requestId);const elapsed=entry? r.verifiedAt-Date.parse(entry.armedAt):null;
-   return {requestId:r.requestId,outputCount:r.outputCount,verifiedAt:r.verifiedAt,
+  .map(r=>{const entry=admitted.rows.find(x=>x.requestId===r.requestId);const visibilityAt=time(r.factoryVisibilityAt)?r.factoryVisibilityAt:r.verifiedAt;const elapsed=entry? visibilityAt-Date.parse(entry.armedAt):null;
+   return {requestId:r.requestId,outputCount:r.outputCount,verifiedAt:r.verifiedAt,visibilityAt,
     // A positive actual membership observed within the deadline is proof.
     // A later observation is only a late observation, not a measured SLA miss.
     factoryWithin30MinutesProven:elapsed!==null&&elapsed>=0&&elapsed<1800000};});
