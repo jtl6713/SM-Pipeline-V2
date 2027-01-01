@@ -1837,6 +1837,11 @@
     renderFactoryBatchActivity(state.batch);
   }
 
+  function factoryGalleryRepairEligible(item) {
+    return item?.status === "failed" && item.error === "Native gallery readiness count disagrees with verified final slides" &&
+      Number(item.manual_retry_count || 0) + Number(item.auto_retry_count || 0) < 1;
+  }
+
   function renderFactoryBatchActivity(batch) {
     const previousRows = state.batch?.batches || [];
     const snapshot = factoryBatchActivityEnvelope(batch);
@@ -3366,11 +3371,6 @@
       await refreshFactoryBatchActivity(true);
       updateFactoryBatchToolbar();
     }
-  }
-
-  function factoryGalleryRepairEligible(item) {
-    return item?.status === "failed" && item.error === "Native gallery readiness count disagrees with verified final slides" &&
-      Number(item.manual_retry_count || 0) + Number(item.auto_retry_count || 0) < 1;
   }
 
   async function retryFactoryBatchFailures() {
