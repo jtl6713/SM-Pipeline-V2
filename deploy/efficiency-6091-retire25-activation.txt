@@ -1,0 +1,6 @@
+#6091 exact 25-file protected activation
+SQL migration efficiency_6091_retire25 applied and verified.
+Source implementation e6f58998c81cd1e9cdbcc755560ae3e97d3ecf82
+Ready 25 / 10,170,277,639 bytes; 24 canonical writer fences; service role RPC only.
+Operator: Efficiency Agent; owner approved exact 25, exclude remaining four.
+Recoverable Drive Trash only; conditional provider canary; no renderer operations; single attempt.
