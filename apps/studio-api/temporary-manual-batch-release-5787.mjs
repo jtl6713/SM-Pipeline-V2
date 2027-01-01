@@ -1,19 +1,27 @@
 // #5787: exact owner-authorized temporary manual cohort. Canonical SQL
-// validates the roster, revisions, rights, existing untouched request and
+// validates batch provenance, revisions, rights, existing untouched request and
 // hold state. This adapter never starts a producer or publishes anything.
 const recordId=x=>/^rec[A-Za-z0-9]{14}$/.test(String(x||""));
 const owner="recaKAksAFrEv21RO";
 const idle=job=>!job||(!job.owner&&["blocked","cancelled","completed"].includes(job.status));
 const valid=row=>recordId(row?.idea_id)&&recordId(row.profile_id)&&recordId(row.request_id)&&
     ["manual","automatic"].includes(row.mode)&&Number.isFinite(Date.parse(row.idea_revision))&&Number.isFinite(Date.parse(row.request_revision));
-export async function temporaryManualBatchDiscovery(env,authorization,{rest,lease,readJob,readIdea,token=()=>crypto.randomUUID(),report=()=>{}}){
-  if(authorization?.authorized!==true||![owner,"recNcGxsQXJviLCMd"].includes(authorization.user?.record_id)||
-      !authorization.permissions?.ideas_promote||!authorization.permissions?.production_configure)return [];
+const authorized=a=>a?.authorized===true&&[owner,"recNcGxsQXJviLCMd"].includes(a.user?.record_id)&&
+    a.permissions?.ideas_promote&&a.permissions?.production_configure;
+export async function temporaryManualBatchDiscovery(env,authorization,{rest,lease,readJob,readIdea,resolveAuthorization,token=()=>crypto.randomUUID(),report=()=>{}}){
+  if(authorization ? !authorized(authorization) : typeof resolveAuthorization!=="function")return [];
   let rows;
   try{rows=await rest(env,"rpc/studio_temporary_manual_batch_candidates_5787",{method:"POST",body:{}});}
   catch{report("candidate_read_failed");return [];}
   if(!Array.isArray(rows)||rows.length>4||rows.some(r=>!valid(r))||new Set(rows.map(r=>r.idea_id)).size!==rows.length){
     report("candidate_identity_unverified");return [];
+  }
+  // Idle minute checks return at most four exact references and do not fetch
+  // any authorization, Idea/media payload, or lease.
+  if(!rows.length)return [];
+  if(!authorization){
+    try{authorization=await resolveAuthorization();}catch{report("authorization_unavailable");return [];}
+    if(!authorized(authorization)){report("authorization_unverified");return [];}
   }
   const result=[];
   // Bound work and serialize lease acquisition. Admission/rendering remains
@@ -24,6 +32,7 @@ export async function temporaryManualBatchDiscovery(env,authorization,{rest,leas
         const prior=await readJob(row.idea_id);
         if(!idle(prior)){report("existing_queue_owner");continue;}
         const t=token();
+        let released=false;
         try{
           const claimed=await lease(env,"claim",row.idea_id,t);
           if(!claimed?.admitted||claimed.recovery_probe===true){report("lease_unavailable");continue;}
@@ -34,7 +43,11 @@ export async function temporaryManualBatchDiscovery(env,authorization,{rest,leas
             body:{p_idea:row.idea_id,p_request:row.request_id,p_idea_revision:row.idea_revision,p_request_revision:row.request_revision,p_actor:owner}});
           if(receipt?.idea_id!==row.idea_id||receipt?.request_id!==row.request_id||!receipt.audit_id){report("transition_unverified");continue;}
           report("owner_release_committed");
-        }finally{await lease(env,"release",row.idea_id,t).catch(()=>{});}
+        }finally{
+          const settlement=await lease(env,"release",row.idea_id,t).catch(()=>null);
+          released=settlement?.released===true;
+        }
+        if(!released){report("lease_release_unverified");continue;}
       }
       // A crash between the transaction and enqueue is recovered by the
       // same bounded canonical query; no reapproval or new arming timestamp.

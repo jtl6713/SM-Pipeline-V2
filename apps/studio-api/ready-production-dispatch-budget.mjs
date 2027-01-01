@@ -2,11 +2,11 @@ import {validHandoffClock} from "./idea-production-handoff-sla.mjs";
 import {freshUnboundArmedWake} from "./ready-production-armed-hints.mjs";
 // #4874: existing durable jobs must receive turns independently of discovery.
 // Retain the original two discovery/backfill minutes. On the other three, an
-// R2-only queue pass can reach the ordinary canonical claim path with no new
-// broad database discovery. This is not a new owner or capacity reservation.
+// queue pass can reach the ordinary canonical claim path with no new
+// broad database discovery; only the scoped temporary batch probe runs. This is not a new owner or capacity reservation.
 export function guardedReadyDispatchOptions(minute) {
   const valid=Number.isInteger(minute)&&minute>=0&&minute<60;
-  return { queueOnly:valid&&minute%5>=2, maxScan:100 };
+  return { queueOnly:valid&&minute%5>=2, maxScan:100, restoreDiscovery:valid };
 }
 
 // Temporary exact first-claim recovery, verified by protected run 51121363338.
