@@ -224,7 +224,7 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
     let busy=false;
     const deps={
       env:{STUDIO_PENDING_VARIANT_ADMISSION_ENABLED:String(metadataEnabled)},authorization:{},ctx:{},selected:jobs.map(idea_id=>({idea_id})),exactCompletion:null,
-      capacityRetryCandidate:null,exactWake,canonicalReturned:new Map(returnedSnapshot?[[returnedSnapshot.idea_id,returnedSnapshot]]:[]),summarizeSelectedHandoffTurn,recordReadyCapacityRetryHint,
+      capacityRetryCandidate:null,exactWake,exactArmedWake:null,options:{exactAcceptedWake:exactWake},canonicalReturned:new Map(returnedSnapshot?[[returnedSnapshot.idea_id,returnedSnapshot]]:[]),summarizeSelectedHandoffTurn,recordReadyCapacityRetryHint,
       pendingVariantAdmissionEnabled,canonicalBatch:null,
       readyProductionRead:async(_,idea_id)=>{assert.equal(busy,false);events.push("read"+idea_id);return {idea_id,status:"retry_wait",admission_turn_yield:"verified_master_plan_pending_variants"};},
       runExactCanonicalAdmissions:async(rows)=>{assert.equal(busy,false);events.push("metadata"+rows.map(r=>r.idea_id).join(","));return {selected:rows.length,results:[],stopped:false};},

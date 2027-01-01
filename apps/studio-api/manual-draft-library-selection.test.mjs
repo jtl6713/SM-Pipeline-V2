@@ -87,7 +87,7 @@ test("Ideas-only held media route has exact permission/method fences; ordinary e
   assert.match(API_WORKER,/if \(heldIdeaDraftMatch\) \{[\s\S]*?return await attachItem4LibraryAssets\(request,env,url,authorization,/);
   assert.match(API_WORKER,/if \(isIdeaRestoreRoute\) \{[\s\S]*?return await restoreIdea\(/);
   assert.match(HANDLERS,/operatorSelectionMarker\(record.fields\) && \(!curated \|\| curated.hold_at!==f\(record,"Studio_Hold_At"\)\)/);
-  assert.match(HANDLERS,/return withHeldIdeaDraftMediaLease\(env.STUDIO_MEDIA, recordId, restore\)/);
+  assert.match(HANDLERS,/await withHeldIdeaDraftMediaLease\(env.STUDIO_MEDIA, recordId, restore\)[\s\S]*?if\(armedAfterRelease\)emitIdeaAdmissionEvent\(env,"arming",armedAfterRelease\)/);
   assert.match(HANDLERS,/withHeldIdeaDraftMediaLease\(env.STUDIO_MEDIA, scope.ideaId, saveSelection\)/);
 });
 test("3080 actual handler reads and saves the held Draft without opening editor or promoting; rejects stale hold",async()=>{
