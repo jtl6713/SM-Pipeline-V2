@@ -5,3 +5,5 @@ Jan 1 exact missing-spool diagnostic plus paired R5 reservation projection; use 
 Jan 1 use minimal canonical read settings; independently correlate each post-cutover recorded spool payload with immutable completion, private absence and retained final. No release or restart.
 
 Jan 1 post-6184 physical-only readback; no legacy claim replay, no database calls, no service restart.
+
+Jan 1 post-6197 exact native outcome ledger readback; current owners only; no legacy replay, no provider or DB network calls, no restart. New enrollment timestamps and physical linkage are not proof of precommit origin or executor identity.
