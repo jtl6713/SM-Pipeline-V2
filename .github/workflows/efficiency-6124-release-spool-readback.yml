@@ -82,7 +82,7 @@ jobs:
           url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
           mode=" --protected-preflight" if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1]=="Jan 1 exact 21 protected owner diagnostic; one indexed canonical projection; no release or retry." else ""
           command=f"$ErrorActionPreference='Stop';$proof=Join-Path $env:TEMP ('eff6124-'+[guid]::NewGuid()+'.py');Write-Output 'EFF6124_STAGE=download';Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $proof -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};Write-Output 'EFF6124_STAGE=source_verified';$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){{throw 'runner_venv_missing'}};try{{Write-Output 'EFF6124_STAGE=python_start';& $runnerPython -B -u $proof{mode};if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue}}"
-          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1]=="Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.":
+          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart."):
               files=[("activate","repair/scripts/efficiency-6124-activation-evidence.py",".py"),("helper","repair/scripts/efficiency-6124-release-spool-readback.py",".py"),("sql","repair/sql/efficiency-6124-legacy-job-index.sql",".sql")]
               command="$ErrorActionPreference='Stop';$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){throw 'runner_venv_missing'};"
               for name,path,suffix in files:
@@ -92,7 +92,8 @@ jobs:
                   digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
                   url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
                   command+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile ${name} -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath ${name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};"
-              command+="Write-Output 'EFF6124_STAGE=source_verified';Write-Output 'EFF6124_STAGE=python_start';& $runnerPython -B -u $activate $helper $sql;if($LASTEXITCODE -ne 0){throw 'readback_failed'}}finally{Remove-Item -LiteralPath $activate,$helper,$sql -Force -ErrorAction SilentlyContinue}"
+              mode=" --superseded-only" if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1]=="Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart." else ""
+              command+="Write-Output 'EFF6124_STAGE=source_verified';Write-Output 'EFF6124_STAGE=python_start';& $runnerPython -B -u $activate $helper $sql"+mode+";if($LASTEXITCODE -ne 0){throw 'readback_failed'}}finally{Remove-Item -LiteralPath $activate,$helper,$sql -Force -ErrorAction SilentlyContinue}"
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           for attempt in $(seq 1 40); do
@@ -143,7 +144,7 @@ jobs:
           import json
           from pathlib import Path
           log=json.loads(Path('/tmp/status.json').read_text())['job'].get('log') or ''
-          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1]=="Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.":
+          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart."):
               import collections,re,hashlib,ast
               source=Path("repair/scripts/efficiency-6124-release-spool-readback.py").read_text()
               expected=sorted(ast.literal_eval(re.search(r"(?m)^PROTECTED_SCOPE = frozenset\((\[.*\])\)$",source).group(1)))
@@ -160,10 +161,10 @@ jobs:
                       if any(k in ix and not bounded(ix[k],lim) for k,lim in (("ddl_attempts",1),("catalog_calls",2),("plan_calls",1),("table_bytes",268435456))):continue
                       if any(k in ix and type(ix[k]) is not bool for k in ("direct_credentials","psql_available","index_verified")):continue
                       if s is not None and s!={"status":"deferred_index_reconciliation"}:
-                          allowed={"scope_count","scope_sha256","supabase_calls","canonical_rows","projected_bytes","drive_metadata_calls","local_bytes_read","old_drive_verified","old_final_identity_verified","retirement_authority","mutations","status","reason_counts","cases"}
+                          allowed={"scope_count","scope_sha256","supabase_calls","canonical_rows","projected_bytes","drive_metadata_calls","local_bytes_read","old_drive_verified","old_final_identity_verified","drive_auth_attempts","retirement_authority","mutations","status","reason_counts","cases"}
                           if set(s)!=allowed or s["scope_count"]!=21 or s["scope_sha256"]!=hashlib.sha256(json.dumps(expected,separators=(",",":")).encode()).hexdigest():continue
                           if not token(s["status"]) or s["retirement_authority"] is not False or s["mutations"]!=0:continue
-                          if any(not bounded(s[k],lim) for k,lim in (("supabase_calls",1),("canonical_rows",21),("drive_metadata_calls",21),("local_bytes_read",1074790400),("old_drive_verified",21),("old_final_identity_verified",21))):continue
+                          if any(not bounded(s[k],lim) for k,lim in (("supabase_calls",1),("canonical_rows",21),("drive_metadata_calls",21),("local_bytes_read",1074790400),("old_drive_verified",21),("old_final_identity_verified",21),("drive_auth_attempts",1))):continue
                           if s["projected_bytes"] is not None and not bounded(s["projected_bytes"],65535):continue
                           if not (s["old_final_identity_verified"]<=s["old_drive_verified"]<=s["drive_metadata_calls"]):continue
                           cases=s["cases"];ids=[c["job_sha256"] for c in cases];reasons=[c["reason"] for c in cases]
