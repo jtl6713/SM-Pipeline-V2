@@ -113,7 +113,7 @@ jobs:
             curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
           done
           test -s /tmp/6124-proof.json
-          grep -qE "^dependency-proof 743c3d424a8579b9a2327d3db77acbb987e8a487fe6bdf81ff34ae5ceb22e25f 64/64 zero-hits$" deploy/efficiency-6124-r2-standing-activation.txt
+          grep -qE "^dependency-proof 743c3d424a8579b9a2327d3db77acbb987e8a487fe6bdf81ff34ae5ceb22e25f 64/64 eligible-subset-zero-hits$" deploy/efficiency-6124-r2-standing-activation.txt
           python3 -u repair/scripts/efficiency-6124-r2-standing-delete.py /tmp/6124-proof.json repair/scripts/efficiency-6124-r2-stage.py | tee /tmp/r2public6124-evidence.txt
           python3 - <<'PY'
           import json
