@@ -57,6 +57,27 @@ def main():
     check(len(sys.argv)==3,"source_args")
     inv=mod("inventory",sys.argv[1]);q=mod("quarantine",sys.argv[2]);q.BYTES=MAX_BYTES
     root=Path.cwd()/"Deployment Logs"/"Asset Purge Review";q.safe_path(root)
+    # Export only the exact owner-approved key hashes, and continue from the
+    # durable previous provider cursor. Never expose raw object keys in logs.
+    approved="77b18550d912d7240be145f425ecab3131529c8300483c59ae66476d40746fea"
+    prior="684249f9a01d7c87ecbb43d4b99266e000f8352ea52dc9df650c07446f8e904f"
+    q.DIGEST=approved;q.COUNT=20;q.BYTES=351184780
+    pairs=q.load_manifest(root/("r2-3498-exact-preview-review-"+approved+".json"))
+    dest=root/("r2-3498-quarantine-"+approved);q.safe_path(dest)
+    marker=dest/"verified-complete.json";q.safe_path(marker)
+    check(json.loads(marker.read_text(encoding="utf-8"))=={"manifest_sha256":approved,"count":20,"bytes":351184780,"state":"verified_local_recovery_copy_only","deletion_authority":False},"approved_recovery_marker")
+    hashes=sorted(sha(p["candidate"]["key"]) for p in pairs)
+    check(len(set(hashes))==20,"approved_hash_scope")
+    for p in pairs:
+        name=sha(p["candidate"]["key"])+".mp4"
+        check(q.file_hash(dest/name)==(p["bytes"],p["sha256"]),"approved_recovery_hash")
+    print("R2POP6124_APPROVED_HASHES="+json.dumps({"manifest_sha256":approved,"count":20,"bytes":351184780,"hashes":hashes},separators=(",",":")),flush=True)
+    q.BYTES=MAX_BYTES
+    checkpoint=root/("r2-6124-window-"+prior+".json");q.safe_path(checkpoint)
+    raw=checkpoint.read_bytes();check(hashlib.sha256(raw).hexdigest()==prior,"checkpoint_digest")
+    previous=json.loads(raw)
+    check(previous.get("prefix")==PREFIX and previous.get("complete") is False and previous.get("objects")==2000 and isinstance(previous.get("next_cursor"),str) and bool(previous["next_cursor"]) and len(set(previous.get("key_hashes",[])))==2000,"checkpoint_scope")
+    prior_hashes=set(previous["key_hashes"])
     env=dotenv_values(Path.cwd()/"Services"/"pipeline-runner"/"service"/".env")
     check(str(env.get("SUPABASE_URL") or "").rstrip("/")==inv.CANONICAL and urlsplit(str(env.get("R2_UPLOAD_WORKER_URL") or "")).netloc==urlsplit(inv.ORIGIN).netloc,"identity")
     check(bool(env.get("R2_UPLOAD_WORKER_SECRET") and env.get("SUPABASE_SERVICE_ROLE_KEY")),"credentials")
@@ -64,21 +85,21 @@ def main():
         for sess in (worker,db,drive,media):sess.trust_env=False
         worker.headers["x-pipeline-secret"]=env["R2_UPLOAD_WORKER_SECRET"]
         db.headers.update({"apikey":env["SUPABASE_SERVICE_ROLE_KEY"],"Authorization":"Bearer "+env["SUPABASE_SERVICE_ROLE_KEY"]})
-        rows=[];seen=set();cursor="";cursors=set();complete=False;pages=0;deadline=time.monotonic()+480
+        rows=[];seen=set();cursor=previous["next_cursor"];cursors={cursor};complete=False;pages=0;deadline=time.monotonic()+480
         for _ in range(PAGES):
             res=worker.get(inv.ORIGIN+"/lifecycle/report",params={"prefix":PREFIX,"cursor":cursor},timeout=15,allow_redirects=False)
             check(res.status_code==200,"provider_list")
             d=res.json();page=d.get("objects")
             check(d.get("ok") is True and d.get("service")=="chicagoshining-r2-upload" and d.get("version")=="1.3.6-exact-preview-fence" and d.get("prefix")==PREFIX and isinstance(page,list) and len(page)<=100 and d.get("count")==len(page),"page_identity")
             for r in page:
-                key=r["key"];check(key.startswith(PREFIX) and key not in seen,"page_scope");seen.add(key);rows.append(r)
+                key=r["key"];check(key.startswith(PREFIX) and key not in seen and sha(key) not in prior_hashes,"page_scope");seen.add(key);rows.append(r)
             pages+=1
             if d.get("truncated") is False:complete=True;cursor="";break
             cursor=d.get("next_cursor");check(isinstance(cursor,str) and cursor and cursor not in cursors,"page_cursor");cursors.add(cursor)
         candidates,owners,shapes=shortlist(rows)
-        summary={"prefix":PREFIX,"pages":pages,"objects":len(rows),"listed_bytes":sum(r.get("size",0) for r in rows),"prefix_complete":complete,"old_shapes":shapes,"shortlisted_owners":len(owners),"same_size_candidate_objects":sum(len(v) for v in candidates.values()),"canonical_calls":0,"canonical_rows":0,"canonical_bytes":0,"approved":False,"removed":0,"staged":0,"staged_bytes":0}
+        summary={"prefix":PREFIX,"pages":pages,"objects":len(rows),"listed_bytes":sum(r.get("size",0) for r in rows),"prefix_complete":complete,"prior_window_sha256":prior,"old_shapes":shapes,"shortlisted_owners":len(owners),"same_size_candidate_objects":sum(len(v) for v in candidates.values()),"canonical_calls":0,"canonical_rows":0,"canonical_bytes":0,"approved":False,"removed":0,"staged":0,"staged_bytes":0}
         # Preserve opaque cursor and exact metadata locally, never in public logs.
-        scope={"schema":1,"prefix":PREFIX,"pages":pages,"next_cursor":cursor,"objects":len(rows),"complete":complete,"key_hashes":sorted(sha(r["key"]) for r in rows)}
+        scope={"schema":1,"prior_window_sha256":prior,"prefix":PREFIX,"pages":pages,"next_cursor":cursor,"objects":len(rows),"complete":complete,"key_hashes":sorted(sha(r["key"]) for r in rows)}
         scope_raw=(json.dumps(scope,sort_keys=True,separators=(",",":"))+"\n").encode();sid=hashlib.sha256(scope_raw).hexdigest()
         q.immutable_json(root/("r2-6124-window-"+sid+".json"),scope);summary["window_sha256"]=sid
         manifest=[];reasons=collections.Counter();read=0;staged_bytes=0
