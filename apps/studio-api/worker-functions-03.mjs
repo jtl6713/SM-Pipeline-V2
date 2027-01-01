@@ -10868,6 +10868,23 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           if (!(await runnerWorkerLease(env,"renew",leaseIdeaId,leaseToken)).admitted)
             throw new Error("Guarded selected-photo lease lost after probe");
         }
+        // A versioned narrated photo request can have all six destinations
+        // but still lack its reciprocal request FK. Bind the typed backlink
+        // under normal shared admission (after any probe confirmation), not
+        // the native gallery planner or an unfenced compatibility write.
+        if (!libraryRecovery && nativeRequest.promoted_content_item_id===null) {
+          if(recoveryProbe){
+            const rows=await supabaseRest(env,"production_requests?id=eq."+encodeURIComponent(nativeRequest.id)+"&select=*&limit=2");
+            if(rows?.length!==1||rows[0].production_job?.job_id!==nativeRequest.production_job?.job_id)
+              throw new Error("Selected-photo reciprocal repair post-probe identity unverified");
+            nativeRequest=rows[0];
+          }
+          leaseHeartbeat.assertOwned();
+          if(!(await runnerWorkerLease(env,"renew",leaseIdeaId,leaseToken)).admitted)
+            throw new Error("Selected-photo reciprocal repair shared production lease lost");
+          nativeRequest=await repairPhotoWaitRequestBacklink({request:nativeRequest,idea:nativeIdeas[0],parent:nativeParents[0],
+            rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned(),selectedVo:true});
+        }
       }
       // The legacy-shaped readback can omit both reciprocal link arrays even
       // when Supabase already has the exact, durable ownership pair. Do not

@@ -241,7 +241,12 @@ export function autonomousPhotoWaitOrigin(notes) {
 // Only the exact selected-image review origin is admissible; canonical
 // manual-selection, plan and complete Drive variants must independently agree.
 export function nativeSelectedReviewOrigin(notes) {
-  return /^origin=prepare-to-review(?:\r?\n|$)/.test(String(notes||""));
+  const text=String(notes||"");
+  // The prepare-to-review origin is shared by native stills and versioned
+  // narrated photos. Never route a selected-VO marker (even a malformed one)
+  // through native gallery recovery: its independent revision/job proof owns it.
+  return /^origin=prepare-to-review(?:\r?\n|$)/.test(text) &&
+    !text.split(/\r?\n/).some(line=>/^\[selected-vo-/i.test(line.trim()));
 }
 const NATIVE_SELECTED_RATIOS={"Instagram::Carousel":"4:5","Facebook::Multi-Image Post":"4:5","TikTok::Multi-Photo":"9:16"};
 function singleSelectedFeed(request){
@@ -466,6 +471,7 @@ export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
   const planByRecord=new Map(plans.map(p=>[p.airtable_record_id,p]));
   if(new Set(plans.map(p=>p.id)).size!==plans.length||planByRecord.size!==permitted.length||new Set(plans.map(key)).size!==permitted.length || plans.some(p=>!p.id||!validId(p.airtable_record_id)||p.enabled!==true||p.production_request_id!==request.id||!expected.has(key(p))||(p.content_item_id&&p.content_item_id!==parent.id)))return deny();
   const photoWait=autonomousPhotoWaitOrigin(request.production_notes)||nativeSelectedReviewOrigin(request.production_notes);
+  const selectedVo=selectedPhotoReviewFanout(request.production_notes,request.request_status);
   const seen=new Set(), outputIds=new Set(), links=[];
   if(new Set(outputs.map(o=>o.airtable_record_id)).size!==outputs.length)return deny();
   for(const o of outputs){
@@ -475,7 +481,7 @@ export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
       ||o.content_item_id!==parent.id||o.content_profile_id!==parent.content_profile_id
       ||o.platform!==p.platform||o.studio_output_type!==p.output_type
       ||o.test_run_id||(p.platform_output_id&&p.platform_output_id!==o.id))return deny();
-    if(photoWait){
+    if(photoWait||selectedVo){
       let typed;
       try{typed=JSON.parse(o.production_request_output_text||"null");}catch{return deny();}
       if(!Array.isArray(typed)||typed.length!==1||typed[0]!==p.airtable_record_id)return deny();
@@ -596,10 +602,25 @@ export async function linkAutonomousLibraryOrphanParent({request,idea,parentId,r
 // #4632: a partially committed I4 family can have a unique canonical parent
 // while the request backlink is still null. Recover only the backlink, under
 // the existing producer lease, before the unchanged six-destination gate.
-export async function repairPhotoWaitRequestBacklink({request,idea,parent,rest,assertOwned}) {
-  const fail=()=>{throw new Error("Photo-wait reciprocal request ownership unverified");};
+export async function repairPhotoWaitRequestBacklink({request,idea,parent,rest,assertOwned,selectedVo=false}) {
+  const fail=()=>{throw new Error(selectedVo?"Selected-photo reciprocal request ownership unverified":"Photo-wait reciprocal request ownership unverified");};
+  const eligible=({request,idea,parent})=>{
+    if(!selectedVo)return guardedAutonomousLibraryRecoveryEligible({request,idea,parent});
+    const job=request?.production_job,bag=request?.publish_status||{},plan=request?.output_plan;
+    return guardedSelectedPhotoRecoveryEligible({request,idea,parent}) &&
+      idea.production_mode==="automatic" && idea.production_source==="idea" &&
+      job?.schema_version==="studio.production-job.1" && job.route==="uploaded:photo_sequence" &&
+      job.detail==="Waiting for complete committed platform destination handoff" && !job.error &&
+      !bag.Approved_At && !bag.Production_Approved_At && !bag.Do_Not_Produce && !parent.extras?.Do_Not_Produce &&
+      bag.Master_Content_Type==="Vertical Short Video" && bag.Voiceover_Mode==="Yes" &&
+      plan?.schema_version==="item4.output-plan.1" && plan.production_request_record_id===request.airtable_record_id &&
+      plan.source_asset_count===request.master_assets?.length && plan.photo_count_kind==="multiple-photos" &&
+      Array.isArray(plan.items) && plan.items.every(p=>p.aspect_ratio==="9:16");
+  };
   if(!request?.id||!idea?.id||!parent?.id||!request.updated_at||
-      request.promoted_content_item_id!==null||!(autonomousPhotoWaitOrigin(request.production_notes)||nativeSelectedReviewOrigin(request.production_notes)))fail();
+      request.promoted_content_item_id!==null||!(selectedVo
+        ? selectedPhotoReviewFanout(request.production_notes,request.request_status)
+        : autonomousPhotoWaitOrigin(request.production_notes)||nativeSelectedReviewOrigin(request.production_notes)))fail();
   const exact=async(path)=>{const rows=await rest(path);if(!Array.isArray(rows)||rows.length!==1)fail();return rows[0];};
   const eq=encodeURIComponent;
   const rp="production_requests?id=eq."+eq(request.id)+"&select=*&limit=2";
@@ -608,7 +629,7 @@ export async function repairPhotoWaitRequestBacklink({request,idea,parent,rest,a
   const [fresh,ci,cc]=await Promise.all([exact(rp),exact(ip),exact(cp)]);
   if(fresh.updated_at!==request.updated_at||fresh.production_job?.job_id!==request.production_job?.job_id||
      fresh.promoted_content_item_id!==null||
-     !guardedAutonomousLibraryRecoveryEligible({request:{...fresh,promoted_content_item_id:cc.id},idea:ci,parent:cc}))fail();
+     !eligible({request:{...fresh,promoted_content_item_id:cc.id},idea:ci,parent:cc}))fail();
   const [parents,sourceParents,owners,requests,plans,outputs]=await Promise.all([
     rest("content_items?production_request_id=eq."+eq(fresh.id)+"&select=id&limit=2"),
     rest("content_items?extras->Source_Candidate=cs."+eq(JSON.stringify([ci.airtable_record_id]))+"&select=id&limit=2"),
@@ -620,6 +641,11 @@ export async function repairPhotoWaitRequestBacklink({request,idea,parent,rest,a
   if(parents?.length!==1||parents[0].id!==cc.id||sourceParents?.length!==1||sourceParents[0].id!==cc.id||
       !Array.isArray(owners)||owners.length!==0||requests?.length!==1||requests[0].id!==fresh.id||
       !planAutonomousLibraryFanout({request:fresh,parent:cc,plans,outputs}).ok)fail();
+  // For selected-VO, all existing destinations must already be linked to
+  // their exact plan. Missing destinations remain for the normal missing-only
+  // finalizer; no new output or status is created by this identity repair.
+  if(selectedVo && (plans.length!==6 || outputs.length!==plans.filter(p=>p.platform_output_id).length ||
+      plans.some(p=>p.platform_output_id&&p.content_item_id!==cc.id)))fail();
   // Every existing output may have at most its exact destination as forward
   // owner; reject a second request's destination, including orphan outputs.
   if(outputs.length){
@@ -641,7 +667,8 @@ export async function repairPhotoWaitRequestBacklink({request,idea,parent,rest,a
     });
   if(changed?.length!==1||changed[0].id!==fresh.id||changed[0].promoted_content_item_id!==cc.id||changed[0].request_status!=="Submitted")fail();
   const rebound=await exact(rp);
-  if(!guardedAutonomousLibraryRecoveryEligible({request:rebound,idea:ci,parent:cc})||
+  if(!eligible({request:rebound,idea:ci,parent:cc})||
+     rebound.promoted_content_item_id!==cc.id||
      rebound.production_job?.job_id!==fresh.production_job?.job_id)fail();
   return rebound;
 }

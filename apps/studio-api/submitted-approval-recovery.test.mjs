@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, selectedPhotoOrphanPlanEligible, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink, readGuardedRecoveryOutputProof } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, selectedPhotoOrphanPlanEligible, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink, readGuardedRecoveryOutputProof, nativeSelectedReviewOrigin } from "./submitted-approval-recovery.mjs";
 import { CHICAGO_PROFILE_ID, REVIEW_PILOT, reviewEligibility } from "./rendering-review-policy.mjs";
 
 
@@ -944,4 +944,50 @@ test("only a newly inserted turn defers without consuming the native recovery co
  assert.doesNotMatch(block,/PATCH|setTimeout|runnerWorkerLease/);
  assert.match(lane,/if \(attemptedSubmitted\) break/);
  assert.match(lane,/if \(leaseToken\) await runnerWorkerLease\(env,"release"/);
+});
+
+// #5787 Palm House: the shared prepare-to-review marker must not send narrated
+// selected-photo work into the incompatible native-gallery recovery gate.
+test("native selected gallery and versioned narration routes are disjoint",()=>{
+ assert.equal(nativeSelectedReviewOrigin("origin=prepare-to-review"),true);
+ for(const marker of ["[selected-vo-revision.1] 123","[selected-vo-intake.1] invalid"," [selected-vo-revision.1] malformed"]){
+   assert.equal(nativeSelectedReviewOrigin("origin=prepare-to-review\n"+marker),false);
+ }
+});
+test("selected-VO missing reciprocal request backlink preserves six committed outputs",async()=>{
+ const ids=["rec00000000000001","rec00000000000002","rec00000000000003","rec00000000000004","rec00000000000005"];
+ const revision="f1742885-8405-42f2-9c10-442fb74bed7d",rid="rec00000000000010",iid="rec00000000000011",pid="rec00000000000012";
+ const items=[["Instagram","Reel"],["TikTok","Video Draft"],["YouTube","Short"],["Facebook","Reel"],["Instagram","Story"],["Facebook","Story"]].map(([platform,output_type])=>({platform,output_type,aspect_ratio:"9:16"}));
+ const base={
+ request:{id:"request",airtable_record_id:rid,idea_candidate_id:"idea",updated_at:"2027-01-01T07:32:25Z",request_status:"Submitted",promoted_content_item_id:null,master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",publish_status:{Active:true,Master_Content_Type:"Vertical Short Video",Voiceover_Mode:"Yes"},production_notes:"origin=prepare-to-review\n[selected-vo-intake.1] "+ids.join(",")+"\n[selected-vo-revision.1] "+revision,production_job:{schema_version:"studio.production-job.1",step:"stamp",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff",job_id:"spj-test",selected_photo_identity:{production_request_id:rid,selection_revision:revision,selected_ids:ids}},master_assets:ids.map(media_asset_record_id=>({media_asset_record_id,google_drive_file_id:"drive",media_kind:"photo"})),output_plan:{schema_version:"item4.output-plan.1",production_request_record_id:rid,source_asset_count:5,photo_count_kind:"multiple-photos",items}},
+ idea:{id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",payload:{Studio_Photo_Wait_Status:"Not Needed",Studio_Matched_Media_Assets:ids,Promoted_Content_Record_ID:pid,"Content Items":[pid],"Production Requests":[rid],Studio_Selected_VO_Receipt:{schema:"studio.selected-vo.1",request_id:rid,actor_id:"rec00000000000013",accepted_at:"2027-01-01T05:11:32Z",selection_revision:revision,selected_ids:ids}}},
+ parent:{id:"parent",airtable_record_id:pid,production_request_id:"request",content_profile_id:"profile",content_status:"Ready for Voiceover",extras:{Source_Candidate:[iid]}}
+ };
+ for(const defect of ["none","competing","duplicate","manual","hold","reverse","wrong_revision","changed","lease","cas"]){
+  const {request,idea,parent}=structuredClone(base),writes=[];
+  const plans=items.map((p,n)=>({...p,id:"plan-"+n,airtable_record_id:"rec"+String(n+100).padStart(14,"0"),production_request_id:"request",enabled:true,content_item_id:"parent",platform_output_id:"output-"+n}));
+  const outputs=plans.map((p,n)=>({id:p.platform_output_id,airtable_record_id:"rec"+String(n+200).padStart(14,"0"),content_item_id:"parent",content_profile_id:"profile",platform:p.platform,studio_output_type:p.output_type,output_status:"In Production",review_status:"Pending Review",auto_publish_enabled:false,production_request_output_text:JSON.stringify([p.airtable_record_id]),error_messages:{Production_Request_Output:[p.airtable_record_id]}}));
+  const unchanged=structuredClone(outputs);
+  if(defect==="manual")idea.production_mode="manual";
+  if(defect==="hold")idea.payload.Studio_Hold_At="now";
+  if(defect==="reverse")outputs[0].production_request_output_text="[]";
+  if(defect==="wrong_revision")idea.payload.Studio_Selected_VO_Receipt.selection_revision="wrong";
+  const rest=async(path,opts)=>{
+   if(opts){writes.push(opts.body);if(defect==="cas")return [];assert.deepEqual(opts.body,{promoted_content_item_id:"parent"});Object.assign(request,opts.body);return [structuredClone(request)];}
+   if(path.startsWith("production_requests?id=eq."))return [defect==="changed"?{...request,updated_at:"changed"}:structuredClone(request)];
+   if(path.startsWith("idea_candidates?id=eq."))return [idea];
+   if(path.startsWith("content_items?id=eq."))return [parent];
+   if(path.startsWith("content_items?"))return [{id:"parent"}];
+   if(path.startsWith("production_requests?promoted_content_item_id="))return defect==="competing"?[{id:"competing"}]:[];
+   if(path.startsWith("production_requests?idea_candidate_id="))return defect==="duplicate"?[{id:"request"},{id:"other"}]:[{id:"request"}];
+   if(path.startsWith("production_request_outputs?platform_output_id=in."))return plans.map(p=>({id:p.id,platform_output_id:p.platform_output_id}));
+   if(path.startsWith("production_request_outputs?"))return plans;
+   if(path.startsWith("platform_outputs?"))return projectedRecoveryOutputs(path,outputs);
+   throw Error("unexpected read "+path);
+  };
+  const go=()=>repairPhotoWaitRequestBacklink({request,idea,parent,rest,assertOwned:()=>{if(defect==="lease")throw Error("lease lost");},selectedVo:true});
+  if(defect==="none"){
+   const repaired=await go();assert.equal(repaired.promoted_content_item_id,"parent");assert.equal(repaired.request_status,"Submitted");assert.deepEqual(repaired.production_job,base.request.production_job);assert.equal(writes.length,1);assert.deepEqual(outputs,unchanged);
+  }else{await assert.rejects(go);assert.equal(writes.length,defect==="cas"?1:0,defect);}
+ }
 });
