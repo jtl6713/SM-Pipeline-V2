@@ -334,3 +334,31 @@ test("request-bound automatic photo Ready starts the clock at committed arming w
   assert.equal(validHandoffClock({...clock,approval_required:undefined}),false);
   assert.equal(validHandoffClock({...clock,request_id:null}),false);
 });
+
+test("ten distinct strict SLA successes survive receipt rotation without extra database reads",async()=>{
+ let raw=null,writes=0;const bucket={get:async()=>raw?{etag:"etag",text:async()=>raw}:null,
+   put:async(_key,value)=>{raw=value;writes++;return {etag:"etag"};}};
+ const cases=[];
+ for(let n=0;n<10;n++){
+   const i=automaticLibraryIdea(),r=request();
+   i.id=id(100+n);i.fields.Studio_Idea_Arming_Receipt.idea_id=i.id;
+   i.fields.Studio_Selected_VO_Receipt.request_id=r.id=id(200+n);
+   i.fields.Approved_At=i.fields.Studio_Selected_VO_Receipt.accepted_at=new Date(at(0,10)).toISOString();
+   i.fields.Studio_Automatic_Selected_VO_Source.source_revision=new Date(at(0,5)).toISOString();
+   r.fields.Idea_Candidate=[i.id];
+   const clock=selectedVoHandoffClock(i);
+   assert.equal(clock.automatic_library_arming.status,"verified");
+   const entry=buildHandoffEntry(clock,r,id(300+n),fanout,new Date(at(0,20+n)).toISOString());
+   Object.assign(r.fields,{Request_Status:"Promoted",Promoted_Content_Item:[id(300+n)],Studio_Production_Handoff_Receipt:entry});
+   assert.equal(await recordCommittedHandoffObservation(bucket,clock,entry,r,at(1)),true);
+   cases.push([clock,entry,r]);
+ }
+ const result=JSON.parse(raw);
+ assert.equal(result.within_target.length,8);
+ assert.equal(result.armed_fast_successes.length,10);
+ assert.equal(new Set(result.armed_fast_successes.map(x=>x.idea_id)).size,10);
+ assert.equal(new Set(result.armed_fast_successes.map(x=>x.request_id)).size,10);
+ assert.equal(result.armed_fast_successes.every(x=>x.armed_to_production_ms<60000&&x.output_count===6),true);
+ assert.equal(await recordCommittedHandoffObservation(bucket,...cases[0],at(1)),true);
+ assert.equal(writes,10);
+});

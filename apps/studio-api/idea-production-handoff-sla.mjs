@@ -382,6 +382,9 @@ export function summarizeSelectedHandoffTurn(jobs, nowMs=Date.now()){
 // Separate within-target and late samples prevent a later breach from erasing
 // the proof of the most recent success. This is telemetry, never admission.
 const HANDOFF_PROOF_KEY="studio/recovery/handoff-entry-observations-5787.v1.json";
+// Ten distinct live successes must survive in one bounded evidence record;
+// retain a small margin for concurrent unrelated natural admissions.
+const ARMED_FAST_PROOF_LIMIT=16;
 export async function recordCommittedHandoffObservation(bucket,clock,expected,request,nowMs=Date.now()){
   const f=request?.fields||{},entry=f.Studio_Production_Handoff_Receipt;
   if(!bucket||!expected||!entry||request.id!==expected.request_id||f.Request_Status!=="Promoted"||
@@ -404,16 +407,16 @@ export async function recordCommittedHandoffObservation(bucket,clock,expected,re
     const old=prior?JSON.parse(await prior.text()):{schema:1,source:"canonical_promoted_write_response",within_target:[],late:[]};
     if(old.schema!==1||old.source!=="canonical_promoted_write_response"||!Array.isArray(old.within_target)||!Array.isArray(old.late)||
        old.within_target.length>8||old.late.length>8||
-       (old.armed_fast_successes!==undefined&&(!Array.isArray(old.armed_fast_successes)||old.armed_fast_successes.length>8))||
+       (old.armed_fast_successes!==undefined&&(!Array.isArray(old.armed_fast_successes)||old.armed_fast_successes.length>ARMED_FAST_PROOF_LIMIT))||
        (prior&&!prior.etag))return false;
-    if([...old.within_target,...old.late].some(x=>x.request_id===observation.request_id&&x.selection_revision===observation.selection_revision))return true;
+    if([...old.within_target,...old.late,...(old.armed_fast_successes||[])].some(x=>x.request_id===observation.request_id&&x.selection_revision===observation.selection_revision))return true;
     const next={...old,[observation.status]:[...old[observation.status],observation]
       .sort((a,b)=>String(b.entered_production_at).localeCompare(String(a.entered_production_at))).slice(0,8)};
     // A genuine strict armed-to-entry success survives ordinary 30-minute
     // sample rotation, without inventing or backfilling historical entries.
     if(observation.armed_fast_target_status==="within_target")next.armed_fast_successes=[
       ...(old.armed_fast_successes||[]).filter(x=>x.request_id!==observation.request_id||x.selection_revision!==observation.selection_revision),observation,
-    ].sort((a,b)=>String(b.entered_production_at).localeCompare(String(a.entered_production_at))).slice(0,8);
+    ].sort((a,b)=>String(b.entered_production_at).localeCompare(String(a.entered_production_at))).slice(0,ARMED_FAST_PROOF_LIMIT);
     const saved=await bucket.put(HANDOFF_PROOF_KEY,JSON.stringify(next),{httpMetadata:{contentType:"application/json"},
       onlyIf:prior?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"}});
     if(saved)return true;
