@@ -47,25 +47,30 @@ export function practiceScope(env, profile, authorization) {
  * been admitted to production, and the database function locks the row, checks
  * its version and refuses any idea that already has a production request.
  */
-export async function approveWaitingIdea({ ideaId, profileId, revision, actor, load, readJob, commit }, HttpError) {
+export async function approveWaitingIdea({ ideaId, profileId, text, actor, load, readJob, commit }, HttpError) {
   const free = async () => ({ admitted: true });
-  try {
-    const receipt = await transitionIdeaMode({
-      input: { profileId, mode: "automatic", revision: String(revision || "") }, ideaId, actor, token: crypto.randomUUID(),
-      claim: free, renew: free, release: free, readJob, commit,
-      load: async (id) => {
-        const row = await load(id);
-        if (row?.fields?.Studio_Production_Mode !== "manual" || row.fields.Studio_Production_Source !== "idea")
-          throw new Error("Idea is not waiting for approval");
-        return row;
-      },
-    });
-    return { idea_id: receipt.idea_id, revision: receipt.revision };
-  } catch (error) {
-    console.warn("New Studio approval refused", ideaId, String(error?.message || error).slice(0, 160));
-    throw new HttpError(409, "This idea changed or was already approved. Update and try again");
+  // The background photo search re-saves a waiting idea every few minutes, so
+  // its version says nothing about the words. Compare what the user read, then
+  // approve the newest copy. A save landing in between is simply tried again.
+  for (let attempt = 1; ; attempt++) {
+    const row = await load(ideaId);
+    if (row?.fields?.Studio_Production_Mode !== "manual" || row.fields.Studio_Production_Source !== "idea")
+      throw new HttpError(409, "This idea isn't waiting for approval any more. Update to see where it is");
+    if (!text || savedIdeaText(row) !== String(text))
+      throw new HttpError(409, "This idea's words changed since you opened the page. Update and check it again");
+    try {
+      const receipt = await transitionIdeaMode({
+        input: { profileId, mode: "automatic", revision: row.revision }, ideaId, actor, token: crypto.randomUUID(),
+        load: async () => row, claim: free, renew: free, release: free, readJob, commit,
+      });
+      return { idea_id: receipt.idea_id, revision: receipt.revision };
+    } catch (error) {
+      console.warn("New Studio approval attempt refused", ideaId, attempt, String(error?.message || error).slice(0, 160));
+      if (attempt === 3) throw new HttpError(409, "This idea couldn't be approved just now. Try again in a minute");
+    }
   }
 }
+export const savedIdeaText = row => String(row?.fields?.Idea_Summary || row?.fields?.Candidate_Title || "").slice(0, NEXT_IDEA_MAX);
 
 export async function handleNextWrite(request, env, url, authorization, ctx, deps) {
   const { HttpError, requirePermission, readProfile, createIdea, updateIdea, deleteIdea, loadIdea, readJob, commitApproval, saveTarget, respond } = deps;
@@ -98,7 +103,7 @@ export async function handleNextWrite(request, env, url, authorization, ctx, dep
     requirePermission(authorization, "ideas_promote");
     requirePermission(authorization, "production_configure");
     return respond(request, env, { ok: true, ...(await approveWaitingIdea({
-      ideaId, profileId, revision: body.revision, actor: authorization.user?.record_id,
+      ideaId, profileId, text: body.text, actor: authorization.user?.record_id,
       load: id => loadIdea(scope, id, authorization), readJob: id => readJob(scope, id), commit: input => commitApproval(scope, input),
     }, HttpError)) });
   }

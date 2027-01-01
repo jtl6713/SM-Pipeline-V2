@@ -34,8 +34,8 @@ export function shapeNextHome(raw) {
   const ideas = raw.ideas.filter(row => row?.id && known.has(row.profile_id)).map(row => ({
     id: row.id, profile_id: row.profile_id, title: String(row.title || "Untitled idea"),
     sentence: ideaSentence(row.summary), type: TYPES.has(row.type) ? row.type : "own", on_hold: row.held === true,
-    // Only practice ideas can be acted on, so only they carry a version and full text.
-    ...(known.get(row.profile_id).practice ? { revision: row.revision || null, text: String(row.summary || row.title || "") } : {}),
+    // Only practice ideas can be acted on, so only they carry their full text.
+    ...(known.get(row.profile_id).practice ? { text: String(row.summary || row.title || "") } : {}),
   }));
   return { ok: true, generated_at: raw.generated_at || null, profiles, ideas,
     ideas_total: whole(raw.ideas_total) ?? ideas.length };
