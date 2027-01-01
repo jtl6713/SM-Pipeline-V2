@@ -120,6 +120,9 @@ export async function recordCustomerRecoverySignals(bucket,signals,{now=Date.now
         if(discard){cases.delete(discard.requestId);changed=true;}
         else {result.push({requestId:signal.requestId,status:"capacity_limited",nudge:false});continue;}
       }
+      if(c?.state==="factory_verified"&&signal.source==="watchdog"&&(!stamp(signal.progressAt,now)||signal.progressAt<=c.verifiedAt)){
+        result.push({requestId:signal.requestId,status:"previously_verified",nudge:false});continue;
+      }
       const reopen=c?.state==="factory_verified";
       const nudge=signal.nudge===true&&(!c?.nudgeAt||now-c.nudgeAt>=15*MIN);
       if(!c||reopen||nudge||c.stage!==signal.stage||now-c.lastSeen>=15*MIN){
