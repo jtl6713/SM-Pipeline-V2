@@ -1,0 +1,1 @@
+Owner approved exact 29 permanent deletion on 2027-01-01. No full Trash purge; require native readback and quota.
