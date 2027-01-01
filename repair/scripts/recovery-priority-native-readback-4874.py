@@ -1240,7 +1240,7 @@ ACTIVITY_KEYS = {
     "coordinator":("studio/recovery/coordinator-heartbeats-5787.v1.json", 8192),
     "ready_run":("studio/state/ready-production/v1/last-run.json", 32768),
     "capacity_hint":("studio/state/ready-production/v1/capacity-retry-hint.json", 8192),
-    "handoff_proof":("studio/recovery/handoff-entry-observations-5787.v1.json", 24576),
+    "handoff_proof":("studio/recovery/handoff-entry-observations-5787.v1.json", 49152),
     "fb_story_release":("studio/state/fb-story-owner-resend-20261224/v1.json", 114688),
     "ap1c_cursor":("studio/state/recovery-4874/ap1c-image-url-cursor-v2.json",8192),
     "watchdog":("studio/recovery/agent-heartbeat-watchdog.v1.json",8192),
@@ -1713,6 +1713,51 @@ def canonical_admission_snapshot(raw, now, release_at):
             "receipts":verified,"scope":"bounded_retained_canonical_receipts_only"}
 
 
+def judy_event_admission_snapshot(raw, checked, release_at):
+    """Validate Judy's actual postrelease R2 result, not dispatcher claims."""
+    unavailable={"status":"not_observed","newlyArmedWithin60s":0}
+    if not isinstance(raw,dict) or raw.get("status") not in ("not_observed","bounded_independent_receipts"):
+        return unavailable
+    rows=raw.get("cases")
+    if not isinstance(rows,list) or len(rows)>32 or type(raw.get("coverageLimited")) is not bool:
+        return {"status":"unverified","newlyArmedWithin60s":0}
+    from decimal import Decimal
+    def instant(v):
+        if not isinstance(v,str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)",v):return None
+        try:return datetime.fromisoformat(v.replace("Z","+00:00"))
+        except ValueError:return None
+    def rec(v):return isinstance(v,str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",v) is not None
+    epoch=datetime(1970,1,1,tzinfo=timezone.utc)
+    observed=epoch+timedelta(milliseconds=checked)
+    released=epoch+timedelta(milliseconds=release_at)
+    states={"within_60s":0,"late":0,"overdue_unverified":0,"pending":0}
+    fresh=dict(states);seen=set();cases=[]
+    for row in rows:
+        if not isinstance(row,dict) or not rec(row.get("idea_id")) or not rec(row.get("profile_id")) or not isinstance(row.get("selection_revision"),str) or row.get("status") not in states:
+            return {"status":"unverified","newlyArmedWithin60s":0}
+        identity=(row["idea_id"],row["profile_id"],row["selection_revision"],row.get("source"))
+        armed=instant(row.get("armed_at"));status=row["status"]
+        if identity in seen or armed is None or armed>observed:return {"status":"unverified","newlyArmedWithin60s":0}
+        seen.add(identity)
+        if status in ("within_60s","late"):
+            entry=instant(row.get("entered_production_at"))
+            if entry is None or not armed<=entry<=observed or not rec(row.get("request_id")) or not rec(row.get("content_item_id")) or not integer(row.get("output_count")) or not 1<=row["output_count"]<=20:
+                return {"status":"unverified","newlyArmedWithin60s":0}
+            delta=entry-armed;us=(delta.days*86400+delta.seconds)*1000000+delta.microseconds
+            if type(row.get("elapsed_ms")) not in (int,float) or Decimal(str(row["elapsed_ms"]))!=Decimal(us)/1000 or (status=="within_60s")!=(us<60000000):
+                return {"status":"unverified","newlyArmedWithin60s":0}
+        elif row.get("elapsed_ms") is not None or (status=="overdue_unverified")!=((observed-armed).total_seconds()>=60):
+            return {"status":"unverified","newlyArmedWithin60s":0}
+        states[status]+=1
+        if armed>=released:
+            fresh[status]+=1;cases.append({k:row.get(k) for k in ("idea_id","request_id","armed_at","entered_production_at","elapsed_ms","output_count","status")})
+    counts={"observed":len(rows),"within60s":states["within_60s"],"late":states["late"],"overdueUnverified":states["overdue_unverified"],"pending":states["pending"]}
+    if any(raw.get(k)!=v for k,v in counts.items()) or (bool(rows)!=(raw["status"]=="bounded_independent_receipts")):
+        return {"status":"unverified","newlyArmedWithin60s":0}
+    return {"status":"connected_observation","checkedAt":checked,"afterRelease":checked>=release_at,**counts,
+            "newlyArmedWithin60s":fresh["within_60s"],"newlyArmedLate":fresh["late"],"newlyArmedOverdueUnverified":fresh["overdue_unverified"],
+            "newlyArmedPending":fresh["pending"],"distinctIdeaIds":len({r["idea_id"] for r in rows}),"postReleaseDistinctIdeaIds":len({r["idea_id"] for r in cases}),"coverageLimited":raw["coverageLimited"],"postReleaseCases":cases}
+
 def quality_governance_snapshot(q, now, release_at):
     """Read the existing Quality CAS receipt, not another production query."""
     g=q.get("governance")
@@ -1735,7 +1780,7 @@ def quality_governance_snapshot(q, now, release_at):
     if checked is None or settled is None or checked>settled or not rows(g.get("stages"),stages,statuses) or not rows(g.get("agents"),owners,("observed","attention_required")):
         return unavailable
     budget=g.get("budget");saved=g.get("savedFinish")
-    if not isinstance(budget,dict) or n(budget.get("r2Reads")) is None or budget["r2Reads"]>64 or n(budget.get("r2Bytes")) is None or budget.get("supabaseReads")!=0 or budget.get("providerWrites")!=0:
+    if not isinstance(budget,dict) or n(budget.get("r2Reads")) is None or budget["r2Reads"]>66 or n(budget.get("r2Bytes")) is None or budget.get("supabaseReads")!=0 or budget.get("providerWrites")!=0:
         return unavailable
     if not isinstance(saved,dict) or saved.get("status") not in sf_states or saved.get("providerCompletionVerified") is not False or not isinstance(saved.get("pending"),list) or len(saved["pending"])>32:
         return unavailable
@@ -1750,7 +1795,7 @@ def quality_governance_snapshot(q, now, release_at):
         if not isinstance(verified,list) or len(verified)>80 or any(not isinstance(r,dict) or not isinstance(r.get("id"),str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}",r["id"]) or r.get("disposition") not in ("published","delivered_to_inbox") or at(r.get("verifiedAt")) is None or at(r.get("checkedAt")) is None or r["verifiedAt"]<r["checkedAt"] for r in verified) or len({r["id"] for r in verified})!=len(verified):return unavailable
         if not isinstance(milestones,list) or len(milestones)>128 or any(not isinstance(r,dict) or not isinstance(r.get("requestId"),str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}",r["requestId"]) or at(r.get("verifiedAt")) is None or at(r.get("boundaryAt")) is None or r["verifiedAt"]<r["boundaryAt"] or n(r.get("outputCount")) is None for r in milestones) or len({r["requestId"] for r in milestones})!=len(milestones):return unavailable
         independent={"status":"connected","publicationStatus":pub.get("status") if pub.get("status") in ("no_new_receipt","source_unavailable","independently_verified","receipt_unavailable","missing_or_mismatched_receipt","capacity_limited","awaiting_retry") else "unverified","distinctVerifiedPublications":sum(r["disposition"]=="published" for r in verified),"distinctVerifiedInboxDeliveries":sum(r["disposition"]=="delivered_to_inbox" for r in verified),"remainingDistinctReceiptCandidates":n(pub.get("remainingDistinctOutputs")),"publicationVerifiedThisCycle":n(pub.get("verifiedThisCycle")),"publicationAttemptedThisCycle":n(pub.get("attempted")),"publicationUnavailableThisCycle":n(pub.get("unavailableThisCycle")),"publicationMismatchedThisCycle":n(pub.get("mismatchedThisCycle")),"distinctSourceReceiptCandidates":n(pub.get("distinctSourceOutputs")),"distinctFactoryMilestones":len(milestones),"distinctFanoutResolutions":sum(r.get("fanoutResolutionVerified") is True for r in milestones),"distinctFactoryVisibilityVerified":sum(r.get("factoryVisibilityVerified") is True for r in milestones),"providerLookupPerformed":False,"creativeClearance":False}
-    return {"status":"observed_not_clearance","independentVerification":independent,"checkedAt":checked,"afterRelease":checked>=release_at,
+    return {"status":"observed_not_clearance","independentVerification":independent,"eventDrivenAdmission":judy_event_admission_snapshot((g.get("admission") or {}).get("eventDriven") if isinstance(g.get("admission"),dict) else None,checked,release_at),"checkedAt":checked,"afterRelease":checked>=release_at,
             "fresh":now-checked<600000,"currentInvocation":at(attempt.get("startedAt")) is not None and attempt["startedAt"]<=checked<=settled,
             "stageCount":len(stages),"stages":{r["id"]:{"status":r["status"],"owner":r.get("owner") if r.get("owner") in (*owners,"quality_agent") else "unverified","count":n(r.get("count")),"evidenceAt":at(r.get("evidenceAt"))} for r in g["stages"]},
             "owners":{r["id"]:{"status":r["status"],"settledAt":at(r.get("settledAt")),"heartbeatAt":at(r.get("heartbeatAt"))} for r in g["agents"]},
@@ -2953,6 +2998,21 @@ class CanonicalAdmissionObserverTests(unittest.TestCase):
         self.assertEqual(canonical_admission_snapshot(raw,release+120000,release)["status"],"unverified")
         self.assertEqual(canonical_admission_snapshot({},release+120000,release)["status"],"not_observed")
 
+
+class JudyEventAdmissionReadbackTests(unittest.TestCase):
+    def test_strict_receipts_and_no_observation_are_not_clearance(self):
+        at=int(datetime.fromisoformat("2027-01-01T05:30:00+00:00").timestamp()*1000)
+        armed="2027-01-01T05:28:00.000001Z"
+        row={"idea_id":"rec00000000000001","profile_id":"rec00000000000002","selection_revision":"12345678-1234-4abc-8abc-123456789abc","source":"library_selection_ready",
+             "request_id":"rec00000000000003","content_item_id":"rec00000000000004","armed_at":armed,"entered_production_at":"2027-01-01T05:29:00.000000Z","elapsed_ms":59999.999,"output_count":6,"status":"within_60s"}
+        source={"status":"bounded_independent_receipts","observed":1,"within60s":1,"late":0,"overdueUnverified":0,"pending":0,"coverageLimited":False,"cases":[row]}
+        valid=judy_event_admission_snapshot(source,at,at-180000)
+        self.assertEqual(valid["newlyArmedWithin60s"],1)
+        self.assertEqual(valid["postReleaseDistinctIdeaIds"],1)
+        self.assertEqual(judy_event_admission_snapshot({**source,"within60s":0},at,at-180000)["status"],"unverified")
+        self.assertEqual(judy_event_admission_snapshot({**source,"cases":[{**row,"entered_production_at":"2027-01-01T05:29:00.000001Z","elapsed_ms":60000}]},at,at-180000)["status"],"unverified")
+        empty={"status":"not_observed","observed":0,"within60s":0,"late":0,"overdueUnverified":0,"pending":0,"coverageLimited":True,"cases":[]}
+        self.assertEqual(judy_event_admission_snapshot(empty,at,at-180000)["newlyArmedWithin60s"],0)
 
 if __name__=="__main__":
     if sys.argv[1:]==["--self-test"]:
