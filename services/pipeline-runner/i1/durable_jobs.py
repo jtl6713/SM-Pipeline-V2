@@ -368,6 +368,8 @@ def _work(job: dict) -> None:
                 asset_sourcing_mode=job.get("asset_sourcing_mode", "balanced"), trigger_i2=False,
                 excluded_titles=tuple(rejected_titles[-24:]),
                 exclude_titles=linked_titles,
+                # Saved on the batch by the server when its ideas need the user's tick (#6221).
+                wait_for_tick=(batch.get("fields") or {}).get("Waits_For_Tick") is True,
             )
             if result.get("partial_failure") or result.get("retry_requires_reconciliation"):
                 raise RuntimeError("I1 partial/uncertain write; reconcile batch before retry: "

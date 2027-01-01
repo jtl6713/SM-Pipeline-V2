@@ -11,7 +11,7 @@ CITY = {"Brand_Name": "Chicago", "Market_Name": "Chicago", "Active": True, "Dail
 BAKING = {"Brand_Name": "Test brand", "Subject": "Home baking", "Active": False, "Ideas_Wait_For_Approval": True}
 
 
-def run(monkeypatch, fields, mode="explore", context=None):
+def run(monkeypatch, fields, mode="explore", context=None, **options):
     saved, prompts = [], []
 
     class Client:
@@ -34,7 +34,7 @@ def run(monkeypatch, fields, mode="explore", context=None):
     monkeypatch.setattr(processor, "generate_ideas", lambda prompt: prompts.append(prompt) or {
         "parsed": {"ideas": [{"candidate_title": "Three crusts compared", "idea_summary": "Three loaves cut open.", "suggested_format": ["Carousel"]}]}})
     result = processor.process_request(profile_record_id=PROFILE, batch_record_id=BATCH, requested_count=1,
-                                       quality="Highest Quality", asset_sourcing_mode=mode, trigger_i2=False)
+                                       quality="Highest Quality", asset_sourcing_mode=mode, trigger_i2=False, **options)
     return result, saved, prompts
 
 
@@ -163,3 +163,36 @@ def test_subject_history_is_two_small_title_reads_and_fails_closed(monkeypatch):
     monkeypatch.setattr(source, "_rest", lambda *a, **k: None)
     assert source.load_subject_context({"x": 1}, PROFILE, "explore")["available"] is False
     assert source.load_subject_context({}, PROFILE, "explore")["available"] is False
+
+
+def test_one_search_on_a_city_profile_can_wait_for_the_tick_without_changing_others(monkeypatch):
+    _, saved, _ = run(monkeypatch, CITY, wait_for_tick=True)
+    assert (saved[0]["Studio_Production_Mode"], saved[0]["Studio_Waits_For_Tick"]) == ("manual", True)
+    for other in (False, "true", 1, None):
+        _, saved, _ = run(monkeypatch, CITY, wait_for_tick=other)
+        assert saved[0]["Studio_Production_Mode"] == "automatic"
+
+
+@pytest.mark.parametrize("marker,expected", [(True, True), ("true", False), (None, False)])
+def test_the_queue_passes_on_the_saved_batch_marker(monkeypatch, marker, expected):
+    seen = []
+    links = []
+
+    class Client:
+        def get_record(self, table, record):
+            return {"id": record, "fields": {"Content_Profile": [PROFILE], "Requested_Count": 1, "Idea Candidates": list(links),
+                                              "Asset_Sourcing_Mode": "existing", "Waits_For_Tick": marker}}
+        def update_record(self, *a, **k):
+            return {}
+
+    def process(**kwargs):
+        seen.append(kwargs["wait_for_tick"])
+        links.append("rec" + "N" * 14)
+        return {"processed": True}
+
+    monkeypatch.setattr(durable_jobs, "AirtableClient", Client)
+    monkeypatch.setattr(durable_jobs, "process_request", process)
+    monkeypatch.setattr(durable_jobs, "_clear_own_override", lambda *a: None)
+    durable_jobs._work({"batch_id": BATCH, "profile_id": PROFILE, "requested_count": 1, "quality": "Highest Quality",
+                        "asset_sourcing_mode": "existing"})
+    assert seen == [expected]
