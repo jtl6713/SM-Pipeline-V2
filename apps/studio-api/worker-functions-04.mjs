@@ -7483,8 +7483,8 @@ export async function studioIdeaRunPythonBatch(env, authorization, profile, batc
   }
   // Explore generates editorial capture tasks, not a batch of automatic
   // photo searches/production requests. Leave all created Idea IDs intact.
-  const photoListening = sourcingMode === "explore" || !createdIds.length ? []
-    : await studioIdeaStartPhotoListening(env, authorization, createdIds);
+  const photoListening = sourcingMode === "explore" ? []
+    : !createdIds.length ? [] : await studioIdeaStartPhotoListening(env, authorization, createdIds);
   await studioIdeaUpdateBatch(env, batch.id, {
     Status: "Complete",
     Generated_Count: created,
