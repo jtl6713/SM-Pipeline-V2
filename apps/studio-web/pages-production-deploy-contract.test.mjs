@@ -168,3 +168,14 @@ test("Manual Draft media save requires exact Worker before Pages", () => {
 });
 
 test("Idea lifecycle status Pages only deploys after matching Worker",()=>{const a=workflow.indexOf("Require verified owner-action Worker before dependent Pages"),b=workflow.indexOf("Deploy staged files to existing Pages production branch");assert.ok(a>=0&&b>a);assert.ok(workflow.slice(a,b).includes(String.raw`0\.6\.1257-idea-lifecycle-reconcile`));});
+
+
+test("Factory gallery Repair & Retry Pages waits for same-commit Worker", () => {
+  const guard=workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const next=workflow.indexOf("Require exact verified #5348 Worker",guard);
+  const section=workflow.slice(guard,next);
+  assert.ok(section.includes(String.raw`0\.6\.1258-factory-gallery-repair`));
+  assert.match(section,/commits\/\$GITHUB_SHA\/status/);
+  assert.match(section,/production\/studio-api-worker/);
+  assert.match(section,/Dependent Worker deployment failed; refusing Pages upload/);
+});
