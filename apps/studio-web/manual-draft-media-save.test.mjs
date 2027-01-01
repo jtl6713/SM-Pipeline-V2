@@ -40,3 +40,19 @@ test("3080 held automatic ordinary Draft uses save-only, without switching Produ
   assert.match(source,/!candidateMediaUiAllowed\(idea\) && !manualIdeaDraftId\(idea\) \? \["useExistingLibraryButton", "ideaLibraryContinueButton"\]/);
   assert.match(source,/expected_hold_at: idea\.studio_hold_at/);
 });
+
+test("held automatic selection never uses the ordinary editor read or write route",async()=>{
+  const start=source.indexOf("  async function fetchFullProductionRequest(");
+  const end=source.indexOf("\n  }",start)+4;
+  const calls=[];
+  context.URLSearchParams=URLSearchParams;
+  context.api=async(path)=>{calls.push(path);return {record:draft};};
+  vm.runInContext(source.slice(start,end),context);
+  const held={...idea,production_mode:"automatic",studio_hold_at:"2027-01-01T02:44:24.193Z",content_profile_links:["recProfile"]};
+  await context.fetchFullProductionRequest(draft.id,held);
+  assert.match(calls[0],/^\/api\/ideas\/recIdea\/held-draft-media\/recDraft\?/);
+  assert.match(calls[0],/expected_hold_at=2027-01-01/);
+  await context.fetchFullProductionRequest(draft.id,idea);
+  assert.equal(calls[1],"/api/production-requests/recDraft");
+  assert.match(source,/const path = idea.production_mode === "automatic"\s*\? `\/api\/ideas\/\$\{encodeURIComponent\(idea.id\)\}\/held-draft-media/);
+});

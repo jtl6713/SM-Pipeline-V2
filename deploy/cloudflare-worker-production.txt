@@ -387,3 +387,5 @@
 2026-12-31 CT — 0.10.1590-immediate-durable-admission-5787: Preserve exact current-owner verified master+plan metadata yield in durable R2 (restored or verified automatic library-selected narrated Idea only), make that settlement immediately due, and attempt its existing fenced metadata lane before unrelated heavy work. Existing full canonical source/hold/owner/plan/lease validation remains mandatory; no unverified or expired owner fast wake, provider action, extra Supabase discovery, renderer/Runner restart or fabricated SLA claim. 125 targeted local tests including real R2 settlement and exact release sequence; require CI and natural receipt proof.
 
 2026-12-31 CT — 0.10.1591-held-automatic-media: Held ordinary automatic Drafts support exact operator photo replacement with independent lifecycle hold, ownership lease and release-only arming. No renderer restart or publishing.
+
+2026-12-31 CT — 0.10.1592-held-idea-media-route: Expose exact hold-bound Idea-owned Draft media preflight and guarded save without opening ordinary Production editor access, proven on 3080. No renderer restart.
