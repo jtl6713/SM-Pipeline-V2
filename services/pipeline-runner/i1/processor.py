@@ -113,6 +113,8 @@ def _candidate_fields(
         # Internal create marker; model/user JSON cannot choose a mode.
         # "manual" waits for the user's tick; nothing enters production before it.
         fields["Studio_Production_Mode"] = "manual" if waits_for_tick else "automatic"
+        if waits_for_tick:
+            fields["Studio_Waits_For_Tick"] = True
         fields["Studio_Production_Source"] = "idea"
     if sourcing_context is not None:
         fields.update(idea_sourcing_fields(idea, sourcing_context))

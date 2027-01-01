@@ -40,6 +40,7 @@ def test_subject_profile_gets_subject_ideas_that_wait_for_the_tick(monkeypatch):
     assert result["created_count"] == 1
     idea = saved[0]
     assert (idea["Studio_Production_Mode"], idea["Studio_Production_Source"]) == ("manual", "idea")
+    assert idea["Studio_Waits_For_Tick"] is True
     assert idea["Production_Content_Type"] == "Vertical Short Video"
     assert idea["Production_Target_Platforms"] == ["Instagram", "Facebook", "TikTok", "YouTube"]
     assert (idea["Asset_Sourcing_Mode"], idea["Asset_Readiness"]) == ("explore", "Needs new media")
@@ -52,6 +53,7 @@ def test_subject_profile_gets_subject_ideas_that_wait_for_the_tick(monkeypatch):
 
 def test_existing_profiles_keep_their_prompt_and_automatic_mode(monkeypatch):
     _, saved, prompts = run(monkeypatch, CITY)
+    assert "Studio_Waits_For_Tick" not in saved[0]
     assert saved[0]["Studio_Production_Mode"] == "automatic"
     assert "ChicagoShining idea candidate generator" in prompts[0]
     assert "ASSET SOURCING STRATEGY V1" in prompts[0]
@@ -112,8 +114,9 @@ def test_cleanup_endpoint_needs_the_secret_and_an_exact_body(monkeypatch):
         assert client.post(url, json={"profile_record_id": PROFILE}, headers=head).status_code == 409
 
 
-@pytest.mark.parametrize("mode,ok", [("manual", True), ("automatic", True), ("approved", False)])
-def test_a_waiting_idea_is_inserted_once_with_its_mode(monkeypatch, mode, ok):
+@pytest.mark.parametrize("mode,marked,ok", [("manual", True, True), ("automatic", False, True), ("manual", False, False),
+                                            ("manual", "true", False), ("automatic", True, False), ("approved", True, False)])
+def test_a_waiting_idea_needs_its_marker_and_is_inserted_once(monkeypatch, mode, marked, ok):
     import supabase_pipeline as pipeline
     monkeypatch.setenv("STUDIO_PRODUCTION_MODE_CAPTURE", "true")
     record, writes = "rec" + "I" * 14, []
@@ -126,10 +129,12 @@ def test_a_waiting_idea_is_inserted_once_with_its_mode(monkeypatch, mode, ok):
 
     monkeypatch.setattr(pipeline, "_rest", rest)
     args = ({"supabase_url": "https://example.supabase.co", "supabase_service_role_key": "fake"},
-            [{"id": record, "fields": {"Candidate_Title": "A", "Studio_Production_Mode": mode, "Studio_Production_Source": "idea"}}])
+            [{"id": record, "fields": {"Candidate_Title": "A", "Studio_Production_Mode": mode, "Studio_Production_Source": "idea",
+                                     **({"Studio_Waits_For_Tick": marked} if marked else {})}}])
     if ok:
         assert pipeline.commit_idea_candidates(*args, creating=True)["ok"]
         assert [(row["production_mode"], row["production_source"]) for row in writes] == [(mode, "idea")]
+        assert "Studio_Waits_For_Tick" not in writes[0]["payload"]
     else:
         with pytest.raises(RuntimeError):
             pipeline.commit_idea_candidates(*args, creating=True)
