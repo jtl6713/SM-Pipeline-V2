@@ -1,4 +1,4 @@
-import tempfile,unittest,json,sqlite3
+import tempfile,unittest,json,sqlite3,hashlib
 from contextlib import closing
 from pathlib import Path
 from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches,current_due_jobs,fast_release_allowed,stage_enrollment,projected_release_state
@@ -136,3 +136,42 @@ class TestReleaseSpool(unittest.TestCase):
         for change in ({"remotion_job_id":"other"},{"drive_id":"different"},{"final_file_storage_status":"Uploaded"}):
             self.assertEqual(projected_release_state(p,lambda q:[{**row,**change}]),"mismatch")
         self.assertEqual(projected_release_state(p,lambda q:[]),"mismatch")
+
+    def test_new_enrollment_origin_survives_settlement_and_replay(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            candidate={k:v for k,v in p.items() if k not in ("canonical_readback","drive_readback")}
+            stage_enrollment(candidate,db,now=1)
+            def provenance():
+                with closing(sqlite3.connect(db)) as c:
+                    return c.execute("SELECT origin,identity_sha256,created FROM release_enrollment_origin WHERE job=?",(p["job_id"],)).fetchone()
+            expected=("precommit_intent",hashlib.sha256(json.dumps(p,sort_keys=True,separators=(",",":")).encode()).hexdigest(),1)
+            self.assertEqual(provenance(),expected)
+            self.assertEqual(reconcile_once(lambda p:True,lambda p:True,db),"recorded")
+            enqueue(p,db)
+            stage_enrollment(candidate,db)
+            with self.assertRaises(RuntimeError):
+                stage_enrollment({**candidate,"size_bytes":8},db)
+            self.assertEqual(provenance(),expected)
+
+    def test_legacy_rows_do_not_acquire_inferred_provenance(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            enqueue(p,db,now=1)
+            with closing(sqlite3.connect(db)) as c,c:
+                c.execute("DROP TABLE release_enrollment_origin")
+            stage_enrollment({k:v for k,v in p.items() if k not in ("canonical_readback","drive_readback")},db)
+            self.assertEqual(reconcile_once(lambda p:True,lambda p:True,db),"recorded")
+            with closing(sqlite3.connect(db)) as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM release_enrollment_origin").fetchone()[0],0)
+
+    def test_verified_enqueue_cannot_be_relabelled_as_precommit(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            enqueue(p,db,now=1)
+            stage_enrollment({k:v for k,v in p.items() if k not in ("canonical_readback","drive_readback")},db,now=2)
+            with closing(sqlite3.connect(db)) as c:
+                self.assertEqual(c.execute("SELECT origin,created FROM release_enrollment_origin").fetchone(),("verified_enqueue",1))
