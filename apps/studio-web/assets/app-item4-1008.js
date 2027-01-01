@@ -20266,7 +20266,8 @@ function timedScriptAssetLabel(asset, index) {
     const watchMarkup = ideaInlineWatchHtml(r,{showProgress:false,compact:true});
     const progress=typeof studioSession!=="undefined"&&studioSession?.permissions?.tenant_admin&&r.production_mode==="automatic"
       ? `<div class="subtle"><button type="button" class="manage-button" data-idea-diagnostic="${escapeHtml(r.id)}">Check production progress</button><div role="status" aria-live="polite" data-idea-diagnostic-result></div></div>` : "";
-    const secondary = deleteAction+promote+timeline;
+    const customerStatus=r.production_mode==="automatic"?customerRecoveryButton("production-requests",r.production_request_id):"";
+    const secondary = deleteAction+promote+timeline+customerStatus;
     const more = secondary ? `<details class="idea-more-actions"><summary aria-label="More actions" title="More actions">⋯</summary><div class="idea-more-panel">${secondary}</div></details>` : "";
     return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="idea-card-meta">${numericId ? `<span>#${numericId}</span>` : ""}<span class="idea-card-status">${badge(ideaStatusLabel(r))}</span></div><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r,{watchMarkup})}${ideaDetailsHtml(r, assetPlan)}${progress}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${findImages}${more}</div></div></td></tr>`;
   }
@@ -20376,6 +20377,7 @@ function timedScriptAssetLabel(asset, index) {
         else expandedIdeaDetails.delete(details.dataset.ideaDetails);
       });
     });
+    bindCustomerRecovery(scope);
     scope.querySelectorAll("[data-idea-diagnostic]").forEach(button => {
       button.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();void checkIdeaProductionProgress(button);});
     });
@@ -26628,6 +26630,90 @@ function timedScriptAssetLabel(asset, index) {
     return `<div class="pipeline-status-stack">${badge(pipelineStudioStateLabel(record))}<div class="pipeline-status-detail"><span title="Render status">${escapeHtml(render)}</span><span title="Review status">${escapeHtml(review)}</span><span title="Publish status">${escapeHtml(publish)}</span></div>${ownerReason}${pipelineTiktokCompleteCell(record)}${pipelineYoutubeCompleteCell(record)}${pipelineMetaCompleteCell(record)}</div>`;
   }
 
+
+  // #5787: one exact on-demand status/repair surface; no additional polling.
+  const customerRecoveryReasons={
+    inactive_or_test:"This request is inactive or a test.",
+    explicit_hold:"This item is intentionally paused. Studio will not release the hold automatically.",
+    provider_receipt_requires_verification:"A provider response is recorded. Studio must reconcile it before retrying.",
+    provider_owner_handoff:"Complete the required platform step in the output details.",
+    publication_reconciliation_required:"Publication failed or needs receipt reconciliation. Studio will not repost blindly.",
+    publication_owned_by_existing_agent:"The publication agent owns the next step.",
+    normal_creative_review:"The item is ready for your normal creative approval.",
+    not_submitted_for_automatic_production:"This request has not been submitted for automatic production.",
+    verify_every_review_package:"The producer finished; Judy still needs to verify every review package.",
+    missing_producer_identity:"The producer identity is missing. Judy must verify and restore the original handoff.",
+    side_effect_reconciliation_required:"An earlier attempt may have succeeded. Studio must reconcile it before trying again.",
+    media_or_rights_verification_required:"Media availability, location or rights evidence must be reconciled.",
+    producer_blocked:"The producer stopped at a recoverable or unresolved checkpoint.",
+    render_or_review_hold_requires_reconciliation:"A render or review protection requires reconciliation.",
+    governed_capacity:"Waiting for the existing shared rendering or production capacity.",
+    progress_unverified:"The latest progress could not be verified.",
+    capacity_wait_exceeded:"The capacity wait exceeded the checkpoint target; Judy will inspect it.",
+    checkpoint_overdue:"The checkpoint exceeded its progress target; Judy will inspect it.",
+    producer_progress_observed:"The producer has recently reported progress."
+  };
+  function customerRecoveryButton(kind,id,label="Recovery status"){
+    if(!/^(production-requests|outputs)$/.test(kind)||!/^rec[A-Za-z0-9]{14}$/.test(String(id||"")))return "";
+    return '<button type="button" class="creative-button" data-customer-recovery-kind="'+kind+'" data-customer-recovery-id="'+escapeHtml(id)+'">'+escapeHtml(label)+'</button>';
+  }
+  function bindCustomerRecovery(scope){
+    scope.querySelectorAll("[data-customer-recovery-id]").forEach(button=>{
+      if(button.dataset.recoveryBound==="true")return;
+      button.dataset.recoveryBound="true";
+      button.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();openCustomerRecovery(button.dataset.customerRecoveryKind,button.dataset.customerRecoveryId);});
+    });
+  }
+  async function openCustomerRecovery(kind,id){
+    if(!/^(production-requests|outputs)$/.test(kind)||!/^rec[A-Za-z0-9]{14}$/.test(String(id||"")))return;
+    const dialog=document.createElement("dialog");dialog.className="pipeline-photo-dialog";
+    dialog.setAttribute("aria-label","Production recovery status");
+    const title=document.createElement("h3");title.textContent="Recovery status";
+    const summary=document.createElement("p");summary.setAttribute("role","status");summary.setAttribute("aria-live","polite");summary.textContent="Checking the current production checkpoint…";
+    const detail=document.createElement("p"),actions=document.createElement("div");actions.className="pipeline-photo-toolbar";
+    const retry=document.createElement("button");retry.type="button";retry.className="primary-button";retry.textContent="Repair & Retry";retry.hidden=true;
+    const refresh=document.createElement("button");refresh.type="button";refresh.className="secondary-button";refresh.textContent="Refresh status";
+    const close=document.createElement("button");close.type="button";close.className="secondary-button";close.textContent="Close";
+    actions.append(retry,refresh,close);dialog.append(title,summary,detail,actions);document.body.append(dialog);
+    const path="/api/"+kind+"/"+encodeURIComponent(id)+"/recovery";
+    const controller=new AbortController();
+    dialog.onclose=()=>{controller.abort();dialog.remove();};
+    close.onclick=()=>dialog.close();dialog.showModal();
+    function show(result){
+      if(!dialog.open)return;
+      const p=result?.progress||{},c=result?.case;
+      summary.textContent=p.label? p.label+" — "+(customerRecoveryReasons[p.reason]||"Studio is verifying the next safe action."): "Status not available.";
+      const elapsed=Number.isFinite(p.seconds_since_progress)? " Last recorded progress "+Math.floor(p.seconds_since_progress/60)+" minute(s) ago.":"";
+      detail.textContent="Responsible agent: "+(p.owner||"Judy")+"."+elapsed+
+        (c?.state==="factory_verified"?" Judy independently verified all "+c.verified_output_count+" planned review packages.":c?.state==="open"?" Recovery is retained by Judy; verification is pending.":"")+
+        (p.escalated_to_judy?" No need to recreate the item or upload assets again.":"");
+      retry.hidden=p.can_request_recovery!==true;retry.disabled=false;
+    }
+    async function load(){
+      refresh.disabled=true;retry.disabled=true;
+      try{show(await api(path,{signal:controller.signal,retries:1}));}
+      catch(error){if(dialog.open){summary.textContent="Recovery status could not be verified. "+(error.message||"Try Refresh status later.");retry.hidden=true;}}
+      finally{if(dialog.open)refresh.disabled=false;}
+    }
+    refresh.onclick=load;
+    retry.onclick=async()=>{
+      retry.disabled=true;refresh.disabled=true;
+      summary.textContent="Requesting safe recovery of the original item…";
+      try{
+        const result=await api(path,{method:"POST",body:JSON.stringify({action:"request_recovery"}),signal:controller.signal,retries:1});
+        if(!dialog.open)return;
+        show(result);
+        summary.textContent=result.recovery_status==="retained_for_judy"?
+          "Recovery requested. Judy will verify the original item; no duplicate content or publication was requested.":
+          "The item is progressing or protected. No retry was started.";
+        detail.textContent+=result.delivery==="runner_accepted"?" The existing producer accepted delivery.":"";
+        retry.hidden=true;
+      }catch(error){if(dialog.open){summary.textContent="Recovery delivery could not be confirmed. Refresh status before retrying. "+(error.message||"");retry.hidden=true;}}
+      finally{if(dialog.open)refresh.disabled=false;}
+    };
+    await load();
+  }
+
   function renderOutputsTable(target, records) {
     phase6HideTooltip();
     if (target?.id !== "outputsList") {
@@ -26750,6 +26836,7 @@ function timedScriptAssetLabel(asset, index) {
           ? "Blocked"
           : "Not ready";
       const notReadyTitle = escapeHtml(String(r.studio_job_error || r.studio_job_label || PHASE6_BUTTON_HELP["Not ready yet"]));
+      const recoveryButton=(!pipelineOutputIsPublished(r)&&(blocked||r.home_parked_reason||["In Production","Queued","Preparing Assets","Rendering","Failed","Error","Waiting in Render Queue","Manual Action Required","Uploading","Platform Processing"].includes(String(r.studio_state||r.output_status||""))||/failed|error/i.test(String(r.render_status||""))))?customerRecoveryButton("outputs",r.id):"";
       const scheduleValue = pipelineScheduleInputValue(r);
       const publishedSchedule = creativeIsPublished(r);
       // Use creativeCanSetSchedule so Ready for Review (pre-approve) can edit times —
@@ -26784,7 +26871,7 @@ function timedScriptAssetLabel(asset, index) {
       const rowOpen = canOpen
         ? ` class="pipeline-open-row pipeline-compact-row" data-open-output-id="${escapeHtml(r.id)}" data-platform="${escapeHtml(platformSlug)}" tabindex="0"`
         : ` class="pipeline-compact-row" data-platform="${escapeHtml(platformSlug)}"`;
-      return `<tr${rowOpen}>${contentCell}<td class="pipeline-output-platform-cell"><div class="pipeline-platform-line"><span class="pipeline-platform-pill" data-platform="${escapeHtml(platformSlug)}"><b>${escapeHtml(pipelinePlatformCode(platform))}</b><span>${escapeHtml(platform)}${outputTypeLabel && outputTypeLabel !== "—" ? ` · ${escapeHtml(outputTypeLabel)}` : ""}</span></span><strong>${escapeHtml(String(r.output_id || ""))}</strong></div></td><td class="pipeline-status-cell">${pipelineCompactStatusMarkup(r)}${r.home_parked_reason ? `<div class="subtle pipeline-parked-reason">${escapeHtml(r.home_parked_reason)}</div>` : ""}</td><td class="pipeline-progress-cell">${pipelineProgressCell(r, groupRecords)}</td><td class="pipeline-schedule-column">${scheduleCell}</td><td class="pipeline-actions-cell">${publishNowButton}<button type="button" class="creative-button pipeline-open-review" data-creative-output-id="${escapeHtml(r.id)}" ${canOpen ? "" : "disabled"} title="${canOpen ? "Open output details" : notReadyTitle}">${canOpen ? "Open" : escapeHtml(notReadyLabel)}</button>${galleryPreviewButton}${download}${moreMenu}</td></tr>`;
+      return `<tr${rowOpen}>${contentCell}<td class="pipeline-output-platform-cell"><div class="pipeline-platform-line"><span class="pipeline-platform-pill" data-platform="${escapeHtml(platformSlug)}"><b>${escapeHtml(pipelinePlatformCode(platform))}</b><span>${escapeHtml(platform)}${outputTypeLabel && outputTypeLabel !== "—" ? ` · ${escapeHtml(outputTypeLabel)}` : ""}</span></span><strong>${escapeHtml(String(r.output_id || ""))}</strong></div></td><td class="pipeline-status-cell">${pipelineCompactStatusMarkup(r)}${r.home_parked_reason ? `<div class="subtle pipeline-parked-reason">${escapeHtml(r.home_parked_reason)}</div>` : ""}</td><td class="pipeline-progress-cell">${pipelineProgressCell(r, groupRecords)}</td><td class="pipeline-schedule-column">${scheduleCell}</td><td class="pipeline-actions-cell">${publishNowButton}<button type="button" class="creative-button pipeline-open-review" data-creative-output-id="${escapeHtml(r.id)}" ${canOpen ? "" : "disabled"} title="${canOpen ? "Open output details" : notReadyTitle}">${canOpen ? "Open" : escapeHtml(notReadyLabel)}</button>${recoveryButton}${galleryPreviewButton}${download}${moreMenu}</td></tr>`;
     };
 
     const body = (() => {
@@ -26817,7 +26904,7 @@ function timedScriptAssetLabel(asset, index) {
           : "Platform Outputs · Blocked 0/0 — no enabled output plan";
         const reason = String(progress.error || "Studio is reconciling this item automatically.");
         return '<tbody class="pipeline-content-empty"><tr><td colspan="6"><strong>Content #' + number
-          + ' – ' + title + '</strong><div class="subtle">' + progressText + '</div><div class="subtle">' + escapeHtml(reason) + '</div></td></tr></tbody>';
+          + ' – ' + title + '</strong><div class="subtle">' + progressText + '</div><div class="subtle">' + escapeHtml(reason) + '</div>' + customerRecoveryButton("production-requests",content.production_request_record_id||content.production_request_links?.[0]) + '</td></tr></tbody>';
       }).join("");
     })();
 
@@ -26825,6 +26912,7 @@ function timedScriptAssetLabel(asset, index) {
 
     rememberPipelineScheduleDrafts();
     target.innerHTML = `<table class="data-table pipeline-compact-table"><thead>${head}</thead>${body}</table>`;
+    bindCustomerRecovery(target);
 
     target.querySelectorAll("[data-pipeline-sort]").forEach((button) => {
       button.addEventListener("click", (event) => {
