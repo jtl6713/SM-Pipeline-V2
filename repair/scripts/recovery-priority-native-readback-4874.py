@@ -1823,11 +1823,12 @@ def tracked_quality_case_snapshot(raw, projection, now, release_at):
     p=factory_projection_snapshot(projection,now,release_at)
     current=p.get("status")=="verified_positive_server_card_membership"
     sample=projection.get("sample",[]) if current else []
+    original_ids=dict(zip(range(15213,15231),["recGtTGFBBvtAWKZP","recLFuEtFYTYFQD0k","recF27yRyJuYxqV0V","rec7Fh6ZnhAJE8MSP","recGZqk6EiIEXvLh4","recvuzMVzTFDqf5pf","recqcfk2fcfHHdJJa","recA03WhMYMFjzLme","recwubKEHINlMRNnz","recRGSHvW2tdlfbFv","rec7CVGAVU9FVhGCc","recSbf0ogX0ENf9jH","recoVLOMQcCEZcZik","recNpurDmJqH0qxS9","recg6RHuN3JRyBFZh","recSRvdcERsZvVlw4","recREtWPsFgtIwncl","recH7wcE1wE2AJeuS"]))
     results=[]
     for rid,(cid,numbers) in tracked.items():
         c=[r for r in cases if isinstance(r,dict) and r.get("requestId")==rid and r.get("contentId")==cid]
         m=[r for r in milestones if isinstance(r,dict) and r.get("requestId")==rid and r.get("contentId")==cid]
-        matched=sorted({r["outputNumber"] for r in sample if r["requestId"]==rid and r["outputNumber"] in numbers})
+        matched=sorted({r["outputNumber"] for r in sample if r["requestId"]==rid and r["outputNumber"] in numbers and original_ids[r["outputNumber"]]==r["recordId"]})
         proof=bool(natural and len(m)==1 and m[0].get("factoryVisibilityVerified") is True and m[0].get("outputCount")==len(numbers)
                    and integer(m[0].get("verifiedAt")) and release_at<=m[0]["verifiedAt"]<=now)
         results.append({"requestId":rid,"contentId":cid,"expectedOutputNumbers":numbers,
