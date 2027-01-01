@@ -15,7 +15,7 @@ from i1.openai_ideas import generate_ideas
 from i1.production_policy import VIDEO, VIDEO_PLATFORMS, automatic_profile_route, profile_policy_configured
 from i1.asset_sourcing import (
     sourcing_mode, load_sourcing_context, sourcing_prompt,
-    idea_sourcing_fields, overused_topic, existing_route_supported, recent_titles,
+    idea_sourcing_fields, overused_topic, existing_route_supported, recent_titles, load_subject_context,
 )
 from idea.chain import trigger_next
 from idea.constants import DEFAULT_CONTENT_PROFILE_ID
@@ -241,14 +241,19 @@ def process_request(
     pool_size = min(20, max(remaining + 4, (remaining * 3 + 1) // 2))
     subject = field_str(profile, "Subject").strip()
     existing_auto = selected_sourcing == "existing" and production_mode_capture_enabled()
-    sourcing_context = load_sourcing_context(
-        getattr(client, "_settings", {}), preview["profile_record_id"], selected_sourcing,
-        **({"automatic_existing": True} if existing_auto else {}),
-    ) if not dry_run else {"mode": selected_sourcing, "available": False, "assets": [], "overused": []}
     # Photos are matched by place. A subject profile cannot be refreshed from
     # them yet, and must never be given ideas that only look supported.
     if subject and selected_sourcing == "existing":
         return {"processed": False, "reason": "no_eligible_existing_photos", **preview}
+    if dry_run:
+        sourcing_context = {"mode": selected_sourcing, "available": False, "assets": [], "overused": []}
+    elif subject:
+        sourcing_context = load_subject_context(getattr(client, "_settings", {}), preview["profile_record_id"], selected_sourcing)
+    else:
+        sourcing_context = load_sourcing_context(
+            getattr(client, "_settings", {}), preview["profile_record_id"], selected_sourcing,
+            **({"automatic_existing": True} if existing_auto else {}),
+        )
     if existing_auto and not dry_run and not sourcing_context.get("assets"):
         return {"processed": False, "reason": ("existing_photo_inventory_unavailable"
                 if not sourcing_context.get("available") else "no_eligible_existing_photos"),

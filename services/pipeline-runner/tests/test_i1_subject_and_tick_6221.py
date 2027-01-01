@@ -25,7 +25,10 @@ def run(monkeypatch, fields, mode="explore", context=None):
     monkeypatch.setattr(processor, "AirtableClient", Client)
     monkeypatch.setattr(processor, "production_mode_capture_enabled", lambda: True)
     monkeypatch.setattr(processor, "_title_used_in_last_year", lambda *a: False)
-    monkeypatch.setattr(processor, "load_sourcing_context", lambda *a, **k: context or {
+    wrong = lambda *a, **k: pytest.fail("used the other kind of history")
+    subject = bool(fields.get("Subject"))
+    monkeypatch.setattr(processor, "load_sourcing_context" if subject else "load_subject_context", wrong)
+    monkeypatch.setattr(processor, "load_subject_context" if subject else "load_sourcing_context", lambda *a, **k: context or {
         "mode": mode, "available": True, "assets": [], "overused": [],
         "recent": [{"candidate_title": "How to score rye"}], "published": [{"content_title": "Cold butter tricks"}]})
     monkeypatch.setattr(processor, "generate_ideas", lambda prompt: prompts.append(prompt) or {
@@ -139,3 +142,24 @@ def test_a_waiting_idea_needs_its_marker_and_is_inserted_once(monkeypatch, mode,
         with pytest.raises(RuntimeError):
             pipeline.commit_idea_candidates(*args, creating=True)
         assert writes == []
+
+
+def test_subject_history_is_two_small_title_reads_and_fails_closed(monkeypatch):
+    from i1 import asset_sourcing as source
+    paths = []
+
+    def rest(settings, path, method, *a, **k):
+        paths.append(path)
+        if path.startswith("content_profiles"):
+            return [{"id": "0b9f", "airtable_record_id": PROFILE}]
+        return [{"candidate_title": "Rye"}] if path.startswith("idea_candidates") else [{"content_title": "Butter"}]
+
+    monkeypatch.setattr(source, "_rest", rest)
+    context = source.load_subject_context({"x": 1}, PROFILE, "explore")
+    assert context["available"] is True and source.recent_titles(context) == ("Rye", "Butter")
+    assert len(paths) == 3
+    for path in paths[1:]:
+        assert "+" not in path and "payload" not in path and path.endswith("limit=60")
+    monkeypatch.setattr(source, "_rest", lambda *a, **k: None)
+    assert source.load_subject_context({"x": 1}, PROFILE, "explore")["available"] is False
+    assert source.load_subject_context({}, PROFILE, "explore")["available"] is False
