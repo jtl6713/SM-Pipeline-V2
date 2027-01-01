@@ -827,9 +827,7 @@ test("hourly planner creates only distinct subjects, never numbered or filler du
     {id: "recThin0000000002", name: "Pool 2.jpeg", location: "Venetian Pool"},
   ];
   const planned = planAutonomousHourIdeas(thin, {profileName: "Miami", goal: 10});
-  assert.equal(planned.length, 1);
-  assert.equal(planned[0].candidate_title, "Venetian Pool");
-  assert.deepEqual(planned[0].media_asset_ids, ["recThin0000000001", "recThin0000000002"]);
+  assert.equal(planned.length, 0, "Two photos cannot support the five-photo unattended route");
   assert.deepEqual(planAutonomousHourIdeas([], {profileName:"Chicago",goal:10}), []);
   const many=Array.from({length:12},(_,i)=>({
     id:`recPark${String(i).padStart(12,"0")}`, name:`Park ${i}.jpeg`,location:"Millennium Park",
@@ -838,6 +836,11 @@ test("hourly planner creates only distinct subjects, never numbered or filler du
   assert.equal(split.length,1,"second image packet is not a new content idea");
   assert.equal(split[0].candidate_title,"Millennium Park");
   assert.equal(split[0].media_asset_ids.length,10);
+  assert.equal(split[0].pipeline_refresh,true);
+  assert.equal(split[0].needs_assets,false);
+  assert.deepEqual(planAutonomousHourIdeas(many.slice(0,4).concat([{...many[4],location:"Navy Pier"}])), [], "Never mix places to fill a route");
+  assert.deepEqual(planAutonomousHourIdeas(many.map(x=>({...x,drive_id:"duplicate-drive"}))), [], "Duplicate source files cannot fill a route");
+  assert.deepEqual(planAutonomousHourIdeas(many.map(x=>({...x,location:"Chicago"}))), [], "City-wide inventory is not a specific subject");
   assert.doesNotMatch(split.map(x=>x.candidate_title).join(","), /stills needed|park 2/i);
 });
 

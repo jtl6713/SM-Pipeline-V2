@@ -43,3 +43,12 @@ test("scheduled daily runner requires fresh authoritative counts before batch cr
   assert.match(module, /if \(requireLive \|\| summaryEnabled \|\| !rows\.length\) return \{ scores: \{\}/);
   assert.match(run, /pending <= 0 && errors.length === 0/);
 });
+
+// #6242: automatic cadence hard-pins the sourcing mode, unlike deliberate user searches.
+test("scheduled daily refill sends existing mode to BOTH durable batch and Python", () => {
+  const source = readStudioWorkerSource();
+  const body = source.slice(source.indexOf("async function executeStudioDailyIdeas("), source.indexOf("async function runStudioDailyIdeas("));
+  assert.match(body, /const sourcingMode = options\.scheduled \? "existing" : "balanced"/);
+  assert.match(body, /studioIdeaCreateBatch\(env, full, count, "Balanced", \{ email: "studio-daily-cadence" \}, sourcingMode\)/);
+  assert.match(body, /studioIdeaRunPythonBatch\(env, authorization, full, batch, count, "Balanced", sourcingMode,\s*\{ pipelineRefresh: options\.scheduled === true \}\)/);
+});

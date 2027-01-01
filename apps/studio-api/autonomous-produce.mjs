@@ -1129,10 +1129,8 @@ function autonomousRecordIds(rows, max) {
   return ids;
 }
 
-/**
- * Plan exactly `goal` ideas from the library.
- * Existing subjects do not reduce the count. Photo groups are attached when
- * present. The rest are needs-assets ideas for Factory.
+/** Plan at most goal Ideas from sufficient, distinct existing same-place photos.
+ * Unknown/loose or undersized groups never create an unattended capture task.
  */
 export function planAutonomousHourIdeas(assets, {
   goal = AUTONOMOUS_IDEAS_PER_HOUR,
@@ -1141,54 +1139,31 @@ export function planAutonomousHourIdeas(assets, {
   startIndex = 0,
 } = {}) {
   const need = Math.max(0, Number(goal) || 0);
-  const cap = Math.max(1, Number(max) || AUTONOMOUS_RELATED_STILL_MAX);
-  const claimed = new Set();
-  const packets = [];
-  for (const cluster of groupUnusedLibraryClusters(assets)) {
-    const rows = [];
-    for (const row of cluster.assets || []) {
-      const id = String(row?.id || row?.media_asset_id || "").trim();
-      if (!/^rec[A-Za-z0-9]+$/.test(id) || claimed.has(id)) continue;
-      claimed.add(id);
-      rows.push(row);
-    }
-    for (let offset = 0; offset < rows.length; offset += cap) {
-      const slice = rows.slice(offset, offset + cap);
-      const ids = autonomousRecordIds(slice, cap);
-      if (!ids.length) continue;
-      const location = String(slice[0]?.location || cluster.label || "").trim();
-      packets.push({
-        label: String(cluster.label || location || "Library stills").trim(),
-        location,
-        media_asset_ids: ids,
-      });
-    }
-  }
-  const loose = [];
+  const cap = Math.min(AUTONOMOUS_RELATED_STILL_MAX, Math.max(1, Number(max) || AUTONOMOUS_RELATED_STILL_MAX));
+  const min = AUTONOMOUS_RELATED_STILL_MIN;
+  if (cap < min) return [];
+  const generic = new Set(["", "chicago", "los angeles", "miami", "new york", "new york city", "nyc", "la",
+    "unknown", "unclassified", "other", "library stills", autonomousNormalizedPlace(profileName)]);
+  const groups = new Map();
+  const claimed = new Set(), drives = new Set();
   for (const row of assets || []) {
     const id = String(row?.id || row?.media_asset_id || "").trim();
-    if (!/^rec[A-Za-z0-9]+$/.test(id) || claimed.has(id)) continue;
+    const place = String(row?.location || "").trim();
+    const key = autonomousNormalizedPlace(place);
+    const drive = String(row?.drive_id || "").trim();
+    if (generic.has(key) || !/^rec[A-Za-z0-9]+$/.test(id) || claimed.has(id) ||
+        (drive && drives.has(drive)) || isDerivedLibraryStillName(row?.name)) continue;
     claimed.add(id);
-    loose.push(row);
+    if (drive) drives.add(drive);
+    if (!groups.has(key)) groups.set(key, { place, rows: [] });
+    groups.get(key).rows.push(row);
   }
-  const looseLabel = String(profileName || "Library stills").trim() || "Library stills";
-  for (let offset = 0; offset < loose.length; offset += cap) {
-    const slice = loose.slice(offset, offset + cap);
-    packets.push({
-      label: looseLabel,
-      location: String(slice[0]?.location || looseLabel).trim(),
-      media_asset_ids: autonomousRecordIds(slice, cap),
-    });
-  }
-
-  const seen = new Set();
-  const ideas = [];
-  for (const packet of packets) {
+  const ideas = [], seen = new Set();
+  const packets = [...groups.values()].sort((a, b) => b.rows.length - a.rows.length || a.place.localeCompare(b.place));
+  for (const {place, rows} of packets) {
     if (ideas.length >= need) break;
-    // A second packet from the same place is extra media, not a second idea.
-    // No auto-numbered titles and no repeated city-wide "stills needed" fillers.
-    if (!packet?.media_asset_ids?.length) continue;
-    const place = String(packet.location || packet.label || "").trim();
+    const ids = autonomousRecordIds(rows, cap);
+    if (ids.length < min) continue;
     const candidateTitle = autonomousHourTitle(place, seen);
     if (!candidateTitle) continue;
     ideas.push({
@@ -1201,11 +1176,12 @@ export function planAutonomousHourIdeas(assets, {
       required_assets: "",
       why_this_should_work: "Library stills are ready.",
       content_type: "Vertical Short Video",
-      media_asset_ids: packet.media_asset_ids,
+      media_asset_ids: ids,
       cited_trend: "library",
-      cluster_label: String(packet.label || place).slice(0, 80),
+      cluster_label: place.slice(0, 80),
       post_caption: "",
       needs_assets: false,
+      pipeline_refresh: true,
     });
   }
   return ideas;

@@ -1120,9 +1120,10 @@ export async function harvestAutonomousYoutube(env, options = {}) {
 }
 /*__STUDIO_WORKER_END:harvestAutonomousYoutube__*/
 
-export async function harvestAutonomousLibraryCatalog(env, subject = "", profileId = "") {
+export async function harvestAutonomousLibraryCatalog(env, subject = "", profileId = "", { refillOnly = false } = {}) {
   const pin = autonomousPreferredSubject(subject);
-  const crossScope = await readLibraryCrossScopeSetting(env);
+  // Unattended inventory refill uses only the profile's own library.
+  const crossScope = refillOnly ? false : await readLibraryCrossScopeSetting(env);
   const scopeFormula = await mediaAssetProfileScopeForId(env, profileId, { crossScope, includeUnscoped: false });
   let records = null;
   if (studioSupabaseConfigured(env) && (
@@ -1156,6 +1157,8 @@ export async function harvestAutonomousLibraryCatalog(env, subject = "", profile
       console.warn("supabase autonomous library catalog failed; falling back to Airtable", profileId, error);
     }
   }
+  // No legacy fallback or unverified inventory for autonomous refill.
+  if (refillOnly && !records) return [];
   if (!records) {
     try {
       records = await listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, {
@@ -1189,9 +1192,18 @@ export async function harvestAutonomousLibraryCatalog(env, subject = "", profile
   const rows = [];
   for (const record of records || []) {
     if (!ideaLibraryIsEligibleImage(record)) continue;
+    if (refillOnly && (
+      String(f(record, "Media_Class") || "").trim().toLowerCase() !== "image"
+      || String(f(record, "Classification_Status") || "").trim().toLowerCase() !== "classified"
+      || String(f(record, "Raw_Source_Eligibility") || "").trim().toLowerCase() !== "eligible"
+      || String(f(record, "Asset_Status") || "").trim().toLowerCase() !== "available"
+      || f(record, "Active") !== true
+      || !["owned", "licensed", "public domain", "cleared"].includes(String(f(record, "Rights_Status") || "").trim().toLowerCase())
+    )) continue;
     const topic = f(record, "Topic");
     rows.push({
       id: record.id,
+      drive_id: refillOnly ? googleDriveFileId(record) : undefined,
       name: f(record, "Asset Name"),
       location: f(record, "Location") || null,
       topic: Array.isArray(topic) ? topic.join(", ") : (topic || null),
@@ -1271,6 +1283,12 @@ export async function studioAutonomousOpenAiPick(env, prompt) {
 /*__STUDIO_WORKER_END:studioAutonomousOpenAiPick__*/
 
 export async function createAutonomousIdea(env, profile, pick, ctx = null) {
+  // Key Dates and explicit/manual callers retain their separate contracts.
+  if (pick.pipeline_refresh === true && (pick.needs_assets ||
+      !Array.isArray(pick.media_asset_ids) ||
+      new Set(pick.media_asset_ids.filter(id => /^rec[A-Za-z0-9]+$/.test(id))).size < AUTONOMOUS_RELATED_STILL_MIN)) {
+    throw new HttpError(409, "Pipeline Refresh requires enough existing images");
+  }
   const duplicateTitle = await studioFindRecentDuplicateTitle(pick.candidate_title, (kind, formula, field) => {
     const table = kind === "idea" ? env.AIRTABLE_IDEA_TABLE_ID : env.AIRTABLE_CONTENT_TABLE_ID;
     if (!table) throw new HttpError(503, "Title history unavailable: autonomous creation blocked");
@@ -1281,6 +1299,7 @@ export async function createAutonomousIdea(env, profile, pick, ctx = null) {
   const fields = {
     Candidate_Title: pick.candidate_title,
     Candidate_Status: "Generated",
+    ...(pick.pipeline_refresh === true ? { Asset_Sourcing_Mode: "existing", Asset_Readiness: "Library candidates", Suggested_Library_Asset_IDs: pick.media_asset_ids } : {}),
     ...newIdeaProductionCapture(env, "idea"),
     Batch_Date: chicagoNowParts().date,
     Content_Profile: [profile.id],
@@ -2509,11 +2528,11 @@ export async function fillAutonomousCityIdeas(env, authorization, {
   }
   let catalog = [];
   try {
-    catalog = await harvestAutonomousLibraryCatalog(env, "", profileId);
+    catalog = await harvestAutonomousLibraryCatalog(env, "", profileId, { refillOnly: true });
   } catch (error) {
     console.warn("autonomous library catalog failed", profileId, error);
     try {
-      catalog = await harvestAutonomousLibraryCatalog(env, "", profileId);
+      catalog = await harvestAutonomousLibraryCatalog(env, "", profileId, { refillOnly: true });
     } catch (retryError) {
       console.warn("autonomous library catalog retry failed", profileId, retryError);
       recordFailure(retryError); unresolved++;
@@ -2611,8 +2630,11 @@ export async function fillAutonomousCityIdeas(env, authorization, {
     }
     if (!savedThis && !duplicate) unresolved++;
   }
+  // A genuine inventory/unique-subject shortfall is an ordinary per-hour stop,
+  // not a reason to rescan unchanged photos or generate capture tasks.
+  if (!unresolved && count < goal) skips[profileId] = "existing_images_or_unique_subjects_exhausted";
   await persist(unresolved ? "failed" : created ? "producing" : "skipped",
-    unresolved ? "hour_creation_failed" : created ? null : "hour_create_short");
+    unresolved ? "hour_creation_failed" : count < goal ? "existing_images_or_unique_subjects_exhausted" : created ? null : "hour_create_short");
   return { created_count: created, last: saved, counts, skips, stop: false };
 }
 /*__STUDIO_WORKER_END:fillAutonomousCityIdeas__*/
@@ -3491,7 +3513,7 @@ export async function studioDailyCadenceRecentBatchForProfile(env, profileId) {
     limit: 25,
     sortField: "Requested_At",
     sortDirection: "desc",
-    filterFormula: "AND({Requested_By}='studio-daily-cadence',OR({Status}='Complete',{Status}='Running',{Status}='Pending'))",
+    filterFormula: "AND({Requested_By}='studio-daily-cadence',OR({Status}='Complete',{Status}='Running',{Status}='Pending',{Status}='Failed'))",
   });
   for (const row of rows) {
     if (!linkedRecordIds(f(row, "Content_Profile")).includes(profileId)) continue;
@@ -3569,13 +3591,16 @@ export async function executeStudioDailyIdeas(env, ctx, options = {}) {
       }
       // The verified per-city deficit reserves this batch independently of other cities.
       const full = await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, profile.id);
-      batch = await studioIdeaCreateBatch(env, full, count, "Balanced", { email: "studio-daily-cadence" });
+      const sourcingMode = options.scheduled ? "existing" : "balanced";
+      batch = await studioIdeaCreateBatch(env, full, count, "Balanced", { email: "studio-daily-cadence" }, sourcingMode);
       await studioIdeaSetProfileOverrides(env, profile.id, batch.id, count, "Balanced");
       // Use the same Python completion path as Studio Generate Ideas (marks
       // Complete, stamps Generated_Count, starts photo listening). The older
       // studioIdeaExecuteBatch Python branch returned without finishing the batch.
-      await studioIdeaRunPythonBatch(env, authorization, full, batch, count, "Balanced");
-      started.push({ profile_id: profile.id, name: profile.name, batch_record_id: batch.id, requested_count: count });
+      const outcome = await studioIdeaRunPythonBatch(env, authorization, full, batch, count, "Balanced", sourcingMode,
+        { pipelineRefresh: options.scheduled === true });
+      started.push({ profile_id: profile.id, name: profile.name, batch_record_id: batch.id, requested_count: count,
+        created_count: outcome.created, shortfall_reason: outcome.shortfallReason || null });
     } catch (error) {
       const message = String(error?.message || error || "Daily I1 failed").slice(0, 500);
       errors.push({ profile_id: profile.id, name: profile.name, batch_record_id: batch?.id || null, error: message });
