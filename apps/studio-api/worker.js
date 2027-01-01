@@ -1413,8 +1413,8 @@ export default {
       const isExactZooFactoryResumePost = request.method === "POST" &&
         url.pathname === "/api/internal/factory/zoo3093-resume";
       const allowedMethod =
-        (customerRecoveryRoute && request.method === "POST") ||
         isExactZooFactoryResumePost ||
+        (customerRecoveryRoute && request.method === "POST") ||
         (isAdminMediaEligibilityRoute && request.method === "POST") ||
         isNativeGalleryControlledPost ||
         isChicagoReviewPost ||
@@ -2599,7 +2599,10 @@ export default {
         if(request.method==="POST"){
           assertWriteRequest(request,env);
           if(!/^application\/json(?:\s*;|$)/i.test(String(request.headers.get("Content-Type")||"")))throw new HttpError(415,"JSON required");
-          if(await request.text()!=='{"action":"request_recovery"}')throw new HttpError(400,"Exact recovery request required");
+          if(Number(request.headers.get("Content-Length")||0)>128)throw new HttpError(413,"Recovery request too large");
+          const raw=await request.text();
+          if(raw.length>128)throw new HttpError(413,"Recovery request too large");
+          if(raw!=='{"action":"request_recovery"}')throw new HttpError(400,"Exact recovery request required");
         }
         if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env)||!env.STUDIO_MEDIA)
           throw new HttpError(503,"Authoritative recovery unavailable; no work was replayed");
