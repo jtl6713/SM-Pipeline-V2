@@ -1,10 +1,10 @@
-name: Efficiency 6124 protected published delivery byte proof
+name: Efficiency 6124 protected published delivery recovery readback
 on:
   pull_request:
-    paths: ['repair/scripts/efficiency-6124-published-delivery-proof.py','.github/workflows/efficiency-6124-published-delivery-proof.yml','deploy/efficiency-6124-published-delivery-proof.json']
+    paths: ['repair/scripts/efficiency-6124-published-delivery-proof.py','.github/workflows/efficiency-6124-published-delivery-proof.yml','deploy/efficiency-6124-published-delivery-proof.json','deploy/efficiency-6124-published-delivery-recovery.txt']
   push:
     branches: [main]
-    paths: ['deploy/efficiency-6124-published-delivery-proof.json']
+    paths: ['deploy/efficiency-6124-published-delivery-recovery.txt']
 permissions:
   contents: read
 concurrency:
@@ -28,7 +28,7 @@ jobs:
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
       - uses: actions/checkout@v6
-      - name: Exact retained deliverable and local recovery byte proof only
+      - name: Reverify existing five local copies without rewriting
         shell: bash
         run: |
           set -euo pipefail

@@ -40,7 +40,15 @@ def main():
     check(len(sys.argv)==4,"source_args")
     inv=mod("inventory",sys.argv[1]);q=mod("quarantine",sys.argv[2]);raw=Path(sys.argv[3]).read_bytes();a=json.loads(raw);approved=scope(a);digest=hashlib.sha256(raw).hexdigest()
     root=Path.cwd()/"Deployment Logs"/"Asset Purge Review";q.safe_path(root)
-    dest=root/("r2-6124-delivery-proof-"+digest);check(not dest.exists(),"existing_scope_requires_reconciliation");dest.mkdir();q.safe_path(dest)
+    q.BYTES=MAX_BYTES
+    dest=root/("r2-6124-delivery-proof-"+digest);q.safe_path(dest)
+    check(digest=="a84a270b616b563da0693f97aae31e709383ece0daaf120520059d1aefe129bd" and dest.is_dir(),"existing_scope_required")
+    old=dest/"verified-delivery.json";q.safe_path(old)
+    check(json.loads(old.read_text())=={"schema":1,"activation_sha256":digest,"deletion_authority":False,"manifest":[]},"original_manifest_changed")
+    approved=[c for c in approved if (dest/(c["key_sha256"]+".mp4")).is_file()]
+    check(len(approved)==5,"exact_five_existing_copies")
+    for c in approved:q.safe_path(dest/(c["key_sha256"]+".mp4"))
+    check(not (dest/"verified-delivery-recovery-v2.json").exists(),"already_reconciled")
     env=dotenv_values(Path.cwd()/"Services"/"pipeline-runner"/"service"/".env")
     check(str(env.get("SUPABASE_URL") or "").rstrip("/")==inv.CANONICAL and urlsplit(str(env.get("R2_UPLOAD_WORKER_URL") or "")).netloc==urlsplit(inv.ORIGIN).netloc,"runtime_identity")
     role=env.get("SUPABASE_SERVICE_ROLE_KEY");secret=env.get("R2_UPLOAD_WORKER_SECRET");check(bool(role and secret),"runtime_credentials")
@@ -74,17 +82,20 @@ def main():
                     check(d.status_code==200,"drive_unavailable");v=d.json()
                     check(v.get("id")==fid and v.get("trashed") is False and v.get("mimeType")=="video/mp4" and str(v.get("size"))==str(c["bytes"]) and re.fullmatch(r"[a-f0-9]{64}",str(v.get("sha256Checksum") or "")),"drive_identity_mismatch")
                     cache[fid]=v["sha256Checksum"]
-                expected=cache[fid];read+=retained["size"]
+                expected=cache[fid]
+                target=dest/(c["key_sha256"]+".mp4")
+                check(q.file_hash(target)==(actual["size"],expected),"local_recovery_hash")
+                read+=retained["size"]
                 if stream(media,retained,deadline)!=expected:reasons["preview_hash_mismatch"]+=1;continue
-                target=dest/(c["key_sha256"]+".mp4");read+=actual["size"]
-                if stream(media,actual,deadline,target)!=expected:
-                    target.unlink();reasons["delivery_hash_mismatch"]+=1;continue
+                read+=actual["size"]
+                if stream(media,actual,deadline)!=expected:
+                    reasons["delivery_hash_mismatch"]+=1;continue
                 check(q.file_hash(target)==(actual["size"],expected),"local_recovery_hash")
                 check(identity(inv.object_head(worker,key))==identity(actual) and identity(inv.object_head(worker,survivor))==identity(retained),"post_identity_changed")
                 manifest.append({"owner_id":r["id"],"output_number":c["output_number"],"candidate":identity(actual),"retained_preview":identity(retained),"drive_id":fid,"sha256":expected,"bytes":actual["size"],"state":"canonical_publish_reference_protected"});total+=actual["size"]
             except (RuntimeError,OSError,ValueError) as ex:
                 reasons[str(ex) if re.fullmatch(r"[a-z_]+",str(ex)) else "proof_unverified"]+=1
         body={"schema":1,"activation_sha256":digest,"deletion_authority":False,"manifest":manifest}
-        q.immutable_json(dest/"verified-delivery.json",body)
+        q.immutable_json(dest/"verified-delivery-recovery-v2.json",body)
         print("EFFICIENCY6124_DELIVERY_PROOF="+json.dumps({"staged":len(manifest),"bytes":total,"scope_sha256":digest,"candidate_key_sha256":[sha(x["candidate"]["key"]) for x in manifest],"protected":len(manifest),"removed":0,"canonical_rows":len(data),"canonical_bytes":canonical_bytes,"proof_read_bytes":read,"reasons":dict(reasons)},separators=(",",":")),flush=True)
 if __name__=="__main__":main()
