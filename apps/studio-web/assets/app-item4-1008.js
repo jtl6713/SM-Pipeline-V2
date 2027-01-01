@@ -359,7 +359,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1255-held-idea-media-route";
+  const BUILD_ID = "item4-0.6.1256-held-media-reconfirmation";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4215,7 +4215,8 @@
   }
   function manualDraftPickerDirty(idea = activeIdea) {
     return manualDraftPickerReady(idea) && (!sameOrderedIdeaMedia([...ideaLibrarySelected], ideaLibraryDraftBaseline.ids) ||
-      !sameOrderedIdeaMedia([...ideaLibrarySelected], idea.library_asset_ids || []));
+      !sameOrderedIdeaMedia([...ideaLibrarySelected], idea.library_asset_ids || []) ||
+      (idea.production_mode === "automatic" && idea.is_on_hold && idea.held_selection_confirmation_required === true));
   }
   function ideaWebPhotoName(photo) {
     return ideaWebPhotos.names.get(photo.key) ?? photo.suggested_asset_name ?? photo.title ?? "";
@@ -17740,6 +17741,8 @@ function timedScriptAssetLabel(asset, index) {
     if (hint && manualDraftPickerReady()) {
       const count = ideaLibraryDraftBaseline.ids.length;
       hint.textContent += ` Draft currently has ${count} items; ${ideaLibrarySelected.size} checked for the next save. Saving removes unchecked items from this draft only.`;
+      if (activeIdea?.production_mode==="automatic" && activeIdea.held_selection_confirmation_required===true)
+        hint.textContent += " Save to confirm the checked images for this lifecycle hold, even if unchanged.";
     }
     if (hint && candidateMediaUiAllowed(activeIdea)) {
       const known=new Map(ideaLibraryPickerItems.map(item=>[item.id,item]));

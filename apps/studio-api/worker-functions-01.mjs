@@ -21,7 +21,7 @@ import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode, modeTransitionJobIdle } from "./idea-mode-transition.mjs";
 import { canonicalArmingReceipt } from "./idea-production-handoff-sla.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
-import { readyProductionRead } from "./ready-production-queue.mjs";
+import { readyProductionRead, heldDraftAdmissionCanPark, parkHeldDraftAdmission } from "./ready-production-queue.mjs";
 import { supabaseRest, airtableShapedIdeaFromSupabase, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, listSupabaseContentOutputRenderViews, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt, finishedVideoTikTokDraftDelivered } from "./az-finished-staging.mjs";
 import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
@@ -2788,6 +2788,7 @@ export function mapIdea(record) {
     candidate_media_requires_new: candidateRequiresNewMedia(record.fields),
     candidate_media_watch: candidateWatchPresentation(record.fields),
     photo_match: parseIdeaPhotoMatchJson(f(record, "Studio_Photo_Match_JSON")),
+    held_selection_confirmation_required: heldAutomaticIdea(record.fields) && heldOperatorSelection(record.fields)?.hold_at !== f(record,"Studio_Hold_At"),
     matched_media_asset_links: f(record, "Studio_Matched_Media_Assets") || [],
     library_asset_ids: [...new Set([
       ...(Array.isArray(f(record, "Studio_Matched_Media_Assets")) ? f(record, "Studio_Matched_Media_Assets") : []),
@@ -5038,7 +5039,7 @@ export async function restoreIdea(request, env, url, authorization) {
   // Only explicit release arms a complete operator-selected automatic draft.
   // Reuse the existing request-bound clock, not a new draft or submission.
   const curated = heldOperatorSelection(record.fields);
-  if (operatorSelectionMarker(record.fields) && !curated)
+  if (operatorSelectionMarker(record.fields) && (!curated || curated.hold_at!==f(record,"Studio_Hold_At")))
     throw new HttpError(409,"Saved image selection is not fully confirmed. Reopen Manage and save before releasing the hold.");
   if (curated?.action === "ready" && curated.hold_at === f(record,"Studio_Hold_At")) {
     const parent = await loadAuthorizedProductionRequest(env, curated.request_id, authorization);
@@ -8703,15 +8704,20 @@ export async function attachItem4LibraryAssets(request, env, url, authorization,
   const saveSelection = async (assertOwned) => {
   if (assertOwned) record = await loadAuthorizedProductionRequest(env, recordId, authorization);
   const existing = item4AssetManifest(record);
-  const verifyManualOwner = async (idea, parent) => {
+  const admissionIdentity = scope?.expectedHoldAt ? {ideaId:scope.ideaId,profileId:scope.profileId,requestId:recordId,holdAt:scope.expectedHoldAt} : null;
+  const verifyManualOwner = async (idea, parent, permitParkable=true) => {
     try { assertManualDraftOwner(idea, parent, item4AssetManifest(parent), scope); }
     catch (error) { throw new HttpError(409, error.message); }
-    if (scope.expectedHoldAt && (!heldAutomaticIdea(idea.fields) ||
-        !modeTransitionJobIdle(await readyProductionRead(env.STUDIO_MEDIA, scope.ideaId))))
-      throw new HttpError(409, "Automatic draft ownership changed or production admission is active.");
     if (Object.keys(parseStudioProductionJob(parent) || {}).length || selectedVoIntentOwnsSelection(idea.fields) ||
         studioIsVibeCut(parent) || studioIsAzFinishedVideo(parent))
       throw new HttpError(409, "This draft is already owned by a production workflow.");
+    if (!admissionIdentity) return null;
+    if (!heldAutomaticIdea(idea.fields))
+      throw new HttpError(409, "Automatic draft ownership changed.");
+    const job=await readyProductionRead(env.STUDIO_MEDIA, scope.ideaId);
+    if (modeTransitionJobIdle(job)) return null;
+    if (permitParkable && heldDraftAdmissionCanPark(job,admissionIdentity)) return job;
+    throw new HttpError(409, "Automatic draft ownership changed or production admission is active.");
   };
   if (scope) {
     await verifyManualOwner(await loadAuthorizedIdea(env, scope.ideaId, authorization), record);
@@ -8820,12 +8826,19 @@ export async function attachItem4LibraryAssets(request, env, url, authorization,
       throw new HttpError(409, "Held Automatic Production accepts eligible library photos only.");
     const current = await loadAuthorizedProductionRequest(env, recordId, authorization);
     const currentIdea = await loadAuthorizedIdea(env, scope.ideaId, authorization);
-    await verifyManualOwner(currentIdea, current);
+    const parkableAdmission=await verifyManualOwner(currentIdea, current);
     if (JSON.stringify(item4AssetManifest(current)) !== JSON.stringify(existing))
       throw new HttpError(409, "The draft changed during validation. Reopen Manage; no images were removed.");
     const rows = await outputRowsForProductionRequest(env, recordId, { includeInactive: true });
     if (!photoReadyUnmaterializedPlanRows(rows, recordId))
       throw new HttpError(409, "Draft outputs have already materialized or cannot be verified.");
+    if (parkableAdmission) {
+      if (!assertOwned) throw new HttpError(409,"Exact held Idea ownership required.");
+      await assertOwned();
+      if (!await parkHeldDraftAdmission(env.STUDIO_MEDIA,parkableAdmission,admissionIdentity))
+        throw new HttpError(409,"Production admission changed during validation. Reopen Manage.");
+      await verifyManualOwner(currentIdea,current,false);
+    }
     record = current;
   } else assets = [...existing, ...appended];
   const allReady = assets.length > 0 && assets.every((asset) =>
@@ -8862,7 +8875,7 @@ export async function attachItem4LibraryAssets(request, env, url, authorization,
     if (!sameManualMediaIds(manualDraftMediaIds(item4AssetManifest(confirmed)), scope.selected))
       throw new HttpError(409, "Draft media save was not confirmed. Reopen Manage.");
     const idea = await loadAuthorizedIdea(env, scope.ideaId, authorization);
-    await verifyManualOwner(idea, confirmed);
+    await verifyManualOwner(idea, confirmed, false);
     const operatorReceipt = scope.expectedHoldAt ? heldAutomaticSelectionReceipt(idea.fields, recordId, scope.selected, new Date().toISOString(), allowLowQuality) : null;
     if (assertOwned) await assertOwned();
     let saved;

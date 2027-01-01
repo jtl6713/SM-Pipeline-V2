@@ -393,3 +393,5 @@
 2026-12-31 CT — 0.10.1593-held-media-save-lock: Separate held Idea photo saves and explicit releases from heavy render admission using shared exact R2 ownership; preserve all hold, Draft, output and rights gates, and await route errors. Regression covers exact six Homewood replacements. No renderer restart.
 
 2026-12-31 CT — 0.10.1594-held-media-selection-cas: Confirm protected operator selection with exact held Idea revision CAS after authoritative Draft save. Generic writer authority protection remains unchanged; incomplete selection blocks lifecycle release. Live six-photo replacement confirmed at both records; operator marker reconciliation follows protected deployment.
+
+2026-12-31 CT — 0.10.1595-held-media-retry-park: Permit exact held untouched Draft selection reconfirmation after the narrowly verified unowned pre-hold operator-selection retry. CAS park the checkpoint only on explicit save, preserve historical accountability, no rendering or promotion.

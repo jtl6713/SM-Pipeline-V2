@@ -57,3 +57,5 @@
 2026-12-31 CT — 0.6.1254-held-automatic-media: Enable save-only existing and named web photo selection for held ordinary Automatic Production Drafts; requires same-commit Worker deployment.
 
 2026-12-31 CT — 0.6.1255-held-idea-media-route: Route held Automatic Production Draft curation through the exact Idea-owned read/save path; requires same-commit Worker deployment.
+
+2026-12-31 CT — 0.6.1256-held-media-reconfirmation: Allow explicit save of unchanged checked images when the current hold requires confirmation; dependent on the same-commit Worker release.
