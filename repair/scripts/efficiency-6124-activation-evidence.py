@@ -1,0 +1,334 @@
+"""#6124 exact one-shot protected index admission and superseded evidence.
+No release, delete, retry, service restart, or application writes. No raw IDs."""
+import collections, hashlib, json, os, re, shutil, sqlite3, stat, subprocess, sys, time, urllib.request
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit, unquote, parse_qs
+import importlib.util
+
+PROJECT="vkwvscgisqsbuwagdvtb"
+INDEX="platform_outputs_remotion_job_id_6124_idx"
+MAX_LOCAL_BYTES=1024**3
+MAX_LOCAL_SECONDS=150
+# Independent dashboard receipt: Jan 1 22:55 UTC, CPU 11%, RAM 24%, disk
+# 58%, 15/160 connections, egress 172.636/250 GB; expires after 20 minutes.
+DASHBOARD_EXPIRY_ISO="2027-01-01T23:15:00Z"
+SETTINGS="SET lock_timeout='100ms'; SET statement_timeout='5s';"
+CATALOG="""
+SELECT json_build_object(
+ 'version',current_setting('server_version_num')::int,
+ 'database_ok',current_database()='postgres',
+ 'table_bytes',pg_relation_size('public.platform_outputs'::regclass),
+ 'column_ok',EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.platform_outputs'::regclass AND attname='remotion_job_id' AND NOT attisdropped),
+ 'leading_count',(SELECT count(*) FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0] WHERE i.indrelid='public.platform_outputs'::regclass AND a.attname='remotion_job_id'),
+ 'target_exists',to_regclass('public.platform_outputs_remotion_job_id_6124_idx') IS NOT NULL,
+ 'target_valid',EXISTS(SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am am ON am.oid=c.relam JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0] WHERE i.indrelid='public.platform_outputs'::regclass AND c.relname='platform_outputs_remotion_job_id_6124_idx' AND a.attname='remotion_job_id' AND am.amname='btree' AND i.indisvalid AND i.indisready AND i.indislive AND NOT i.indisunique AND i.indnkeyatts=1 AND i.indnatts=1 AND i.indpred IS NULL AND i.indexprs IS NULL),
+ 'competing_builds',(SELECT count(*) FROM pg_stat_progress_create_index),
+ 'competing_locks',(SELECT count(*) FROM pg_locks WHERE relation='public.platform_outputs'::regclass AND pid<>pg_backend_pid() AND (NOT granted OR mode IN ('ShareUpdateExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))),
+ 'long_transactions',(SELECT count(*) FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND backend_type='client backend' AND xact_start<now()-interval '30 seconds'),
+ 'connections',(SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend'),
+ 'max_connections',current_setting('max_connections')::int)::text;
+"""
+# Synthetic exact selector, no actual row read and no planner manipulation.
+PLAN="""EXPLAIN (FORMAT JSON, COSTS OFF)
+SELECT id,airtable_record_id,remotion_job_id,final_file_url,final_file_storage_status,
+studio_preview_url,error_messages->'Final_File_ID',error_messages->'Studio_Preview_R2_Key'
+FROM public.platform_outputs WHERE remotion_job_id IN ('job-20000101000000-00000000-00000000000000000000000000000000','job-20000101000001-00000000-00000000000000000000000000000001') LIMIT 25;"""
+def load_helper(path):
+    spec=importlib.util.spec_from_file_location("eff6124_readback",path)
+    mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+    return mod
+def direct_env(env):
+    # Only already configured credentials for the exact canonical direct host.
+    # No pooler, credential retrieval, password logging or TLS weakening.
+    host="db."+PROJECT+".supabase.co"
+    for name in ("SUPABASE_DB_URL","SUPABASE_DATABASE_URL","DATABASE_URL","POSTGRES_URL_NON_POOLING"):
+        raw=env.get(name)
+        if not raw:continue
+        try:
+            p=urlsplit(raw);q=parse_qs(p.query,strict_parsing=True)
+            if (p.scheme not in ("postgres","postgresql") or p.hostname!=host or p.port not in (None,5432)
+                or p.path!="/postgres" or not p.username or not p.password or p.fragment
+                or q!={"sslmode":["verify-full"]}):continue
+            return {"PGHOST":host,"PGPORT":"5432","PGDATABASE":"postgres","PGUSER":unquote(p.username),
+                    "PGPASSWORD":unquote(p.password),"PGSSLMODE":"verify-full"}
+        except (ValueError,TypeError):continue
+    if (env.get("PGHOST")==host and env.get("PGPORT","5432")=="5432" and env.get("PGDATABASE")=="postgres"
+        and env.get("PGUSER") and env.get("PGPASSWORD") and env.get("PGSSLMODE")=="verify-full"):
+        return {k:env[k] for k in ("PGHOST","PGDATABASE","PGUSER","PGPASSWORD","PGSSLMODE")}|{"PGPORT":"5432"}
+    return None
+def psql(sql,exe,auth,seconds):
+    # Remove other libpq service/options to make the target and TLS explicit.
+    env={k:v for k,v in os.environ.items() if not k.upper().startswith("PG")}
+    if os.environ.get("PGSSLROOTCERT"):env["PGSSLROOTCERT"]=os.environ["PGSSLROOTCERT"]
+    env.update(auth);env["PGCONNECT_TIMEOUT"]="5";env["PGAPPNAME"]="efficiency6124_protected"
+    try:
+        p=subprocess.run([exe,"-X","-q","-A","-t","-v","ON_ERROR_STOP=1"],input=sql.encode(),
+                         capture_output=True,env=env,timeout=seconds)
+        if p.returncode or len(p.stdout)>16384:return None
+        return p.stdout.decode().strip()
+    except (OSError,subprocess.TimeoutExpired,UnicodeError):return None
+def admitted(c):
+    return (isinstance(c,dict) and c.get("database_ok") is True and c.get("column_ok") is True
+         and type(c.get("version")) is int and 170000<=c["version"]<180000
+         and type(c.get("table_bytes")) is int and 0<c["table_bytes"]<=256*1024**2
+         and c.get("competing_builds")==0 and c.get("competing_locks")==0 and c.get("long_transactions")==0
+         and type(c.get("connections")) is int and type(c.get("max_connections")) is int
+         and 0<=c["connections"]<c["max_connections"]*0.6)
+def plan_index(x):
+    if isinstance(x,dict):return x.get("Index Name")==INDEX or any(plan_index(v) for v in x.values())
+    if isinstance(x,list):return any(plan_index(v) for v in x)
+    return False
+def index_phase(allow,sql_text,env,run=psql,exe=None,now=time.time):
+    result={"status":"not_checked","direct_credentials":False,"psql_available":False,
+            "catalog_calls":0,"ddl_attempts":0,"plan_calls":0,"index_verified":False}
+    auth=direct_env(env);exe=exe if exe is not None else shutil.which("psql")
+    result.update(direct_credentials=auth is not None,psql_available=bool(exe))
+    if not allow():result["status"]="deferred_pressure";return result
+    if not auth or not exe:result["status"]="protected_direct_route_unavailable";return result
+    # No activation when the independent quota/capacity receipt is stale.
+    from datetime import datetime
+    expiry=datetime.fromisoformat(DASHBOARD_EXPIRY_ISO.replace("Z","+00:00")).timestamp()
+    if not expiry-20*60<=now()<=expiry:result["status"]="protected_dashboard_receipt_expired";return result
+    def catalog():
+        result["catalog_calls"]+=1
+        raw=run(SETTINGS+CATALOG,exe,auth,15)
+        try:return json.loads(raw)
+        except (ValueError,TypeError):return None
+    c=catalog()
+    if not admitted(c):result["status"]="protected_catalog_or_database_pressure";return result
+    result["table_bytes"]=c["table_bytes"]
+    if c.get("target_valid") is True and c.get("leading_count")==1:
+        result["status"]="existing_exact_index"
+    elif c.get("target_exists") is False and c.get("leading_count")==0:
+        if not allow():result["status"]="deferred_pressure";return result
+        result["ddl_attempts"]=1
+        if run(sql_text,exe,auth,65) is None:
+            result["status"]="protected_ddl_failed_reconcile_no_retry";return result
+    else:result["status"]="protected_existing_conflict";return result
+    if not allow():result["status"]="deferred_postflight";return result
+    c=catalog()
+    if not isinstance(c,dict) or c.get("target_valid") is not True or c.get("leading_count")!=1:
+        result["status"]="protected_index_postflight_unverified";return result
+    if not allow():result["status"]="deferred_plan";return result
+    result["plan_calls"]=1
+    raw=run(SETTINGS+PLAN,exe,auth,15)
+    try:verified=plan_index(json.loads(raw))
+    except (ValueError,TypeError):verified=False
+    result["index_verified"]=verified
+    result["status"]="production_index_verified" if verified else "protected_plan_unverified"
+    return result
+def snapshot_file(p,helper):
+    helper.safe(p);s=p.lstat()
+    if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1:raise ValueError("unsafe_final")
+    return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+def hash_final(p,expected,helper,allow,remaining,deadline):
+    count=0
+    try:
+        before=snapshot_file(p,helper)
+        if before[2]!=expected["size_bytes"]:return "local_size_mismatch",0
+        if before[2]>remaining:return "deferred_local_budget",0
+        sha=hashlib.sha256();md5=hashlib.md5(usedforsecurity=False);count=0
+        with p.open("rb") as f:
+            s=os.fstat(f.fileno())
+            if (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)!=before:return "local_changed",0
+            while True:
+                if time.monotonic()>deadline or (count%(64*1024**2)==0 and not allow()):
+                    return "deferred_local_budget_or_pressure",count
+                b=f.read(1024**2)
+                if not b:break
+                count+=len(b)
+                if count>before[2]:return "local_changed",count
+                sha.update(b);md5.update(b)
+        if snapshot_file(p,helper)!=before or count!=before[2]:return "local_changed",count
+        return ("local_identity_verified" if sha.hexdigest()==expected["sha256"] and md5.hexdigest()==expected["drive_md5"] else "local_checksum_mismatch"),count
+    except FileNotFoundError:return "local_final_missing",0
+    except (OSError,ValueError,RuntimeError):return "local_final_unverified",count
+def current_identity(row,old,helper):
+    j=row.get("remotion_job_id");d=row.get("drive_id");k=row.get("preview_key")
+    return (isinstance(j,str) and helper.JOB.fullmatch(j) and j!=old["job_id"]
+        and row.get("final_file_storage_status")=="Uploaded" and isinstance(d,str)
+        and re.fullmatch(r"[A-Za-z0-9_-]{10,200}",d) and d!=old["drive_file_id"]
+        and row.get("final_file_url")=="https://drive.google.com/file/d/"+d+"/view"
+        and isinstance(k,str) and k.startswith("studio/previews/") and len(k)<=1024
+        and k!=old["preview_key"] and "\\" not in k and not any(x in ("",".","..") for x in k.split("/"))
+        and row.get("studio_preview_url")=="https://media.chicagoshining.com/"+k)
+def owner_snapshot(root,p,helper):
+    j=p["job_id"];r=root/"Remotion_Renderer";ledger=r/"managed-render-temp-ledger-v1"
+    owner=ledger/(j+".owner.json");private=r/"managed-render-temp-v1"/j
+    helper.safe(private);helper.safe(owner)
+    if not private.is_dir() or not all(helper.absent(q) for q in (ledger/(j+".complete.json"),ledger/(j+".intent.json"),r/"artifact-release-receipts-v1"/(j+".json"))):return None
+    v=helper.small_json(owner)
+    if not isinstance(v,dict) or v.get("jobId")!=j or v.get("schema")!=1 or not re.fullmatch(r"[a-f0-9]{32}",str(v.get("nonce") or "")):return None
+    return (snapshot_file(owner,helper),v["nonce"],private.stat().st_ino)
+def still_protected(root,p,helper):
+    db=root/"pipeline-runner/service/logs/remotion-release-3498.sqlite3";helper.safe(db)
+    with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=3) as c:
+        c.execute("PRAGMA query_only=ON")
+        row=c.execute("SELECT state,CASE WHEN length(payload)<=65536 THEN payload END FROM releases WHERE job=?",(p["job_id"],)).fetchone()
+    return bool(row and row[0]=="protected" and isinstance(row[1],str) and json.loads(row[1])==p)
+def superseded(root,h,helper,valid,read,drive_read,allow):
+    scope=helper.PROTECTED_SCOPE;reasons={k:"not_checked" for k in scope}
+    result={"scope_count":len(scope),"scope_sha256":hashlib.sha256(json.dumps(sorted(scope),separators=(",",":")).encode()).hexdigest(),
+            "supabase_calls":0,"canonical_rows":0,"projected_bytes":0,"drive_metadata_calls":0,"local_bytes_read":0,"old_drive_verified":0,
+            "old_final_identity_verified":0,"retirement_authority":False,"mutations":0}
+    def report(status):
+        result.update(status=status,reason_counts=dict(collections.Counter(reasons.values())),
+                      cases=[{"job_sha256":k,"reason":reasons[k]} for k in sorted(scope)])
+        return result
+    if not allow():return report("deferred_pressure")
+    candidates,reasons=helper.protected_candidates(root,h,scope,valid)
+    if not candidates:return report("no_exact_candidates")
+    ids=collections.Counter(p["output_id"] for p in candidates.values())
+    unique={k:p for k,p in candidates.items() if ids[p["output_id"]]==1}
+    for k in set(candidates)-set(unique):reasons[k]="ambiguous_output_identity"
+    if not unique:return report("no_unique_candidates")
+    if not allow():return report("deferred_pressure")
+    requested={p["output_id"] for p in unique.values()}
+    q="platform_outputs?"+urlencode({"airtable_record_id":"in.("+",".join(sorted(requested))+")","select":helper.PROTECTED_COLUMNS,"limit":"25"})
+    result["supabase_calls"]=1;result["projected_bytes"]=None
+    try:
+        rows=read(q);n=len(json.dumps(rows,separators=(",",":")).encode())
+        if not isinstance(rows,list) or len(rows)>len(requested) or n>=65536:return report("protected_projection")
+        idx={}
+        fields=set("airtable_record_id,remotion_job_id,final_file_url,final_file_storage_status,studio_preview_url,drive_id,preview_key".split(","))
+        for row in rows:
+            if not isinstance(row,dict) or set(row)!=fields or row["airtable_record_id"] not in requested or row["airtable_record_id"] in idx:return report("protected_projection")
+            idx[row["airtable_record_id"]]=row
+        result.update(canonical_rows=len(rows),projected_bytes=n)
+    except Exception:return report("protected_projection_unavailable")
+    deadline=time.monotonic()+MAX_LOCAL_SECONDS
+    for k,p in sorted(unique.items()):
+        if not allow() or time.monotonic()>deadline:reasons[k]="deferred_pressure_or_time";break
+        row=idx.get(p["output_id"])
+        if not row or not current_identity(row,p,helper):reasons[k]="current_replacement_identity_unverified";continue
+        try:
+            before=owner_snapshot(root,p,helper)
+            if before is None or not still_protected(root,p,helper):reasons[k]="owner_or_spool_changed";continue
+            f=root/"Remotion_Renderer/out"/p["filename"]
+            if snapshot_file(f,helper)[2]!=p["size_bytes"]:reasons[k]="local_size_mismatch";continue
+            if p["size_bytes"]>MAX_LOCAL_BYTES-result["local_bytes_read"]:reasons[k]="deferred_local_budget";continue
+            if not allow():reasons[k]="deferred_pressure";break
+            result["drive_metadata_calls"]+=1
+            d=drive_read(p["drive_file_id"])
+            if not (isinstance(d,dict) and d.get("id")==p["drive_file_id"] and d.get("trashed") is False
+                    and str(d.get("size"))==str(p["size_bytes"]) and d.get("md5Checksum")==p["drive_md5"]
+                    and d.get("sha256Checksum")==p["sha256"]):
+                reasons[k]="old_drive_identity_unverified";continue
+            result["old_drive_verified"]+=1
+            reason,n=hash_final(f,p,helper,allow,MAX_LOCAL_BYTES-result["local_bytes_read"],deadline)
+            result["local_bytes_read"]+=n
+            if reason!="local_identity_verified":reasons[k]=reason;continue
+            if owner_snapshot(root,p,helper)!=before or not still_protected(root,p,helper):
+                reasons[k]="owner_or_spool_changed";continue
+            result["old_final_identity_verified"]+=1
+            reasons[k]="old_final_and_drive_verified_requires_dependency_cas"
+        except FileNotFoundError:reasons[k]="local_final_or_owner_missing"
+        except Exception:reasons[k]="protected_metadata_or_local_unverified"
+    return report("evidence_only")
+def main():
+    helper=load_helper(sys.argv[1]);sql=Path(sys.argv[2]).read_text()
+    if len(sys.argv)==4 and sys.argv[3]=="--self-test":
+        from datetime import datetime
+        e={"SUPABASE_DB_URL":"postgresql://u:p@db."+PROJECT+".supabase.co:5432/postgres?sslmode=verify-full"}
+        assert direct_env(e) and not direct_env({"SUPABASE_DB_URL":e["SUPABASE_DB_URL"].replace("verify-full","require")})
+        assert not direct_env({"SUPABASE_DB_URL":e["SUPABASE_DB_URL"].replace(PROJECT,"other")})
+        now=lambda:datetime.fromisoformat("2027-01-01T23:00:00+00:00").timestamp()
+        c={"database_ok":True,"column_ok":True,"version":170001,"table_bytes":50000,"competing_builds":0,"competing_locks":0,"long_transactions":0,"connections":2,"max_connections":160,"target_exists":False,"leading_count":0}
+        post={**c,"target_exists":True,"target_valid":True,"leading_count":1}
+        outcomes=iter((json.dumps(c),"",json.dumps(post),json.dumps([{"Plan":{"Plans":[{"Index Name":INDEX}]}}])))
+        r=index_phase(lambda:True,sql,e,lambda *a:next(outcomes),"fake",now)
+        assert r["index_verified"] and r["ddl_attempts"]==1 and r["catalog_calls"]==2 and r["plan_calls"]==1
+        assert index_phase(lambda:False,sql,e,lambda *a:None,"fake",now)["ddl_attempts"]==0
+        assert index_phase(lambda:True,sql,{},lambda *a:None,"fake",now)["ddl_attempts"]==0
+        assert index_phase(lambda:True,sql,e,lambda *a:None,"fake",lambda:0)["ddl_attempts"]==0
+        bad=iter((json.dumps(c),None))
+        r=index_phase(lambda:True,sql,e,lambda *a:next(bad),"fake",now)
+        assert r["status"]=="protected_ddl_failed_reconcile_no_retry" and r["ddl_attempts"]==1 and r["plan_calls"]==0
+        root=Path(__file__).parent
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            f=Path(t)/"old.mp4";b=b"fixture old final";f.write_bytes(b);p={"size_bytes":len(b),"sha256":hashlib.sha256(b).hexdigest(),"drive_md5":hashlib.md5(b,usedforsecurity=False).hexdigest()}
+            assert hash_final(f,p,helper,lambda:True,100,time.monotonic()+1)==("local_identity_verified",len(b))
+            assert hash_final(f,p,helper,lambda:True,1,time.monotonic()+1)==("deferred_local_budget",0)
+            assert hash_final(f,{**p,"sha256":"0"*64},helper,lambda:True,100,time.monotonic()+1)[0]=="local_checksum_mismatch"
+        # Fully isolated exact-superseded fixture with real old final/spool/owner.
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);job="job-20270101010000-11111111-"+"a"*32
+            current="job-20270101010001-11111111-"+"b"*32
+            key=hashlib.sha256(job.encode()).hexdigest();rec="rec"+"x"*14
+            renderer=root/"Remotion_Renderer";ledger=renderer/"managed-render-temp-ledger-v1"
+            private=renderer/"managed-render-temp-v1"/job
+            out=renderer/"out";db=root/"pipeline-runner/service/logs/remotion-release-3498.sqlite3"
+            for directory in (ledger,private,out,db.parent,renderer/"artifact-release-receipts-v1"):directory.mkdir(parents=True)
+            f=out/("managed-v1-"+job+"-"+"c"*32+".mp4");b=b"old retained final";f.write_bytes(b)
+            p={"job_id":job,"output_id":rec,"filename":f.name,"size_bytes":len(b),"sha256":hashlib.sha256(b).hexdigest(),
+               "drive_md5":hashlib.md5(b,usedforsecurity=False).hexdigest(),"drive_file_id":"old-drive-123456","preview_key":"studio/previews/old"}
+            (ledger/(job+".owner.json")).write_text(json.dumps({"schema":1,"jobId":job,"nonce":"f"*32}))
+            with sqlite3.connect(db) as conn:
+                conn.execute("CREATE TABLE releases(job text primary key,state text,payload text)")
+                conn.execute("INSERT INTO releases VALUES(?,?,?)",(job,"protected",json.dumps(p)))
+            row={"airtable_record_id":rec,"remotion_job_id":current,"final_file_storage_status":"Uploaded",
+                 "drive_id":"new-drive-123456","preview_key":"studio/previews/new",
+                 "final_file_url":"https://drive.google.com/file/d/new-drive-123456/view","studio_preview_url":"https://media.chicagoshining.com/studio/previews/new"}
+            d={"id":p["drive_file_id"],"trashed":False,"size":str(len(b)),"md5Checksum":p["drive_md5"],"sha256Checksum":p["sha256"]}
+            old_scope=helper.PROTECTED_SCOPE;old_candidates=helper.protected_candidates
+            try:
+                helper.PROTECTED_SCOPE=frozenset([key])
+                helper.protected_candidates=lambda *a:({key:p},{key:"not_checked"})
+                result=superseded(root,{},helper,lambda x:True,lambda q:[row],lambda i:d,lambda:True)
+                assert result["old_final_identity_verified"]==1 and result["drive_metadata_calls"]==1 and not result["retirement_authority"] and result["mutations"]==0
+                result=superseded(root,{},helper,lambda x:True,lambda q:[{**row,"remotion_job_id":job}],lambda i:d,lambda:True)
+                assert result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==0
+                result=superseded(root,{},helper,lambda x:True,lambda q:[row],lambda i:{**d,"trashed":True},lambda:True)
+                assert result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==1
+                (ledger/(job+".intent.json")).write_text("{}")
+                result=superseded(root,{},helper,lambda x:True,lambda q:[row],lambda i:d,lambda:True)
+                assert result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==0
+            finally:
+                helper.PROTECTED_SCOPE=old_scope;helper.protected_candidates=old_candidates
+        print("6124 protected index and superseded evidence fixtures passed");return
+    if os.name!="nt" or len(sys.argv)!=3:raise RuntimeError("windows_host_scope")
+    root=Path.cwd()/"Services";run=root/"pipeline-runner/service"
+    sys.path.insert(0,str(run))
+    receipt={"schema":1,"index":{"status":"bootstrap_unavailable"},"superseded":None}
+    try:
+        from dotenv import load_dotenv
+        if not (run/".env").is_file():raise RuntimeError("runner_env_missing")
+        load_dotenv(run/".env",override=False)
+        from quality_agent.artifact_release import valid,fast_release_allowed
+        from airtable.constants import PLATFORM_OUTPUTS_TABLE
+        from studio_produce import workload_governor as governor
+        from supabase_reads import runner_table_read_source
+        from supabase_pipeline import _rest
+        from integrations.google_drive import GoogleDriveClient
+        settings={"supabase_url":os.getenv("SUPABASE_URL",""),"supabase_service_role_key":os.getenv("SUPABASE_SERVICE_ROLE_KEY","")}
+        if str(settings["supabase_url"]).rstrip("/")!="https://"+PROJECT+".supabase.co" or runner_table_read_source(settings,PLATFORM_OUTPUTS_TABLE)!="supabase":
+            receipt["index"]["status"]="protected_canonical_authority"
+        elif not governor.enabled() or not governor.database_path().is_file():
+            receipt["index"]["status"]="protected_governor"
+        else:
+            with governor.resource_slot("qa_artifact_release",limit=1,wait_seconds=0):
+                allow=lambda:fast_release_allowed(governor.snapshot())
+                # Confirm renderer health before either protected phase, never restart.
+                req=urllib.request.Request("http://127.0.0.1:3333/health")
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=15) as r:
+                    raw=r.read(4*1024*1024+1)
+                    if r.status!=200 or len(raw)>4*1024*1024:raise RuntimeError("renderer_health")
+                h=json.loads(raw)
+                if h.get("ok") is not True or h.get("service")!="SM Pipeline V2 Remotion Render Server":raise RuntimeError("renderer_health")
+                receipt["index"]=index_phase(allow,sql,os.environ)
+                drive=None
+                def drive_read(file_id):
+                    nonlocal drive
+                    if drive is None:drive=GoogleDriveClient()
+                    return drive.get_file(file_id,fields="id,size,md5Checksum,sha256Checksum,trashed")
+                # Independent cohort: only after index phase reached a terminal decision.
+                # Do not perform application reads after an unsuccessful/uncertain DDL.
+                if receipt["index"]["ddl_attempts"] and not receipt["index"]["index_verified"]:
+                    receipt["superseded"]={"status":"deferred_index_reconciliation"}
+                else:
+                    receipt["superseded"]=superseded(root,h,helper,valid,lambda q:_rest(settings,q,"GET"),drive_read,allow)
+    except Exception as e:
+        receipt["error_class"]=type(e).__name__
+    print("EFFICIENCY6124_ACTIVATION="+json.dumps(receipt,separators=(",",":")),flush=True)
+if __name__=="__main__":main()
