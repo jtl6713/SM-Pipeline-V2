@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v6
       - run: python3 repair/scripts/efficiency-6124-release-spool-readback.py --self-test
       - run: grep -Fx 'read-only exact renderer release spool; no mutation' deploy/efficiency-6124-release-spool-readback.txt
+      - run: grep -Fx 'missing-spool phase 1; exact indexed job_id; 25 maximum; no release' deploy/efficiency-6124-release-spool-readback.txt
   readback:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
@@ -54,7 +55,7 @@ jobs:
           commit=os.environ["GITHUB_SHA"];assert re.fullmatch(r"[0-9a-f]{40}",commit)
           path="repair/scripts/efficiency-6124-release-spool-readback.py";digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
           url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
-          command=f"$ErrorActionPreference='Stop';$proof=Join-Path $env:TEMP ('eff6124-'+[guid]::NewGuid()+'.py');Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $proof -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};try{{& python -u $proof;if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue}}"
+          command=f"$ErrorActionPreference='Stop';$proof=Join-Path $env:TEMP ('eff6124-'+[guid]::NewGuid()+'.py');Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $proof -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};try{{& python -u $proof --claim-preflight;if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue}}"
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           for attempt in $(seq 1 40); do
@@ -85,7 +86,12 @@ jobs:
           for chunk in log.split('EFFICIENCY6124_SPOOL=')[1:]:
               try:
                   r,_=json.JSONDecoder().raw_decode(chunk.lstrip())
-                  if r.get('health_ok') is True and r.get('supabase_calls')==0 and r.get('mutations')==0:found[json.dumps(r,sort_keys=True)]=r
+                  p=r.get('missing_claim_preflight') or {}
+                  if (r.get('health_ok') is True and r.get('supabase_calls') in (0,1)
+                      and r.get('supabase_calls')==p.get('supabase_calls') and r.get('mutations')==0
+                      and p.get('release_authority') is False and type(p.get('candidate_count')) is int
+                      and 0<=p['candidate_count']<=25 and (p.get('projected_bytes') is None or 0<=p['projected_bytes']<65536)):
+                      found[json.dumps(r,sort_keys=True)]=r
               except (ValueError,AttributeError):pass
           assert len(found)==1
           print('EFFICIENCY6124_SPOOL_VERIFIED='+json.dumps(next(iter(found.values())),separators=(',',':')))
