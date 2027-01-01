@@ -1,3 +1,4 @@
+import { youtubeShortMusicReleaseIssue } from "./youtube-shorts-music-policy.mjs";
 import {armingEventFromIdea,armingEventFromClock,sameArmingEvent,freshArmingEvent} from "./idea-admission-event-evidence.mjs";
 import { temporaryManualBatchDiscovery } from "./temporary-manual-batch-release-5787.mjs";
 import { canonicalAdmissionLease,canonicalRequestId,runCanonicalAdmissionBatch,selectCanonicalAdmissionBatch,pendingVariantAdmissionEnabled } from "./canonical-admission-batch.mjs";
@@ -3597,6 +3598,8 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   if (!studioOutputReadyForPublishApproval(current)) {
     throw new HttpError(409, "This output is not ready for publishing approval");
   }
+  const musicRightsIssue = youtubeShortMusicReleaseIssue(current);
+  if (musicRightsIssue) throw new HttpError(409,musicRightsIssue);
   // An explicitly authorized completed-video immediate release is not a
   // calendar reservation. Keep the shared output mutex and exact owner guard,
   // then use a canonical revision CAS so unrelated MAE lanes cannot block it.
