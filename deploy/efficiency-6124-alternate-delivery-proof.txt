@@ -1,0 +1,1 @@
+Exact prior delivery family alternate objects only; no canonical delivery deletion; stage byte-identical alternate copies; no delete authority.
