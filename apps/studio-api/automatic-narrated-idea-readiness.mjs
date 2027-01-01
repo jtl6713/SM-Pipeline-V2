@@ -233,9 +233,14 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
       !authorization.permissions?.production_configure||!Array.isArray(authorizedProfiles)||
       typeof rejectReason!=="function")return {examined:0,queued:0,errors:0};
   const result={examined:0,queued:0,errors:0};
+  // Never expand an idle inventory read or admit more than ten independent
+  // revisions in a turn. The scheduled (not just incident) owner can qualify
+  // disjoint Ideas concurrently; each still has its own exact source CAS.
+  const visited=new Set();
   const restricted=exactIdeaIds!==null;
   if(restricted&&(!Array.isArray(exactIdeaIds)||exactIdeaIds.length>POST_INCIDENT_IDEA_BATCH_MAX||new Set(exactIdeaIds).size!==exactIdeaIds.length||exactIdeaIds.some(id=>!identity.test(id))))return {status:"scope_or_health_unverified"};
   if(restricted&&!exactIdeaIds.length)return result;
+  if(!Number.isInteger(limit)||limit<1||limit>POST_INCIDENT_IDEA_BATCH_MAX)return {status:"scope_or_health_unverified"};
   let cursor="";
   const priorLocalRejections=await readNarratedLocalRejections(env.STUDIO_MEDIA,now());
   const observedLocalRejections=[];
@@ -316,9 +321,23 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
         const rejected=outcomes.filter(outcome=>outcome.status==="rejected").length;
         result.examined+=rejected;result.errors+=rejected;
       }
-    }else for(const row of rows){
-      if(result.queued>=limit||!healthy())break;
-      await processRow(row);
+    }else {
+      // Reserve at most the remaining success budget before starting a wave.
+      // A repeated or malformed identity is never run concurrently or
+      // retried by this turn. Keep the existing keyset query/page ceiling.
+      const distinct=rows.filter(row=>{
+        const id=row?.airtable_record_id;
+        if(!identity.test(id||"")||visited.has(id))return false;
+        visited.add(id);return true;
+      });
+      let start=0;
+      while(start<distinct.length&&result.queued<limit&&healthy()){
+        const size=Math.min(3,limit-result.queued,distinct.length-start);
+        const wave=distinct.slice(start,start+size);start+=size;
+        const outcomes=await Promise.allSettled(wave.map(processRow));
+        const rejected=outcomes.filter(outcome=>outcome.status==="rejected").length;
+        result.examined+=rejected;result.errors+=rejected;
+      }
     }
     cursor=rows.at(-1)?.airtable_record_id;
     if(!restricted&&(rows.length<100||!cursor))break;
