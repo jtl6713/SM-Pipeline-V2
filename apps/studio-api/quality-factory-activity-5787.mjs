@@ -29,6 +29,16 @@ export function selectRetainedQualityCases(state,limit,{now=Date.now(),minReinsp
  }
  return selected;
 }
+// Technical Production incidents have a separate active inspection cadence.
+// Historical proof follow-up remains fair; a retry cap is not a 24-hour hold.
+export function selectOverdueProductionCases(state,now=Date.now()){
+ const cases=state?.cases??[];
+ return cases.filter(c=>OPEN.has(c.lastStatus)&&["plan","fanout","produce"].includes(c.lastStage)&&
+    now-c.firstSeen>=30*60_000&&(!c.lastReinspectionAt||now-c.lastReinspectionAt>=15*60_000)&&
+    cases.filter(x=>x.requestId===c.requestId).length===1)
+  .sort((a,b)=>(a.lastReinspectionAt??0)-(b.lastReinspectionAt??0)||a.firstSeen-b.firstSeen||key(a).localeCompare(key(b))).slice(0,2)
+  .map(c=>({requestId:c.requestId,contentId:c.contentId??null}));
+}
 // New positive server membership is an evidence event, not a case exit.
 // Use one existing exact scan slot before the 24-hour history sweep, never
 // infer absence from the bounded sample or consume an unmatched identity.
@@ -88,7 +98,7 @@ export async function readQualityFactoryActivity(bucket,now=Date.now()) {
  if(!validState(state,now))throw Error("invalid_quality_activity_state");
  return {state,etag:object.etag};
 }
-export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations,retainedTargets},now=Date.now()) {
+export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations,retainedTargets,productionAccountability},now=Date.now()) {
  if(!time(startedAt,settledAt)||!time(settledAt,now))return null;
  // A late settlement from an old tick may not overwrite a newer invocation.
  if(previous&&startedAt<=previous.lastAttempt.startedAt)return null;
@@ -156,7 +166,7 @@ export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report
    cases.set(id,{...prior,lastReinspectionAt:checkedAt,reinspectionStatus,reinspectionOwner:row?reviewOwner(row.stage):"quality_agent"});
   }
  }
- const next={schema:1,lastAttempt,technicalProofs,...(currentGovernance?{governance:currentGovernance}:{}),lastScan:checked?{checkedAt,scanned:report.scanned,
+ const next={schema:1,lastAttempt,technicalProofs,...(productionAccountability?{productionAccountability}:previous?.productionAccountability?{productionAccountability:previous.productionAccountability}:{}),...(currentGovernance?{governance:currentGovernance}:{}),lastScan:checked?{checkedAt,scanned:report.scanned,
   repairRequired:report.incomplete_count,verificationRequired:report.verification_required_count,
   findings:report.findings.length,priorFactoryReview:rows.filter(r=>r.status==="past_factory_review").length,
   independentlyReadyForApproval:rows.filter(r=>r.status==="awaiting_human_factory_approval").length,
