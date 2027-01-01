@@ -46,3 +46,7 @@ Every human/agent contributor and scheduled job must follow the **Mandatory Supa
 ## Non-negotiable Supabase egress efficiency (owner directive 2026-12-18)
 
 Read and enforce the **Mandatory Supabase egress efficiency and cost control** section in [PROJECT_RULES.md](PROJECT_RULES.md) before any database-backed work. Minimize payload bytes as well as query counts, use exact projections and minimal mutation responses, avoid repeated transfers and wide JSON/media payloads, preserve canonical authorization and receipts, and document per-lane call/row/byte budgets and monthly quota impact. Every material PR requires measured or explicitly pending byte-reduction evidence and idle/eligible-case regression coverage. Provider usage is authoritative for billed egress; request count alone is not byte attribution. Do not increase paid capacity or disable spend caps without the owner's explicit approval.
+
+## Owner directive: unattended Pipeline Refresh only (#6242, 2027-01-01)
+
+Apply the Pipeline Refresh rule in PROJECT_RULES.md to every existing or future autonomous pipeline-target replenishment lane (including Studio Next target 400). Never generate Explore/New or Blend/Balanced sourcing for an unattended refill; require enough eligible existing profile photos or stop with a truthful shortfall. No real-profile write-producing tests unless Joseph explicitly requests them. Explicit customer-triggered idea generation and separate Key Dates authority remain unchanged.

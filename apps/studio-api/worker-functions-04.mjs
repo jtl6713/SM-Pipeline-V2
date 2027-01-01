@@ -1,3 +1,4 @@
+import { pipelineRefreshReceipt } from "./autonomous-refill-receipt.mjs";
 import {armingEventFromIdea,armingEventFromClock,sameArmingEvent,freshArmingEvent} from "./idea-admission-event-evidence.mjs";
 import { temporaryManualBatchDiscovery } from "./temporary-manual-batch-release-5787.mjs";
 import { canonicalAdmissionLease,canonicalRequestId,runCanonicalAdmissionBatch,selectCanonicalAdmissionBatch,pendingVariantAdmissionEnabled } from "./canonical-admission-batch.mjs";
@@ -7430,7 +7431,8 @@ export async function studioIdeaStartPhotoListening(env, authorization, createdI
 }
 /*__STUDIO_WORKER_END:studioIdeaStartPhotoListening__*/
 
-export async function studioIdeaRunPythonBatch(env, authorization, profile, batch, count, quality, sourcingMode = "balanced") {
+export async function studioIdeaRunPythonBatch(env, authorization, profile, batch, count, quality, sourcingMode = "balanced", { pipelineRefresh = false } = {}) {
+  if (pipelineRefresh && sourcingMode !== "existing") throw new HttpError(409, "Autonomous pipeline refill requires existing images");
   await studioIdeaUpdateBatch(env, batch.id, {
     Status: "Running",
     Started_At: new Date().toISOString(),
@@ -7466,7 +7468,12 @@ export async function studioIdeaRunPythonBatch(env, authorization, profile, batc
 
   const run = result?.details?.run || {};
   const created = Math.max(0, Number(run.created_count || 0));
-  if (created < count) {
+  const createdIds = Array.isArray(run.created_record_ids)
+    ? run.created_record_ids.map((id) => String(id || "").trim()).filter((id) => /^rec[A-Za-z0-9]+$/.test(id))
+    : [];
+  const shortfallReason = pipelineRefresh ? pipelineRefreshReceipt(run, count, created, createdIds) : null;
+  if (shortfallReason === undefined) throw new HttpError(502, "Unconfirmed existing-image refill receipt; reconcile before retry");
+  if (created < count && !shortfallReason) {
     throw new HttpError(
       502,
       run.reason
@@ -7474,21 +7481,17 @@ export async function studioIdeaRunPythonBatch(env, authorization, profile, batc
         : `Python I1 created ${created} of ${count} requested ideas.`
     );
   }
-
-  const createdIds = Array.isArray(run.created_record_ids)
-    ? run.created_record_ids.map((id) => String(id || "").trim()).filter((id) => /^rec[A-Za-z0-9]+$/.test(id))
-    : [];
   // Explore generates editorial capture tasks, not a batch of automatic
   // photo searches/production requests. Leave all created Idea IDs intact.
   const photoListening = sourcingMode === "explore" ? []
-    : await studioIdeaStartPhotoListening(env, authorization, createdIds);
+    : !createdIds.length ? [] : await studioIdeaStartPhotoListening(env, authorization, createdIds);
   await studioIdeaUpdateBatch(env, batch.id, {
     Status: "Complete",
     Generated_Count: created,
     Completed_At: new Date().toISOString(),
     Error: null,
   });
-  return { created, createdIds, photoListening };
+  return { created, createdIds, photoListening, shortfallReason };
 }
 /*__STUDIO_WORKER_END:studioIdeaRunPythonBatch__*/
 
