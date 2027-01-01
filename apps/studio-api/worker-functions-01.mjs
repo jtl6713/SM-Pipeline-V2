@@ -5,7 +5,7 @@ import { manualDraftSelectionInput, assertManualDraftOwner, exactManualDraftMani
 import { photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { publicationSeason, inSeason } from "./seasonal-schedule.mjs";
 import { promotionReadAttempts, reserveRecoveredSelectedPhotoProducerWake } from "./submitted-approval-recovery.mjs";
-import {classifyCustomerRecovery,recordCustomerRecoverySignals} from "./customer-production-recovery.mjs";
+import {classifyCustomerRecovery,recordCustomerRecoverySignals,readCustomerRecoveryWorklist,selectProductionOwnerTargets,productionIncidentSignal} from "./customer-production-recovery.mjs";
 import { producerOwnsMetaGallery4522, completedMetaGallery4522, legacyOwnedGalleryPendingReview4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { automaticIdeaRouteDefaults } from "./idea-auto-selected-admission.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
@@ -13443,7 +13443,32 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
   const scheduledAt = Number(options.scheduledTime);
   const offset = Number.isFinite(scheduledAt) && scheduledAt > 0
     ? (Math.floor(scheduledAt / 300000) % windows) * candidateLimit : 0;
-  for (const requestId of ids.slice(offset, offset + candidateLimit)) {
+  // Existing bounded watchdog slots include exact escalations that were
+  // previously excluded as "terminal". This is accountable inspection, not
+  // provider replay. The remaining capacity is still normal producer work.
+  let accountable=[];
+  if(env.STUDIO_MEDIA){
+    try{
+      const worklist=await readCustomerRecoveryWorklist(env.STUDIO_MEDIA,now);
+      accountable=selectProductionOwnerTargets(worklist.cases,Math.min(2,Math.max(0,candidateLimit-1)),now);
+    }catch{console.warn("PRODUCTION_SLA_P0","owner_worklist_unavailable");}
+  }
+  const ownerIds=new Set(accountable.map(t=>t.requestId));
+  const selected=[...ownerIds,...ids.slice(offset, offset + candidateLimit).filter(id=>!ownerIds.has(id))].slice(0,candidateLimit);
+  const incidentFor=(record,job,diagnosis,source="watchdog",ownerChecked=false)=>{
+    const h=f(record,"Studio_Production_Handoff_Receipt");
+    const entered=h?.schema==="studio.idea-production-entry.1"&&h.source==="canonical_promoted_complete_fanout"&&h.request_id===record.id?Date.parse(h.entered_production_at):null;
+    return productionIncidentSignal({requestId:record.id,job,reason:diagnosis.reason,
+      enteredAt:Number.isFinite(entered)&&entered>0&&entered<=now?entered:null,now,source,ownerChecked});
+  };
+  const requireDurableEscalation=async(record,job,diagnosis)=>{
+    if(!env.STUDIO_MEDIA)throw Error("production_accountability_unavailable");
+    const signal=incidentFor(record,job,diagnosis,"production_owner",true);
+    if(!signal)throw Error("production_accountability_identity_unverified");
+    const [retained]=await recordCustomerRecoverySignals(env.STUDIO_MEDIA,[signal],{now});
+    if(retained?.status!=="retained"||retained.incidentJobId!==signal.incident.jobId)throw Error("production_accountability_not_retained");
+  };
+  for (const requestId of selected) {
     try {
       const record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
       const currentStatus = String(f(record, "Request_Status") || "").trim();
@@ -13453,7 +13478,6 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
       }
       const job = parseStudioProductionJob(record);
       const step = String(job?.step || "").trim();
-      if (step === "done" || step === "escalated") continue;
       if (jobIsOpsPaused(job) || isProducePaused(queueControls, requestId)) {
         pulses.push({
           key: "STUDIO_PRODUCE",
@@ -13463,13 +13487,26 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
         continue;
       }
 
+      if(ownerIds.has(requestId)){
+        const target=accountable.find(t=>t.requestId===requestId);
+        if(target?.jobId!==job?.job_id){
+          pulses.push({key:"STUDIO_PRODUCE",request:requestId,skipped:"accountability_job_identity_changed"});
+          continue;
+        }
+        const live=classifyCustomerRecovery({request:record,job,now});
+        const signal=incidentFor(record,job,{reason:live.status==="system_attention"?live.reason:target.reason},"production_owner",true);
+        if(signal)customerSignals.push(signal);
+        pulses.push({key:"STUDIO_PRODUCE",request:requestId,accountability:"exact_owner_inspection",execution_claim_verified:false,
+          next_action:"reconcile_exact_dependency_and_verify_factory",replayed:false});
+        continue;
+      }
+      if(step==="done"||step==="escalated")continue;
       // Reuse this exact already-read row. Record an escalation only after
       // a stage deadline or a real blocker, never for a normal capacity wait.
       if(env.STUDIO_MEDIA&&typeof classifyCustomerRecovery==="function"){
         const diagnosis=classifyCustomerRecovery({request:record,job,now});
-        if(diagnosis.status==="system_attention")customerSignals.push({
-          requestId,stage:diagnosis.stage,source:"watchdog",
-          progressAt:Date.parse(diagnosis.last_progress_at||"")||null,
+        if(diagnosis.status==="system_attention")customerSignals.push(incidentFor(record,job,diagnosis,"production_owner",true)||{
+          requestId,stage:diagnosis.stage,source:"watchdog",progressAt:Date.parse(diagnosis.last_progress_at||"")||null,
         });
       }
       const blockError = String(job?.error || "");
@@ -13478,7 +13515,10 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
       if (isBlocked && selectedPhotoProducerVersioned(record, job)) {
         const result = await selectedPhotoWatchdog({
           job, nowMs: now,
-          commit: (previous,next) => commitSelectedPhotoProducerCheckpoint(env,supabaseRest,record,previous,next),
+          commit: async (previous,next) => {
+            if(next.step==="escalated")await requireDurableEscalation(record,previous,classifyCustomerRecovery({request:record,job:previous,now}));
+            return commitSelectedPhotoProducerCheckpoint(env,supabaseRest,record,previous,next);
+          },
           pulse: () => enqueueStudioProductionJob(env,requestId,{resume:true}),
           alert: claimed => pulseStudioProduceOpsAlert(env,requestId,claimed),
         });
@@ -13518,6 +13558,7 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
       if (!stale) continue;
 
       if (isBlocked && heal.resume_count >= heal.max_resumes) {
+        await requireDurableEscalation(record,job,classifyCustomerRecovery({request:record,job,now}));
         const escalatedJob = {
           ...job,
           step: "escalated",
@@ -13630,7 +13671,8 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
     }
   }
   if(customerSignals.length&&typeof recordCustomerRecoverySignals==="function"){
-    try{await recordCustomerRecoverySignals(env.STUDIO_MEDIA,customerSignals,{now});}
+    try{const retained=await recordCustomerRecoverySignals(env.STUDIO_MEDIA,customerSignals,{now});
+      if(retained.some(r=>r.status==="capacity_limited"))console.warn("PRODUCTION_SLA_P0","owner_worklist_capacity_limited");}
     catch{console.warn("JUDY_PRODUCTION_ESCALATION_5787 unavailable");}
   }
   if (pulses.length) console.log("Studio produce watchdog", JSON.stringify({ count: pulses.length, pulses }));

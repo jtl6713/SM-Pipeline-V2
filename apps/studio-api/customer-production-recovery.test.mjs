@@ -80,3 +80,29 @@ test("a crossed 30-minute canonical Production-to-Factory target escalates witho
  assert.equal(d.reason,"factory_target_exceeded");assert.equal(d.can_safely_nudge,false);
  assert.equal(classify({request:p,job:{...job,step:"done"}}).status,"verification");
 });
+
+test("P0: exact terminal job remains durable across retry exhaustion, ownership inspection and missing Factory evidence",async()=>{
+ const {productionIncidentSignal,selectProductionOwnerTargets,summarizeProductionAccountability}=await import("./customer-production-recovery.mjs");
+ const b=fake(),job={job_id:"spj-97cb226282fc",step:"escalated",updated_at:new Date(now-6*60*60000).toISOString(),heal:{resume_count:5}};
+ const enteredAt=now-8*60*60000;
+ const signal=productionIncidentSignal({requestId:id,job,reason:"side_effect_reconciliation_required",enteredAt,oldestOutputAt:enteredAt,outputNumbers:[15219,15220,15221,15222,15223,15224],now,source:"quality_scan"});
+ assert(signal);
+ assert.equal((await recordCustomerRecoverySignals(b,[signal],{now}))[0].incidentJobId,job.job_id);
+ let work=(await readCustomerRecoveryWorklist(b,now)).cases;
+ let m=summarizeProductionAccountability(work,now);
+ assert.equal(m.openRequests,1);assert.equal(m.distinctKnownOutputNumbers,6);assert.equal(m.verifiedSlaBreaches,1);assert.equal(m.ownerInspectionOverdue,1);assert.equal(m.executionUnconfirmed,1);
+ assert.deepEqual(selectProductionOwnerTargets(work,2,now).map(x=>x.requestId),[id]);
+ assert.deepEqual(selectCustomerRecoveryTargets(work,2,now).map(x=>x.requestId),[id]);
+ const later=now+60000,inspection=productionIncidentSignal({requestId:id,job,reason:"side_effect_reconciliation_required",now:later,source:"production_owner",ownerChecked:true});
+ await recordCustomerRecoverySignals(b,[inspection],{now:later});
+ work=(await readCustomerRecoveryWorklist(b,later)).cases;
+ assert.equal(work[0].firstSeen,now);assert.equal(work[0].incident.enteredAt,enteredAt);assert.equal(work[0].incident.outputNumbers.length,6);assert.equal(work[0].incident.ownerCheckedAt,later);
+ m=summarizeProductionAccountability(work,later);
+ assert.equal(m.ownerInspectionOverdue,0);assert.equal(m.executionUnconfirmed,1);assert.equal(m.coverageComplete,false);
+ assert.equal(selectProductionOwnerTargets(work,2,later).length,0);
+ assert.equal(selectProductionOwnerTargets(work,2,later+15*60000).length,1);
+ const result=await settleCustomerRecoverySignals(b,{targets:[{requestId:id}],report:{status:"ok",scope:"exact_retained_quality_cases",checked_at:new Date(later).toISOString(),reports:[]},now:later});
+ assert.equal(result[0].state,"open");assert.equal(selectCustomerRecoveryTargets((await readCustomerRecoveryWorklist(b,later)).cases,2,later+15*60000).length,1);
+ assert.equal(productionIncidentSignal({requestId:id,job:{...job,paused:true},reason:"producer_blocked",now}),null);
+ assert.equal(productionIncidentSignal({requestId:id,job:{...job,job_id:"invalid"},reason:"producer_blocked",now}),null);
+});
