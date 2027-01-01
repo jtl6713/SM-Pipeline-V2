@@ -175,3 +175,45 @@ class TestReleaseSpool(unittest.TestCase):
             stage_enrollment({k:v for k,v in p.items() if k not in ("canonical_readback","drive_readback")},db,now=2)
             with closing(sqlite3.connect(db)) as c:
                 self.assertEqual(c.execute("SELECT origin,created FROM release_enrollment_origin").fetchone(),("verified_enqueue",1))
+
+    def test_native_ack_only_for_successful_scheduled_record(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            enqueue(p,db)
+            self.assertEqual(reconcile_once(lambda p:True,lambda p:False,db,scheduled_consumer=True),"pending")
+            with closing(sqlite3.connect(db)) as c,c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM release_native_ack").fetchone()[0],0)
+                c.execute("UPDATE releases SET next_at=0")
+            self.assertEqual(reconcile_once(lambda p:True,lambda p:True,db,scheduled_consumer=True),"recorded")
+            with closing(sqlite3.connect(db)) as c:
+                ack=c.execute("SELECT identity_sha256,claimed_at,recorded_at,attempts FROM release_native_ack").fetchone()
+                self.assertEqual(ack[0],hashlib.sha256(json.dumps(p,sort_keys=True,separators=(",",":")).encode()).hexdigest())
+                self.assertLessEqual(ack[1],ack[2])
+                self.assertEqual(ack[3],2)
+            self.assertEqual(reconcile_once(lambda p:self.fail("replay"),lambda p:False,db,scheduled_consumer=True),"idle")
+            enqueue(p,db)
+            with closing(sqlite3.connect(db)) as c:
+                self.assertEqual(c.execute("SELECT identity_sha256,claimed_at,recorded_at,attempts FROM release_native_ack").fetchone(),ack)
+
+    def test_manual_and_legacy_records_never_get_native_ack(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            enqueue(p,db)
+            self.assertEqual(reconcile_once(lambda p:True,lambda p:True,db),"recorded")
+            self.assertEqual(reconcile_once(lambda p:self.fail("relabel"),lambda p:False,db,scheduled_consumer=True),"idle")
+            with closing(sqlite3.connect(db)) as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM release_native_ack").fetchone()[0],0)
+
+    def test_expired_claim_cannot_create_native_ack(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            enqueue(p,db,now=100)
+            a=claim(db,now=100)
+            b=claim(db,now=401)
+            self.assertFalse(settle(a[0],a[1],a[2],"recorded",db,now=402,confirmed=p,reason="receipt_recorded",native_ack=True))
+            self.assertTrue(settle(b[0],b[1],b[2],"recorded",db,now=402,confirmed=p,reason="receipt_recorded",native_ack=True))
+            with closing(sqlite3.connect(db)) as c:
+                self.assertEqual(c.execute("SELECT claimed_at,recorded_at,attempts FROM release_native_ack").fetchone(),(401,402,2))
