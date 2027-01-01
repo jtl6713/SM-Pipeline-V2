@@ -1,10 +1,10 @@
-name: Efficiency 6124 protected published delivery recovery readback
+name: Efficiency 6124 protected alternate delivery byte proof
 on:
   pull_request:
-    paths: ['repair/scripts/efficiency-6124-published-delivery-proof.py','.github/workflows/efficiency-6124-published-delivery-proof.yml','deploy/efficiency-6124-published-delivery-proof.json','deploy/efficiency-6124-published-delivery-recovery.txt']
+    paths: ['repair/scripts/efficiency-6124-alternate-delivery-proof.py','.github/workflows/efficiency-6124-published-delivery-proof.yml','deploy/efficiency-6124-published-delivery-proof.json','deploy/efficiency-6124-alternate-delivery-proof.txt']
   push:
     branches: [main]
-    paths: ['deploy/efficiency-6124-published-delivery-recovery.txt']
+    paths: ['deploy/efficiency-6124-alternate-delivery-proof.txt']
 permissions:
   contents: read
 concurrency:
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - run: python3 repair/scripts/efficiency-6124-published-delivery-proof.py --self-test
+      - run: python3 repair/scripts/efficiency-6124-alternate-delivery-proof.py --self-test
       - run: jq -e '.schema==1 and .scope=="published_delivery_copy_proof_only" and (.owners|length)<=25' deploy/efficiency-6124-published-delivery-proof.json
   proof:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
@@ -28,7 +28,7 @@ jobs:
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
       - uses: actions/checkout@v6
-      - name: Reverify existing five local copies without rewriting
+      - name: Stage only alternate delivery copies; retain canonical delivery and preview
         shell: bash
         run: |
           set -euo pipefail
@@ -52,7 +52,7 @@ jobs:
           import hashlib,json,os,re
           from pathlib import Path
           commit=os.environ["GITHUB_SHA"];assert re.fullmatch(r"[0-9a-f]{40}",commit)
-          paths=["repair/scripts/efficiency-6124-published-delivery-proof.py","repair/scripts/issue3498-r2-worker-inventory.py","repair/scripts/issue3498-r2-quarantine-stage.py","deploy/efficiency-6124-published-delivery-proof.json"]
+          paths=["repair/scripts/efficiency-6124-alternate-delivery-proof.py","repair/scripts/issue3498-r2-worker-inventory.py","repair/scripts/issue3498-r2-quarantine-stage.py","deploy/efficiency-6124-published-delivery-proof.json"]
           variables=["$proof","$inv","$q","$scope"]
           command="$ErrorActionPreference='Stop';"
           for path,var in zip(paths,variables):
@@ -87,13 +87,13 @@ jobs:
           from pathlib import Path
           log=json.loads(Path('/tmp/status.json').read_text())['job'].get('log') or ''
           found={}
-          for chunk in log.split('EFFICIENCY6124_DELIVERY_PROOF=')[1:]:
+          for chunk in log.split('EFFICIENCY6124_DELIVERY_ALTERNATES=')[1:]:
               try:
                   r,_=json.JSONDecoder().raw_decode(chunk.lstrip())
-                  if r.get('removed')==0 and r.get('protected')==r.get('staged') and 0<=r['staged']<=8 and r['bytes']<=1024**3 and r['canonical_rows']<=25 and r['canonical_bytes']<65536:found[json.dumps(r,sort_keys=True)]=r
+                  if r.get('removed')==0 and r.get('protected',0)==r.get('staged') and 0<=r['staged']<=8 and r['bytes']<=1024**3 and r['canonical_rows']<=25 and 0<=r['families']<=25 and 0<=r['shortlist']<=25 and r['canonical_bytes']<65536:found[json.dumps(r,sort_keys=True)]=r
               except (ValueError,AttributeError,KeyError):pass
           assert len(found)==1
-          print('EFFICIENCY6124_DELIVERY_VERIFIED='+json.dumps(next(iter(found.values())),separators=(',',':')))
+          print('EFFICIENCY6124_ALTERNATES_VERIFIED='+json.dumps(next(iter(found.values())),separators=(',',':')))
           PY
             then exit 0; fi
             sleep 5
