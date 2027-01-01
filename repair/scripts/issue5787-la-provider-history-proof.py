@@ -1,6 +1,5 @@
 """Exact LA C2890/C2891 GET-only provider history; no synthesis or production changes."""
 import hashlib
-import inspect
 import json
 import re
 import sys
@@ -55,25 +54,6 @@ def planned_texts(notes, script):
     need(" ".join(" ".join(texts).split()) == " ".join(script.split()), "timeline_script_mismatch")
     return texts, digest(json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=False))
 
-def original_claim_candidates(items, voice, start, end, expected, fingerprint):
-    """Compare provider history to the lease, not to the presently saved script."""
-    scoped={}
-    for row in items:
-        if not (row.get("voice_id")==voice and row.get("model_id")==MODEL and
-                row.get("source")=="TTS" and type(row.get("date_unix")) is int and
-                start<=row["date_unix"]<=end and isinstance(row.get("text"),str)):
-            continue
-        ident=row.get("history_item_id")
-        need(isinstance(ident,str) and re.fullmatch(r"[A-Za-z0-9_-]{8,128}",ident),"history_id_invalid")
-        need(ident not in scoped or scoped[ident]==row,"history_conflict")
-        scoped[ident]=row
-    matching=[r for r in scoped.values() if fingerprint(voice,r["text"])==expected]
-    need(all(isinstance(r.get("request_id"),str) and r["request_id"] and
-             r.get("content_type")=="audio/mpeg" for r in matching),"provider_request_invalid")
-    return len(scoped),[{"history_item_id":r["history_item_id"],"request_id":r["request_id"],
-                         "date_unix":r["date_unix"],"text_sha256":digest(r["text"])}
-                        for r in matching]
-
 def index(rows, key):
     result = {}
     for row in rows:
@@ -93,11 +73,13 @@ def summarize_history(items,voice,start,end,texts,fingerprint,claim_fingerprint)
         scoped[ident]=r
     def eligible(r):
         return isinstance(r.get("request_id"),str) and bool(r["request_id"]) and r.get("content_type")=="audio/mpeg"
-    whole=[r for r in scoped.values() if eligible(r) and fingerprint(voice,r["text"])==claim_fingerprint]
+    whole=[r for r in scoped.values() if fingerprint(voice,r["text"])==claim_fingerprint]
+    need(all(eligible(r) for r in whole),"provider_request_invalid")
     matches=[sum(eligible(r) and " ".join(r["text"].split())==" ".join(t.split()) for r in scoped.values()) for t in texts]
     return {"scopedProviderHistoryCount":len(scoped),"completeScriptClaimCandidates":len(whole),
             "spokenScenes":len(texts),"sceneCandidateCounts":matches,"uniqueSceneMetadataCandidates":sum(x==1 for x in matches),
-            "ambiguousSceneMetadataCandidates":sum(x>1 for x in matches),"providerWaveformIdentityVerified":False}
+            "ambiguousSceneMetadataCandidates":sum(x>1 for x in matches),"providerWaveformIdentityVerified":False,
+            "candidates":[{"history_item_id":r["history_item_id"],"request_id":r["request_id"],"date_unix":r["date_unix"],"text_sha256":digest(r["text"])} for r in whole]}
 
 def main():
     import requests
@@ -176,12 +158,10 @@ def main():
                 need(isinstance(cursor,str) and cursor and cursor!=params.get("start_after_history_item_id"),"history_cursor_invalid")
                 params["start_after_history_item_id"]=cursor
             else:raise RuntimeError("history_incomplete")
-            row.update(summarize_history(items,voice,start,end,texts,runtime,fingerprint),historyWindowComplete=True,
-                       state="metadata_observed_not_adoption_authority")
-            # The uniquely scoped original paid whole-script claim is not a
-            # selected timed-scene receipt. Read exact original bytes only;
-            # no new synthesis, upload, local audio persistence, or adoption.
-            _,candidates=original_claim_candidates(items,voice,start,end,fingerprint,runtime)
+            summary=summarize_history(items,voice,start,end,texts,runtime,fingerprint)
+            candidates=summary.pop("candidates")
+            row.update(summary,historyWindowComplete=True,state="metadata_observed_not_adoption_authority")
+            # Exact original bytes do not constitute timed-scene proof or adoption authority.
             need(len(candidates)==1,"original_claim_candidate_not_unique")
             candidate=candidates[0]
             hid=candidate["history_item_id"]
