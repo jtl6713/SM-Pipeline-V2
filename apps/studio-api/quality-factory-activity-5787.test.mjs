@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {QUALITY_ACTIVITY_KEY,recordQualityFactoryActivity,readQualityFactoryActivity,mergeQualityFactoryActivity,summarizeQualityFactoryActivity,selectRetainedQualityCases} from "./quality-factory-activity-5787.mjs";
+import {QUALITY_ACTIVITY_KEY,recordQualityFactoryActivity,readQualityFactoryActivity,mergeQualityFactoryActivity,summarizeQualityFactoryActivity,selectRetainedQualityCases,selectPositiveFactoryProjectionTargets} from "./quality-factory-activity-5787.mjs";
 const at=Date.parse("2026-12-28T01:00:00Z"),id="recAAAAAAAAAAAAAA",other="recBBBBBBBBBBBBBB",contentId="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const item=(request_id=id,status="repair_required",stage="factory")=>({request_id,content_item_id:contentId,status,stage});
 const obs=(rows,startedAt=at-10,settledAt=at,checked=true)=>({startedAt,settledAt,report:{status:"ok",checked_at:new Date(startedAt+1).toISOString(),scanned:rows.length,reports:rows,
@@ -108,4 +108,18 @@ test("fair complete sweep covers 81 distinct retained cases without expanding pe
  }
  assert.equal(observed.size,81);assert.equal(s.cases.length,81);
  assert.equal(summarizeQualityFactoryActivity(s,at+12000).retainedCases.exactReinspectionRemaining,0);
+});
+
+test("new positive Factory receipt prioritizes one retained exact canonical request before history cooldown",()=>{
+ const state={cases:[{requestId:id,contentId,firstSeen:at-10000,lastBlockingAt:at-6000,lastReinspectionAt:at-5000},
+  {requestId:other,contentId,firstSeen:at-20000,lastReinspectionAt:at-2000}]};
+ const projection={schema:1,source:"authenticated_factory_desk_needs_eyes",observedAt:at-1000,positiveCount:2,sample:[
+  {recordId:"recCCCCCCCCCCCCCC",requestId:id,outputNumber:1,rowUpdatedAt:at-1500},
+  {recordId:"recDDDDDDDDDDDDDD",requestId:other,outputNumber:2,rowUpdatedAt:at-1500}]};
+ assert.deepEqual(selectPositiveFactoryProjectionTargets(state,projection,at),[{requestId:id,contentId}]);
+ const checked={cases:state.cases.map(c=>({...c,lastReinspectionAt:at}))};
+ assert.deepEqual(selectPositiveFactoryProjectionTargets(checked,projection,at),[]);
+ assert.deepEqual(selectPositiveFactoryProjectionTargets(state,{...projection,sample:[]},at),[]);
+ assert.deepEqual(selectPositiveFactoryProjectionTargets({cases:[state.cases[0],{...state.cases[0],contentId:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}]},projection,at),[]);
+ assert.deepEqual(selectPositiveFactoryProjectionTargets({cases:[state.cases[0]],governance:{independentVerification:{factory:{milestones:[{requestId:id,contentId,factoryVisibilityVerified:true,verifiedAt:at}]}}}},projection,at),[]);
 });
