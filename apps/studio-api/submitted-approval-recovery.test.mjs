@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, selectedPhotoOrphanPlanEligible, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink, readGuardedRecoveryOutputProof, nativeSelectedReviewOrigin } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, verifySubmittedSelectedPhotoOrphan, bindSelectedPhotoOrphanOwnership, selectedPhotoOrphanPlanEligible, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent, repairPhotoWaitRequestBacklink, readGuardedRecoveryOutputProof, nativeSelectedReviewOrigin, recoveredSelectedPhotoProducerWakeIdentity, reserveRecoveredSelectedPhotoProducerWake } from "./submitted-approval-recovery.mjs";
 import { CHICAGO_PROFILE_ID, REVIEW_PILOT, reviewEligibility } from "./rendering-review-policy.mjs";
 
 
@@ -990,4 +990,26 @@ test("selected-VO missing reciprocal request backlink preserves six committed ou
    const repaired=await go();assert.equal(repaired.promoted_content_item_id,"parent");assert.equal(repaired.request_status,"Submitted");assert.deepEqual(repaired.production_job,base.request.production_job);assert.equal(writes.length,1);assert.deepEqual(outputs,unchanged);
   }else{await assert.rejects(go);assert.equal(writes.length,defect==="cas"?1:0,defect);}
  }
+});
+
+test("recovered selected-photo complete fanout gets a single original producer wake",async()=>{
+ const rid="rec00000000000010",iid="rec00000000000011",pid="rec00000000000012",profile="rec00000000000013";
+ const selected=["rec00000000000001","rec00000000000002"],revision="f1742885-8405-42f2-9c10-442fb74bed7d",now=Date.parse("2027-01-01T14:27:00Z");
+ const job={schema_version:"studio.production-job.1",job_id:"spj-6da4080365a0",step:"stamp",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff",updated_at:"2027-01-01T07:32:24Z",selected_photo_identity:{production_request_id:rid,selection_revision:revision,selected_ids:selected}};
+ const record={id:rid,fields:{Request_Status:"Promoted",Active:true,Idea_Candidate:[iid],Promoted_Content_Item:[pid],Content_Profile:[profile],Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Ready",Production_Notes:"origin=prepare-to-review\n[selected-vo-intake.1] "+selected.join(",")+"\n[selected-vo-revision.1] "+revision,Studio_Approval_Recovery_Last_Attempt_At:"2027-01-01T14:20:41.084Z",Studio_Production_Handoff_Receipt:{schema:"studio.idea-production-entry.1",source:"canonical_promoted_complete_fanout",request_id:rid,idea_id:iid,content_item_id:pid,profile_id:profile,selection_revision:revision,output_count:6,entered_production_at:"2027-01-01T14:20:41.010Z"}}};
+ const proof=recoveredSelectedPhotoProducerWakeIdentity(record,job,now);
+ assert.equal(proof.job_id,job.job_id);assert.equal(proof.request_id,rid);
+ for(const mutate of [f=>{f.Request_Status="Submitted"},f=>{f.Test_Run_ID="test"},f=>{f.Studio_Approval_Recovery_Error="blocked"},f=>{f.Studio_Production_Handoff_Receipt.output_count=5},f=>{f.Studio_Production_Handoff_Receipt.selection_revision="another"},f=>{f.Promoted_Content_Item=["other"]},f=>{f.Production_Notes+="\n[factory-revision-open]" }]){
+  const copy=structuredClone(record);mutate(copy.fields);assert.equal(recoveredSelectedPhotoProducerWakeIdentity(copy,job,now),null);
+ }
+ assert.equal(recoveredSelectedPhotoProducerWakeIdentity(record,{...job,step:"render"},now),null);
+ assert.equal(recoveredSelectedPhotoProducerWakeIdentity(record,{...job,updated_at:"2027-01-01T14:21:00Z"},now),null);
+ let writes=0,stored=null;const bucket={get:async()=>stored,put:async(key,value,opts)=>{assert.equal(opts.onlyIf.etagDoesNotMatch,"*");assert.match(key,/selected-photo-producer-wake-v1/);if(stored)return null;stored=value;writes++;return {etag:"one"}}};
+ const both=await Promise.all([reserveRecoveredSelectedPhotoProducerWake(bucket,record,job,now),reserveRecoveredSelectedPhotoProducerWake(bucket,record,job,now)]);
+ assert.equal(both.filter(Boolean).length,1);assert.equal(writes,1);
+ assert.equal(await reserveRecoveredSelectedPhotoProducerWake(bucket,record,job,now),false);
+ const owner=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+ assert.match(owner,/guardedSelectedPhotoOnly && selectedPhotoReviewFanout\(f\(latest,"Production_Notes"\),"Submitted"\)[\s\S]*?resumeExistingProducerOnly:true/);
+ const watchdog=readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
+ assert.match(watchdog,/reserveRecoveredSelectedPhotoProducerWake\(env\.STUDIO_MEDIA,record,job,now\)[\s\S]*?const payload = recoveredSelectedWake\s*\?\s*await enqueueStudioProductionJob\(env, requestId, \{ resume: true \}\)\s*:\s*await enqueueStudioProductionJob\(env, requestId, \{ resume: isBlocked \}\)/);
 });

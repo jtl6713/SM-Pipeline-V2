@@ -4,7 +4,7 @@ import { buildDirectUploadAcceptance } from "./direct-production-handoff-sla.mjs
 import { manualDraftSelectionInput, assertManualDraftOwner, exactManualDraftManifest, manualDraftMediaIds, sameManualMediaIds, heldAutomaticIdea, automaticDraftPhoto, heldAutomaticSelectionReceipt, heldOperatorSelection, operatorSelectionMarker, commitHeldDraftIdeaSelection } from "./manual-draft-library-selection.mjs";
 import { photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { publicationSeason, inSeason } from "./seasonal-schedule.mjs";
-import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
+import { promotionReadAttempts, reserveRecoveredSelectedPhotoProducerWake } from "./submitted-approval-recovery.mjs";
 import { producerOwnsMetaGallery4522, completedMetaGallery4522, legacyOwnedGalleryPendingReview4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { automaticIdeaRouteDefaults } from "./idea-auto-selected-admission.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
@@ -13593,7 +13593,12 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
       // Explicit resume resets the Runner governor's queued backoff/paused
       // streak; do not use it as a heartbeat for every stale request.
       // Existing bounded blocked-job recovery still needs terminal resume.
-      const payload = await enqueueStudioProductionJob(env, requestId, { resume: isBlocked });
+      const recoveredSelectedWake=!isBlocked&&step==="stamp"&&currentStatus==="Promoted"&&env.STUDIO_MEDIA&&studioPhase6WriteSource(env)==="supabase"
+        ? await reserveRecoveredSelectedPhotoProducerWake(env.STUDIO_MEDIA,record,job,now).catch(()=>false)
+        : false;
+      const payload = recoveredSelectedWake
+        ? await enqueueStudioProductionJob(env, requestId, { resume: true })
+        : await enqueueStudioProductionJob(env, requestId, { resume: isBlocked });
       const accepted = payload?.payload?.accepted === true || payload?.accepted === true;
       pulses.push({
         key: "STUDIO_PRODUCE",

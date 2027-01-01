@@ -791,3 +791,45 @@ export async function bindSelectedPhotoOrphanOwnership({request,idea,parentId,re
     !guardedSelectedPhotoRecoveryEligible({request:bound,idea:ci,parent:rebound}))fail();
   return {request:bound,parent:rebound};
 }
+
+// #5787: a verified late promotion can have all destinations already linked,
+// hence zero newly routed outputs. The old post-routing kick was conditional
+// on a positive new-route count. This fallback uses the existing durable
+// handoff receipt and the original versioned producer identity only.
+export function recoveredSelectedPhotoProducerWakeIdentity(record,job,now=Date.now()) {
+  const f=record?.fields||{},notes=f.Production_Notes,receipt=f.Studio_Production_Handoff_Receipt,
+    identity=job?.selected_photo_identity,entered=Date.parse(receipt?.entered_production_at||""),
+    recovered=Date.parse(f.Studio_Approval_Recovery_Last_Attempt_At||""),progress=Date.parse(job?.updated_at||"");
+  const one=(xs,id)=>Array.isArray(xs)&&xs.length===1&&xs[0]===id;
+  if(!validId(record?.id)||f.Request_Status!=="Promoted"||f.Active!==true||f.Test_Run_ID||
+    f.Studio_Approval_Recovery_Error||!selectedPhotoReviewFanout(notes,"Submitted")||
+    /\[factory-(?:revision-open|producer-revision)/.test(String(notes))||
+    f.Studio_Master_Asset_Status!=="Ready"||f.Studio_Output_Plan_Status!=="Ready"||f.Studio_Variant_Status!=="Ready"||
+    job?.schema_version!=="studio.production-job.1"||job.step!=="stamp"||job.route!=="uploaded:photo_sequence"||job.error||
+    job.detail!=="Waiting for complete committed platform destination handoff"||!/^spj-[0-9a-f]{12}$/.test(job.job_id||"")||
+    job.heal?.recovery_class==="review_required"||job.heal?.selected_photo_escalation||
+    !identity||identity.production_request_id!==record.id||
+    receipt?.schema!=="studio.idea-production-entry.1"||receipt.source!=="canonical_promoted_complete_fanout"||
+    receipt.request_id!==record.id||receipt.selection_revision!==identity.selection_revision||receipt.output_count!==6||
+    !validId(receipt.idea_id)||!validId(receipt.content_item_id)||!validId(receipt.profile_id)||
+    !one(f.Idea_Candidate,receipt.idea_id)||!one(f.Promoted_Content_Item,receipt.content_item_id)||
+    (Array.isArray(f.Content_Profile)&&f.Content_Profile.length&&!one(f.Content_Profile,receipt.profile_id))||
+    !Number.isFinite(entered)||!Number.isFinite(recovered)||!Number.isFinite(progress)||
+    entered<=progress||recovered<entered||recovered>now||recovered-entered>60000||
+    !Array.isArray(identity.selected_ids)||identity.selected_ids.length<2||identity.selected_ids.length>12||
+    new Set(identity.selected_ids).size!==identity.selected_ids.length||identity.selected_ids.some(id=>!validId(id))||
+    !selectedVoMarkerMatches(notes,identity.selected_ids)||
+    !String(notes).split(/\r?\n/).some(line=>line.trim()==="[selected-vo-revision.1] "+identity.selection_revision))return null;
+  return {request_id:record.id,job_id:job.job_id,selection_revision:identity.selection_revision,
+    content_item_id:receipt.content_item_id,entered_at:receipt.entered_production_at};
+}
+export async function reserveRecoveredSelectedPhotoProducerWake(bucket,record,job,now=Date.now()) {
+  const proof=recoveredSelectedPhotoProducerWakeIdentity(record,job,now);
+  if(!proof||!bucket?.get||!bucket?.put)return false;
+  const key="studio/recovery/selected-photo-producer-wake-v1/"+proof.request_id+"/"+proof.job_id+"/"+proof.selection_revision+".json";
+  // No repeated explicit resume after an uncertain delivery. Ordinary
+  // idempotent watchdog admission continues under the existing runner governor.
+  if(await bucket.get(key))return false;
+  return Boolean(await bucket.put(key,JSON.stringify({...proof,claimed_at:new Date(now).toISOString()}),
+     {onlyIf:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json",cacheControl:"private, no-store"}}));
+}
