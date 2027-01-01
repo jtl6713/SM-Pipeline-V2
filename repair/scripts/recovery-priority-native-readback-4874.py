@@ -2654,7 +2654,7 @@ def main():
             a=q.get("productionAccountability") if isinstance(q,dict) else None
             summary={}
             if isinstance(a,dict) and a.get("schema")==1:
-                summary={k:a[k] for k in ("checkedAt","openRequests","distinctKnownOutputNumbers","verifiedSlaBreaches","olderOutputEvidenceWithoutEntryClock","ownerInspectionOverdue","executionUnconfirmed","oldestKnownAgeSeconds") if type(a.get(k)) is int and a[k]>=0}
+                summary={k:a[k] for k in ("checkedAt","openRequests","distinctKnownOutputNumbers","verifiedSlaBreaches","olderOutputEvidenceWithoutEntryClock","ownerInspectionOverdue","executionUnconfirmed","oldestKnownAgeSeconds","unroutedKnownProductionRequests") if type(a.get(k)) is int and a[k]>=0}
             result["productionAccountability"]={"summary":summary,"afterRelease":summary.get("checkedAt",0)>=min_at,"tracked":exact,"coverageComplete":False}
         if m.get("track_daily_acceptance_evidence") is True:
             from zoneinfo import ZoneInfo
