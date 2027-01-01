@@ -1,6 +1,8 @@
 """#2647: deterministic asset sourcing, strict canonical identity and user capture gate."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from i1 import asset_sourcing as sourcing
@@ -58,11 +60,25 @@ def fake_rest_factory(profile_id=MIAMI, *, media=None, titles=None):
             assert "asset_status=eq.Available" in path
             assert "do_not_use=eq.false" in path
             wanted = "Raw Photo" if "Raw%20Photo" in path else "Raw Footage"
-            return [
+            # Act like the database: apply each filter only if the query asks for it.
+            rules = {
+                "rights_status=ilike.owned": lambda r: r["metadata"]["rights_status"].lower() == "owned",
+                "classification_status=eq.Classified": lambda r: r["metadata"]["classification_status"] == "Classified",
+                "asset_status=eq.Available": lambda r: r["asset_status"] == "Available",
+                "do_not_use=eq.false": lambda r: r["do_not_use"] is False,
+                "&active=eq.true": lambda r: r["active"] is True,
+                "google_drive_file_id=not.is.null": lambda r: bool(r["google_drive_file_id"]),
+            }
+            used = [rule for text, rule in rules.items() if text in path]
+            rows = [
                 row for row in media
                 if row.get("asset_role") == wanted
                 and row.get("metadata", {}).get("content_profile_airtable_id") == profile_id
+                and all(rule(row) for rule in used)
             ]
+            limit, offset = (int(re.search(rf"[?&]{name}=(\d+)", path)[1]) for name in ("limit", "offset"))
+            return [{"airtable_record_id": row["airtable_record_id"], "location": row["metadata"]["location"]}
+                    for row in rows[offset:offset + limit]]
         if path.startswith("idea_candidates?"):
             assert "content_profile_id=eq.00000000-0000-4000-a000-000000000001" in path
             return titles
@@ -101,7 +117,7 @@ def test_raw_owned_sources_only_no_cross_profile_and_no_variants(monkeypatch):
 
 def test_vizcaya_history_is_overused_but_havana_is_not(monkeypatch):
     rows = [{"candidate_title": f"Vizcaya View {n}",
-             "payload": {"Primary_Location": "Vizcaya Museum and Gardens"}}
+             "primary_location": "Vizcaya Museum and Gardens"}
             for n in range(8)]
     fake, _ = fake_rest_factory(media=[VIZ, HAVANA], titles=rows)
     monkeypatch.setattr(sourcing, "_rest", fake)
@@ -226,7 +242,7 @@ def test_published_history_counts_without_double_counting_one_idea(monkeypatch):
         if path.startswith("idea_candidates?"):
             return [
                 {"candidate_title": "Vizcaya Ideas " + str(n),
-                 "payload": {"Primary_Location": "Vizcaya"}}
+                 "primary_location": "Vizcaya"}
                 for n in range(6)
             ]
         return fake(settings, path, method)
@@ -235,3 +251,57 @@ def test_published_history_counts_without_double_counting_one_idea(monkeypatch):
     assert context["location_counts"]["vizcaya"] == 6
     assert any("Vizcaya" in name for name in context["overused"])
 
+
+
+def _photos(count, location="Little Havana, Miami"):
+    return [{**HAVANA, "airtable_record_id": f"rec{n:014d}", "metadata": {**HAVANA["metadata"], "location": location}}
+            for n in range(count)]
+
+
+def test_more_than_one_page_of_photos_is_counted_in_full(monkeypatch):
+    fake, paths = fake_rest_factory(media=_photos(2037))
+    monkeypatch.setattr(sourcing, "_rest", fake)
+    context = sourcing.load_sourcing_context({"url": "mock"}, MIAMI, "balanced")
+    assert context["available"] and context["locations"][0]["source_assets"] == 2037
+    assert [path.split("offset=")[1] for path in paths if "Raw%20Photo" in path] == ["0", "1000", "2000"]
+
+
+def test_an_endless_inventory_is_reported_not_passed_off_as_complete(monkeypatch, caplog):
+    fake, _ = fake_rest_factory(media=_photos(1001))
+    monkeypatch.setattr(sourcing, "_rest", fake)
+    monkeypatch.setattr(sourcing, "MAX_RAW_PAGES", 1)
+    context = sourcing.load_sourcing_context({"url": "mock"}, MIAMI, "balanced")
+    assert context["available"] is False and "without its photo inventory" in caplog.text
+
+
+def test_reads_are_small_and_the_date_survives_the_url(monkeypatch):
+    fake, paths = fake_rest_factory()
+    monkeypatch.setattr(sourcing, "_rest", fake)
+    assert sourcing.load_sourcing_context({"url": "mock"}, MIAMI, "explore")["available"]
+    history = [path for path in paths if path.startswith(("idea_candidates?", "content_items?"))]
+    assert len(history) == 2
+    for path in history:
+        assert re.search(r"&created_at=gte\.\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ&", path)
+    for path in paths:
+        columns = path.split("select=")[1].split("&")[0].split(",")
+        assert "+" not in path and not {"payload", "metadata", "*"} & set(columns)
+
+
+@pytest.mark.parametrize("one,other,same", [
+    ("Santa Monica Pier", "Santa Monica Beach, Los Angeles", False),
+    ("Brooklyn Bridge", "Brooklyn Bridge Park, Brooklyn", False),
+    ("Manhattan Bridge", "Manhattan Beach", False),
+    ("Washington Square Park", "Washington Square Hotel, Manhattan", False),
+    ("The High Line", "High Line, Chelsea, Manhattan", True),
+    ("Logan Square", "Chicago - Logan Square", True),
+    ("Art Institute", "Art Institute of Chicago, Chicago", True),
+    ("Vizcaya Museum", "Vizcaya Museum and Gardens, Miami", True),
+    ("Perez Art Museum", "P\u00e9rez Art Museum Miami (PAMM)", True),
+])
+def test_place_names_match_only_the_same_place(one, other, same):
+    assert (sourcing.place_key(one) == sourcing.place_key(other)) is same
+
+
+def test_a_city_name_is_not_a_place():
+    for name in ("Chicago", "Manhattan, New York City", "Los Angeles, CA", "", None):
+        assert sourcing.place_key(name) == ""
