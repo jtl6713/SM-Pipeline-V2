@@ -1656,7 +1656,7 @@ export default {
           // Previous release: 0.10.1572-manual-web-photo-names
           // Previous release: 0.10.1573-manual-draft-media-save
           // Previous release: 0.10.1577-temporary-manual-release-5787
-          version: "0.10.1607-judy-positive-factory-evidence",
+          version: "0.10.1608-production-sla-accountability",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -2628,7 +2628,11 @@ export default {
         const existing=before.cases.find(c=>c.requestId===target.requestId);
         const project=c=>c?{state:c.state,first_seen_at:new Date(c.firstSeen).toISOString(),
           checked_at:c.checkedAt?new Date(c.checkedAt).toISOString():null,observation:c.observation||null,
-          verified_output_count:c.outputCount??null}:null;
+          verified_output_count:c.outputCount??null,
+          ...(c.incident?{accountability:{owner:"Production Agent",supervisor:"Judy",status:c.state==="factory_verified"?"factory_verified":"system_owned_resolution_pending",
+            blocker:c.incident.reason,execution_confirmed:false,last_owner_inspection_at:c.incident.ownerCheckedAt?new Date(c.incident.ownerCheckedAt).toISOString():null,
+            next_owner_checkpoint_at:new Date((c.incident.ownerCheckedAt||c.firstSeen)+15*60000).toISOString(),
+            original_production_entered_at:c.incident.enteredAt?new Date(c.incident.enteredAt).toISOString():null}}:{})}:null;
         if(request.method==="GET")return respond(request,env,{ok:true,progress,case:project(existing),publishing_authorized:false});
         if(!progress.can_request_recovery)return respond(request,env,{ok:true,progress,case:project(existing),
           recovery_status:"not_needed_or_protected",publishing_authorized:false});
