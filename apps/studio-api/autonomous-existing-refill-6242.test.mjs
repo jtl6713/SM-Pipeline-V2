@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { planAutonomousHourIdeas } from "./autonomous-produce.mjs";
+import { pipelineRefreshReceipt } from "./autonomous-refill-receipt.mjs";
 
 const sources = [4, 6].map(n => readFileSync(new URL("./worker-functions-0" + n + ".mjs", import.meta.url), "utf8"));
 function extract(name) {
@@ -59,7 +60,7 @@ test("6242: catalog scopes to the exact profile, excludes unknown rights, and ne
 function runner(run) {
   const calls=[];
   const fn = runInNewContext(extract("studioIdeaRunPythonBatch") + "\nstudioIdeaRunPythonBatch", {
-    HttpError, studioIdeaUpdateBatch:async (_e,_id,p)=>calls.push(p),
+    HttpError, pipelineRefreshReceipt, studioIdeaUpdateBatch:async (_e,_id,p)=>calls.push(p),
     item4PulsePipelineStage:async (_e,_s,o)=>{calls.push(o.extra);return {response:{ok:true},payload:{details:{run}}};},
     studioIdeaStartPhotoListening:async (_e,_a,ids)=>{calls.push({listening:ids});return [];},
   });

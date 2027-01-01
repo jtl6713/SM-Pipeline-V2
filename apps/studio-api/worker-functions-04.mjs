@@ -1,3 +1,4 @@
+import { pipelineRefreshReceipt } from "./autonomous-refill-receipt.mjs";
 import {armingEventFromIdea,armingEventFromClock,sameArmingEvent,freshArmingEvent} from "./idea-admission-event-evidence.mjs";
 import { temporaryManualBatchDiscovery } from "./temporary-manual-batch-release-5787.mjs";
 import { canonicalAdmissionLease,canonicalRequestId,runCanonicalAdmissionBatch,selectCanonicalAdmissionBatch,pendingVariantAdmissionEnabled } from "./canonical-admission-batch.mjs";
@@ -7470,16 +7471,9 @@ export async function studioIdeaRunPythonBatch(env, authorization, profile, batc
   const createdIds = Array.isArray(run.created_record_ids)
     ? run.created_record_ids.map((id) => String(id || "").trim()).filter((id) => /^rec[A-Za-z0-9]+$/.test(id))
     : [];
-  const validatedRefreshReceipt = run.asset_sourcing_mode === "existing" && Number.isSafeInteger(created) &&
-    created <= count && createdIds.length === created && new Set(createdIds).size === created &&
-    !run.partial_failure && !run.retry_requires_reconciliation;
-  if (pipelineRefresh && !validatedRefreshReceipt) {
-    throw new HttpError(502, "Unconfirmed existing-image refill receipt; reconcile before retry");
-  }
-  const inventoryShortfall = pipelineRefresh && validatedRefreshReceipt && created < count &&
-    ((created > 0 && run.processed === true) || (created === 0 && run.processed === false &&
-      ["no_eligible_existing_photos", "insufficient_existing_photos_for_route", "no_unique_candidates_after_regeneration"].includes(run.reason)));
-  if (created < count && !inventoryShortfall) {
+  const shortfallReason = pipelineRefresh ? pipelineRefreshReceipt(run, count, created, createdIds) : null;
+  if (shortfallReason === undefined) throw new HttpError(502, "Unconfirmed existing-image refill receipt; reconcile before retry");
+  if (created < count && !shortfallReason) {
     throw new HttpError(
       502,
       run.reason
@@ -7497,7 +7491,7 @@ export async function studioIdeaRunPythonBatch(env, authorization, profile, batc
     Completed_At: new Date().toISOString(),
     Error: null,
   });
-  return { created, createdIds, photoListening, shortfallReason: inventoryShortfall ? (run.reason || "existing_images_or_unique_subjects_exhausted") : null };
+  return { created, createdIds, photoListening, shortfallReason };
 }
 /*__STUDIO_WORKER_END:studioIdeaRunPythonBatch__*/
 
