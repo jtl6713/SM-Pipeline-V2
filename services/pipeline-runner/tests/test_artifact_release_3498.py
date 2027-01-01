@@ -1,6 +1,6 @@
 import tempfile,unittest
 from pathlib import Path
-from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches
+from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches,current_due_jobs
 
 def fixture():
     return {"job_id":"job-fixture","filename":"managed-v1-job-fixture-"+"a"*32+".mp4","output_id":"output","drive_file_id":"fixture-drive-file","preview_key":"studio/previews/fixture/jobs/new.mp4","final_url":"https://drive.google.com/file/d/fixture-drive-file/view","sha256":"b"*64,"drive_md5":"c"*32,"size_bytes":7,"canonical_readback":True,"drive_readback":True}
@@ -51,3 +51,12 @@ class TestReleaseSpool(unittest.TestCase):
         self.assertTrue(projected_release_matches(a,rest))
         self.assertFalse(projected_release_matches(a,lambda q:[{**r,"studio_preview_url":"changed"}]))
         with self.assertRaises(RuntimeError):projected_release_matches(a,lambda q:[{}])
+
+    def test_live_current_scope_skips_old_pending(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db";old=fixture();job="job-20270101010203-12345678-"+"a"*32
+            live={**old,"job_id":job,"filename":"managed-v1-"+job+"-"+"b"*32+".mp4"}
+            enqueue(old,db,now=1);enqueue(live,db,now=2)
+            h={"ok":True,"service":"SM Pipeline V2 Remotion Render Server","remotionJobs":[{"jobId":job,"filename":live["filename"],"status":"completed","holdsRemotionSlot":False}]}
+            self.assertEqual(current_due_jobs(db,h,now=3),[job])
+            self.assertEqual(current_due_jobs(db,{**h,"remotionJobs":[]},now=3),[])
