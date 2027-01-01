@@ -23,6 +23,23 @@
 - Public publishing is denied by default during repair tests unless explicitly authorized for that test.
 - Never use a broad selector when an exact Platform Output / record address is available or can be added safely.
 
+## YouTube Shorts music rights and duration (owner directive 2027-01-01, #6177)
+
+Apply to every profile (Chicago, Los Angeles, New York and Miami), automatic or manual Ideas/Production, completed-video Publish Now and Factory/Quality Agent approval and release. The [YouTube three-minute Shorts policy](https://support.google.com/youtube/answer/15424877?hl=en) blocks Shorts over 60 seconds with active copyright claims. Duration alone is not proof of music rights or protection from other claims.
+
+Known claim-risk recordings from verified global-block notices (resolve exact catalog asset IDs and verified aliases/recording versions under #6177):
+
+- **I Follow Rivers (The Magician Remix)** — Lykke Li (WMG); Morning Mirrors Riverwalk.
+- **Paro (Speed up) (Speed up)** — Nej' (Believe Music); Vizcaya’s Quiet Design Tricks.
+- **Calm Down** — Rema, Selena Gomez (UMG); Tram To Skyline Calm.
+- **Clocking In** — TRAN VAN THANH (Believe Music); Sheepshead Bay: Brooklyn's Fishing Village.
+
+Required preventive behavior:
+
+- At music selection and final approval/dispatch, use exact canonical recording provenance and effective output duration including tail/encoded frames and music embedded in an uploaded master. Exclude these known-risk recordings and other claim-prone/uncleared music for YouTube Shorts over 60 seconds. If a shorter edit using these recordings is legitimately rights-cleared, use an owner-approved conservative 59-second maximum whole-video duration; duration is never a substitute for rights clearance. Prefer verified cleared or original audio, or authorized silence, for longer Shorts. Fail closed on uncertain rights or missing/conflicting evidence; show the owner the exact reason and available safe choice before release. Do not silently modify an approved picture, soundtrack, duration or destination.
+- Preserve independent destination authorization and general rights gates. A YouTube-specific claim restriction does not by itself block otherwise eligible non-YouTube outputs. Include the independent QA check in the existing Quality Agent/Factory workflow, during normal review and Publish Now; learn future claim-risk recordings from exact provider receipts and verified asset identity, using existing governed event/claim ownership, no extra census/polling.
+- Do not auto-dispute, alter, delete, or replay an affected published video. Existing receipts and owner holds remain authoritative. Use the current protected release path with boundary, rights, provenance, approved revision and idempotency tests. Record code, deployment and independent runtime acceptance separately in [#6177](https://github.com/jtl6713/SM-Pipeline-V2/issues/6177). This instruction is effective immediately for contributors; automated enforcement remains pending until verified. No renderer interruption, expanded workload or unapproved spending.
+
 ## Quality Agent signature catalog
 
 - The Quality Agent must consult `docs/handoffs/Quality-Agent-Signatures.md` on every health/recovery scan.
