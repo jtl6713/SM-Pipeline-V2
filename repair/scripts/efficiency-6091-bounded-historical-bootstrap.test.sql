@@ -1,4 +1,12 @@
 \set ON_ERROR_STOP on
+-- Complete the media_assets fixture to the mapped production projection.
+ALTER TABLE public.media_assets ADD COLUMN "airtable_record_id" text;
+ALTER TABLE public.media_assets ADD COLUMN "asset_name" text;
+ALTER TABLE public.media_assets ADD COLUMN "media_class" text;
+ALTER TABLE public.media_assets ADD COLUMN "asset_role" text;
+ALTER TABLE public.media_assets ADD COLUMN "asset_status" text;
+ALTER TABLE public.media_assets ADD COLUMN "mime_type" text;
+ALTER TABLE public.media_assets ADD COLUMN "file_extension" text;
 \ir ../sql/efficiency-6091-bounded-historical-bootstrap.sql
 BEGIN;
 -- Fixture only: remove earlier deliberate oversized test inputs, not actual production data.

@@ -77,8 +77,11 @@ BEGIN
  initial_gaps:=EXISTS(SELECT 1 FROM efficiency_6091_shadow.capture_gap) OR EXISTS(SELECT 1 FROM efficiency_6091_shadow.writer_capture_gap);
  INSERT INTO efficiency_6091_shadow.bootstrap_run(singleton,state) VALUES(true,CASE WHEN initial_gaps THEN 'blocked_gap' ELSE 'active' END);
  IF initial_gaps THEN RETURN jsonb_build_object('state','blocked_gap','steps',0,'rows',0); END IF;
- FOR s IN SELECT * FROM efficiency_6091_shadow.bootstrap_scope ORDER BY ordinal LOOP
+ FOR s IN SELECT scope,pk_columns,projection_columns FROM efficiency_6091_shadow.bootstrap_scope ORDER BY ordinal LOOP
   tbl:=format('public.%I',s.scope);
+  IF (SELECT ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(attnum,ord) JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.attnum ORDER BY k.ord) FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_index i ON i.indexrelid=c.conindid AND i.indisvalid AND i.indisready WHERE c.conrelid=tbl::regclass AND c.contype='p') IS DISTINCT FROM s.pk_columns OR
+   (SELECT count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid=tbl::regclass AND a.attnum>0 AND NOT a.attisdropped AND a.attname=ANY(s.projection_columns))<>cardinality(s.projection_columns)
+  THEN RAISE EXCEPTION '6091 bootstrap primary-key or projection drift: %',s.scope; END IF;
   SELECT string_agg(format('%L,t.%I',x,x),',' ORDER BY i),string_agg(format('t.%I DESC',x),',' ORDER BY i) INTO keys,ord FROM unnest(s.pk_columns) WITH ORDINALITY u(x,i);
   -- Primary-key backward point lookup only; no count or historical scan.
   EXECUTE format('SELECT jsonb_build_object(%s) FROM %s t ORDER BY %s LIMIT 1',keys,tbl,ord) INTO key;
