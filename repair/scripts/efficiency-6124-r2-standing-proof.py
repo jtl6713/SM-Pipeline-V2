@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 COHORTS={"743c3d424a8579b9a2327d3db77acbb987e8a487fe6bdf81ff34ae5ceb22e25f":(6,110265970,{"2e749542a50d5f692e2dafa5c9fd30b32bf2781940f2a929c5cad8b161a0c034","825fe2ea8bb64d05d98efe74304e12423b8b93632836778e3fb8a8106189a4b5","8272d3870c9e2ad5f87a8c4a26f2e0a3d1370ba66abe094aecb381f482f1b0df","b7b180a9a02f6d23fbad4fd0a115584e805f7eff45974c823b0d54e47d6a4155","bba10746fea9103ac0bf0e0d19a04b1db1583a8ba30e8910ff4936bbe8c76121","bc237095b0e30eca4ff0c15bbc588bbbe0114e4a4b73190868338e906ae0b462"})}
 KEYS=set().union(*(v[2] for v in COHORTS.values()))
+PROTECTED_KEYS={"825fe2ea8bb64d05d98efe74304e12423b8b93632836778e3fb8a8106189a4b5"}
 def check(ok,reason):
     if not ok:raise RuntimeError(reason)
 def module(name,path):
@@ -61,6 +62,8 @@ def main():
         verified=[];drive_verified=set()
         for q,dest,digest,p in inputs:
             c,k=p["candidate"],p["retain_preview"];sha=keysha(c["key"])
+            if sha in PROTECTED_KEYS:
+                blocked[sha]="canonical_dependency_retained";continue
             try:
                 check(owner_ok(p,owners.get(p["owner_id"]),inv),"owner_changed_or_not_terminal")
                 name=sha+".mp4";receipt=dest/(name+".json");q.safe_path(receipt)
