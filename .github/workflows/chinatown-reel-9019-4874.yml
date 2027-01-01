@@ -1,18 +1,18 @@
-name: Central Park snow photos for 10921 and 10922
+name: Chinatown Reel photos for 9019
 on:
   pull_request:
     paths:
-      - 'repair/scripts/central-park-snow-4874.py'
-      - '.github/workflows/central-park-snow-4874.yml'
+      - 'repair/scripts/chinatown-reel-9019-4874.py'
+      - '.github/workflows/chinatown-reel-9019-4874.yml'
   push:
     branches: [main]
     paths:
-      - 'repair/scripts/central-park-snow-4874.py'
-      - '.github/workflows/central-park-snow-4874.yml'
+      - 'repair/scripts/chinatown-reel-9019-4874.py'
+      - '.github/workflows/chinatown-reel-9019-4874.yml'
 permissions:
   contents: read
 concurrency:
-  group: central-park-snow-4874
+  group: chinatown-reel-9019-4874
   cancel-in-progress: false
 jobs:
   static-safety:
@@ -22,16 +22,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify fixed scope without production access
         run: |
-          python3 -m py_compile repair/scripts/central-park-snow-4874.py
-          python3 repair/scripts/central-park-snow-4874.py --self-test
+          python3 -m py_compile repair/scripts/chinatown-reel-9019-4874.py
+          python3 repair/scripts/chinatown-reel-9019-4874.py --self-test
           python3 - <<'PY'
           import ast,pathlib
-          s=pathlib.Path('repair/scripts/central-park-snow-4874.py').read_text()
+          s=pathlib.Path('repair/scripts/chinatown-reel-9019-4874.py').read_text()
           ast.parse(s)
           for forbidden in ('requests.put','requests.patch','media_publish','graph.facebook','requests.post','requests.delete'):
               assert forbidden not in s
           PY
-  make-photos:
+  make-video:
     if: github.event_name == 'push'
     needs: static-safety
     runs-on: ubuntu-latest
@@ -63,7 +63,7 @@ jobs:
           import hashlib,json,os,pathlib
           commit=os.environ['GITHUB_SHA']
           assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
-          paths=['repair/scripts/central-park-snow-4874.py']
+          paths=['repair/scripts/chinatown-reel-9019-4874.py']
           names=['$mediaScript']
           cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
           for path,name in zip(paths,names):
@@ -76,7 +76,7 @@ jobs:
           cmd+="finally{Remove-Item -LiteralPath $mediaScript -Force -ErrorAction SilentlyContinue}"
           pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
           PY
-      - name: Make the four snow photos
+      - name: Make the corrected video
         shell: bash
         run: |
           set -euo pipefail
@@ -96,12 +96,12 @@ jobs:
               python3 - <<'PY'
           import json,pathlib,re
           obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
-          frames=re.findall(r'(?m)^SNOW_SWAP_OUTCOME=(\[[^\r\n]+\])\s*$',log)
+          frames=re.findall(r'(?m)^CHINATOWN_REEL_OUTCOME=(\{[^\r\n]+\})\s*$',log)
           if frames:
               evidence=json.loads(frames[-1])
-              assert len(evidence)==4 and len({x['sha256'] for x in evidence})==4
+              assert len(evidence['sha256'])==64 and evidence['drive'] and evidence['width']==1080
               pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
-              print('SNOW_SWAP_VERIFIED='+json.dumps(evidence,separators=(',',':')))
+              print('CHINATOWN_REEL_VERIFIED='+json.dumps(evidence,separators=(',',':')))
           else:
               print(re.findall(r'(\w+Error: [^\r\n]{0,120})',log)[-3:])
               print('Missing staged verification')
@@ -113,11 +113,11 @@ jobs:
             sleep 3
           done
           echo 'Media status unknown; no replay';exit 4
-      - name: Keep the photo list
+      - name: Keep the video receipt
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: central-park-snow-4874
+          name: chinatown-reel-9019-4874
           path: /tmp/media-evidence.json
           retention-days: 30
           if-no-files-found: warn
