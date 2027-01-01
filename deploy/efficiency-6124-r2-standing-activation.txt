@@ -1,0 +1,4 @@
+dependency-proof 7093af684771c3249843f20cf09108fea5eb2d2670218c7744f34d79e76cd9a2 64/64 zero-hits
+standing-authorized 41 842377076
+canonical scan 181471 rows, 12 bounded read-only aggregates, no application rows returned
+worker 1.3.8-exact-preview-fence verified production run 53095407866/job 164416202658
