@@ -91,3 +91,15 @@ test("archive requires immutable acknowledgement or identical historical readbac
  assert.equal(await archiveIndependentPublication(b,proof,now),true);
  assert.equal(await archiveIndependentPublication(b,{...proof,verifiedAt:now+1},now+1),false);
 });
+
+test("stale positive Factory membership only proves historical arrival for unchanged exact canonical row revisions",()=>{
+ const recordId="recCCCCCCCCCCCCCC",contentId="22222222-2222-2222-2222-222222222222",rowUpdatedAt=now-1000000;
+ const obs={requestId:id,contentId,plan:"a".repeat(64),complete:true,outputs:[{id:recordId,number:5,rowUpdatedAt}]};
+ const boundary={proofs:[{requestId:id,outputIds:[recordId],verifiedAt:now-1100000}]};
+ const projection={schema:1,source:"authenticated_factory_desk_needs_eyes",observedAt:now-900000,positiveCount:1,sample:[{recordId,requestId:id,outputNumber:5,rowUpdatedAt}]};
+ const v=verifyIndependentFactory({observations:[obs],boundary,projection,now});
+ assert.equal(v.milestones[0].factoryVisibilityVerified,true);assert.equal(v.milestones[0].factoryVisibilityBasis,"historical_same_row_revision");
+ assert.equal(v.milestones[0].factoryVisibilityAt,projection.observedAt);assert.ok(validIndependentFactory(v,now));
+ const invalid=verifyIndependentFactory({observations:[{...obs,outputs:[{...obs.outputs[0],rowUpdatedAt:now-500}]}],boundary,projection,now});
+ assert.equal(invalid.milestones[0].factoryVisibilityVerified,false);
+});
