@@ -119,6 +119,27 @@ export function selectProductionOwnerTargets(cases,limit,now=Date.now()){
     .sort((a,b)=>(a.incident.ownerCheckedAt||0)-(b.incident.ownerCheckedAt||0)||a.firstSeen-b.firstSeen||a.requestId.localeCompare(b.requestId))
     .slice(0,Math.max(0,Math.min(2,limit))).map(c=>({requestId:c.requestId,jobId:c.incident.jobId,reason:c.incident.reason}));
 }
+// Judy's retained cases are actionable even before the exact producer identity
+// has been captured. No job ID is invented; existing watchdog slots must read
+// the canonical request and classify it before writing an owner acknowledgment.
+export function unroutedQualityProductionCases(quality,cases,now=Date.now()){
+  const retained=Array.isArray(quality?.cases)&&quality.cases.length<=128?quality.cases:[];
+  return retained.filter(c=>ID.test(c?.requestId||"")&&["produce","plan","fanout"].includes(c.lastStage)&&
+    ["repair_required","blocked","verification_required","unavailable"].includes(c.lastStatus)&&stamp(c.firstSeen,now)&&now-c.firstSeen>=30*MIN&&
+    retained.filter(x=>x.requestId===c.requestId).length===1&&
+    !cases.some(w=>w.requestId===c.requestId&&(w.state==="open"&&w.incident&&isIncident(w.incident,now)||
+      w.state==="factory_verified"&&w.verifiedAt>=Math.max(c.firstSeen,c.lastBlockingAt||0))))
+    .sort((a,b)=>a.firstSeen-b.firstSeen||a.requestId.localeCompare(b.requestId));
+}
+export function selectUnroutedQualityProductionTargets(quality,cases,limit,now=Date.now(),slot=Math.floor(now/(5*MIN))){
+  const list=unroutedQualityProductionCases(quality,cases,now);
+  const n=Math.min(list.length,4,Math.max(0,Math.trunc(limit)||0));
+  if(!n)return [];
+  // A moving window gives every unresolved retained identity a turn, even
+  // if one exact read says the producer changed or is no longer eligible.
+  const offset=(Math.max(0,Math.trunc(slot)||0)*n)%list.length;
+  return Array.from({length:n},(_,i)=>({requestId:list[(offset+i)%list.length].requestId,jobId:null,reason:null,source:"judy_unrouted"}));
+}
 export function summarizeProductionAccountability(cases,now=Date.now()){
   const open=cases.filter(c=>c.state==="open"&&c.incident&&isIncident(c.incident,now));
   const late=open.filter(c=>c.incident.enteredAt&&now-c.incident.enteredAt>=30*MIN);
