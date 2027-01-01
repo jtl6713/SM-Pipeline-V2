@@ -74,7 +74,7 @@ def inspect(root,h,missing_scope=None):
     need(h.get("ok") is True and h.get("service")=="SM Pipeline V2 Remotion Render Server" and isinstance(jobs,list) and len(jobs)<=LIMIT,"health_contract_or_budget")
     managed=[j for j in jobs if j.get("status")=="completed" and not j.get("holdsRemotionSlot") and isinstance(j.get("jobId"),str) and JOB.fullmatch(j["jobId"]) and re.fullmatch("managed-v1-"+re.escape(j["jobId"])+r"-[a-f0-9]{32}\.mp4",str(j.get("filename") or ""))]
     need(len({j["jobId"] for j in managed})==len(managed),"duplicate_job")
-    counts=collections.Counter(); sp={}
+    counts=collections.Counter(); sp={}; created={}; observed=time.time()
     if db.is_file():
         with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=3) as c:
             c.execute("PRAGMA query_only=ON")
@@ -83,9 +83,12 @@ def inspect(root,h,missing_scope=None):
             counts.update(dict(data))
             # Only exact managed jobs from the existing in-process owner ledger.
             for j in managed:
-                r=c.execute("SELECT state,attempts,next_at,lease_until,updated,CASE WHEN state='recorded' AND length(payload)<=65536 THEN payload END FROM releases WHERE job=?",(j["jobId"],)).fetchone()
-                if r:sp[j["jobId"]]=r
+                r=c.execute("SELECT state,attempts,next_at,lease_until,updated,CASE WHEN state='recorded' AND length(payload)<=65536 THEN payload END,created FROM releases WHERE job=?",(j["jobId"],)).fetchone()
+                if r:
+                    sp[j["jobId"]]=r
+                    if isinstance(r[6],(int,float)) and 0<r[6]<=observed:created[j["jobId"]]=r[6]
     summary=collections.Counter(); samples=[]; completions=[]; linked=[]; absent_unverified=0
+    oldest_pending=None; protected=[]; pending=0
     for j in sorted(managed,key=lambda j:j["jobId"]):
         job=j["jobId"]; private=roots["private"]/job
         safe(private)
@@ -111,6 +114,15 @@ def inspect(root,h,missing_scope=None):
         elif receipt is not None:reason="invalid_receipt_protected"
         else:reason="missing_receipt_"+state
         summary[reason]+=1
+        # Queue age is not eligibility proof.
+        if reason in ("missing_receipt_pending","missing_receipt_claimed"):
+            pending+=1
+            if job in created:
+                age=int(observed-created[job])
+                oldest_pending=age if oldest_pending is None else max(oldest_pending,age)
+        if reason=="missing_receipt_protected" and len(protected)<25:
+            protected.append({"job_sha256":hashlib.sha256(job.encode()).hexdigest(),
+                "attempts":sp[job][1],"reason":"protected_spool_no_persisted_cause"})
         if (missing_scope is not None and len(missing_scope)<25 and db.is_file()
                 and reason=="missing_receipt_missing" and owner.get("schema")==1
                 and re.fullmatch(r"[a-f0-9]{32}",str(owner.get("nonce") or ""))
@@ -133,7 +145,7 @@ def inspect(root,h,missing_scope=None):
         "completion_set_sha256":hashlib.sha256(json.dumps(positive,sort_keys=True,separators=(",",":")).encode()).hexdigest(),
         "executor_attribution_verified":False}
     cleanup=h.get("cleanup") or {}; sweep=(cleanup.get("lastSweep") or {}).get("privateTempRelease") or {}
-    return {"health_ok":True,"physical_completion":physical,"managed_completed":len(managed),"spool_exists":db.is_file(),"spool_counts":dict(counts),"private_owned":dict(summary),"sample_count":len(samples),"sweep":{k:sweep.get(k) for k in ("examined","released","blocked","files_removed","bytes_removed","reasons")},"cleanup_authorization_configured":cleanup.get("cleanupAuthorizationConfigured") is True,"native_private_enabled":cleanup.get("privateRenderTempEnabled") is True,"supabase_calls":0,"mutations":0}
+    return {"health_ok":True,"physical_completion":physical,"managed_completed":len(managed),"spool_exists":db.is_file(),"spool_counts":dict(counts),"private_owned":dict(summary),"sample_count":len(samples),"queue_evidence":{"pending_current_owners":pending,"oldest_pending_age_seconds":oldest_pending,"protected_current_samples":protected,"eligibility_verified":False},"sweep":{k:sweep.get(k) for k in ("examined","released","blocked","files_removed","bytes_removed","reasons")},"cleanup_authorization_configured":cleanup.get("cleanupAuthorizationConfigured") is True,"native_private_enabled":cleanup.get("privateRenderTempEnabled") is True,"supabase_calls":0,"mutations":0}
 def claim_projection(jobs,read):
     """Phase one only: exact unique job_id index, no broad output or reservation scan."""
     need(isinstance(jobs,list) and len(jobs)<=25 and len(set(jobs))==len(jobs)
@@ -267,6 +279,21 @@ def self_test():
         (p/"managed-render-temp-ledger-v1"/(job+".owner.json")).write_text(json.dumps({"jobId":job}))
         h={"ok":True,"service":"SM Pipeline V2 Remotion Render Server","remotionJobs":[{"jobId":job,"filename":filename,"status":"completed"}]}
         r=inspect(root,h);assert r["private_owned"]["missing_receipt_missing"]==1 and not r["spool_exists"] and r["mutations"]==0
+        assert r["queue_evidence"]=={"pending_current_owners":0,"oldest_pending_age_seconds":None,"protected_current_samples":[],"eligibility_verified":False} and r["supabase_calls"]==0
+        # Exact pending/protected current-owner spool evidence, without any network.
+        db=root/"pipeline-runner"/"service"/"logs"/"remotion-release-3498.sqlite3"
+        db.parent.mkdir(parents=True)
+        with sqlite3.connect(db) as c:
+            c.execute("CREATE TABLE releases(job TEXT PRIMARY KEY,payload TEXT,state TEXT,attempts INTEGER,next_at REAL,lease_until REAL,updated REAL,created REAL)")
+            t=time.time()
+            c.execute("INSERT INTO releases VALUES(?,?,?,?,?,?,?,?)",(job,"{}","pending",1,t,0,t,t-3600))
+        q=inspect(root,h)["queue_evidence"]
+        assert q["pending_current_owners"]==1 and 3599<=q["oldest_pending_age_seconds"]<=3660
+        with sqlite3.connect(db) as c:
+            c.execute("UPDATE releases SET state='protected' WHERE job=?",(job,))
+        q=inspect(root,h)["queue_evidence"]
+        assert q["pending_current_owners"]==0 and q["oldest_pending_age_seconds"] is None
+        assert q["protected_current_samples"]==[{"job_sha256":hashlib.sha256(job.encode()).hexdigest(),"attempts":1,"reason":"protected_spool_no_persisted_cause"}]
         private=p/"managed-render-temp-v1"/job
         assert private.is_dir()
         private.rmdir()
@@ -335,5 +362,8 @@ def main():
     if missing is not None:
         result["missing_claim_preflight"]=claim_preflight(root,missing,result)
         result["supabase_calls"]=result["missing_claim_preflight"]["supabase_calls"]
+    else:
+        result["missing_claim_preflight"]={"candidate_count":0,"state":"physical_only_no_claim_replay",
+            "supabase_calls":0,"release_authority":False,"projected_bytes":None}
     print("EFFICIENCY6124_SPOOL="+json.dumps(result,separators=(",",":")),flush=True)
 if __name__=="__main__":main()
