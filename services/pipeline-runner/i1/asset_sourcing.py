@@ -6,12 +6,16 @@ the existing media/rights/ownership checks. No legacy Airtable transport.
 """
 from __future__ import annotations
 
+import logging
 import re
-from collections import Counter, defaultdict
+import unicodedata
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from supabase_pipeline import _rest
+
+logger = logging.getLogger(__name__)
 
 MODES = frozenset({"existing", "balanced", "explore"})
 GENERIC_PLACES = frozenset({
@@ -24,7 +28,9 @@ SKIP_TERMS = frozenset({
     "chicago", "miami", "new", "york", "city", "los", "angeles", "museum",
     "gardens", "park", "beach", "building", "bridge", "district", "state",
 })
+CITY_ENDINGS = (["new", "york", "city"], ["los", "angeles"], ["new", "york"], ["chicago"], ["miami"])
 MAX_RAW_PER_ROLE = 1000
+MAX_RAW_PAGES = 10
 MAX_IDEA_HISTORY = 1200
 
 
@@ -48,6 +54,33 @@ def topic_key(value: str) -> str:
     if not useful:
         return ""
     return "".join(useful[:2])
+
+
+def place_key(value: str) -> str:
+    """One exact place, without city labels. Empty when it names only a city (#6234).
+
+    Unlike topic_key, Santa Monica Pier and Santa Monica Beach stay different,
+    so neither is offered the other's photos or blocked by its history.
+    """
+    text = "".join(c for c in unicodedata.normalize("NFKD", str(value or "")) if not unicodedata.combining(c))
+    text = re.sub(r"\([^)]*\)", " ", text.split(",")[0])
+    head, dash, rest = (re.split(r"\s([-\u2013\u2014])\s", text, maxsplit=1) + ["", ""])[:3]
+    if dash and _place(head) in GENERIC_PLACES:
+        text = rest
+    words = _tokens(text)
+    if words[:1] == ["the"]:
+        words = words[1:]
+    if "vizcaya" in words:
+        return "vizcaya"
+    # "Art Institute of Chicago" and "Art Institute" are the same place.
+    for city in CITY_ENDINGS:
+        if words[-len(city):] == city and len(words) - len(city) >= 2:
+            words = words[:-len(city)]
+            if words[-1] == "of" and len(words) > 2:
+                words = words[:-1]
+            break
+    key = " ".join(words)
+    return "" if key in GENERIC_PLACES else key
 
 
 def _request(settings: dict, path: str) -> list[dict]:
@@ -116,77 +149,62 @@ def existing_route_supported(fields: dict, context: dict) -> bool:
 
 
 def _read_source_media(settings: dict, profile_id: str) -> list[dict]:
-    """Read RAW sources only; never count generated aspect crops as new photos."""
-    verified = []
+    """Read RAW sources only; never count generated aspect crops as new photos.
+
+    Every eligibility rule is a database filter, so only the ID and place
+    travel. Pages have a stable order and continue until one is not full.
+    """
+    verified, seen = [], set()
     for role in ("Raw Photo", "Raw Footage"):
         url = (
-            "media_assets?select=airtable_record_id,asset_name,asset_role,"
-            "media_class,asset_status,active,do_not_use,google_drive_file_id,metadata"
-            "&metadata->>content_profile_airtable_id=eq."
-            + quote(profile_id, safe="")
+            "media_assets?select=airtable_record_id,location:metadata->>location"
+            "&metadata->>content_profile_airtable_id=eq." + quote(profile_id, safe="")
             + "&asset_role=eq." + quote(role, safe="")
+            + "&metadata->>rights_status=ilike.owned&metadata->>classification_status=eq.Classified"
             + "&asset_status=eq.Available&active=eq.true&do_not_use=eq.false"
             + "&google_drive_file_id=not.is.null"
-            + "&order=created_at.desc&limit=" + str(MAX_RAW_PER_ROLE)
+            + "&order=created_at.desc,id.desc&limit=" + str(MAX_RAW_PER_ROLE) + "&offset="
         )
-        rows = _request(settings, url)
-        # A capped inventory must NEVER be mistaken for complete coverage.
-        if len(rows) >= MAX_RAW_PER_ROLE:
-            raise RuntimeError("Canonical source-media inventory needs pagination")
-        for row in rows:
-            meta = row.get("metadata")
-            if not isinstance(meta, dict):
-                continue
-            if (
-                meta.get("content_profile_airtable_id") != profile_id
-                or str(meta.get("rights_status") or "").lower() != "owned"
-                or str(meta.get("classification_status") or "") != "Classified"
-                or row.get("asset_role") != role
-                or row.get("asset_status") != "Available"
-                or row.get("active") is not True
-                or row.get("do_not_use") is not False
-                or not str(row.get("google_drive_file_id") or "").strip()
-                or not re.fullmatch(r"rec[A-Za-z0-9]{14}", str(row.get("airtable_record_id") or ""))
-            ):
-                continue
-            location = str(meta.get("location") or "").strip()[:140]
-            if not topic_key(location):
-                continue
-            verified.append({
-                "id": row["airtable_record_id"],
-                "name": str(row.get("asset_name") or "")[:140],
-                "location": location,
-                "key": topic_key(location),
-                "media_class": str(row.get("media_class") or ""),
-            })
+        for page in range(MAX_RAW_PAGES):
+            rows = _request(settings, url + str(page * MAX_RAW_PER_ROLE))
+            for row in rows:
+                rid = str(row.get("airtable_record_id") or "")
+                location = str(row.get("location") or "").strip()[:140]
+                key = place_key(location)
+                if rid in seen or not key or not re.fullmatch(r"rec[A-Za-z0-9]{14}", rid):
+                    continue
+                seen.add(rid)
+                verified.append({"id": rid, "location": location, "key": key})
+            if len(rows) < MAX_RAW_PER_ROLE:
+                break
+        else:
+            # A capped inventory must NEVER be mistaken for complete coverage.
+            raise RuntimeError("Canonical source-media inventory exceeds its page limit")
     return verified
 
 
+def _history_query(profile_uuid: str) -> str:
+    # A raw "+" in a URL reaches the database as a space, so use UTC "Z" (#6234).
+    since = (datetime.now(timezone.utc) - timedelta(days=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return ("&content_profile_id=eq." + quote(profile_uuid, safe="")
+            + "&created_at=gte." + quote(since, safe=":")
+            + "&order=created_at.desc&limit=" + str(MAX_IDEA_HISTORY))
+
+
 def _read_idea_history(settings: dict, profile_uuid: str) -> list[dict]:
-    """Recent editorial coverage scoped to the exact profile UUID."""
-    since = (datetime.now(timezone.utc) - timedelta(days=120)).isoformat()
-    rows = _request(
-        settings,
-        "idea_candidates?select=candidate_title,payload,created_at"
-        "&content_profile_id=eq." + quote(profile_uuid, safe="")
-        + "&created_at=gte." + quote(since, safe=":-T+")
-        + "&order=created_at.desc&limit=" + str(MAX_IDEA_HISTORY),
-    )
-    # If at the bound, this is only a recent snapshot, never full history.
-    # The unchanged mandatory 365-day duplicate-title gate stays authoritative.
-    return rows
+    """Recent titles and places for the exact profile UUID, never whole payloads.
+
+    At the bound this is only a recent snapshot. The unchanged mandatory
+    365-day duplicate-title gate stays authoritative.
+    """
+    return _request(settings, "idea_candidates?select=candidate_title,primary_location:payload->>Primary_Location"
+                    + _history_query(profile_uuid))
 
 
 def _read_content_history(settings: dict, profile_uuid: str) -> list[dict]:
     """Promoted/published Content Items are part of the editorial coverage slate."""
-    since = (datetime.now(timezone.utc) - timedelta(days=120)).isoformat()
-    return _request(
-        settings,
-        "content_items?select=content_title,primary_location,content_status,created_at"
-        "&content_profile_id=eq." + quote(profile_uuid, safe="")
-        + "&created_at=gte." + quote(since, safe=":-T+")
-        + "&order=created_at.desc&limit=" + str(MAX_IDEA_HISTORY),
-    )
+    return _request(settings, "content_items?select=content_title,primary_location"
+                    + _history_query(profile_uuid))
 
 
 def load_sourcing_context(settings: dict, profile_id: str, mode: str, *, automatic_existing: bool = False) -> dict:
@@ -215,13 +233,16 @@ def load_sourcing_context(settings: dict, profile_id: str, mode: str, *, automat
         context["available"] = True
     except Exception as error:
         context["inventory_error"] = type(error).__name__
+        logger.warning("I1 idea search is running without its photo inventory or idea history "
+                       "profile=%s mode=%s", profile_id, mode, exc_info=True)
         return context
 
     asset_locations: dict[str, str] = {}
     asset_counts: Counter[str] = Counter()
     for asset in context["assets"]:
         key = asset["key"]
-        asset_locations.setdefault(key, asset["location"].split(",")[0])
+        label = asset["location"].split(",")[0]
+        asset_locations[key] = min(asset_locations.get(key, label), label, key=len)
         asset_counts[key] += 1
     candidate_history = Counter()
     content_history = Counter()
@@ -230,16 +251,10 @@ def load_sourcing_context(settings: dict, profile_id: str, mode: str, *, automat
     for rows, tally in ((context["recent"], candidate_history),
                         (context["published"], content_history)):
         for row in rows:
-            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
-            location = topic_key(row.get("primary_location") or payload.get("Primary_Location", ""))
+            location = place_key(row.get("primary_location"))
             title = " ".join(_tokens(row.get("candidate_title") or row.get("content_title") or ""))
             for key in asset_locations:
-                phrase = asset_locations[key].lower()
-                if (
-                    (location and location == key)
-                    or (key == "vizcaya" and "vizcaya" in title.split())
-                    or (phrase and phrase in title)
-                ):
+                if location == key or f" {key} " in f" {title} ":
                     tally[key] += 1
     historic = Counter({key: max(candidate_history[key], content_history[key])
                         for key in asset_locations})
@@ -332,10 +347,8 @@ def _checklist(idea: dict) -> list[str]:
 
 
 def _is_location_match(location: str, asset: dict) -> bool:
-    key = topic_key(location)
-    if not key:
-        return False
-    return key == asset.get("key")
+    key = place_key(location)
+    return bool(key) and key == asset.get("key")
 
 
 def idea_sourcing_fields(idea: dict, context: dict) -> dict:
@@ -369,10 +382,10 @@ def idea_sourcing_fields(idea: dict, context: dict) -> dict:
 def overused_topic(idea: dict, context: dict) -> bool:
     if context.get("mode") == "existing":
         return False
-    location = topic_key(idea.get("primary_location", ""))
+    location = place_key(idea.get("primary_location", ""))
     title = " ".join(_tokens(idea.get("candidate_title", "")))
     for named in context.get("overused") or []:
-        key = topic_key(named)
+        key = place_key(named)
         if key and (key == location or (key == "vizcaya" and "vizcaya" in title.split())):
             return True
     return False
