@@ -1813,3 +1813,55 @@ test("unstarted canonical claim can return to exact ordinary preparation without
   assert.equal(await readyProductionReturnUnstartedCanonicalClaim(bucket,ordinary,8000),null);
   assert.equal((await readyProductionRead(bucket,ideaId)).owner,"owner-b");
 });
+
+
+test("verified pending master-plan yield survives durable settlement and is due in the same metadata turn",async()=>{
+  const {selectCanonicalAdmissionBatch}=await import("./canonical-admission-batch.mjs");
+  const now=Date.parse("2026-12-31T19:21:00Z"), armed=new Date(now-5000).toISOString(), deadline=new Date(now-5000+1800000).toISOString();
+  const ideaId="rec00000000000001",profileId="rec00000000000002",requestId="rec00000000000003",
+    rev="aabbccdd-1234-4abc-8abc-123456789012";
+  const common={schema:"studio.idea-handoff-clock.1",idea_id:ideaId,profile_id:profileId,request_id:requestId,
+    selection_revision:rev,approved_at:armed,armed_at:armed,eligible_at:armed,deadline_at:deadline};
+  const cases=[
+    {clock:{...common,source:"temporary_manual_release",selected_ids:["rec00000000000004","rec00000000000005"]}},
+    {clock:{...common,source:"selected_vo_acceptance",automatic_library_arming:{status:"verified",source:"library_selection_ready",selection_revision:rev,armed_at:armed}},
+      selectedPhotoIdentity:{production_request_id:requestId,selection_revision:rev}},
+  ];
+  const outcome={status:"retry_wait",stage:"waiting_variants",admission_turn_yield:"verified_master_plan_pending_variants",
+    last_error:"canonical_metadata_admission",production_request_id:requestId,retry_delay_ms:1};
+  async function setup({clock,selectedPhotoIdentity}){
+    const b=new FakeR2();
+    await readyProductionEnqueue(b,{ideaId,profileId,handoffClock:clock,selectedPhotoIdentity,now:armed});
+    const lease=await readyProductionClaim(b,ideaId,"heavy",now,5000);
+    assert.ok(lease);return {b,lease};
+  }
+  for(const c of cases){
+    const {b,lease}=await setup(c);
+    const finished=await readyProductionFinishClaim(b,lease,outcome,now+100);
+    const saved=await readyProductionRead(b,ideaId);
+    assert.deepEqual(saved,finished);
+    assert.equal(saved.admission_turn_yield,outcome.admission_turn_yield);
+    assert.equal(saved.owner,null);assert.equal(saved.lease_expires_ms,0);
+    assert.equal(saved.next_attempt_ms,now+100);
+    assert.deepEqual(saved.handoff_clock,c.clock);
+    assert.deepEqual(selectCanonicalAdmissionBatch([saved],now+100),[saved]);
+    const metadata=await readyProductionClaim(b,ideaId,"metadata",now+100,5000,saved);
+    assert.ok(metadata);assert.equal(await readyProductionClaim(b,ideaId,"other",now+101),null);
+    const done=await readyProductionFinishClaim(b,metadata,{status:"awaiting_review",stage:"production_render_qa"},now+102);
+    assert.equal(done.admission_turn_yield,null);
+    assert.equal(selectCanonicalAdmissionBatch([done],now+102).length,0);
+  }
+  for(const [c,patch,finishAt] of [
+    [cases[0],{production_request_id:"rec00000000000006"},now+100],
+    [cases[0],{stage:"awaiting_i4"},now+100],
+    [cases[0],{last_error:"unverified"},now+100],
+    [cases[0],{},now+5001],
+    [{...cases[1],clock:{...cases[1].clock,automatic_library_arming:{status:"unverified"}}},{},now+100],
+    [{...cases[0],clock:null},{},now+100],
+  ]){
+    const {b,lease}=await setup(c);
+    const saved=await readyProductionFinishClaim(b,lease,{...outcome,...patch},finishAt);
+    assert.equal(saved.admission_turn_yield,null);
+    assert.notEqual(saved.next_attempt_ms,finishAt);
+  }
+});

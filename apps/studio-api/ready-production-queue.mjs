@@ -1187,6 +1187,20 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     const parentWaitCount=repeatedParentWait
       ? Math.min(1000, Math.max(0, Number.isSafeInteger(value.consecutive_parent_wait_observations)
           ? value.consecutive_parent_wait_observations : 0)+1) : 0;
+    // A verified master+plan handoff is a distinct ready transition, not
+    // failed processing. Preserve its exact signal through the durable CAS;
+    // the broker and canonical preflight still independently own admission.
+    const clock=value.handoff_clock;
+    const metadataYield = status==="retry_wait" && outcome.stage==="waiting_variants" &&
+      outcome.admission_turn_yield==="verified_master_plan_pending_variants" &&
+      outcome.last_error==="canonical_metadata_admission" && value.status==="running" &&
+      Number(value.lease_expires_ms||0)>nowMs &&
+      validHandoffClock(clock,value) && clock.request_id===outcome.production_request_id &&
+      JSON.stringify(clock)===JSON.stringify(lease.job?.handoff_clock) &&
+      (outcome.handoff_clock===undefined||JSON.stringify(clock)===JSON.stringify(outcome.handoff_clock)) &&
+      Date.parse(clock.eligible_at)<=nowMs &&
+      (clock.source==="temporary_manual_release" ||
+        clock.source==="selected_vo_acceptance"&&clock.automatic_library_arming?.status==="verified");
     const retryDelay = status === "retry_wait"
       ? (repeatedParentWait ? parentWaitDelay(parentWaitCount) : deterministic ? assetWaitDelay(count) : Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts)))
       : status === "awaiting_review"
@@ -1197,6 +1211,7 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       ...safeOutcome,
       ...(value.admission_turn_yield!==undefined || safeOutcome.admission_turn_yield!==undefined?{
         admission_turn_yield:status==="retry_wait"&&(
+          metadataYield ||
           outcome.stage==="waiting_variants"&&outcome.admission_turn_yield==="verified_variant_queue"||
           outcome.stage==="awaiting_i4"&&outcome.admission_turn_yield==="submitted_i4_readback"
         )?outcome.admission_turn_yield:null}:{}),
@@ -1222,7 +1237,7 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
       owner: null,
       claim_id: null,
       lease_expires_ms: 0,
-      next_attempt_ms: retryDelay > 0 ? nowMs + retryDelay : 0,
+      next_attempt_ms: metadataYield ? nowMs : retryDelay > 0 ? nowMs + retryDelay : 0,
       updated_at: new Date(nowMs).toISOString(),
       last_error: outcome.last_error == null ? null : String(outcome.last_error).slice(0, 500),
     };

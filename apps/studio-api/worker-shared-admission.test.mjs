@@ -268,6 +268,8 @@ test("#4874 a single Worker slot serves two selected jobs sequentially with inde
   const first=["claima","workafalse","releasea"];
   const yieldResult={idea_id:"a",status:"retry_wait",stage:"waiting_variants",admission_turn_yield:"verified_master_plan_pending_variants"};
   assert.deepEqual(await run({jobs:["a"],initialResult:yieldResult}),[...first,"reada","metadataa"]);
+  assert.deepEqual(await run({jobs:["a","b"],initialResult:yieldResult}),[...first,"reada","metadataa","claimb","workbfalse","releaseb"]);
+  assert.deepEqual(await run({jobs:["a","b"],initialResult:yieldResult,release:false}),first);
   assert.deepEqual(await run({jobs:["a"],initialResult:yieldResult,release:false}),first);
   assert.deepEqual(await run({jobs:["a"],initialResult:yieldResult,globalRelease:false}),first);
   assert.deepEqual(await run({jobs:["a"],initialResult:yieldResult,metadataEnabled:false}),first);

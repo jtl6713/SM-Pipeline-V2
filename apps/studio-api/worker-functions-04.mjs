@@ -13024,7 +13024,21 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     if (!lease) continue;
     stage = "process";
     await recordRun("running",{selected:selected.map(job=>job.idea_id),claimed:claims.length,selected_handoff_sla:selectedHandoffSla,capacity_retry_candidate:capacityRetryCandidate});
-    settled.push(await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874,observeOnly,admission.pending_variant_admission===true,admission.restored_pending_variant_admission===true));
+    const result=await processClaim(lease, owner, globalClaim, settled.length, !!lease.job.completion_receipt_only_4874,observeOnly,admission.pending_variant_admission===true,admission.restored_pending_variant_admission===true);
+    settled.push(result);
+    // The heavy owner has settled and its broker release has completed. Give
+    // this exact prepared family its metadata turn before starting unrelated
+    // heavy work, otherwise a second job can consume the entire tick budget.
+    if(result.status==="retry_wait" && result.admission_turn_yield==="verified_master_plan_pending_variants" &&
+        releaseConfirmed && pendingVariantAdmissionEnabled(env,true) &&
+        Date.now()-Date.parse(startedAt)<45000 && canonicalBatch?.stopped!==true){
+      const fresh=await readyProductionRead(env.STUDIO_MEDIA,result.idea_id).catch(()=>null);
+      if(fresh?.status==="retry_wait" && fresh.admission_turn_yield==="verified_master_plan_pending_variants"){
+        const immediate=await runExactCanonicalAdmissions([fresh]);
+        if(immediate)canonicalBatch={selected:(canonicalBatch?.selected||0)+immediate.selected,
+          results:[...(canonicalBatch?.results||[]),...immediate.results],stopped:immediate.stopped};
+      }
+    }
   }
   async function processClaim(lease, owner, globalClaim, index, completionOnly = false,observeOnly=false,pendingVariantSupported=false,restoredPendingVariantSupported=false) {
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, lease.job.idea_id, owner);
@@ -13105,20 +13119,6 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       const local = await runnerWorkerLease(env, "release", lease.job.idea_id, owner);
       releaseConfirmed = releaseConfirmed && local?.released === true;
     }
-  }
-  // A freshly accepted and prepared six-output job must not wait for the
-  // next cron minute. Only after confirmed release of the heavy lease,
-  // re-read the exact durable R2 job and claim through the existing metadata
-  // broker. No extra discovery, heartbeat writer, or competing I3 call.
-  const yielded=settled.filter(x=>x.status==="retry_wait" &&
-    x.admission_turn_yield==="verified_master_plan_pending_variants").slice(0,2);
-  if(yielded.length && releaseConfirmed && pendingVariantAdmissionEnabled(env,true) &&
-      Date.now()-Date.parse(startedAt)<45000 && canonicalBatch?.stopped!==true){
-      const fresh=(await Promise.all(yielded.map(x=>readyProductionRead(env.STUDIO_MEDIA,x.idea_id).catch(()=>null))))
-        .filter(x=>x?.status==="retry_wait" && x.admission_turn_yield==="verified_master_plan_pending_variants");
-      const immediate=await runExactCanonicalAdmissions(fresh);
-      if(immediate)canonicalBatch={selected:(canonicalBatch?.selected||0)+immediate.selected,
-        results:[...(canonicalBatch?.results||[]),...immediate.results],stopped:immediate.stopped};
   }
   const outcome = {
     ok: true,
