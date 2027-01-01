@@ -1,3 +1,4 @@
+import { isYoutubeShort, youtubeShortMusicSelectionIssue, shortsKnownClaimRisk } from "./youtube-shorts-music-policy.mjs";
 import {emitIdeaAdmissionEvent} from "./idea-admission-event-hook.mjs";
 import {readNarratedDraftShell,adoptNarratedDraftShell} from "./automatic-narrated-draft-shell.mjs";
 import { preparedCanonicalAdmission, canonicalAdmissionNotStarted, pendingVariantAdmissionEnabled, pendingVariantAdmissionScope, pendingVariantOutputSeed } from "./canonical-admission-batch.mjs";
@@ -5984,6 +5985,7 @@ export function studioMusicFromMediaRecord(record) {
     google_drive_file_id: fileId,
     name: stringOrNull(f(record, "Asset Name")),
     rights_status: rights,
+    capture_source: stringOrNull(f(record, "Capture_Source")),
     duration_seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 0,
   };
 }
@@ -6034,11 +6036,11 @@ export function studioCatalogMusicScore(record) {
 }
 /*__STUDIO_WORKER_END:studioCatalogMusicScore__*/
 
-export function pickCatalogFallbackMusicRecord(records, { random = Math.random, minDurationSeconds = 0 } = {}) {
+export function pickCatalogFallbackMusicRecord(records, { random = Math.random, minDurationSeconds = 0, effective = null } = {}) {
   const usable = (Array.isArray(records) ? records : [])
     .filter((record) => {
       const music = studioMusicFromMediaRecord(record);
-      return Boolean(music.url) && music.duration_seconds >= minDurationSeconds;
+      return Boolean(music.url) && music.duration_seconds >= minDurationSeconds && !youtubeShortMusicSelectionIssue(effective,music);
     });
   if (!usable.length) return null;
   const ranked = [...usable].sort((a, b) => studioCatalogMusicScore(b) - studioCatalogMusicScore(a));
@@ -6050,12 +6052,12 @@ export function pickCatalogFallbackMusicRecord(records, { random = Math.random, 
 }
 /*__STUDIO_WORKER_END:pickCatalogFallbackMusicRecord__*/
 
-export async function catalogFallbackMusic(env, { minDurationSeconds = 0 } = {}) {
+export async function catalogFallbackMusic(env, { minDurationSeconds = 0, effective = null } = {}) {
   const records = await listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID, {
     limit: 50,
     filterFormula: "AND({Asset_Role}='Music',NOT({Do_Not_Use}))",
   });
-  const picked = pickCatalogFallbackMusicRecord(records, { minDurationSeconds });
+  const picked = pickCatalogFallbackMusicRecord(records, { minDurationSeconds, effective });
   return picked ? studioMusicFromMediaRecord(picked) : emptyStudioMusic();
 }
 /*__STUDIO_WORKER_END:catalogFallbackMusic__*/
@@ -6065,10 +6067,12 @@ export async function resolveStudioRenderMusic(env, outputRow, requestRecord, ef
   const overrideLinks = arrayOrEmpty(f(outputRow, "Selected_Music_Asset_Override"));
   const masterLinks = arrayOrEmpty(f(requestRecord, "Selected_Music_Asset"));
   if (mode !== "yes" && !overrideLinks.length && !masterLinks.length) return emptyStudioMusic();
+  const explicitId = overrideLinks[0] || masterLinks[0];
+  if (isYoutubeShort(effective?.platform,effective?.output_type) && shortsKnownClaimRisk(explicitId)) return { ...emptyStudioMusic(), record_id: explicitId };
   const preferred = await preferredMusicForProductionRequestOutput(env, outputRow, requestRecord, {verifyDuration:mode === "yes"});
   if (preferred.url) return preferred;
   if (mode !== "yes") return preferred;
-  return catalogFallbackMusic(env, { minDurationSeconds: Number(effective?.video_duration_seconds) || 0 });
+  return catalogFallbackMusic(env, { minDurationSeconds: Number(effective?.video_duration_seconds) || 0, effective });
 }
 /*__STUDIO_WORKER_END:resolveStudioRenderMusic__*/
 
@@ -6354,6 +6358,11 @@ export async function buildOutputWorkItemEffective(env, outputRow, requestRecord
   }
   if (studioIsFinishedPassthrough(requestRecord)) effective.thumbnail_mode = "Yes";
   effective.issues = outputWorkItemIssues(outputRow, route, effective);
+  const musicRightsIssue = youtubeShortMusicSelectionIssue({ ...effective, finished_passthrough: studioIsFinishedPassthrough(requestRecord) },effective.music);
+  if (musicRightsIssue) {
+    if (options.recoveryHold === true) effective.recovery_media_issue = [effective.recovery_media_issue,musicRightsIssue].filter(Boolean).join(" ");
+    else effective.issues.push(musicRightsIssue);
+  }
   // A missing catalog track still stops the output. A track that is present
   // but shorter than the video does not: drop the bed and continue.
   if (effective.background_music_mode === "Yes" && !String(effective.music?.url || "").trim()) {
@@ -7811,6 +7820,7 @@ export function outputWorkItemFields(parentContentItem, requestRecord, outputRow
     script_mode: effective.script_mode,
     requested_script: effective.requested_script || null,
     preferred_music: effective.music,
+    ...(isYoutubeShort(platform,effective.output_type) ? {youtube_shorts_music_policy_version:1} : {}),
     publish_mode: effective.publish_mode,
     scheduled_at: effective.scheduled_at,
     output_notes: effective.output_notes || null,
