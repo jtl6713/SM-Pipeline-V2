@@ -1,1 +1,2 @@
 Exact prior delivery family alternate objects only; no canonical delivery deletion; stage byte-identical alternate copies; no delete authority.
+Jan 1 retry read-only after stale 1.3.2 envelope validation; require current live 1.3.9 exact-preview-fence health and matching report version; no mutation replay.
