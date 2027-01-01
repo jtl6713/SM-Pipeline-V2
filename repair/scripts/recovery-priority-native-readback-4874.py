@@ -1851,6 +1851,38 @@ class TrackedQualityCaseTests(unittest.TestCase):
         self.assertTrue(all(not r["independentFactoryMembershipVerified"] and not r["freshProjectionAllExpected"] for r in result["cases"]))
 
 
+def daily_judy_acceptance_snapshot(raw, date, now, release_at):
+    """Daily natural evidence only, never a synthesized seven-day pass."""
+    unavailable={"day":date,"status":"not_observed"}
+    if not isinstance(raw,dict) or raw.get("schema")!=1 or raw.get("day")!=date or raw.get("timezone")!="America/Chicago" or raw.get("source")!="natural_judy_governance" or raw.get("commercialAcceptance") is not False or raw.get("wholeRequestClearance") is not False:
+        return unavailable
+    a,b=raw.get("firstSettledAt"),raw.get("lastSettledAt")
+    cycles,checked,owners=raw.get("cycles"),raw.get("checkedCycles"),raw.get("allOwnersObservedCycles")
+    if not all(integer(x) for x in (a,b,cycles,checked,owners)) or not 0<a<=b<=now or not 0<=checked<=cycles or not 0<=owners<=cycles:
+        return unavailable
+    def list_rows(k,identity):
+        rows=raw.get(k)
+        if not isinstance(rows,list) or len(rows)>128 or not all(isinstance(r,dict) and identity(r) is not None for r in rows):return None
+        if len({identity(r) for r in rows})!=len(rows):return None
+        return rows
+    rec=lambda v:isinstance(v,str) and IDEA_ID.fullmatch(v) is not None
+    admission=list_rows("admission",lambda r:(r.get("ideaId"),r.get("profileId"),r.get("revision"),r.get("source")) if rec(r.get("ideaId")) and rec(r.get("profileId")) and isinstance(r.get("revision"),str) and isinstance(r.get("source"),str) and r.get("status") in ("within_60s","late","pending","overdue_unverified") else None)
+    factory=list_rows("factory",lambda r:r.get("requestId") if rec(r.get("requestId")) else None)
+    publication=list_rows("publication",lambda r:r.get("id") if rec(r.get("id")) and r.get("disposition") in ("published","delivered_to_inbox") else None)
+    if any(v is None for v in (admission,factory,publication)):return unavailable
+    return {"day":date,"status":"observed_not_acceptance","firstSettledAt":a,"lastSettledAt":b,"afterRelease":b>=release_at,
+            "cycles":cycles,"checkedCycles":checked,"allOwnersObservedCycles":owners,"scope":raw.get("scope"),
+            "opening":raw.get("opening"),"closing":raw.get("closing"),"maxGapStages":raw.get("maxGapStages"),
+            "distinctArmingRevisions":len(admission),"distinctIdeas":len({r["ideaId"] for r in admission}),
+            "withinOneMinute":sum(r["status"]=="within_60s" for r in admission),"late":sum(r["status"]=="late" for r in admission),
+            "pendingOrUnverified":sum(r["status"] in ("pending","overdue_unverified") for r in admission),
+            "verifiedFactoryRequests":len(factory),"factoryWithin30MinutesProven":sum(r.get("factoryWithin30MinutesProven") is True for r in factory),
+            "distinctPublicationOutputIds":len(publication),"publications":sum(r["disposition"]=="published" for r in publication),
+            "inboxDeliveries":sum(r["disposition"]=="delivered_to_inbox" for r in publication),
+            "coverageLimited":raw.get("coverageLimited") is not False,"unresolvedPublicationReceipts":raw.get("unresolvedPublicationReceipts"),
+            "commercialAcceptance":False,"supabaseReads":0,"providerWrites":0}
+
+
 def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
         return v if integer(v) and 0<v<=now else None
@@ -2584,6 +2616,16 @@ def main():
         result=activity_snapshot(records,observed,min_at,tracked)
         if m.get("tracked_customer_recovery_cases") is True:
             result["customerRecoveryCases"]=tracked_quality_case_snapshot(records.get("quality"),records.get("factory_projection"),observed,min_at)
+        if m.get("track_daily_acceptance_evidence") is True:
+            from zoneinfo import ZoneInfo
+            today=datetime.fromtimestamp(observed/1000,ZoneInfo("America/Chicago")).date()
+            days=[]
+            for offset in range(7,-1,-1):
+                date=(today-timedelta(days=offset)).isoformat()
+                try: raw_day=get(prefix+quote("studio/recovery/judy-acceptance-5787/days/"+date+".json",safe=""),65536)
+                except (ValueError,KeyError,TypeError):raw_day=None
+                days.append(daily_judy_acceptance_snapshot(raw_day,date,observed,min_at))
+            result["dailyAcceptance"]={"scope":"eight_exact_chicago_day_keys","days":days,"representativeDaysCertified":0,"commercialAcceptance":False}
         cohort=m.get("tracked_publication_cohort",[])
         if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
         if cohort:result["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
