@@ -67,3 +67,5 @@
 2027-01-01 CT — 0.6.1259-customer-recovery-5787: customer recovery status dialog and safe Repair & Retry for Pipeline, zero-output content and existing automatic Idea requests. Require successful exact Worker deployment before Pages, no additional polling or republish.
 
 2027-01-01 CT — 0.6.1260-home-button: Add an always-visible Home button to the Studio top bar using the existing unsaved-changes guard; no API, polling or Worker change.
+
+2027-01-01 CT — 0.6.1261-studio-next-6221: Publish the new view-only Studio home at /next/ beside the current Studio. Current Studio screens unchanged; one read per page open, no polling. Requires Worker 0.10.1610.

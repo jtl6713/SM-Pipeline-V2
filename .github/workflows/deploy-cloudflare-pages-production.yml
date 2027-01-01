@@ -145,6 +145,13 @@ jobs:
             cp apps/studio-web/_headers /tmp/pages-deploy/_headers
           fi
           cp -a apps/studio-web/assets/. /tmp/pages-deploy/assets/
+          # New Studio (#6221): its own page at /next/, behind the same sign-in.
+          for file in index.html app.js app.css manifest.webmanifest icon-180.png icon-192.png icon-512.png; do
+            test -s "apps/studio-next/$file"
+          done
+          node --test apps/studio-next/app.test.mjs
+          mkdir -p /tmp/pages-deploy/next
+          cp apps/studio-next/{index.html,app.js,app.css,manifest.webmanifest,icon-180.png,icon-192.png,icon-512.png} /tmp/pages-deploy/next/
           mkdir -p /tmp/pages-deploy/docs
           test -s docs/handoffs/Autonomous-Service-Agent.docx
           test -s docs/handoffs/Quality-Agent.docx
