@@ -1,0 +1,1 @@
+Owner-family targeted continuation from verified manifest 77b18550d912d7240be145f425ecab3131529c8300483c59ae66476d40746fea; no provider deletion, no ordinary cursor replay.
