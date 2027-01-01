@@ -15,7 +15,7 @@ from i1.openai_ideas import generate_ideas
 from i1.production_policy import VIDEO, VIDEO_PLATFORMS, automatic_profile_route, profile_policy_configured
 from i1.asset_sourcing import (
     sourcing_mode, load_sourcing_context, sourcing_prompt,
-    idea_sourcing_fields, overused_topic, existing_route_supported, recent_titles, load_subject_context,
+    idea_sourcing_fields, overused_topic, existing_route_supported, recent_titles, load_subject_context, already_photographed,
 )
 from idea.chain import trigger_next
 from idea.constants import DEFAULT_CONTENT_PROFILE_ID
@@ -348,7 +348,7 @@ def process_request(
             if not title:
                 invalid_idea_entries += 1
                 continue
-            if overused_topic(idea, sourcing_context):
+            if overused_topic(idea, sourcing_context) or already_photographed(idea, sourcing_context):
                 skipped_duplicate_titles.append(title)
                 continue
             try:

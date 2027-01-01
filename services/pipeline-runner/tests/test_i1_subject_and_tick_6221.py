@@ -11,7 +11,7 @@ CITY = {"Brand_Name": "Chicago", "Market_Name": "Chicago", "Active": True, "Dail
 BAKING = {"Brand_Name": "Test brand", "Subject": "Home baking", "Active": False, "Ideas_Wait_For_Approval": True}
 
 
-def run(monkeypatch, fields, mode="explore", context=None, **options):
+def run(monkeypatch, fields, mode="explore", context=None, idea=None, **options):
     saved, prompts = [], []
 
     class Client:
@@ -32,7 +32,7 @@ def run(monkeypatch, fields, mode="explore", context=None, **options):
         "mode": mode, "available": True, "assets": [], "overused": [],
         "recent": [{"candidate_title": "How to score rye"}], "published": [{"content_title": "Cold butter tricks"}]})
     monkeypatch.setattr(processor, "generate_ideas", lambda prompt: prompts.append(prompt) or {
-        "parsed": {"ideas": [{"candidate_title": "Three crusts compared", "idea_summary": "Three loaves cut open.", "suggested_format": ["Carousel"]}]}})
+        "parsed": {"ideas": [idea or {"candidate_title": "Three crusts compared", "idea_summary": "Three loaves cut open.", "suggested_format": ["Carousel"]}]}})
     result = processor.process_request(profile_record_id=PROFILE, batch_record_id=BATCH, requested_count=1,
                                        quality="Highest Quality", asset_sourcing_mode=mode, trigger_i2=False, **options)
     return result, saved, prompts
@@ -196,3 +196,12 @@ def test_the_queue_passes_on_the_saved_batch_marker(monkeypatch, marker, expecte
     durable_jobs._work({"batch_id": BATCH, "profile_id": PROFILE, "requested_count": 1, "quality": "Highest Quality",
                         "asset_sourcing_mode": "existing"})
     assert seen == [expected]
+
+
+def test_a_new_idea_about_a_photographed_place_is_not_saved(monkeypatch):
+    idea = {"candidate_title": "Pier at dusk", "primary_location": "Navy Pier", "suggested_format": ["Carousel"]}
+    context = {"available": True, "overused": [], "assets": [{"id": "rec" + "A" * 14, "key": "navy pier"}]}
+    result, saved, _ = run(monkeypatch, CITY, mode="explore", context={**context, "mode": "explore"}, idea=idea)
+    assert saved == [] and result["skipped_duplicate_titles"]
+    _, saved, _ = run(monkeypatch, CITY, mode="balanced", context={**context, "mode": "balanced"}, idea=idea)
+    assert len(saved) == 1

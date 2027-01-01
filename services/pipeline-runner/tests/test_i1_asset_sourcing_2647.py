@@ -305,3 +305,19 @@ def test_place_names_match_only_the_same_place(one, other, same):
 def test_a_city_name_is_not_a_place():
     for name in ("Chicago", "Manhattan, New York City", "Los Angeles, CA", "", None):
         assert sourcing.place_key(name) == ""
+
+
+def test_new_ideas_are_about_places_without_photos(monkeypatch):
+    fake, _ = fake_rest_factory(media=[HAVANA])
+    monkeypatch.setattr(sourcing, "_rest", fake)
+    explore = sourcing.load_sourcing_context({"url": "mock"}, MIAMI, "explore")
+    here, elsewhere = {"primary_location": "Little Havana, Miami"}, {"primary_location": "Virginia Key"}
+    assert sourcing.already_photographed(here, explore) and not sourcing.already_photographed(elsewhere, explore)
+    assert not sourcing.already_photographed({"primary_location": ""}, explore)
+    text = sourcing.sourcing_prompt(explore)
+    assert "Do NOT use any of them" in text and "Little Havana" in text and "RAW source locations" not in text
+    # A blend of library and new subjects, and photo searches, keep their own rules.
+    for mode in ("balanced", "existing"):
+        context = sourcing.load_sourcing_context({"url": "mock"}, MIAMI, mode)
+        assert not sourcing.already_photographed(here, context)
+        assert "RAW source locations" in sourcing.sourcing_prompt(context)

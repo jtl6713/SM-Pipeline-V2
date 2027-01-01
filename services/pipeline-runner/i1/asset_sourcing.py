@@ -259,6 +259,7 @@ def load_sourcing_context(settings: dict, profile_id: str, mode: str, *, automat
     historic = Counter({key: max(candidate_history[key], content_history[key])
                         for key in asset_locations})
     context["location_counts"] = dict(historic)
+    context["photographed"] = sorted(asset_locations.values(), key=str.lower)
     context["overused"] = [
         asset_locations[key] for key, count in historic.most_common()
         if count >= 5
@@ -312,14 +313,20 @@ def sourcing_prompt(context: dict) -> str:
     mode_guidance = {
         "existing": "Favor underused locations with genuine eligible raw photo/footage sources. Do NOT fill the slate with one heavily covered attraction.",
         "balanced": "Aim for roughly half underused library-supported subjects and half novel subjects; novelty must not depend on existing media.",
-        "explore": "Prioritize new editorial subjects and undercovered neighborhoods even if capturing new photos or clips is required. Avoid overused attractions.",
+        "explore": "Every idea must be about a place this profile has NO photos of yet. Prioritize new editorial subjects and undercovered neighborhoods. Avoid overused attractions.",
     }[mode]
+    photographed = context.get("photographed") or []
+    if mode == "explore" and availability and photographed:
+        # Listing them as sources made the model choose them (#6221).
+        inventory = ("Places already photographed. Do NOT use any of them as primary_location; ideas about them are discarded: "
+                     + "; ".join(photographed[:200]) + "\n")
+    else:
+        inventory = ("Current verified same-profile RAW source locations (NOT automatically approved for use): "
+                     + (places or "no eligible source media found") + "\n")
     return (
         "\n\nASSET SOURCING STRATEGY V1 — user choice: " + mode + "\n"
         + mode_guidance + "\n"
-        + ("Current verified same-profile RAW source locations (NOT automatically approved for use): "
-           + (places or "no eligible source media found") + "\n"
-           if availability else
+        + (inventory if availability else
            "Current library inventory was NOT verified; do not claim any media is already available.\n")
         + "Recent high-frequency attractions/places to avoid repeating: " + overused + ".\n"
         + "Each idea MUST give a specific, realistic 1–3-part required_assets capture checklist; "
@@ -377,6 +384,12 @@ def idea_sourcing_fields(idea: dict, context: dict) -> dict:
         fields["Asset_Readiness"] = "Needs new media"
         fields["Suggested_Library_Asset_IDs"] = []
     return fields
+
+
+def already_photographed(idea: dict, context: dict) -> bool:
+    """New ideas promise places without photos; a place with photos is a refresh idea."""
+    return context.get("mode") == "explore" and any(
+        _is_location_match(str(idea.get("primary_location") or ""), asset) for asset in context.get("assets") or [])
 
 
 def overused_topic(idea: dict, context: dict) -> bool:
