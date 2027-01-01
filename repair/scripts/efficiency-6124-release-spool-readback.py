@@ -68,6 +68,26 @@ def native_chain(root,j,spool,done):
         safe(final);st=final.lstat()
         return stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size==p["size_bytes"] and absent(root["private"]/j["jobId"])
     except (OSError,ValueError,RuntimeError,KeyError,TypeError,AttributeError):return False
+def enrollment_origin(spool,observed):
+    """Verify stored first-enrollment identity, not producer or executor attribution."""
+    if not spool or len(spool)<12 or all(x is None for x in spool[9:12]):return "not_recorded"
+    origin,digest,created=spool[9:12]
+    if origin not in ("precommit_intent","verified_enqueue") or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):return "identity_mismatch"
+    if type(created) not in (int,float) or not 0<created<=observed or created!=spool[6]:return "identity_mismatch"
+    try:
+        raw=spool[5]
+        if not isinstance(raw,str) or len(raw)>65536:return "identity_mismatch"
+        p=json.loads(raw)
+        if not isinstance(p,dict):return "identity_mismatch"
+        if p.get("precommit") is True:
+            if origin!="precommit_intent" or p.get("canonical_readback") is not False or p.get("drive_readback") is not False:return "identity_mismatch"
+        elif "precommit" in p or p.get("canonical_readback") is not True or p.get("drive_readback") is not True:return "identity_mismatch"
+        p={k:v for k,v in p.items() if k!="precommit"}
+        p.update(canonical_readback=True,drive_readback=True)
+        actual=hashlib.sha256(json.dumps(p,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        return origin if actual==digest else "identity_mismatch"
+    except (ValueError,TypeError,AttributeError):return "identity_mismatch"
+
 def inspect(root,h,missing_scope=None):
     renderer=root/"Remotion_Renderer"; runner=root/"pipeline-runner"/"service"
     db=runner/"logs"/"remotion-release-3498.sqlite3"
@@ -77,7 +97,7 @@ def inspect(root,h,missing_scope=None):
     need(h.get("ok") is True and h.get("service")=="SM Pipeline V2 Remotion Render Server" and isinstance(jobs,list) and len(jobs)<=LIMIT,"health_contract_or_budget")
     managed=[j for j in jobs if j.get("status")=="completed" and not j.get("holdsRemotionSlot") and isinstance(j.get("jobId"),str) and JOB.fullmatch(j["jobId"]) and re.fullmatch("managed-v1-"+re.escape(j["jobId"])+r"-[a-f0-9]{32}\.mp4",str(j.get("filename") or ""))]
     need(len({j["jobId"] for j in managed})==len(managed),"duplicate_job")
-    counts=collections.Counter(); sp={}; created={}; outcomes={}; outcome_table=False; observed=time.time()
+    counts=collections.Counter(); sp={}; created={}; outcomes={}; outcome_table=False; origin_table=False; observed=time.time()
     if db.is_file():
         with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=3) as c:
             c.execute("PRAGMA query_only=ON")
@@ -85,24 +105,32 @@ def inspect(root,h,missing_scope=None):
             need(all(s in STATES for s,n in data),"unknown_spool_state")
             counts.update(dict(data))
             outcome_table=c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_outcomes'").fetchone() is not None
+            origin_table=c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_enrollment_origin'").fetchone() is not None
             # Only exact managed jobs from the existing in-process owner ledger.
             for j in managed:
-                select="SELECT r.state,r.attempts,r.next_at,r.lease_until,r.updated,CASE WHEN r.state='recorded' AND length(r.payload)<=65536 THEN r.payload END,r.created"
-                if outcome_table:
-                    select+=",o.reason,o.updated FROM releases r LEFT JOIN release_outcomes o ON o.job=r.job WHERE r.job=?"
-                else:select+=" ,NULL,NULL FROM releases r WHERE r.job=?"
+                include_payload="r.state='recorded' OR e.job IS NOT NULL" if origin_table else "r.state='recorded'"
+                select="SELECT r.state,r.attempts,r.next_at,r.lease_until,r.updated,CASE WHEN ("+include_payload+") AND length(r.payload)<=65536 THEN r.payload END,r.created"
+                select+=",o.reason,o.updated" if outcome_table else ",NULL,NULL"
+                select+=",e.origin,e.identity_sha256,e.created" if origin_table else ",NULL,NULL,NULL"
+                select+=" FROM releases r"
+                if outcome_table:select+=" LEFT JOIN release_outcomes o ON o.job=r.job"
+                if origin_table:select+=" LEFT JOIN release_enrollment_origin e ON e.job=r.job"
+                select+=" WHERE r.job=?"
                 r=c.execute(select,(j["jobId"],)).fetchone()
                 if r:
                     sp[j["jobId"]]=r
                     if isinstance(r[6],(int,float)) and 0<r[6]<=observed:created[j["jobId"]]=r[6]
                     if r[7] in OUTCOME_REASONS and isinstance(r[8],(int,float)) and 0<r[8]<=observed:outcomes[j["jobId"]]=r[7]
     summary=collections.Counter(); samples=[]; completions=[]; linked=[]; absent_unverified=0
-    oldest_pending=None; protected=[]; pending=0; outcome_counts=collections.Counter(); new_enrollment=collections.Counter(); new_linked=[]
+    oldest_pending=None; protected=[]; pending=0; outcome_counts=collections.Counter(); new_enrollment=collections.Counter(); new_linked=[]; origin_counts=collections.Counter(); origin_linked=[]
     for j in sorted(managed,key=lambda j:j["jobId"]):
         job=j["jobId"]; private=roots["private"]/job
         safe(private)
         outcome=outcomes.get(job,"no_persisted_cause")
-        if job in sp:outcome_counts[outcome]+=1
+        origin=enrollment_origin(sp.get(job),observed)
+        if job in sp:
+            outcome_counts[outcome]+=1
+            origin_counts[origin]+=1
         is_new=created.get(job,0)>=ENROLLMENT_CUTOVER
         if is_new:new_enrollment[sp[job][0]]+=1
         if absent(private):
@@ -111,6 +139,8 @@ def inspect(root,h,missing_scope=None):
                 completions.append(c)
                 if native_chain(roots,j,sp.get(job),c):
                     linked.append(c)
+                    if origin in ("precommit_intent","verified_enqueue") and outcome=="receipt_recorded" and c["receipt_mtime_ms"]>=sp[job][11]*1000:
+                        origin_linked.append({**c,"origin":origin,"identity_sha256":sp[job][10]})
                     if is_new and outcome=="receipt_recorded" and c["receipt_mtime_ms"]>=ENROLLMENT_CUTOVER*1000:new_linked.append(c)
             else:absent_unverified+=1
             continue
@@ -164,6 +194,12 @@ def inspect(root,h,missing_scope=None):
         "new_rows_linked_physical_completions":len(new_linked),"new_rows_linked_files":sum(c["files"] for c in new_linked),
         "new_rows_linked_bytes":sum(c["bytes"] for c in new_linked),
         "new_rows_linked_set_sha256":hashlib.sha256(json.dumps(sorted(new_linked,key=lambda c:c["job_sha256"]),sort_keys=True,separators=(",",":")).encode()).hexdigest(),
+        "first_origin_table_present":origin_table,"first_origin_identity_counts":dict(origin_counts),
+        "first_origin_linked_physical_completions":len(origin_linked),
+        "first_origin_linked_precommit_completions":sum(c["origin"]=="precommit_intent" for c in origin_linked),
+        "first_origin_linked_files":sum(c["files"] for c in origin_linked),
+        "first_origin_linked_bytes":sum(c["bytes"] for c in origin_linked),
+        "first_origin_linked_set_sha256":hashlib.sha256(json.dumps(sorted(origin_linked,key=lambda c:c["job_sha256"]),sort_keys=True,separators=(",",":")).encode()).hexdigest(),
         "precommit_origin_verified":False,"executor_attribution_verified":False}
     cleanup=h.get("cleanup") or {}; sweep=(cleanup.get("lastSweep") or {}).get("privateTempRelease") or {}
     return {"health_ok":True,"physical_completion":physical,"enrollment_evidence":enrollment,"managed_completed":len(managed),"spool_exists":db.is_file(),"spool_counts":dict(counts),"private_owned":dict(summary),"sample_count":len(samples),"queue_evidence":{"pending_current_owners":pending,"oldest_pending_age_seconds":oldest_pending,"protected_current_samples":protected,"eligibility_verified":False},"sweep":{k:sweep.get(k) for k in ("examined","released","blocked","files_removed","bytes_removed","reasons")},"cleanup_authorization_configured":cleanup.get("cleanupAuthorizationConfigured") is True,"native_private_enabled":cleanup.get("privateRenderTempEnabled") is True,"supabase_calls":0,"mutations":0}
@@ -507,6 +543,25 @@ def self_test():
         proof={"receipt_mtime_ms":1798791200000}
         spool=("recorded",1,0,0,1798791199,json.dumps(payload))
         assert native_chain(roots,h["remotionJobs"][0],spool,proof)
+        assert enrollment_origin(spool,time.time())=="not_recorded"
+        origin_payload=dict(payload)
+        digest=hashlib.sha256(json.dumps(origin_payload,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        with sqlite3.connect(db) as c:
+            c.execute("CREATE TABLE release_enrollment_origin(job TEXT PRIMARY KEY,origin TEXT,identity_sha256 TEXT,created REAL)")
+            c.execute("UPDATE releases SET state='recorded',payload=?,updated=?,created=? WHERE job=?",(json.dumps(origin_payload),1798791199,1798791198,job))
+            c.execute("UPDATE release_outcomes SET reason='receipt_recorded' WHERE job=?",(job,))
+            c.execute("INSERT INTO release_enrollment_origin VALUES(?,?,?,?)",(job,"precommit_intent",digest,1798791198))
+        e=inspect(root,h)["enrollment_evidence"]
+        assert e["first_origin_identity_counts"]=={"precommit_intent":1}
+        assert e["first_origin_linked_precommit_completions"]==1
+        assert e["first_origin_linked_files"]==2 and e["executor_attribution_verified"] is False
+        staged=dict(origin_payload,precommit=True,canonical_readback=False,drive_readback=False)
+        assert enrollment_origin(("pending",1,0,0,t,json.dumps(staged),1,None,None,"precommit_intent",digest,1),t)=="precommit_intent"
+        assert enrollment_origin(("pending",1,0,0,t,json.dumps(staged),1,None,None,"verified_enqueue",digest,1),t)=="identity_mismatch"
+        with sqlite3.connect(db) as c:
+            c.execute("UPDATE release_enrollment_origin SET identity_sha256=?",("0"*64,))
+        e=inspect(root,h)["enrollment_evidence"]
+        assert e["first_origin_identity_counts"]=={"identity_mismatch":1} and e["first_origin_linked_physical_completions"]==0
         assert not native_chain(roots,h["remotionJobs"][0],("pending",*spool[1:]),proof)
         assert not native_chain(roots,h["remotionJobs"][0],spool,{"receipt_mtime_ms":1798791100000})
         private.mkdir()
