@@ -1651,7 +1651,7 @@ export default {
           // Previous release: 0.10.1572-manual-web-photo-names
           // Previous release: 0.10.1573-manual-draft-media-save
           // Previous release: 0.10.1577-temporary-manual-release-5787
-          version: "0.10.1599-event-driven-idea-admission",
+          version: "0.10.1600-factory-gallery-repair",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

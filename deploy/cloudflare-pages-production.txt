@@ -61,3 +61,5 @@
 2026-12-31 CT — 0.6.1256-held-media-reconfirmation: Allow explicit save of unchanged checked images when the current hold requires confirmation; dependent on the same-commit Worker release.
 
 2026-12-31 CT — 0.6.1257-idea-lifecycle-reconcile: Exact visible active Idea status batches remove only canonically promoted rows; no idle full-list refresh, no hidden polling or rendering changes.
+
+2026-12-31 CT — 0.6.1258-factory-gallery-repair: Factory Repair & Retry for exact stale native gallery counts; preserve unrelated failures and successful items; require matching Worker deployment.

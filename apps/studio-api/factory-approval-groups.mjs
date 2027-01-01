@@ -9,7 +9,7 @@
  */
 import {
   factoryBatchEnqueue, factoryBatchRead, factoryBatchCounts, factoryBatchRetry,
-  factoryBatchQualitySignals, factoryBatchNeedsAttention, factoryBatchRetryEligible,
+  factoryBatchQualitySignals, factoryBatchNeedsAttention, factoryBatchRetryEligible, isNativeGalleryCountFailure,
   factoryBatchItemProgress, factoryBatchReadProfileClaim,
 } from "./factory-approval-queue.mjs";
 import { factoryApprovalItemTiming, factoryApprovalTimingReport } from "./factory-approval-timings.mjs";
@@ -283,13 +283,13 @@ export function factoryApprovalGroupCanReuseForNewSubmission(status, records, { 
 }
 
 /** Reset only terminal failed output entries within their own child ledger. */
-export async function factoryApprovalGroupRetryFailures(bucket,requestId) {
+export async function factoryApprovalGroupRetryFailures(bucket,requestId,{repairOnly=false}={}) {
   const status=await factoryApprovalGroupStatus(bucket,requestId);
   if (!status) throw Error("Group not found");
-  if (!status.can_retry) throw Error("No terminal failed group items eligible for retry");
+  if (!status.can_retry || (repairOnly && !status.items.some(item=>factoryBatchRetryEligible(item)&&isNativeGalleryCountFailure(item.error)))) throw Error("No terminal failed group items eligible for retry");
   for (const child of status.children) {
     if (child.failed_count&&!child.pending_count) {
-      await factoryBatchRetry(bucket,child.profile_id,child.request_id);
+      await factoryBatchRetry(bucket,child.profile_id,child.request_id,{repairOnly});
     }
   }
   return factoryApprovalGroupStatus(bucket,requestId);

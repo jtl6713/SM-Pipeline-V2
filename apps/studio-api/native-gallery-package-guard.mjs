@@ -96,7 +96,7 @@ export function inspectNativeGalleryPublicationPackage(output, slides) {
     slide_count: expected };
 }
 
-export async function assertSupabaseNativeGalleryPublicationPackage(env, output) {
+export async function assertSupabaseNativeGalleryPublicationPackage(env, output, {requireRevision=false}={}) {
   if (!gallery(output)) return { applicable: false, eligible: true, reason: "not_native_gallery" };
   const outputNumber = number(output?.output_number);
   if (!outputNumber || !REC.test(String(output?.airtable_record_id || ""))) {
@@ -105,7 +105,7 @@ export async function assertSupabaseNativeGalleryPublicationPackage(env, output)
   const slides = await supabaseRest(env,
     "carousel_slides?deleted_from_carousel=eq.false"
     + "&fields->PO_Output_ID=cs." + encodeURIComponent(JSON.stringify([outputNumber]))
-    + "&select=airtable_record_id,current_order,deleted_from_carousel,fields"
+    + "&select=airtable_record_id,current_order,deleted_from_carousel,fields" + (requireRevision ? ",updated_at" : "")
     + "&order=current_order.asc,airtable_record_id.asc&limit=12");
   if (!Array.isArray(slides)) throw Error("Native gallery publication blocked: Supabase slide read unavailable");
   const state = inspectNativeGalleryPublicationPackage(output, slides);
@@ -113,7 +113,9 @@ export async function assertSupabaseNativeGalleryPublicationPackage(env, output)
     throw Error("Native gallery publication blocked: " + state.reason
       + " (output #" + outputNumber + ")");
   }
-  return state;
+  if (!requireRevision) return state;
+  const revisions = slides.map(slide => Date.parse(slide.updated_at || ""));
+  return {...state, latest_slide_updated_ms: revisions.every(Number.isFinite) ? Math.max(...revisions) : null};
 }
 
 
