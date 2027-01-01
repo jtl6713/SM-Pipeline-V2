@@ -48,6 +48,23 @@ def completion(root,j):
     if not (type(n) is int and 0<=n<=20000 and type(b) is int and 0<=b<=2**53-1 and (n!=0 or b==0)):return None
     if not absent(private):return None
     return {"job_sha256":hashlib.sha256(job.encode()).hexdigest(),"files":n,"bytes":b,"receipt_mtime_ms":p.stat().st_mtime_ns//1000000}
+def native_chain(root,j,spool,done):
+    """Exact durable recorded native release, retained final and physical absence.
+    Does not assign a process ID: record-only requests share the same spool."""
+    if not spool or spool[0]!="recorded" or type(spool[1]) is not int or spool[1]<1:return False
+    try:
+        updated,raw=spool[4],spool[5]
+        if not isinstance(updated,(int,float)) or not isinstance(raw,str) or len(raw)>65536:return False
+        if updated*1000<1798791155860 or done["receipt_mtime_ms"]<1798791155860:return False
+        # Settlement may follow a concurrent renderer sweep by seconds.
+        if updated*1000>done["receipt_mtime_ms"]+300000:return False
+        p=json.loads(raw);r=small_json(root["receipts"]/(j["jobId"]+".json"))
+        if not valid_receipt(r,j) or p.get("canonical_readback") is not True or p.get("drive_readback") is not True:return False
+        if any(p.get(k)!=r.get(k) for k in ("job_id","filename","output_id","drive_file_id","preview_key","sha256","size_bytes")):return False
+        final=root["private"].parent/"out"/j["filename"]
+        safe(final);st=final.lstat()
+        return stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size==p["size_bytes"] and absent(root["private"]/j["jobId"])
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError,AttributeError):return False
 def inspect(root,h,missing_scope=None):
     renderer=root/"Remotion_Renderer"; runner=root/"pipeline-runner"/"service"
     db=runner/"logs"/"remotion-release-3498.sqlite3"
@@ -66,15 +83,17 @@ def inspect(root,h,missing_scope=None):
             counts.update(dict(data))
             # Only exact managed jobs from the existing in-process owner ledger.
             for j in managed:
-                r=c.execute("SELECT state,attempts,next_at,lease_until FROM releases WHERE job=?",(j["jobId"],)).fetchone()
+                r=c.execute("SELECT state,attempts,next_at,lease_until,updated,CASE WHEN state='recorded' AND length(payload)<=65536 THEN payload END FROM releases WHERE job=?",(j["jobId"],)).fetchone()
                 if r:sp[j["jobId"]]=r
-    summary=collections.Counter(); samples=[]; completions=[]; absent_unverified=0
+    summary=collections.Counter(); samples=[]; completions=[]; linked=[]; absent_unverified=0
     for j in sorted(managed,key=lambda j:j["jobId"]):
         job=j["jobId"]; private=roots["private"]/job
         safe(private)
         if absent(private):
             c=completion(roots,j)
-            if c is not None:completions.append(c)
+            if c is not None:
+                completions.append(c)
+                if native_chain(roots,j,sp.get(job),c):linked.append(c)
             else:absent_unverified+=1
             continue
         if not private.is_dir():continue
@@ -103,7 +122,11 @@ def inspect(root,h,missing_scope=None):
     # completion evidence must still be correlated with native/Judy receipts.
     positive=sorted(completions,key=lambda c:c["job_sha256"])
     post=[c for c in positive if c["receipt_mtime_ms"]>=1798791155860]
-    physical={"unique_completions":len(positive),"files":sum(c["files"] for c in positive),
+    chain=sorted(linked,key=lambda c:c["job_sha256"])
+    physical={"native_spool_linked_completions":len(chain),
+        "native_spool_linked_files":sum(c["files"] for c in chain),"native_spool_linked_bytes":sum(c["bytes"] for c in chain),
+        "native_spool_linked_set_sha256":hashlib.sha256(json.dumps(chain,sort_keys=True,separators=(",",":")).encode()).hexdigest(),
+        "unique_completions":len(positive),"files":sum(c["files"] for c in positive),
         "bytes":sum(c["bytes"] for c in positive),"absent_unverified":absent_unverified,
         "post_cutover_completions":len(post),"post_cutover_files":sum(c["files"] for c in post),
         "post_cutover_bytes":sum(c["bytes"] for c in post),"post_cutover_samples":post[:25],
@@ -191,7 +214,6 @@ def claim_preflight(root,jobs,observation):
         need((run/".env").is_file(),"runner_env_missing")
         load_dotenv(run/".env",override=False)
         stage="runner_import"
-        from airtable.client import AirtableClient
         from airtable.constants import PLATFORM_OUTPUTS_TABLE
         from studio_produce import workload_governor as governor
         from supabase_reads import runner_table_read_source
@@ -211,7 +233,10 @@ def claim_preflight(root,jobs,observation):
                 or g["combined_heavy_active"]>=g["max_jobs"]):
                 return stopped("deferred_pressure")
             stage="canonical_settings"
-            settings=AirtableClient()._settings
+            # This read-only operation requires only the two canonical connection
+            # values, not unrelated OpenAI/port/publishing settings parsers.
+            settings={"supabase_url":os.getenv("SUPABASE_URL",""),
+                      "supabase_service_role_key":os.getenv("SUPABASE_SERVICE_ROLE_KEY","")}
             if (str(settings.get("supabase_url") or "").rstrip("/")!="https://vkwvscgisqsbuwagdvtb.supabase.co"
                 or runner_table_read_source(settings,PLATFORM_OUTPUTS_TABLE)!="supabase"):
                 return stopped("protected_canonical_authority")
@@ -254,7 +279,16 @@ def self_test():
         rp=p/"artifact-release-receipts-v1"/(job+".json")
         rp.write_text(json.dumps(receipt))
         v=inspect(root,h)["physical_completion"];assert v["unique_completions"]==1 and v["files"]==2 and v["bytes"]==123
+        roots={"private":p/"managed-render-temp-v1","ledger":ledger,"receipts":rp.parent}
+        (p/"out").mkdir();(p/"out"/filename).write_bytes(b"X"*100)
+        payload=dict(receipt,canonical_readback=True,drive_readback=True)
+        proof={"receipt_mtime_ms":1798791200000}
+        spool=("recorded",1,0,0,1798791199,json.dumps(payload))
+        assert native_chain(roots,h["remotionJobs"][0],spool,proof)
+        assert not native_chain(roots,h["remotionJobs"][0],("pending",*spool[1:]),proof)
+        assert not native_chain(roots,h["remotionJobs"][0],spool,{"receipt_mtime_ms":1798791100000})
         private.mkdir()
+        assert not native_chain(roots,h["remotionJobs"][0],spool,proof)
         assert inspect(root,h)["physical_completion"]["unique_completions"]==0
         private.rmdir()
         receipt["sha256"]="e"*64;rp.write_text(json.dumps(receipt))
