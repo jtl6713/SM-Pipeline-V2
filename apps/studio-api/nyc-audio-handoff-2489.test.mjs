@@ -1,3 +1,4 @@
+import { youtubeShortMusicSelectionIssue } from "./youtube-shorts-music-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,6 +8,7 @@ const worker = fs.readFileSync(new URL("./worker-functions-02.mjs", import.meta.
 const phase6 = fs.readFileSync(new URL("./supabase-pipeline-reads.mjs", import.meta.url), "utf8");
 const f = (row, key) => row?.fields?.[key];
 function extract(source, name, context = {}) {
+  context = { youtubeShortMusicSelectionIssue, ...context };
   const prefix = source.includes("export async function " + name + "(") ? "export async function "
     : source.includes("export function " + name + "(") ? "export function " : "function ";
   const start = source.indexOf(prefix + name + "(");
