@@ -1,3 +1,4 @@
+import {readNarratedDraftShell,adoptNarratedDraftShell} from "./automatic-narrated-draft-shell.mjs";
 import { preparedCanonicalAdmission, canonicalAdmissionNotStarted, pendingVariantAdmissionEnabled, pendingVariantAdmissionScope, pendingVariantOutputSeed } from "./canonical-admission-batch.mjs";
 import { directHandoffClock, directHandoffRequestMatches, isDirectHandoffSource } from "./direct-production-handoff-sla.mjs";
 import { selectedVoHandoffClock, ideaHandoffClock, canonicalArmingReceipt, genericHandoffRequestMatches, buildHandoffEntry, measureHandoffSla, recordCommittedHandoffObservation, projectHandoffRequestProfile } from "./idea-production-handoff-sla.mjs";
@@ -15695,7 +15696,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
     if (!profileUuid) throw new HttpError(409, "Idea profile is unavailable.");
     const scope = "idea_candidates?airtable_record_id=eq." + encodeURIComponent(recordId)
       + "&content_profile_id=eq." + encodeURIComponent(profileUuid);
-    const select = "&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at,production_mode,production_source";
+    const select = "&select=id,airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at,production_mode,production_source";
     const readCurrent = async () => {
       const rows = await selectedVoRest(env, scope + select + "&limit=2");
       if (!Array.isArray(rows) || rows.length !== 1 || rows[0].airtable_record_id !== recordId ||
@@ -15843,7 +15844,18 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       if (!Array.isArray(open) || open.length > 1 || reciprocal.some(id => !open.some(row => row.id === id)))
         throw selectedVoPreparationError("request_ownership_conflict",null,409);
       let draft = open.length ? await loadAuthorizedProductionRequest(env, open[0].id, authorization) : null;
-      if (draft && (firstLinkedRecordId(f(draft, "Idea_Candidate")) !== recordId ||
+      const emptyDraft=initial.row.payload[SELECTED_VO_PENDING]?.empty_draft;
+      const shellRoute={content_type:"Vertical Short Video",platforms:arrayOrEmpty(f(idea,"Production_Target_Platforms"))};
+      let adoptShell=false;
+      if(emptyDraft){
+        if(!pendingIntentId||alreadyAccepted||!draft||draft.id!==emptyDraft.request_id||reciprocal.length!==1||reciprocal[0]!==draft.id)
+          throw selectedVoPreparationError("request_ownership_conflict",null,409);
+        if(!selectedVoMarkerMatches(f(draft,"Production_Notes"),ids)||!selectedVoRevisionMatches(f(draft,"Production_Notes"),selectionRevision)){
+          adoptShell=Boolean(await readNarratedDraftShell(env,selectedVoRest,initial.row,idea,ids,shellRoute,emptyDraft));
+          if(!adoptShell)throw selectedVoPreparationError("request_ownership_conflict",null,409);
+        }
+      }
+      if (draft && !adoptShell && (firstLinkedRecordId(f(draft, "Idea_Candidate")) !== recordId ||
           !selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
           !selectedVoRevisionMatches(f(draft, "Production_Notes"), selectionRevision) ||
           !["Draft", "Ready"].includes(String(f(draft, "Request_Status") || ""))))
@@ -15911,7 +15923,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         const platforms = defaults.platforms.length ? defaults.platforms : [...AUTONOMOUS_STANDARD_PLATFORMS];
         const script = exactVoiceoverText(timeline);
         const duration = Math.max(5, Math.round(Number(timeline.duration_seconds) || 0));
-        if (!draft) {
+        if (!draft || adoptShell) {
           const input = await cleanProductionRequestPayload({...defaults,
             content_type: "Vertical Short Video", platforms, voiceover_mode: "Yes",
             background_music_mode: "Yes", thumbnail_mode: "Yes",
@@ -15924,7 +15936,12 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
             production_notes: mergeTimedScriptNotes(selectedVoMarker(ids), timeline) +
               (orderedSelection ? "\n" + selectedVoRevisionMarker(selectionRevision) : ""),
           }, env);
-          draft = await createDraftForIdea(env, beforeDraft.current, authorization, input, {preferredProfileId: profileId});
+          if(adoptShell){
+            const current=beforeDraft.row.payload[SELECTED_VO_PENDING];
+            if(!selectedVoPreparationEqual(current?.empty_draft,emptyDraft))throw selectedVoPreparationError("request_ownership_conflict",null,409);
+            const notes=mergeIdeaProducerDirection(input.production_notes,f(beforeDraft.current,"Idea_Summary"));
+            await adoptNarratedDraftShell(env,selectedVoRest,{row:beforeDraft.row,idea:beforeDraft.current,ids,route:shellRoute,expected:emptyDraft,notes,script,duration,assertLease});
+          }else draft = await createDraftForIdea(env, beforeDraft.current, authorization, input, {preferredProfileId: profileId});
           draft = await loadAuthorizedProductionRequest(env, draft.id, authorization);
           const savedTimeline = timedScriptFromNotes(f(draft, "Production_Notes"));
           if (!selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||

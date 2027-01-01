@@ -397,3 +397,5 @@
 2026-12-31 CT — 0.10.1595-held-media-retry-park: Permit exact held untouched Draft selection reconfirmation after the narrowly verified unowned pre-hold operator-selection retry. CAS park the checkpoint only on explicit save, preserve historical accountability, no rendering or promotion.
 
 2026-12-31 CT — 0.10.1596-owner-lifecycle-hold: Explicit authenticated Studio owner-only lifecycle release uses database-verified Cloudflare Access assertion and exact hold revision. DB triggers block implicit release/deletion across profiles; normal held image edits remain allowed. No recurring SQL or renderer restart. Apply migrations before Worker deployment.
+
+2026-12-31 CT — 0.10.1597-armed-draft-recovery: Resume exact untouched reciprocal automatic narrated Draft under the existing selected-VO ownership lease; retain original arming timestamp and selected photos. Add bounded authorized Idea lifecycle status projection. No renderer restart or provider publishing.

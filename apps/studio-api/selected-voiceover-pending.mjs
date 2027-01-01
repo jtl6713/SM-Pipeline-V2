@@ -65,7 +65,7 @@ export function selectedVoPreparedAssetMatches(asset, identity) {
     asset.mime_type===identity.mime_type && (asset.size_bytes||null)===(identity.size_bytes||null) &&
     (asset.description||null)===(identity.description||null));
 }
-export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoWait = false, productionRoute = null} = {}) {
+export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoWait = false, productionRoute = null, automaticSource = null} = {}) {
   if (!row.updated_at || !row.payload) throw fail("Idea revision is unavailable; reopen Manage.");
   const prior=row.payload[SELECTED_VO_PENDING];
   // Only the same blocked revision may be resumed across a re-armed wait (#5272).
@@ -80,7 +80,14 @@ export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoW
       !productionRoute.platforms.length || new Set(productionRoute.platforms).size!==productionRoute.platforms.length ||
       productionRoute.platforms.some(p=>typeof p!=="string" || !p.trim())))
     throw fail("Selected-photo production route is not verified.");
+  if(automaticSource && (prior||next.status!=="queued"||next.empty_draft?.schema!=="studio.selected-vo-empty-draft.1"||
+      next.empty_draft.arming_revision!==row.payload.Studio_Idea_Arming_Receipt?.selection_revision||
+      automaticSource.schema!=="studio.automatic-selected-vo-source.1"||automaticSource.intent_id!==next.id||
+      automaticSource.source_revision!==row.updated_at||!selectedVoPreparationEqual(automaticSource.selected_ids,next.selected_ids)||
+      !selectedVoPreparationEqual(automaticSource.collected_ids,next.selected_ids)||automaticSource.excluded_ids?.length!==0))
+    throw fail("Automatic selected-photo draft source is not verified.");
   const payload={...row.payload,[SELECTED_VO_PENDING]:next,
+    ...(automaticSource?{Studio_Automatic_Selected_VO_Source:automaticSource}:{}),
     ...(productionRoute ? {Production_Content_Type:productionRoute.content_type,Production_Target_Platforms:productionRoute.platforms} : {}),
     ...(releasePhotoWait ? {Studio_Photo_Wait_Status:"Not Needed"} : {})};
   const saved = await rest(env, scope(row) + "&updated_at=eq." + encodeURIComponent(row.updated_at) + "&select=" + PENDING_SELECT, {
@@ -97,6 +104,8 @@ export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoW
       (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
       !selectedVoPreparationEqual(actual.automatic_recovery,next.automatic_recovery) ||
       actual.last_service_status!==next.last_service_status ||
+      !selectedVoPreparationEqual(actual.empty_draft,next.empty_draft) ||
+      (automaticSource&&!selectedVoPreparationEqual(saved[0].payload.Studio_Automatic_Selected_VO_Source,automaticSource)) ||
       !selectedVoPreparationEqual(actual.preparation,next.preparation) ||
       !selectedVoPreparationEqual(actual.preparation_failure,next.preparation_failure) ||
       !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
