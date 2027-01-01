@@ -166,3 +166,5 @@ test("Manual Draft media save requires exact Worker before Pages", () => {
   assert.ok(guard >= 0 && upload > guard);
   assert.ok(workflow.slice(guard, upload).includes(String.raw`0\.6\.1252-manual-draft-media-save`));
 });
+
+test("Idea lifecycle status Pages only deploys after matching Worker",()=>{const a=workflow.indexOf("Require verified owner-action Worker before dependent Pages"),b=workflow.indexOf("Deploy staged files to existing Pages production branch");assert.ok(a>=0&&b>a);assert.ok(workflow.slice(a,b).includes(String.raw`0\.6\.1257-idea-lifecycle-reconcile`));});

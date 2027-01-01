@@ -4,15 +4,15 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 const app=readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"utf8");
 const source=app.slice(app.indexOf("  let ideasLoadFlight ="),app.indexOf("  function productionPageActive()"));
-function harness({hidden=false, menu=false, active=null}={}){
+function harness({hidden=false, menu=false, active=null,drawerOpen=true}={}){
  const calls=[],renders=[],timers=[],notes=[];
  const list={innerHTML:"last verified",body:{scrollTop:40},hasAttribute(){return !!this.inert;},setAttribute(){this.inert=true;},removeAttribute(){this.inert=false;},querySelector(sel){if(sel==="table")return {};if(sel===".idea-window-body")return this.body;if(sel===".idea-more-actions[open]"&&menu)return {};return null;},contains:()=>false};
  const ctx={activeIdea:active,selectedProfileId:"nyc",ideasCache:[],candidateMediaBusy:false,ideaRowWatchInFlight:new Set(),ideaRowDeletesInFlight:new Set(),ideaModeInFlight:new Set(),selectedVoInFlight:new Set(),prepareReviewInFlight:new Set(),existingIdeaModeChoiceAvailable:false,ordinaryEditorGuardActive:false,
   document:{hidden,body:{},activeElement:null},window:{},Date,
-  $(id){return id==="ideasList"?list:id==="page-ideas"||id==="ideaManageDrawer"?{classList:{contains:()=>true}}:null;},
+  $(id){return id==="ideasList"?list:id==="page-ideas"||id==="ideaManageDrawer"?{classList:{contains:()=>id==="page-ideas"||drawerOpen}}:null;},
   api:async path=>{calls.push(path);if(path.includes("capabilities"))return {ok:true,ordinary_editor_boundary_enabled:true};return {live:true,observed_at:"2026-12-19T20:00:00Z",records:[{id:"rec1",library_asset_ids:["A","B"]}]};},
   noteInventoryCheck(...args){notes.push(args)},populateIdeaExistingSelect(){},renderIdeasTable(_,rows){renders.push(rows);list.body={scrollTop:0};},escapeHtml:x=>x,
-  ideaHasProductionRequest:()=>true,managedIdeaDraftDirty:()=>false,managedIdeaProductionDirty:()=>false,managedCandidateMediaDirty:()=>false,updateIdeaDrawer(record){ctx.activeIdea=record;},
+  ideaHasProductionRequest:()=>true,ideaIsPromoted:r=>r.status==="Promoted",managedIdeaDraftDirty:()=>false,managedIdeaProductionDirty:()=>false,managedCandidateMediaDirty:()=>false,updateIdeaDrawer(record){ctx.activeIdea=record;},
   setTimeout(fn,ms){const timer={fn,ms,cleared:false};timers.push(timer);return timer;},clearTimeout(timer){timer.cleared=true;}
  };
  vm.createContext(ctx);vm.runInContext(source+";globalThis.ops={loadIdeas,scheduleIdeasPoll,stopIdeasPoll};",ctx);
@@ -46,4 +46,19 @@ test("Ideas list keeps fresh-status authority, and hidden timer/focus never relo
  assert.match(source,/candidate_media_watch/);
  assert.doesNotMatch(source,/refreshIdeasCounts\(\)\.finally/);
  assert.match(app,/stopIdeasPoll\(\);\s*else scheduleIdeasPoll\(\)/);
+});
+
+test("visible closed drawer reconciles only active automatic rows and never reloads inventory",async()=>{
+ const h=harness({drawerOpen:false});
+ const id="rec00000000000001",other="rec00000000000002",missing="rec00000000000003";
+ const rows=[{id,production_mode:"automatic"},{id:other,production_mode:"manual"},{id:missing,production_mode:"automatic"}];
+ h.ctx.api=async path=>{h.calls.push(path);return path.includes("capabilities")?{ok:true}:path.includes("status_ids")?{live:true,records:[{id,status:"Promoted",promoted_content_record_id:"rec00000000000004"}]}:{live:true,records:rows};};
+ await h.ops.loadIdeas();assert.equal(h.timers.at(-1).ms,45000);
+ h.timers.at(-1).fn();await new Promise(r=>setImmediate(r));
+ assert.equal(h.calls.filter(p=>p.includes("limit=100")).length,1);
+ assert.equal(h.calls.filter(p=>p.includes("status_ids")).length,1);
+ assert.ok(h.calls.at(-1).includes(encodeURIComponent(id+","+missing)));
+ assert.deepEqual(Array.from(h.ctx.ideasCache,r=>r.id),[other,missing]);
+ assert.equal(h.list.body.scrollTop,40);
+ h.ctx.document.hidden=true;h.timers.at(-1).fn();await new Promise(r=>setImmediate(r));assert.equal(h.calls.filter(p=>p.includes("status_ids")).length,1);
 });

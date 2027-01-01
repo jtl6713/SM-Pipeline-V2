@@ -359,7 +359,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1256-held-media-reconfirmation";
+  const BUILD_ID = "item4-0.6.1257-idea-lifecycle-reconcile";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4985,7 +4985,7 @@
     $("ideaDrawerBackdrop").hidden = true;
     document.body.classList.remove("drawer-open");
     activeIdea = null;
-    stopIdeasPoll();
+    scheduleIdeasPoll();
     setManageMessage();
     return true;
   }
@@ -20766,9 +20766,42 @@ function timedScriptAssetLabel(asset, index) {
     return states.some(x => ["queued", "running", "processing", "pending", "preparing", "retry_wait"].includes(x));
   }
 
+  const IDEAS_LIFECYCLE_POLL_MS=45000;
+  let ideasLifecycleCursor=0;
+  function ideasLifecycleTargets(){
+    if(!ideasPageActive()||document.hidden||ideasVerifiedScope!==selectedProfileId||$( "ideaManageDrawer")?.classList.contains("open")||$("ideasList")?.hasAttribute("inert"))return [];
+    return ideasCache.filter(r=>r.production_mode==="automatic"&&!r.is_on_hold&&!ideaIsPromoted(r)&&
+      (ideaHasProductionRequest(r)||r.selected_vo_pending||r.automatic_progress)&&/^rec[A-Za-z0-9]{14}$/.test(r.id)).map(r=>r.id);
+  }
+  async function refreshIdeasLifecycleStatuses(){
+    const all=ideasLifecycleTargets();
+    if(!all.length||ideasPollInFlight||ideasCountsBusy())return;
+    const start=ideasLifecycleCursor%all.length,ids=[...all.slice(start),...all.slice(0,start)].slice(0,25);
+    ideasLifecycleCursor=(start+ids.length)%all.length;
+    const profile=selectedProfileId,generation=ideasLoadGeneration;
+    ideasPollInFlight=true;
+    try{
+      const result=await api("/api/ideas?status_ids="+encodeURIComponent(ids.join(",")),{timeoutMs:8000,retries:0});
+      if(result?.live!==true||!Array.isArray(result.records)||result.records.some(r=>!ids.includes(r.id))||
+         new Set(result.records.map(r=>r.id)).size!==result.records.length||profile!==selectedProfileId||generation!==ideasLoadGeneration||
+         !ideasLifecycleTargets().length||ideasCountsBusy())return;
+      const promoted=new Set(result.records.filter(r=>r.status==="Promoted"&&/^rec[A-Za-z0-9]{14}$/.test(r.promoted_content_record_id||"")).map(r=>r.id));
+      if(!promoted.size)return;
+      const target=$("ideasList");
+      if(!target)return;
+      const scrollTop=target.querySelector(".idea-window-body")?.scrollTop||0;
+      ideasCache=ideasCache.filter(r=>!promoted.has(r.id));
+      populateIdeaExistingSelect(ideasCache);
+      renderIdeasTable(target,ideasCache);
+      const body=target.querySelector(".idea-window-body");if(body)body.scrollTop=scrollTop;
+    }catch{/* Failed or missing status is not proof of promotion. */}finally{ideasPollInFlight=false;}
+  }
   function scheduleIdeasPoll() {
     stopIdeasPoll();
-    if (!managedIdeaHasActiveProgress()) return;
+    if (!managedIdeaHasActiveProgress()) {
+      if(ideasLifecycleTargets().length)ideasPollTimer=setTimeout(()=>{ideasPollTimer=null;refreshIdeasLifecycleStatuses().finally(scheduleIdeasPoll);},IDEAS_LIFECYCLE_POLL_MS);
+      return;
+    }
     if (!managedIdeaPollStartedAt) managedIdeaPollStartedAt=Date.now();
     if (Date.now()-managedIdeaPollStartedAt>10*60*1000) return;
     ideasPollTimer = setTimeout(() => {
@@ -33376,7 +33409,7 @@ function timedScriptAssetLabel(asset, index) {
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopIdeasPoll();
-    else scheduleIdeasPoll(); // exact active managed job only
+    else scheduleIdeasPoll(); // exact active drawer or bounded visible lifecycle statuses
   });
 
   phase6DecorateTooltips(document);

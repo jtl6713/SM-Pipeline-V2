@@ -1,3 +1,4 @@
+import {ideaLifecycleStatusIds,readIdeaLifecycleStatuses} from "./idea-lifecycle-status.mjs";
 import { buildDirectUploadAcceptance } from "./direct-production-handoff-sla.mjs";
 import { manualDraftSelectionInput, assertManualDraftOwner, exactManualDraftManifest, manualDraftMediaIds, sameManualMediaIds, heldAutomaticIdea, automaticDraftPhoto, heldAutomaticSelectionReceipt, heldOperatorSelection, operatorSelectionMarker, commitHeldDraftIdeaSelection } from "./manual-draft-library-selection.mjs";
 import { photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
@@ -3463,6 +3464,12 @@ export async function buildIdeasListPayload(env, profile, limit, options = {}) {
 
 export async function listIdeas(request, env, url, authorization, ctx = null) {
   const profile = await resolveWorkingContentProfile(env, authorization, requestedProfileId(url));
+  if(url.searchParams.has("status_ids")){
+    const ids=ideaLifecycleStatusIds(url.searchParams.get("status_ids"));
+    if(!ids)throw new HttpError(400,"Invalid Idea lifecycle status IDs");
+    try{return respond(request,env,await readIdeaLifecycleStatuses(env,profile.id,ids));}
+    catch{throw new HttpError(503,"Live Idea lifecycle status unavailable");}
+  }
   const limit = clampLimit(url);
   const unpromotedOnly = url.searchParams.get("unpromoted") === "1";
   const suffix = unpromotedOnly ? ":unpromoted-v1" : "";
