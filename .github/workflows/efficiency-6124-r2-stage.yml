@@ -1,4 +1,4 @@
-name: Efficiency 6124 bounded native R2 staging retirement
+name: Efficiency 6124 bounded native R2 staging retirement v2
 on:
   pull_request:
     paths: ['repair/scripts/efficiency-6124-r2-stage.py','.github/workflows/efficiency-6124-r2-stage.yml']
