@@ -74,8 +74,8 @@ def test_subject_profile_never_pretends_photos_exist_or_that_history_is_empty(mo
 
 def test_waiting_ideas_still_need_enough_real_photos():
     context = {"mode": "existing", "available": True, "assets": [{"key": "navy pier"}] * 3}
-    for mode in ("automatic", "manual"):
-        fields = {"Studio_Production_Mode": mode, "Production_Carousel_Slide_Count_Min": 5, "Primary_Location": "Navy Pier"}
+    for mode in ({"Studio_Production_Mode": "automatic"}, {"Studio_Production_Mode": "manual", "Studio_Waits_For_Tick": True}):
+        fields = {**mode, "Production_Carousel_Slide_Count_Min": 5, "Primary_Location": "Navy Pier"}
         assert existing_route_supported(fields, context) is False
 
 

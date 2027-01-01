@@ -105,7 +105,8 @@ def _existing_photo_pool(settings: dict, profile_id: str) -> list[dict]:
 
 def existing_route_supported(fields: dict, context: dict) -> bool:
     """No selection authority. The watcher must still revalidate the actual package."""
-    if context.get("mode") != "existing" or fields.get("Studio_Production_Mode") not in {"automatic", "manual"}:
+    checked = fields.get("Studio_Production_Mode") == "automatic" or fields.get("Studio_Waits_For_Tick") is True
+    if context.get("mode") != "existing" or not checked:
         return True
     minimum = fields.get("Production_Carousel_Slide_Count_Min")
     if not context.get("available") or type(minimum) is not int or minimum < 1:
