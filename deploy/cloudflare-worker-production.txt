@@ -428,3 +428,5 @@
 2027-01-01 CT — 0.10.1612-studio-next-approve-6221: Approving a waiting practice Idea no longer takes a heavy production slot per tick. Same eligibility, version, production-request and audit checks; the current Studio is unchanged.
 
 2027-01-01 CT — 0.10.1613-studio-next-approve-text-6221: A practice Idea is approved by the words the user read, on its newest saved copy, because the background photo search changes its version every few minutes. At most three exact attempts; same database checks.
+
+2027-01-01 CT — 0.10.1614-studio-next-find-6221: New Studio can ask for ideas on the practice profile, through the existing batch records and durable idea queue (jobs of at most 10, in order). Progress is one indexed read of at most 10 small rows, only while a search runs on an open page. Real profiles refused.

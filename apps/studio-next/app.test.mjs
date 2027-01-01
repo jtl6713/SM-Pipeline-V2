@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { each, getHome, groupIdeas, jarView, outcome, send } from "./app.js";
+import { askFor, each, getHome, groupIdeas, jarView, outcome, searchResult, send } from "./app.js";
 
 const profile = (count, target = 400) => ({ count, target, in_production: 0, ready_for_approval: 0, scheduled: count });
 test("status follows fill against the target", () => {
@@ -36,7 +36,7 @@ test("writes go only to the new Studio's own routes, as JSON", async () => {
   await send("POST", "ideas", { text: "x" }, async (path, options) => { call = [path, options.method, options.headers["Content-Type"], options.body]; return { ok: true, json: async () => ({ ok: true }) }; });
   assert.deepEqual(call, ["/api/next/ideas", "POST", "application/json", '{"text":"x"}']);
   const source = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  assert.deepEqual([...new Set(source.match(/"\/api\/[^"]*"/g))].sort(), ['"/api/next/"', '"/api/next/home"']);
+  assert.deepEqual([...new Set(source.match(/"\/api\/[^"]*"/g))].sort(), ['"/api/next/"', '"/api/next/find?profile_id="', '"/api/next/home"']);
   assert.doesNotMatch(source, /setInterval|innerHTML/);
   // Storage holds the plan preview only, and every use survives being refused.
   assert.equal(source.match(/localStorage/g).length, 2);
@@ -47,4 +47,15 @@ test("the version shown matches the files the page loads", () => {
   const version = /Studio version (\d+\.\d+\.\d+)</.exec(html)[1];
   assert.equal(html.match(/\?v=([\d.]+)"/g).length, 2);
   for (const ref of html.match(/\?v=([\d.]+)"/g)) assert.equal(ref, `?v=${version}"`);
+});
+test("a blend keeps its two numbers apart; single choices ask for only their own", () => {
+  assert.deepEqual(askFor({ mode: "blend", fresh: 5, refresh: 15 }), { new: 5, refresh: 15 });
+  assert.deepEqual(askFor({ mode: "new", fresh: 10, refresh: 20 }), { new: 10, refresh: 0 });
+  assert.deepEqual(askFor({ mode: "refresh", fresh: 10, refresh: 20 }), { new: 0, refresh: 20 });
+});
+test("a search that falls short says so", () => {
+  assert.equal(searchResult({ requested: 10, found: 10 }).text, "Studio found 10 ideas. Tick the ones you want.");
+  assert.match(searchResult({ requested: 10, found: 7 }).text, /^Studio found 7 of 10 ideas\. Try again/);
+  assert.equal(searchResult({ requested: 10, found: 0 }).bad, true);
+  assert.match(searchResult({ requested: 10, found: 4, unfinished: true }).text, /longer than usual/);
 });

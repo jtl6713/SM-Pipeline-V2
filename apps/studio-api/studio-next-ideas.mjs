@@ -7,6 +7,7 @@
  * uses with a profile list that holds only that row. A real profile can never
  * be reached from here, whatever ID the browser sends.
  */
+import { NEXT_FIND_ROUTE, readSearch, startSearch } from "./studio-next-find.mjs";
 import { transitionIdeaMode } from "./idea-mode-transition.mjs";
 
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
@@ -16,6 +17,7 @@ export const NEXT_IDEA_MAX = 2000;
 
 export function isNextWrite(path, method) {
   if (path === NEXT_TARGET_ROUTE) return method === "PUT";
+  if (path === NEXT_FIND_ROUTE) return method === "POST";
   const match = NEXT_IDEAS_ROUTE.exec(path);
   if (!match) return false;
   return !match[1] ? method === "POST" : match[2] ? method === "POST" : method === "PATCH" || method === "DELETE";
@@ -93,6 +95,12 @@ export async function handleNextWrite(request, env, url, authorization, ctx, dep
     return respond(request, env, { ok: true, target });
   }
 
+  if (url.pathname === NEXT_FIND_ROUTE) {
+    requirePermission(authorization, "ideas_create");
+    return respond(request, env, await startSearch(scope, { profile: scope.__contentProfilesCache[0], body, authorization },
+      { HttpError, createBatch: deps.createBatch, updateBatch: deps.updateBatch }), 202);
+  }
+
   const [, ideaId, approve] = NEXT_IDEAS_ROUTE.exec(url.pathname);
   if (ideaId && request.method === "DELETE") {
     requirePermission(authorization, "ideas_delete");
@@ -118,4 +126,11 @@ export async function handleNextWrite(request, env, url, authorization, ctx, dep
   // "manual" means it waits for the tick. Nothing enters production until then.
   const [next] = forward("POST", "/api/ideas", { ...idea, content_profile_id: profileId, production_mode: "manual" });
   return createIdea(next, scope, authorization, ctx);
+}
+
+/** Progress of the newest search. Read only while one is running on an open page. */
+export async function handleNextFindStatus(request, env, url, authorization, { HttpError, readProfile, respond }) {
+  const profileId = String(url.searchParams.get("profile_id") || "");
+  if (!practiceScope(env, RECORD.test(profileId) ? await readProfile(env, profileId) : null, authorization)) throw new HttpError(403, "This profile can't be searched from the new Studio yet");
+  return respond(request, env, await readSearch(env, profileId));
 }
