@@ -390,3 +390,16 @@ test("follow-on stops on uncertain release/wake, expired slot, health loss, capa
   assert.equal(r.accepted,1);assert.deepEqual(f.executed,[idea.id]);assert.equal(f.reads.length,2);
  }
 });
+
+
+test("event wake is exact, no inventory fallback, no retry mutation on busy Runner",async()=>{
+ const f=fixture(),queries=[];
+ const exactIntent={idea_id:idea.id,profile_id:profile,id:intent.id};
+ const result=await runSelectedVoPending({}, {...f.deps,exactIntent,rest:async(...args)=>{queries.push(args[1]);return f.deps.rest(...args);}});
+ assert.equal(result.status,"deferred");assert.equal(queries.length,1);assert.match(queries[0],new RegExp("airtable_record_id=eq."+idea.id));assert.match(queries[0],new RegExp("id=eq."+intent.id));assert.equal(f.calls(),1);assert.equal(f.get().attempts,0);
+ let reads=0;
+ const idle=await runSelectedVoPending({}, {...f.deps,exactIntent,rest:async()=>{reads++;return [];}});
+ assert.equal(idle.status,"idle");assert.equal(reads,1);
+ const wrong=await runSelectedVoPending({}, {...f.deps,exactIntent:{...exactIntent,id:"12345678-1234-4abc-8abc-123456789abc"}});
+ assert.equal(wrong.status,"unverified");assert.equal(f.calls(),1);
+});

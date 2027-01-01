@@ -1,3 +1,5 @@
+import {emitIdeaAdmissionEvent} from "./idea-admission-event-hook.mjs";
+import {armingEventFromIdea,sameArmingEvent} from "./idea-admission-event-evidence.mjs";
 import {selectedPhotoNarrationCandidate,selectedPhotoNarrationEnabled} from "./production-mode-policy.mjs";
 import {qualifyAutomaticIdeaPhoto} from "./idea-photo-source-readiness.mjs";
 import {candidateMediaEligible,candidateMediaIds,candidateRequiresNewMedia,candidateAssetIsNew,candidateWatchLocationMatches,commitCandidateMedia,verifiedExistingPhotoAttributes} from "./idea-candidate-media.mjs";
@@ -237,7 +239,7 @@ async function saveNarratedLocalRejections(bucket,prior,observed,now){
     {httpMetadata:{contentType:"application/json",cacheControl:"private,no-store"},onlyIf:prior.etag?{etagMatches:prior.etag}:{etagDoesNotMatch:"*"}});}catch{/* advisory only; ordinary discovery remains authoritative */}
 }
 
-export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),readAssetFamily,commit=commitCandidateMedia,limit=3,observeQualification,exactIdeaIds=null}={}){
+export async function reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason,healthy=()=>true,now=Date.now,uuid=()=>crypto.randomUUID(),rest=supabaseRest,shape=airtableShapedIdeaFromSupabase,resolveProfile=undefined,readProfile=readSupabaseContentProfile,openRequests=listSupabaseOpenProductionRequestIdsForIdea,readAsset=(env,id)=>studioSideTableRead(env,env.AIRTABLE_MEDIA_TABLE_ID,id),readAssetFamily,commit=commitCandidateMedia,limit=3,observeQualification,exactIdeaIds=null,exactArming=null}={}){
   if(!healthy()||!authorization?.authorized||!authorization.permissions?.ideas_promote||
       !authorization.permissions?.production_configure||!Array.isArray(authorizedProfiles)||
       typeof rejectReason!=="function")return {examined:0,queued:0,errors:0};
@@ -247,6 +249,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
   // disjoint Ideas concurrently; each still has its own exact source CAS.
   const visited=new Set();
   const restricted=exactIdeaIds!==null;
+  if(exactArming&&(!restricted||exactIdeaIds.length!==1||exactIdeaIds[0]!==exactArming.idea_id))return {status:"scope_or_health_unverified"};
   if(restricted&&(!Array.isArray(exactIdeaIds)||exactIdeaIds.length>POST_INCIDENT_IDEA_BATCH_MAX||new Set(exactIdeaIds).size!==exactIdeaIds.length||exactIdeaIds.some(id=>!identity.test(id))))return {status:"scope_or_health_unverified"};
   if(restricted&&!exactIdeaIds.length)return result;
   if(!Number.isInteger(limit)||limit<1||limit>POST_INCIDENT_IDEA_BATCH_MAX)return {status:"scope_or_health_unverified"};
@@ -255,8 +258,9 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
   const observedLocalRejections=[];
   const processRow=async row=>{
       if(!healthy())return;
-      if(restricted&&!postIncidentIdeaCreatedAt(row.created_at,now()))return;
+      if(restricted&&!exactArming&&!postIncidentIdeaCreatedAt(row.created_at,now()))return;
       const idea=shape(row),fields=idea.fields,ready=automaticNarratedCandidate(fields,now());
+      if(exactArming&&!sameArmingEvent(armingEventFromIdea(idea),exactArming))return;
       if(!ready||!row.updated_at||!identity.test(idea.id)){
         // Recheck at the expiry horizon: a time-only pause expiring during
         // this lease is not a stable rejection. Never record external denials.
@@ -278,7 +282,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
           intent.empty_draft=qualification.emptyDraft;
           const source={schema:"studio.automatic-selected-vo-source.1",intent_id:intent.id,source_revision:row.updated_at,collected_ids:original,selected_ids:chosen,excluded_ids:[],required:qualification.required,selection_policy:"eligible-distinct-originals-quality-first-stable-order"};
           const saved=await writeSelectedVoIntent(env,rest,row,intent,{automaticSource:source});
-          if(saved?.payload?.Studio_Selected_VO_Pending?.status==="queued")result.queued++;
+          if(saved?.payload?.Studio_Selected_VO_Pending?.status==="queued"){result.queued++;emitIdeaAdmissionEvent(env,"pending",shape(saved));}
           return;
         }
         const selected=await commit(env,{ideaId:idea.id,profileId,selected:chosen,expectedIds:original,expectedRevision:row.updated_at,
@@ -311,7 +315,7 @@ export async function reconcileAutomaticNarratedIdeas(env,{authorization,authori
               Studio_Candidate_Auto_Assigned_Ids:Array.isArray(fields.Studio_Candidate_Auto_Assigned_Ids)?ids.filter(id=>fields.Studio_Candidate_Auto_Assigned_Ids.includes(id)):null,
               Studio_Automatic_Selected_VO_Source:{schema:"studio.automatic-selected-vo-source.1",intent_id:intent.id,source_revision:row.updated_at,collected_ids:original,selected_ids:ids,excluded_ids:original.filter(id=>!ids.includes(id)),required:qualification.required,selection_policy:"eligible-distinct-originals-quality-first-stable-order"}};
           }});
-        if(selected?.fields?.Studio_Selected_VO_Pending?.status==="queued")result.queued++;
+        if(selected?.fields?.Studio_Selected_VO_Pending?.status==="queued"){result.queued++;emitIdeaAdmissionEvent(env,"pending",selected);}
       }catch(error){result.errors++;console.warn("AUTOMATIC_NARRATED_IDEA_4615",idea.id,Number(error?.status||0));}
   };
   // Read the canonical candidates, including stopped/non-listening watches.

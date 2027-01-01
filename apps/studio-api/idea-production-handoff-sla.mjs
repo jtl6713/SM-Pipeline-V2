@@ -398,7 +398,7 @@ export async function recordCommittedHandoffObservation(bucket,clock,expected,re
     ...(clock.approved_at?{approved_at:clock.approved_at}:{authorized_at:clock.authorized_at}),
     armed_at:clock.armed_at,eligible_at:clock.eligible_at,entered_production_at:entry.entered_production_at,
     elapsed_ms:measured.elapsed_ms,armed_to_production_ms:measured.armed_to_production_ms,
-    fully_armed_at:measured.fully_armed_at,armed_deadline_at:measured.armed_deadline_at,
+    fully_armed_at:measured.fully_armed_at,fully_armed_revision:clock.automatic_library_arming?.status==="verified"?clock.automatic_library_arming.selection_revision:clock.selection_revision,armed_deadline_at:measured.armed_deadline_at,
     armed_30_minute_status:measured.armed_30_minute_status,
     fast_target_status:measured.fast_target_status,armed_fast_target_status:measured.armed_fast_target_status,
     output_count:entry.output_count,observed_at:iso(nowMs)};

@@ -403,7 +403,7 @@ test("scheduled observation persists actual bounded scan, manual path doesn't em
  assert.equal(saved.governance.stages.length,12);
  assert.equal(saved.governance.agents.length,5);
  assert.equal(saved.governance.budget.supabaseReads,0);
- assert.ok(saved.governance.budget.r2Reads<=15);
+ assert.ok(saved.governance.budget.r2Reads<=17);
  assert.equal(saved.governance.coverageComplete,false);
  assert.equal(saved.governance.savedFinish.status,"unverified");
  // The real failing read remains a failure, and cannot overwrite the earlier

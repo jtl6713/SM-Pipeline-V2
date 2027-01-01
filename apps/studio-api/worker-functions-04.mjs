@@ -1,3 +1,4 @@
+import {armingEventFromIdea,armingEventFromClock,sameArmingEvent,freshArmingEvent} from "./idea-admission-event-evidence.mjs";
 import { temporaryManualBatchDiscovery } from "./temporary-manual-batch-release-5787.mjs";
 import { canonicalAdmissionLease,canonicalRequestId,runCanonicalAdmissionBatch,selectCanonicalAdmissionBatch,pendingVariantAdmissionEnabled } from "./canonical-admission-batch.mjs";
 import { verifiedPhotoAdmissionEntry } from "./ready-production-short-turn.mjs";
@@ -12175,9 +12176,11 @@ async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
   return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
-async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path), exactAcceptedWake=null,observeOnly=false,pendingVariantSupported=false,restoredPendingVariantSupported=false } = {}) {
+async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false, pressureRead = path=>supabaseRest(env,path), exactAcceptedWake=null,exactArmedWake=null,observeOnly=false,pendingVariantSupported=false,restoredPendingVariantSupported=false } = {}) {
   if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
+  if(exactArmedWake&&!sameArmingEvent(armingEventFromIdea(idea)||armingEventFromClock(ideaHandoffClock(idea)),exactArmedWake))
+    return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"retry_wait",stage:"retry",last_error:"armed_event_revision_changed",retry_delay_ms:60000});
   if(exactAcceptedWake){
     const identity=selectedVoDeliveryIdentity(idea.fields);
     if(!identity||identity.selection_revision!==exactAcceptedWake.selection_revision||
@@ -12497,7 +12500,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   // #907: bounded run trace on the existing Worker R2 binding.
   const startedAt = new Date().toISOString();
   const queueOnly = options.queueOnly === true;
-  const exactWake=options.exactAcceptedWake||null;
+  const exactArmedWake=options.exactArmedWake||null;
+  const exactWake=options.exactAcceptedWake||exactArmedWake;
+  if(exactArmedWake&&(options.exactAcceptedWake||!freshArmingEvent(exactArmedWake)))return {ok:false,status:"wake_scope_unverified"};
   if(exactWake && (!queueOnly || !options.authorization?.authorized ||
       !options.authorization.permissions?.ideas_promote || !options.authorization.permissions?.production_configure ||
       !/^rec[A-Za-z0-9]{14}$/.test(exactWake.idea_id||""))) return {ok:false,status:"wake_scope_unverified"};
@@ -12615,8 +12620,14 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   let page;
   if(exactWake){
     const snapshot=await readyProductionRead(env.STUDIO_MEDIA,exactWake.idea_id);
-    const hint=snapshot?.selected_photo_revision===undefined?await readFreshArmedWakeHint(env.STUDIO_MEDIA,exactWake):null;
-    const job=freshAcceptedWakeJob(snapshot,exactWake,Date.now(),hint);
+    const hint=!exactArmedWake&&snapshot?.selected_photo_revision===undefined?await readFreshArmedWakeHint(env.STUDIO_MEDIA,exactWake):null;
+    const job=exactArmedWake?
+      (snapshot?.schema==="studio.ready-production.1"&&snapshot.idea_id===exactWake.idea_id&&snapshot.profile_id===exactWake.profile_id&&
+        ["queued","retry_wait"].includes(snapshot.status)&&snapshot.owner===null&&snapshot.lease_expires_ms===0&&
+        !snapshot.handoff_entry&&snapshot.selected_photo_revision===undefined&&Number.isSafeInteger(snapshot.next_attempt_ms)&&snapshot.next_attempt_ms<=Date.now()&&
+        (!exactWake.request_id||!snapshot.production_request_id||snapshot.production_request_id===exactWake.request_id)&&
+        (!snapshot.handoff_clock||sameArmingEvent(armingEventFromClock(snapshot.handoff_clock),exactWake))?snapshot:null):
+      freshAcceptedWakeJob(snapshot,exactWake,Date.now(),hint);
     if(!job)return {ok:true,status:"wake_not_due"};
     page={jobs:[job],scanned:1,nextCursor:null};
   }else{
@@ -13069,7 +13080,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
           prior.status !== "retry_wait" || !["awaiting_i4_parent","waiting_assets",
             "waiting_variants","production_backpressure"].includes(prior.stage)),
 
-        pressureRead,exactAcceptedWake:exactWake,observeOnly,pendingVariantSupported,restoredPendingVariantSupported,
+        pressureRead,exactAcceptedWake:options.exactAcceptedWake||null,exactArmedWake,observeOnly,pendingVariantSupported,restoredPendingVariantSupported,
       });
       heartbeat.assertOwned();
       globalHeartbeat?.assertOwned();

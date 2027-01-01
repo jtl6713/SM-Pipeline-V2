@@ -267,22 +267,28 @@ export async function recoverExhaustedSelectedVo(env,{rest,shape,authorize,verif
 // head prevent unrelated due work. The shared Runner lease remains the only
 // heavy-work admission authority.
 export async function runSelectedVoPending(env, {rest, shape, authorize, execute, verifyRecovery, onAccepted, now=Date.now,
-    excludeIdeaId=null}) {
+    excludeIdeaId=null,exactIntent=null}) {
   const nowMs=now(), dueAt=new Date(nowMs).toISOString();
   const dueFilter="&or=(payload->Studio_Selected_VO_Pending->>next_attempt_at.is.null,payload->Studio_Selected_VO_Pending->>next_attempt_at.lte."+encodeURIComponent(dueAt)+")";
   if(excludeIdeaId!==null&&!ID.test(excludeIdeaId))throw Error("selected_vo_follow_on_identity_invalid");
+  if(exactIntent&&(!ID.test(exactIntent.idea_id||"")||!ID.test(exactIntent.profile_id||"")||
+      !UUID.test(exactIntent.id||"")||excludeIdeaId))return {examined:0,status:"unverified"};
+  const exact=exactIntent?"&airtable_record_id=eq."+encodeURIComponent(exactIntent.idea_id)+"&payload->Studio_Selected_VO_Pending->>id=eq."+encodeURIComponent(exactIntent.id):"";
   const exclusion=excludeIdeaId?"&airtable_record_id=neq."+encodeURIComponent(excludeIdeaId):"";
-  const rows = await rest(env,"idea_candidates?payload->Studio_Selected_VO_Pending->>status=eq.queued"+dueFilter+exclusion+"&select="+PENDING_SELECT+"&order=updated_at.asc&limit=1");
+  const rows = await rest(env,"idea_candidates?payload->Studio_Selected_VO_Pending->>status=eq.queued"+dueFilter+exclusion+exact+"&select="+PENDING_SELECT+"&order=updated_at.asc&limit=1");
   if (!Array.isArray(rows)||rows.length>1) throw Error("selected_vo_pending_inventory_unavailable");
   // The ordinary minute owns exhausted-recovery discovery. A follow-on never
   // adds that read and never re-enters the accepted Idea, even on stale data.
-  if (!rows.length) return excludeIdeaId?{examined:0,status:"idle"}:recoverExhaustedSelectedVo(env,{rest,shape,authorize,verify:verifyRecovery,now});
+  if (!rows.length) return (excludeIdeaId||exactIntent)?{examined:0,status:"idle"}:recoverExhaustedSelectedVo(env,{rest,shape,authorize,verify:verifyRecovery,now});
   const row=rows[0], p=row.payload?.[SELECTED_VO_PENDING];
+  if(exactIntent&&(row.airtable_record_id!==exactIntent.idea_id||p?.id!==exactIntent.id||p.profile_id!==exactIntent.profile_id||p.status!=="queued"))
+    return {examined:0,status:"unverified"};
   if(excludeIdeaId&&row.airtable_record_id===excludeIdeaId)return {examined:0,status:"unverified"};
   // Defensive due check even if a storage adapter returns a stale result.
   if (p?.next_attempt_at && !Number.isFinite(Date.parse(p.next_attempt_at))) return {examined:1,status:"unverified",reason:"invalid_retry_receipt"};
   if (p?.next_attempt_at && Date.parse(p.next_attempt_at)>nowMs) return {examined:0,status:"cooldown"};
   const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null,nextAttempt=null,failure=null,serviceStatus=null)=>{
+    if(exactIntent)return {examined:1,status:"deferred",reason};
     const fresh=await rest(env,scope(row)+"&select="+PENDING_SELECT+"&limit=2");
     if (!Array.isArray(fresh)||fresh.length!==1) return {examined:1,status:"unverified"};
     const current=fresh[0].payload?.[SELECTED_VO_PENDING];
@@ -327,7 +333,7 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
       // execute has settled (including its intake lease release). The durable
       // Ready queue remains the fallback; a failed wake must never retry intake.
       let continuationSafe=false;
-      if(typeof onAccepted==="function" && ID.test(String(result.production_request_id||"")) &&
+      if(typeof onAccepted==="function" && (!exactIntent||execution?.releaseConfirmed===true) && ID.test(String(result.production_request_id||"")) &&
           UUID.test(String(p.selection_revision||""))) {
         try {
           const wake=await onAccepted({idea_id:idea.id,request_id:result.production_request_id,

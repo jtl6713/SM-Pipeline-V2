@@ -1,3 +1,4 @@
+import {emitIdeaAdmissionEvent} from "./idea-admission-event-hook.mjs";
 import { canonicalArmingReceipt, buildFactoryBoundaryReceipt, factoryBoundaryProfile } from "./idea-production-handoff-sla.mjs";
 import {automaticNarratedCandidate} from './automatic-narrated-idea-readiness.mjs';
 import { qualifyNativePhotoSelection } from "./idea-photo-source-readiness.mjs";
@@ -219,6 +220,7 @@ export async function recordVerifiedNativeSelection(env,idea,selectedAdmission,q
     throw Error("Verified native readiness receipt unconfirmed");
   Object.assign(idea.fields,attributes);
   idea.revision=saved[0].updated_at;
+  if(arming&&saved[0].payload?.Studio_Idea_Arming_Receipt?.selection_revision===arming.selection_revision)emitIdeaAdmissionEvent(env,"observed",idea);
   return true;
 }
 
