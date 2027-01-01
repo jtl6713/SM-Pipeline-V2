@@ -6367,7 +6367,7 @@ export async function buildOutputWorkItemEffective(env, outputRow, requestRecord
   // but shorter than the video does not: drop the bed and continue.
   if (effective.background_music_mode === "Yes" && !String(effective.music?.url || "").trim()) {
     if (options.recoveryHold === true) effective.recovery_media_issue =
-      "Music required; select a verified licensed track before rendering.";
+      [effective.recovery_media_issue,"Music required; select a verified licensed track before rendering."].filter(Boolean).join(" ");
     else effective.issues.push("Background music requested but no approved catalog URL is available.");
   } else if (effective.background_music_mode === "Yes"
       && Number(effective.video_duration_seconds || 0) > 0
