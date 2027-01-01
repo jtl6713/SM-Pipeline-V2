@@ -1663,7 +1663,8 @@ export default {
           // Previous release: 0.10.1609-native-judy-orphan-routing
           // Previous release: 0.10.1610-studio-next-home-6221
           // Previous release: 0.10.1611-studio-next-ideas-6221
-          version: "0.10.1612-studio-next-approve-6221",
+          // Previous release: 0.10.1612-studio-next-approve-6221
+          version: "0.10.1613-studio-next-approve-text-6221",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,

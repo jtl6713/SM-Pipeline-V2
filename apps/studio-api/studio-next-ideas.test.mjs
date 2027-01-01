@@ -50,14 +50,15 @@ test("a typed idea is saved waiting for its tick", async () => {
 const REV = "2027-01-01T00:00:00+00:00", ACTOR = "recActor000000001";
 const waiting = (fields = {}) => ({ id: IDEA, revision: REV, fields: { Content_Profile: [PRACTICE], Candidate_Status: "Generated", Candidate_Title: "Scoring bread",
   Idea_Summary: "Three cuts.", Production_Content_Type: "Vertical Short Video", Studio_Production_Mode: "manual", Studio_Production_Source: "idea", ...fields } });
-function approval({ row = waiting(), job = null, revision = REV } = {}) {
+function approval({ row = waiting(), job = null, text = "Three cuts.", moved = 0 } = {}) {
   const s = setup(), commits = [];
-  Object.assign(s.deps, { loadIdea: async env => { s.scope = env.__contentProfilesCache.map(p => p.id); return row; }, readJob: async () => job,
-    commitApproval: async (_e, input) => { commits.push(input); return { idea_id: IDEA, profile_id: PRACTICE, production_mode: "automatic", revision: "2027-01-01T00:00:01+00:00", audit_id: "a" }; } });
+  let reads = 0;
+  Object.assign(s.deps, { loadIdea: async env => { s.scope = env.__contentProfilesCache.map(p => p.id); reads++; return { ...row, revision: moved ? `2027-01-01T00:0${reads}:00+00:00` : REV }; }, readJob: async () => job,
+    commitApproval: async (_e, input) => { commits.push(input); if (commits.length <= moved) throw new Error("Mode revision changed"); return { idea_id: IDEA, profile_id: PRACTICE, production_mode: "automatic", revision: "2027-01-01T00:00:01+00:00", audit_id: "a" }; } });
   auth.user = { record_id: ACTOR };
-  return { s, commits, go: () => run("POST", `/api/next/ideas/${IDEA}/approve`, { profile_id: PRACTICE, revision }, s) };
+  return { s, commits, go: () => run("POST", `/api/next/ideas/${IDEA}/approve`, { profile_id: PRACTICE, text }, s) };
 }
-test("a tick approves a waiting idea once, at the version the user saw", async () => {
+test("a tick approves a waiting idea once, when its words are the ones the user read", async () => {
   const a = approval();
   assert.deepEqual(await a.go(), { ok: true, idea_id: IDEA, revision: "2027-01-01T00:00:01+00:00" });
   assert.deepEqual(a.commits, [{ ideaId: IDEA, actor: ACTOR, profileId: PRACTICE, mode: "automatic", revision: REV }]);
@@ -65,13 +66,21 @@ test("a tick approves a waiting idea once, at the version the user saw", async (
   assert.deepEqual(a.s.scope, [PRACTICE]);
 });
 test("approved, changed, held, linked, busy or foreign ideas are refused without a write", async () => {
-  for (const bad of [{ row: waiting({ Studio_Production_Mode: "automatic" }) }, { revision: "2026-12-31T00:00:00+00:00" }, { revision: "" },
+  for (const bad of [{ row: waiting({ Studio_Production_Mode: "automatic" }) }, { text: "Older words" }, { text: "" },
     { row: waiting({ Studio_Hold_At: "x" }) }, { row: waiting({ "Production Requests": ["recR"] }) }, { job: { status: "running", owner: "x" } },
     { row: waiting({ Content_Profile: [REAL] }) }]) {
     const a = approval(bad);
     await assert.rejects(a.go(), e => e.status === 409);
     assert.deepEqual(a.commits, []);
   }
+});
+test("background saves do not block a tick; a save in between is retried with the newest copy", async () => {
+  const a = approval({ moved: 2 });
+  assert.equal((await a.go()).ok, true);
+  assert.deepEqual(a.commits.map(c => c.revision), ["2027-01-01T00:01:00+00:00", "2027-01-01T00:02:00+00:00", "2027-01-01T00:03:00+00:00"]);
+  const stuck = approval({ moved: 9 });
+  await assert.rejects(stuck.go(), e => e.status === 409);
+  assert.equal(stuck.commits.length, 3);
 });
 test("targets are 50 to 1,000 in steps of 50", async () => {
   for (const target of [0, 49, 75, 1050, "x", null]) await assert.rejects(run("PUT", "/api/next/target", { profile_id: PRACTICE, target }, setup()), e => e.status === 400);

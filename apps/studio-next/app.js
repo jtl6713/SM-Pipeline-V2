@@ -255,7 +255,7 @@ if (typeof document !== "undefined") {
       state.note = { text: id ? "Changes saved." : "Idea saved. Tick it when you're ready to make it." };
       await fresh();
     }),
-    approve: () => batch("Approved", idea => send("POST", `ideas/${idea.id}/approve`, { profile_id: idea.profile_id, revision: idea.revision })),
+    approve: () => batch("Approved", idea => send("POST", `ideas/${idea.id}/approve`, { profile_id: idea.profile_id, text: idea.text })),
     remove: () => batch("Deleted", idea => send("DELETE", "ideas/" + idea.id, { profile_id: idea.profile_id })),
     target: target => work(async () => { state.note = null; await send("PUT", "target", { profile_id: home(), target }); await fresh(); }),
   };
