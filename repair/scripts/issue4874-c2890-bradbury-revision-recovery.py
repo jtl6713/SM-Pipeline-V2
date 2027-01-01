@@ -25,7 +25,7 @@ def texts(notes,script):
     lines=re.findall(r"(?mi)^\[timed-script\][ \t]+([^\r\n]+)",notes)
     need(len(lines)==1,"timeline_missing")
     data,_=json.JSONDecoder().raw_decode(unquote(lines[0]).lstrip())
-    seg=data["segments"]; need(data["mode"]=="timed_script" and len(seg)==8,"timeline_changed")
+    seg=data["segments"]; need(data["mode"]=="timed_script" and len(seg)==9 and seg[-1].get("silent") is True and all(x.get("silent") is not True for x in seg[:-1]),"timeline_changed")
     need(all(s["index"]==n for n,s in enumerate(seg,1)),"timeline_order")
     ts=[s["voiceover_text"] for s in seg if not s.get("silent")]
     need(len(ts)==8 and len(set(ts))==8 and all(t.strip() for t in ts) and " ".join(" ".join(ts).split())==" ".join(script.split()),"script_timeline_conflict")
@@ -153,6 +153,11 @@ if __name__=="__main__":
     try:
         if "--self-test" in sys.argv: # SELFTEST_START
             assert len(IDS)==6 and len(set(IDS.values()))==6
+            raw=[{"index":i,"voiceover_text":str(i),"silent":i==9} for i in range(1,10)]
+            assert texts("[timed-script] "+json.dumps({"mode":"timed_script","segments":raw}),"1 2 3 4 5 6 7 8")==list("12345678")
+            try:texts("[timed-script] "+json.dumps({"mode":"timed_script","segments":raw[:-1]}),"1 2 3 4 5 6 7 8")
+            except RuntimeError:pass
+            else:raise AssertionError("missing exact closing scene accepted")
             assert fingerprint("v","a b")!=fingerprint("v","b a")
             for args in [({}, "v","script",{},time.time(),"invalid")]:
                 try:proof(*args)
