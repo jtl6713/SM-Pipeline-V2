@@ -1883,6 +1883,19 @@ def daily_judy_acceptance_snapshot(raw, date, now, release_at):
             "commercialAcceptance":False,"supabaseReads":0,"providerWrites":0}
 
 
+class DailyJudyAcceptanceTests(unittest.TestCase):
+    def test_missing_day_does_not_certify_acceptance(self):
+        self.assertEqual(daily_judy_acceptance_snapshot(None,"2027-01-01",100000,1)["status"],"not_observed")
+    def test_daily_observation_keeps_inbox_and_public_separate(self):
+        row={"schema":1,"day":"2027-01-01","timezone":"America/Chicago","source":"natural_judy_governance","commercialAcceptance":False,"wholeRequestClearance":False,
+             "firstSettledAt":1000,"lastSettledAt":2000,"cycles":2,"checkedCycles":2,"allOwnersObservedCycles":2,"admission":[],"factory":[],
+             "publication":[{"id":"recAAAAAAAAAAAAAA","disposition":"published"},{"id":"recBBBBBBBBBBBBBB","disposition":"delivered_to_inbox"}]}
+        result=daily_judy_acceptance_snapshot(row,"2027-01-01",3000,1)
+        self.assertEqual(result["publications"],1)
+        self.assertEqual(result["inboxDeliveries"],1)
+        self.assertFalse(result["commercialAcceptance"])
+
+
 def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
         return v if integer(v) and 0<v<=now else None
