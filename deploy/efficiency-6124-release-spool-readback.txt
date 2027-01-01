@@ -10,4 +10,5 @@ Jan 1 post-6197 exact native outcome ledger readback; current owners only; no le
 
 Jan 1 bounded post-6216 readback with sanitized terminal diagnostics and exact Ops job identity; read-only, no database calls or mutation, no restart.
 
+Jan 1 22:xx UTC owner-requested fresh governor-gated read-only observation, after #6219 definitively deferred with zero application calls. Same fixed 21; do not retry accepted Ops work or run if admission is not available.
 Jan 1 exact 21 protected owner diagnostic; one indexed canonical projection; no release or retry.
