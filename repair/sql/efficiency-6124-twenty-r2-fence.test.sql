@@ -1,0 +1,11 @@
+\set ON_ERROR_STOP on
+\ir efficiency-6124-large-r2-fence.test.sql
+\ir efficiency-6124-twenty-r2-fence.sql
+do $$ declare a text[]:=array['0173cb75e31402fac7ec70c43afd5ca784de4d2937f624db31be181e9a9d7c77','142eee26741fa1ad93542cf51da5d748c50e01f21241a0292ad7f466a3107f8d','258d59b80dc04dc78038f70c968f3b82990161f0c8a6a917f0b8bf04d5ffe4be','3487e5f829bc347e322bf85c064d3872af4e126169359294835a2a1cd0ca7f90','3a2afe743e11659f7db6fdab3ac73c8d4b3a8bd799ca732a17880a32ca0997e2','3c9fa391ccd8bea3aecb89c9c6ef84c197a3fa1cca9a55eff0d602855b920d5c','3f74224402c84ee9df325f8af7339e3572a9ef38bdcf35ea105900cc0dd11c5d','4b7465d867405da4f166271a686134563b1a5ef7d485982df0d8935410e0869c','53ec2a31fc41d0a4f141905ca385e0c5bddba969ba910b410a693784943880d0','5d5f2cbee788267f2cd90aa568f64803193b9294ae19f17bc2926ed9441d9586','6d8b29cdb81497664070aa676ca1468aeec111b3d40d415d51c5337730dfffa8','71ea4bc4773f63f7bbbb663d82d62c76f286fa8c925a1bf00879a894368e0169','7cd5f90a28899b3918fbf9c3c1e062371972b3e7057b0da4818853fbf6267de1','904b7c42a6431437e799f8de3c7967ee0bb58f9176639161ae131e11f7f15a17','90fb751f19dfa909230ad3bce20b3038b6516ac77c89ee7756cef028ba355a8b','b4fef5e122aa2361521d779cee499c037fd9044dfbe08a1f66daaa3979bc2ebc','c0276a2e2379872608b0dbf5e1383ab229f1fbcd03bb236abbb5db9a44bbba32','dc344fbe8dbd64c830f0ba63cda4f312109ec3caedf5e1addc79ce386d4f7d0e','f7ad387888a385d40cab659fa016aba155d7de7956bb4667b9a148bec84b7acc','fae041f06c7ac454ef1fd0655cd81b686104661ab96f7e1b548e4159f57ed972']; probe text[]; begin
+ if cardinality(a)<>20 or (select count(distinct x) from unnest(a) x)<>20 then raise exception 'invalid fixed set'; end if;
+ if exists(select 1 from unnest(a) x where strpos(pg_get_functiondef('sm_asset_lifecycle.guard_historical_preview_3498()'::regprocedure),x)=0) then raise exception 'missing fixed hash'; end if;
+ probe:=a;probe[1]:=encode(sha256(convert_to('studio/previews/recFixture/jobs/old.mp4','UTF8')),'hex');
+ if not sm_asset_lifecycle.r2_preview_key_hit_6124(jsonb_build_object('url','studio%2Fpreviews%2FrecFixture%2Fjobs%2Fold.mp4'),probe) then raise exception 'exact 20-key probe failed'; end if;
+ if sm_asset_lifecycle.r2_preview_key_hit_6124(jsonb_build_object('url','studio/previews/recFixture/jobs/old.mp4.new'),probe) then raise exception 'false positive'; end if;
+end $$;
+select 'exact twenty-key reference probe passed';
