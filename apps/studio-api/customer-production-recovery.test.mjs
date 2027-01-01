@@ -72,3 +72,11 @@ test("request/parent/output authorization rejects cross-profile and ambiguous ow
  const pending=await loadCustomerRecoveryContext({...args,loadRequest:async()=>({...p,fields:{...p.fields,Request_Status:"Submitted",Promoted_Content_Item:[]}})});
  assert.equal(pending.reciprocal,false);
 });
+
+
+test("a crossed 30-minute canonical Production-to-Factory target escalates without a duplicate nudge",()=>{
+ const p={...request,fields:{...request.fields,Studio_Production_Handoff_Receipt:{request_id:id,entered_production_at:new Date(now-31*60000).toISOString()}}};
+ const d=classify({request:p,job:{...job,updated_at:new Date(now-1000).toISOString()}});
+ assert.equal(d.reason,"factory_target_exceeded");assert.equal(d.can_safely_nudge,false);
+ assert.equal(classify({request:p,job:{...job,step:"done"}}).status,"verification");
+});
