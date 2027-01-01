@@ -62,6 +62,12 @@ test("3080 held Automatic Production accepts only an exact current ordinary phot
 
 import fs from "node:fs";
 import vm from "node:vm";
+import { withHeldIdeaDraftMediaLease, acquireOutputApprovalLock, OUTPUT_APPROVAL_LOCK_MS } from "./output-approval-lease.mjs";
+class MediaLockR2 {
+  constructor(){this.objects=new Map();this.version=0;}
+  async get(key){const old=this.objects.get(key);return old?{etag:old.etag,text:async()=>old.raw}:null;}
+  async put(key,raw,{onlyIf}={}){const old=this.objects.get(key);if(onlyIf instanceof Headers && onlyIf.get("If-None-Match")==="*" && old)return null;if(onlyIf?.etagMatches && old?.etag!==onlyIf.etagMatches)return null;const etag=String(++this.version);this.objects.set(key,{etag,raw});return {etag};}
+}
 import { sameManualMediaIds, heldAutomaticIdea, automaticDraftPhoto, heldAutomaticSelectionReceipt, heldOperatorSelection } from "./manual-draft-library-selection.mjs";
 import { photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 const API_WORKER=fs.readFileSync(new URL("./worker.js",import.meta.url),"utf8");
@@ -70,7 +76,11 @@ test("Ideas-only held media route has exact permission/method fences; ordinary e
   assert.match(API_WORKER,/const heldIdeaDraftMatch = .*held-draft-media/);
   assert.match(API_WORKER,/if \(heldIdeaDraftMatch\) \{[\s\S]*?requirePermission\(authorization,"ideas_edit"\);[\s\S]*?requirePermission\(authorization,"production_configure"\);[\s\S]*?if \(request.method === "POST"\) assertWriteRequest/);
   assert.match(API_WORKER,/if\(editorRoute\) \{[\s\S]*?verifyEditorHttpAccess/);
-  assert.match(API_WORKER,/if \(isItem4LibraryAssetsRoute\) \{[\s\S]*?return attachItem4LibraryAssets\(request, env, url, authorization\)/);
+  assert.match(API_WORKER,/if \(isItem4LibraryAssetsRoute\) \{[\s\S]*?return await attachItem4LibraryAssets\(request, env, url, authorization\)/);
+  assert.match(API_WORKER,/if \(heldIdeaDraftMatch\) \{[\s\S]*?return await attachItem4LibraryAssets\(request,env,url,authorization,/);
+  assert.match(API_WORKER,/if \(isIdeaRestoreRoute\) \{[\s\S]*?return await restoreIdea\(/);
+  assert.match(HANDLERS,/return withHeldIdeaDraftMediaLease\(env.STUDIO_MEDIA, recordId, restore\)/);
+  assert.match(HANDLERS,/withHeldIdeaDraftMediaLease\(env.STUDIO_MEDIA, scope.ideaId, saveSelection\)/);
 });
 test("3080 actual handler reads and saves the held Draft without opening editor or promoting; rejects stale hold",async()=>{
   const ideaId="recXTbq1dftD2CsV3",requestId="recJuHhUBRNeOxz17",profileId="recProfile0000001",hold="2027-01-01T02:44:24.193Z";
@@ -78,9 +88,12 @@ test("3080 actual handler reads and saves the held Draft without opening editor 
   const masters=masterIds.map((id,i)=>({media_asset_record_id:id,google_drive_file_id:"drive"+i,source:"idea_photo_wait",media_kind:"photo",mime_type:"image/jpeg",order:i+1}));
   let i={id:ideaId,fields:{Content_Profile:[profileId],"Production Requests":[requestId],Studio_Production_Mode:"automatic",Studio_Production_Source:"idea",Candidate_Status:"On Hold",Studio_Hold_At:hold,Studio_Matched_Media_Assets:masterIds,Studio_Photo_Wait_Status:"Waiting",Production_Carousel_Slide_Count_Min:5}};
   let r={id:requestId,fields:{Idea_Candidate:[ideaId],Request_Status:"Draft",Active:true,Production_Notes:"origin=autonomous",Studio_Master_Assets_JSON:JSON.stringify(masters)}};
-  let writes=0,claims=0, materialized=false, job=null;
+  let writes=0,claims=0, materialized=false, job=null, mediaReads=0;
+  const bucket=new MediaLockR2();
+  const wanted=["recfOuA3AOoUILBkq","recRXbPurW6Ik30y2","recaB6ykjWhlNFGLE","recIr9sz6VT1u2GMs","recGo0LfsH259DCDe","reccJpVZ4jttIend0"];
+  const catalog=new Map(wanted.map((id,n)=>[id,{id,fields:{Content_Profile:[profileId],Rights_Status:"Owned","Asset Name":"Homewood Illinois "+[2,3,5,7,8,9][n],MIME_Type:"image/jpeg",File_Extension:"jpg",driveId:"driveHomewood"+n}}]));
   const map=record=>({id:record.id,library_asset_ids:record.fields.Studio_Matched_Media_Assets,production_mode:record.fields.Studio_Production_Mode,studio_hold_at:record.fields.Studio_Hold_At});
-  const context=vm.createContext({URL, HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}},
+  const context=vm.createContext({URL, crypto, HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}},
     f:(row,key)=>row.fields[key],arrayOrEmpty:x=>Array.isArray(x)?x:[],
     loadAuthorizedProductionRequest:async(_env,id)=>{assert.equal(id,requestId);return structuredClone(r);},
     loadAuthorizedIdea:async(_env,id)=>{assert.equal(id,ideaId);return structuredClone(i);},
@@ -89,17 +102,19 @@ test("3080 actual handler reads and saves the held Draft without opening editor 
     item4AssetManifest:row=>JSON.parse(row.fields.Studio_Master_Assets_JSON),parseStudioProductionJob:()=>({}),selectedVoIntentOwnsSelection:()=>false,studioIsVibeCut:()=>false,studioIsAzFinishedVideo:()=>false,
     modeTransitionJobIdle:x=>!x,readyProductionRead:async()=>job,outputRowsForProductionRequest:async()=>materialized?[{id:"recOutput",fields:{Platform_Output_Exists:true}}]:[],
     respond:(_req,_env,body)=>body,item4IsClipInputKind:()=>false,item4ParseEzOrigin:()=>({}),item4HasVideoMasters:()=>false,
-    withIdeaDraftAdmissionLease:async(_env,id,{work})=>{assert.equal(id,ideaId);claims++;return work(async()=>{});},
+    withHeldIdeaDraftMediaLease:async(b,id,work)=>{assert.equal(id,ideaId);assert.equal(b,bucket);claims++;return withHeldIdeaDraftMediaLease(b,id,work);},
+    ITEM4_MEDIA_ASSET_TABLE:"media",firstLinkedRecordId:x=>x?.[0],ideaLibraryRejectReason:(_media,{allowLowQuality})=>allowLowQuality?"":"Low Quality",
+    ensureChicagoWatermarkedLibraryAsset:async(_env,media)=>media,googleDriveFileId:media=>media.fields.driveId,ideaLibraryIsEligibleVideo:()=>false,item4FileExtension:()=> "jpg",ideaLibraryFileBytes:()=>1234,studioAssetSourceDriveId:()=>null,
     withProductionPhotoWaitManual:notes=>notes+"\nez-photo-wait=off",
     item4UpdateRequestState:async(_env,id,fields)=>{assert.equal(id,requestId);writes++;r={...r,fields:{...r.fields,...fields}};return r;},
-    mergeIdeaProductionNotes:()=>"",airtableFetch:async(_env,_table,id,opts)=>{assert.equal(id,ideaId);writes++;i={...i,fields:{...i.fields,...JSON.parse(opts.body).fields}};return i;},
+    mergeIdeaProductionNotes:()=>"",airtableFetch:async(_env,table,id,opts)=>{if(table==="media"){mediaReads++;assert.ok(catalog.has(id));return catalog.get(id);}assert.equal(id,ideaId);writes++;i={...i,fields:{...i.fields,...JSON.parse(opts.body).fields}};return i;},
     enrichIdeaAssignedMediaKinds:async(_env,rows)=>rows,mapIdea:map,mapProductionRequest:row=>({id:row.id,status:row.fields.Request_Status,studio_master_assets:JSON.parse(row.fields.Studio_Master_Assets_JSON)})
   });
   const start=HANDLERS.indexOf("export async function attachItem4LibraryAssets(");
   const end=HANDLERS.indexOf("/*__STUDIO_WORKER_END:attachItem4LibraryAssets__*/",start);
   vm.runInContext(HANDLERS.slice(start,end).replace("export async function","async function"),context);
   const base="https://studio.test/api/ideas/"+ideaId+"/held-draft-media/"+requestId;
-  const read=(stamp=hold)=>context.attachItem4LibraryAssets({method:"GET"},{STUDIO_MEDIA:{}},new URL(base+"?"+new URLSearchParams({profile_id:profileId,expected_hold_at:stamp})),{}, {ideaId,requestId});
+  const read=(stamp=hold)=>context.attachItem4LibraryAssets({method:"GET"},{STUDIO_MEDIA:bucket},new URL(base+"?"+new URLSearchParams({profile_id:profileId,expected_hold_at:stamp})),{}, {ideaId,requestId});
   const snapshot=await read();
   assert.deepEqual(Array.from(snapshot.assets,a=>a.media_asset_record_id),masterIds);
   assert.equal(snapshot.record.status,"Draft"); assert.equal(writes,0); assert.equal(claims,0);
@@ -108,10 +123,41 @@ test("3080 actual handler reads and saves the held Draft without opening editor 
   job={status:"running"};await assert.rejects(read(),/admission is active/);job=null;
   const body={media_asset_ids:[masterIds[0]],allow_low_quality:true,expected_hold_at:hold,
     manual_idea_selection:{idea_id:ideaId,profile_id:profileId,expected_media_ids:masterIds}};
-  const result=await context.attachItem4LibraryAssets({method:"POST",json:async()=>body},{STUDIO_MEDIA:{}},new URL(base),{},{ideaId,requestId});
+  const result=await context.attachItem4LibraryAssets({method:"POST",json:async()=>body},{STUDIO_MEDIA:bucket},new URL(base),{},{ideaId,requestId});
   assert.equal(result.manual_draft_media_saved,true);
   assert.deepEqual(Array.from(result.assets,a=>a.media_asset_record_id),[masterIds[0]]);
   assert.equal(i.fields.Studio_Production_Mode,"automatic");assert.equal(i.fields.Candidate_Status,"On Hold");assert.equal(i.fields.Studio_Hold_At,hold);
   assert.equal(i.fields.Studio_Photo_Wait_Status,"Waiting");assert.equal(i.fields.Studio_Candidate_Manual_Selection,true);
   assert.equal(r.fields.Request_Status,"Draft");assert.equal(writes,2);assert.equal(claims,1);
+  const full={...body,media_asset_ids:wanted,manual_idea_selection:{...body.manual_idea_selection,expected_media_ids:[masterIds[0]]}};
+  const saved=await context.attachItem4LibraryAssets({method:"POST",json:async()=>full},{STUDIO_MEDIA:bucket},new URL(base),{},{ideaId,requestId});
+  assert.equal(saved.manual_draft_media_saved,true);
+  assert.deepEqual(Array.from(saved.assets,a=>a.media_asset_record_id),wanted);
+  assert.deepEqual(Array.from(saved.assets,a=>a.name),[2,3,5,7,8,9].map(n=>"Homewood Illinois "+n));
+  assert.deepEqual(Array.from(saved.assets,a=>a.order),[1,2,3,4,5,6]);
+  assert.deepEqual(Array.from(i.fields.Studio_Matched_Media_Assets),wanted);
+  assert.equal(r.fields.Studio_Master_Asset_Count,6);assert.equal(r.fields.Request_Status,"Draft");
+  assert.equal(i.fields.Studio_Production_Mode,"automatic");assert.equal(i.fields.Candidate_Status,"On Hold");assert.equal(i.fields.Studio_Hold_At,hold);
+  assert.equal(i.fields.Studio_Photo_Wait_Status,"Ready");assert.equal(i.fields.Studio_Idea_Arming_Receipt,null);
+  assert.equal(mediaReads,6);assert.equal(writes,4);assert.equal(claims,2);
+});
+
+test("held Idea save and explicit release contend on the same lightweight R2 key; expiry fences stale commits",async()=>{
+  const bucket=new MediaLockR2(), id="recXTbq1dftD2CsV3";
+  let time=1000,start,unblock;
+  const entered=new Promise(resolve=>{start=resolve;});
+  const gate=new Promise(resolve=>{unblock=resolve;});
+  const first=withHeldIdeaDraftMediaLease(bucket,id,async(assertOwned)=>{start();await gate;await assertOwned();return "saved";},{owner:"save",now:()=>time});
+  await entered;
+  await assert.rejects(withHeldIdeaDraftMediaLease(bucket,id,async()=>assert.fail("release ran during save"),{owner:"release",now:()=>time}),e=>e.status===409&&/lifecycle release/.test(e.message));
+  time+=OUTPUT_APPROVAL_LOCK_MS+1;
+  const replacement=await acquireOutputApprovalLock(bucket,id,"recovered",time);
+  unblock();
+  await assert.rejects(first,e=>e.status===409&&/expired/.test(e.message));
+  await assert.rejects(withHeldIdeaDraftMediaLease(bucket,id,async()=>assert.fail("stale owner released replacement"),{owner:"third",now:()=>time}),e=>e.status===409);
+  assert.ok(replacement.key.endsWith(id+".json"));
+  time+=OUTPUT_APPROVAL_LOCK_MS+1;
+  assert.equal(await withHeldIdeaDraftMediaLease(bucket,id,async(assertOwned)=>{await assertOwned();return "new";},{owner:"next",now:()=>time}),"new");
+  await assert.rejects(withHeldIdeaDraftMediaLease(bucket,id,async()=>{throw Object.assign(new Error("validation"),{status:403});},{owner:"bad",now:()=>time}),e=>e.status===403);
+  assert.equal(await withHeldIdeaDraftMediaLease(bucket,id,async()=>true,{owner:"after",now:()=>time}),true);
 });

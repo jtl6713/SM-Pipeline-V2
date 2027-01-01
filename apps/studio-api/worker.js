@@ -1650,7 +1650,7 @@ export default {
           // Previous release: 0.10.1572-manual-web-photo-names
           // Previous release: 0.10.1573-manual-draft-media-save
           // Previous release: 0.10.1577-temporary-manual-release-5787
-          version: "0.10.1592-held-idea-media-route",
+          version: "0.10.1593-held-media-save-lock",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4325,7 +4325,7 @@ export default {
         requirePermission(authorization,"ideas_edit");
         requirePermission(authorization,"production_configure");
         if (request.method === "POST") assertWriteRequest(request,env);
-        return attachItem4LibraryAssets(request,env,url,authorization,{
+        return await attachItem4LibraryAssets(request,env,url,authorization,{
           ideaId:heldIdeaDraftMatch[1],requestId:heldIdeaDraftMatch[2],
         });
       }
@@ -4339,7 +4339,7 @@ export default {
       if (isIdeaRestoreRoute) {
         assertWriteRequest(request, env);
         requirePermission(authorization, "ideas_edit");
-        return restoreIdea(request, env, url, authorization);
+        return await restoreIdea(request, env, url, authorization);
       }
 
       if (isIdeaPhotoListeningSessionRoute) {
@@ -4487,7 +4487,7 @@ export default {
         if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
         assertWriteRequest(request, env);
         requirePermission(authorization, "production_configure");
-        return attachItem4LibraryAssets(request, env, url, authorization);
+        return await attachItem4LibraryAssets(request, env, url, authorization);
       }
 
       if (isItem4AssetsReorderRoute) {
