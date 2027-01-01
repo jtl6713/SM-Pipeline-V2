@@ -37,5 +37,14 @@ test("writes go only to the new Studio's own routes, as JSON", async () => {
   assert.deepEqual(call, ["/api/next/ideas", "POST", "application/json", '{"text":"x"}']);
   const source = readFileSync(new URL("./app.js", import.meta.url), "utf8");
   assert.deepEqual([...new Set(source.match(/"\/api\/[^"]*"/g))].sort(), ['"/api/next/"', '"/api/next/home"']);
-  assert.doesNotMatch(source, /setInterval|localStorage|innerHTML/);
+  assert.doesNotMatch(source, /setInterval|innerHTML/);
+  // Storage holds the plan preview only, and every use survives being refused.
+  assert.equal(source.match(/localStorage/g).length, 2);
+  assert.equal(source.match(/try \{[^}]*localStorage/g).length, 2);
+});
+test("the version shown matches the files the page loads", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const version = /Studio version (\d+\.\d+\.\d+)</.exec(html)[1];
+  assert.equal(html.match(/\?v=([\d.]+)"/g).length, 2);
+  for (const ref of html.match(/\?v=([\d.]+)"/g)) assert.equal(ref, `?v=${version}"`);
 });

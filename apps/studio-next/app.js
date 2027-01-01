@@ -76,11 +76,31 @@ function group({ type, name, hint, rows }, state, act) {
   const flip = el("button", { type: "button", class: "flip", "aria-expanded": String(!list.hidden), "aria-controls": list.id, on: () => {
     list.hidden = !list.hidden; state.open[type] = !list.hidden; flip.setAttribute("aria-expanded", String(!list.hidden)); } },
     el("span", { class: "num " + type }, String(rows.length)), el("span", { class: "what" }, el("b", {}, name), el("small", {}, hint)), arrow());
-  if (!state.practice) return el("div", { class: "group" }, flip, list);
+  const auto = type === "refresh" ? autoApprove(state, act) : null;
+  const pitch = auto && state.offer && !state.pro ? offer("Wake up to finished videos", "Pro approves your refresh ideas and makes them overnight. In the morning, they're waiting for your final approval.", act) : null;
+  if (!state.practice) return el("div", { class: "group" }, auto ? el("div", { class: "row" }, flip, auto) : flip, pitch, list);
   const all = el("input", { type: "checkbox", "aria-label": "Select all " + name });
   all.checked = rows.every(row => state.ticked.has(row.id));
   all.addEventListener("change", () => act.tick(rows.map(row => row.id), all.checked));
-  return el("div", { class: "group" }, el("div", { class: "row" }, flip, el("label", { class: "tick all" }, all, "Select all")), list);
+  return el("div", { class: "group" }, el("div", { class: "row" }, flip, auto, el("label", { class: "tick all" }, all, "Select all")), pitch, list);
+}
+
+const lock = (size = 16, color = "currentColor") => svg("0 0 24 24", "M7 10V8a5 5 0 0 1 10 0v2h1a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zm3 0h4V8a2 2 0 0 0-4 0z", { width: size, height: size, fill: color });
+const badge = () => el("span", { class: "badge" }, "Pro");
+const offer = (title, text, act) => el("div", { class: "offer", role: "status" }, el("div", {}, el("b", {}, title), el("span", {}, text)),
+  el("button", { type: "button", class: "gold", on: () => act.plan(true) }, "See it in Pro"));
+
+/** Basic shows Pro features locked, with what they do. Neither works yet, and Pro says so. */
+function autoApprove(state, act) {
+  if (state.pro) return el("button", { type: "button", class: "auto", disabled: "" }, el("i", {}), "Auto approve, coming next");
+  return el("button", { type: "button", class: "auto", "aria-expanded": String(state.offer), on: act.offer }, el("i", {}, lock(14, "#10242E")), "Auto approve", badge());
+}
+function script(state, act) {
+  const lines = ["Most people score bread too gently.", "Hold the blade almost flat.", "Cut fast, in one go.", "Watch how it opens in the oven.", "Which cut would you try?"];
+  return [el("section", { class: "script" }, el("h1", {}, "Say it your way"),
+    el("p", {}, "Type an idea and Studio writes a script, line by line. Change any line before it's made."),
+    el("ol", { "aria-label": "Example script" }, ...lines.map(line => el("li", {}, line))),
+    state.pro ? el("p", {}, el("strong", {}, "Coming next to Pro.")) : el("button", { type: "button", class: "gold", on: () => act.plan(true) }, "See it in Pro"))];
 }
 
 // A spark for Studio, a person for the user: shape as well as color tells them apart.
@@ -107,12 +127,13 @@ function writer(state, act) {
 }
 
 function show(state, act) {
+  if (state.section === "script") return script(state, act);
   if (state.draft) return writer(state, act);
   const { data, shown, practice } = state, at = new Date(data.generated_at), groups = groupIdeas(state.ideas).filter(g => g.rows.length);
   const more = data.ideas_total - data.ideas.length;
   const tab = (name, on) => el("button", { type: "button", ...(on === practice ? { "aria-current": "page" } : {}), on: () => act.view(on) }, name);
   return [
-    data.profiles.some(p => p.practice) ? el("nav", { class: "swap", "aria-label": "Which pipeline" }, tab("My profiles", false), tab("Test brand", true)) : null,
+    data.profiles.some(p => p.practice) ? el("nav", { class: "swap", "aria-label": "Which pipeline" }, tab("My profiles", false), tab("Test brand", true), el("span", { class: "tag" }, practice ? "Practice" : "View only")) : null,
     el("section", { "aria-labelledby": "pipeline" },
       el("div", { class: "head" }, el("h1", { id: "pipeline" }, "Your pipeline"),
         el("span", { class: "fresh" }, Number.isNaN(+at) ? null : "As of " + at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
@@ -165,23 +186,31 @@ export function outcome(verb, total, failed) {
 }
 
 if (typeof document !== "undefined") {
-  const main = document.getElementById("main"), tag = document.getElementById("tag");
+  const main = document.getElementById("main"), plan = document.getElementById("plan"), tabs = document.getElementById("tabs");
   const bar = el("div", { class: "bar-pick", hidden: "" });
   main.after(bar);
-  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false };
+  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, section: "ideas", offer: false };
+  // A preview of each plan on this device only. Private windows can refuse storage.
+  try { state.pro = localStorage.getItem("studio-plan") === "pro"; } catch {}
+  const frame = () => {
+    plan.replaceChildren(...[["Basic", false], ["Pro", true]].map(([name, on]) => el("button", { type: "button", class: on ? "pro" : "basic", "aria-pressed": String(state.pro === on), on: () => act.plan(on) }, name)));
+    tabs.hidden = false;
+    tabs.replaceChildren(...[["ideas", "Ideas"], ["script", "Script a short"]].map(([id, name]) => el("button", { type: "button", ...(state.section === id ? { "aria-current": "page" } : {}), on: () => act.section(id) },
+      name, ...(id === "script" && !state.pro ? [lock(), badge()] : []))));
+  };
   const draw = () => {
     state.shown = state.data.profiles.filter(p => Boolean(p.practice) === state.practice);
     const ids = new Set(state.shown.map(p => p.id));
     state.ideas = state.data.ideas.filter(idea => ids.has(idea.profile_id));
     state.ticked = new Set(state.ideas.filter(idea => state.ticked.has(idea.id)).map(idea => idea.id));
-    tag.hidden = false; tag.textContent = state.practice ? "Nothing goes public" : "Real data, view only";
+    frame();
     // Redrawing must not lose a keyboard user's place.
     const named = node => node?.getAttribute?.("aria-label") || node?.closest?.("label")?.textContent || node?.textContent || "";
     if (main.contains(document.activeElement)) state.kept = named(document.activeElement);
     main.replaceChildren(...show(state, act));
     if (state.kept) [...main.querySelectorAll("button,input,textarea")].find(node => named(node) === state.kept)?.focus({ preventScroll: true });
     if (!state.busy) state.kept = "";
-    bar.hidden = !state.ticked.size || Boolean(state.draft);
+    bar.hidden = !state.ticked.size || Boolean(state.draft) || state.section !== "ideas";
     bar.replaceChildren(...(bar.hidden ? [] : pickBar(state, act)));
     main.setAttribute("aria-busy", String(state.busy));
   };
@@ -209,6 +238,9 @@ if (typeof document !== "undefined") {
     await fresh();
   });
   const act = {
+    plan(pro) { state.pro = pro; state.offer = false; try { localStorage.setItem("studio-plan", pro ? "pro" : "basic"); } catch {} draw(); plan.querySelector("[aria-pressed=true]").focus({ preventScroll: true }); },
+    section(id) { state.section = id; state.note = null; draw(); scrollTo(0, 0); tabs.querySelector("[aria-current]").focus({ preventScroll: true }); },
+    offer() { state.offer = !state.offer; draw(); },
     view(practice) { state.practice = practice; state.ticked.clear(); state.note = null; state.asking = false; draw(); },
     reload: () => work(async () => { state.loading = true; state.note = null; draw(); await fresh(); }),
     tick(ids, on) { for (const id of ids) on ? state.ticked.add(id) : state.ticked.delete(id); state.asking = false; state.note = null; draw(); },
