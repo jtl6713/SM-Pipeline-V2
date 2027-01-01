@@ -359,7 +359,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1258-factory-gallery-repair";
+  const BUILD_ID = "item4-0.6.1259-customer-recovery-5787";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -26688,6 +26688,7 @@ function timedScriptAssetLabel(asset, index) {
       detail.textContent="Responsible agent: "+(p.owner||"Judy")+"."+elapsed+
         (c?.state==="factory_verified"?" Judy independently verified all "+c.verified_output_count+" planned review packages.":c?.state==="open"?" Recovery is retained by Judy; verification is pending.":"")+
         (p.escalated_to_judy?" No need to recreate the item or upload assets again.":"");
+      retry.textContent=p.can_safely_nudge===true?"Repair & Retry":"Request recovery";
       retry.hidden=p.can_request_recovery!==true;retry.disabled=false;
     }
     async function load(){
