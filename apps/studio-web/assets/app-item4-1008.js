@@ -26651,6 +26651,7 @@ function timedScriptAssetLabel(asset, index) {
     progress_unverified:"The latest progress could not be verified.",
     capacity_wait_exceeded:"The capacity wait exceeded the checkpoint target; Judy will inspect it.",
     checkpoint_overdue:"The checkpoint exceeded its progress target; Judy will inspect it.",
+    factory_target_exceeded:"The 30-minute Factory target has passed. Studio is still protecting the active job; Judy will verify the next action.",
     producer_progress_observed:"The producer has recently reported progress."
   };
   function customerRecoveryButton(kind,id,label="Recovery status"){
