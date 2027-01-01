@@ -22,6 +22,8 @@ on:
       - 'repair/scripts/efficiency-6091-platform-bootstrap-gap.test.sql'
       - 'repair/sql/efficiency-6091-adler-source-remap.sql'
       - 'repair/scripts/efficiency-6091-adler-source-remap.test.sql'
+      - 'repair/sql/efficiency-6091-retire25.sql'
+      - 'repair/scripts/efficiency-6091-retire25.test.sql'
       - '.github/workflows/efficiency-6091-ledger-fixture.yml'
 permissions:
   contents: read
@@ -61,3 +63,5 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f repair/scripts/efficiency-6091-platform-bootstrap-gap.test.sql
 
           psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f repair/scripts/efficiency-6091-adler-source-remap.test.sql
+
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f repair/scripts/efficiency-6091-retire25.test.sql

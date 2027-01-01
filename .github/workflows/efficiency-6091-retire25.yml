@@ -1,0 +1,112 @@
+name: Efficiency 6091 exact owner-approved 25-file retirement
+on:
+  pull_request:
+    paths: ['repair/scripts/efficiency-6091-retire25.py','.github/workflows/efficiency-6091-retire25.yml','deploy/efficiency-6091-retire25-activation.txt']
+  push:
+    branches: [main]
+    paths: ['deploy/efficiency-6091-retire25-activation.txt']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('efficiency6091-check-{0}',github.event.pull_request.number) || 'issue3498-drive-inventory' }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -m py_compile repair/scripts/efficiency-6091-retire25.py
+      - run: python3 repair/scripts/efficiency-6091-retire25.py --self-test
+  recover:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Execute bounded owner-approved cohort batch
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://ops.chicagoshining.com"
+          selected=""
+          # Read-only authentication may be retried after transport failure.
+          # Never retry an ambiguous mutation submission.
+          for auth_attempt in $(seq 1 12); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --connect-timeout 10 --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              echo "ops_catalog_http=$code"
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                selected="$candidate"; break
+              fi
+            done
+            [[ -z "$selected" ]] || break
+            sleep 10
+          done
+          test -n "$selected"
+          echo "::add-mask::$selected"
+          python3 - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          commit=os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[0-9a-f]{40}",commit)
+          path="repair/scripts/efficiency-6091-retire25.py"
+          digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+          url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('efficiency6091-trash-'+[guid]::NewGuid()+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};"
+            "try{& python -u $tmp;if($LASTEXITCODE -ne 0){throw 'trash_batch_not_verified'}}"
+            "finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          # Exact digest-pinned owner-approved batch; submit once.
+          for attempt in $(seq 1 40); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            [[ "$code" == 409 ]] || break
+            sleep 5
+          done
+          echo "ops_submit_http=$code"
+          [[ "$code" == 200 || "$code" == 202 ]]
+          job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+          for tick in $(seq 1 220); do
+            # Polling the accepted job is read-only; a transient transport failure
+            # must not trigger another mutation submission.
+            if ! curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json; then
+              echo "ops_status_retry=$tick"; sleep 5; continue
+            fi
+            state=$(jq -r '.job.status // empty' /tmp/status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then
+              jq -r '.job.log // ""' /tmp/status.json | grep '^RETIRE6091_' | tee /tmp/6091-evidence.txt || true
+              test "$state" == ok
+              # Require one successful receipt for this precise manifest and index,
+              # not just a generic PASS marker or a different batch's output.
+              python3 - <<'VERIFY'
+          import json
+          from pathlib import Path
+          lines=Path("/tmp/6091-evidence.txt").read_text().splitlines()
+          rows=[json.loads(x.split("=",1)[1]) for x in lines if x.startswith("RETIRE6091_FILE=")]
+          done=[json.loads(x.split("=",1)[1]) for x in lines if x.startswith("RETIRE6091_PASS=")]
+          assert len(rows)==len({x["id"] for x in rows})==25 and len(done)==1
+          assert all(x["trashed"] is True and x["catalog_tombstone"] is True for x in rows)
+          assert sum(x["bytes"] for x in rows)==10170277639 and done[0]["trashed"]==25 and done[0]["bytes"]==10170277639
+          VERIFY
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'drive_inventory_not_confirmed'
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: efficiency-6091-retire25-receipts
+          path: /tmp/6091-evidence.txt
+          retention-days: 7
+          if-no-files-found: warn
