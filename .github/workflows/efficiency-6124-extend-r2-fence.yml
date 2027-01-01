@@ -1,0 +1,37 @@
+name: Efficiency 6124 bounded historical R2 fence extension
+on:
+  pull_request:
+    paths:
+      - 'repair/sql/efficiency-6124-extend-historical-preview-fence.sql'
+      - 'repair/sql/efficiency-6124-extend-historical-preview-fence.test.sql'
+      - '.github/workflows/efficiency-6124-extend-r2-fence.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/sql/efficiency-6124-extend-historical-preview-fence.sql'
+      - 'repair/sql/efficiency-6124-extend-historical-preview-fence.test.sql'
+      - '.github/workflows/efficiency-6124-extend-r2-fence.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run isolated fixture only
+        env:
+          PGPASSWORD: fixture-only
+        run: psql -X -h 127.0.0.1 -p 5432 -U postgres -d fixture -v ON_ERROR_STOP=1 -f repair/sql/efficiency-6124-extend-historical-preview-fence.test.sql
