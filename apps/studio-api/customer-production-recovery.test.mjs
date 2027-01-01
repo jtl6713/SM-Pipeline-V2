@@ -106,3 +106,19 @@ test("P0: exact terminal job remains durable across retry exhaustion, ownership 
  assert.equal(productionIncidentSignal({requestId:id,job:{...job,paused:true},reason:"producer_blocked",now}),null);
  assert.equal(productionIncidentSignal({requestId:id,job:{...job,job_id:"invalid"},reason:"producer_blocked",now}),null);
 });
+
+
+test("P0 native Judy retained produce cases without exact owner proof remain actionable and rotate bounded slots",async()=>{
+ const {unroutedQualityProductionCases,selectUnroutedQualityProductionTargets,productionIncidentSignal}=await import("./customer-production-recovery.mjs");
+ const a="recAAAAAAAAAAAAAA",b="recBBBBBBBBBBBBBB",c="recCCCCCCCCCCCCCC";
+ const row=requestId=>({requestId,lastStage:"produce",lastStatus:"repair_required",firstSeen:now-31*60000});
+ const quality={cases:[row(a),row(b),row(c)]};
+ assert.equal(unroutedQualityProductionCases(quality,[],now).length,3);
+ const one=selectUnroutedQualityProductionTargets(quality,[],1,now,0),two=selectUnroutedQualityProductionTargets(quality,[],1,now,1);
+ assert.equal(one[0].requestId,a);assert.equal(two[0].requestId,b);assert.equal(one[0].jobId,null);
+ const exact=productionIncidentSignal({requestId:a,job:{job_id:"spj-97cb226282fc",step:"escalated",updated_at:new Date(now-60000).toISOString()},reason:"side_effect_reconciliation_required",now});
+ assert.equal(unroutedQualityProductionCases(quality,[{requestId:a,state:"open",incident:exact.incident}],now).length,2);
+ assert.deepEqual(selectUnroutedQualityProductionTargets(quality,[],0,now,0),[]);
+ assert.equal(unroutedQualityProductionCases({cases:[row(a),row(a),row(b)]},[],now).length,1);
+ assert.equal(unroutedQualityProductionCases({cases:[{...row(a),lastStage:"holds"}]},[],now).length,0);
+});
