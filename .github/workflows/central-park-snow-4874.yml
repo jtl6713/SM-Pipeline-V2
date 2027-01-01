@@ -1,18 +1,18 @@
-name: Roosevelt tram photos for 7997 and 7999
+name: Central Park snow photos for 10921 and 10922
 on:
   pull_request:
     paths:
-      - 'repair/scripts/roosevelt-tram-swap-4874.py'
-      - '.github/workflows/roosevelt-tram-swap-4874.yml'
+      - 'repair/scripts/central-park-snow-4874.py'
+      - '.github/workflows/central-park-snow-4874.yml'
   push:
     branches: [main]
     paths:
-      - 'repair/scripts/roosevelt-tram-swap-4874.py'
-      - '.github/workflows/roosevelt-tram-swap-4874.yml'
+      - 'repair/scripts/central-park-snow-4874.py'
+      - '.github/workflows/central-park-snow-4874.yml'
 permissions:
   contents: read
 concurrency:
-  group: roosevelt-tram-swap-4874
+  group: central-park-snow-4874
   cancel-in-progress: false
 jobs:
   static-safety:
@@ -22,11 +22,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify fixed scope without production access
         run: |
-          python3 -m py_compile repair/scripts/roosevelt-tram-swap-4874.py
-          python3 repair/scripts/roosevelt-tram-swap-4874.py --self-test
+          python3 -m py_compile repair/scripts/central-park-snow-4874.py
+          python3 repair/scripts/central-park-snow-4874.py --self-test
           python3 - <<'PY'
           import ast,pathlib
-          s=pathlib.Path('repair/scripts/roosevelt-tram-swap-4874.py').read_text()
+          s=pathlib.Path('repair/scripts/central-park-snow-4874.py').read_text()
           ast.parse(s)
           for forbidden in ('requests.put','requests.patch','media_publish','graph.facebook','requests.post','requests.delete'):
               assert forbidden not in s
@@ -63,7 +63,7 @@ jobs:
           import hashlib,json,os,pathlib
           commit=os.environ['GITHUB_SHA']
           assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
-          paths=['repair/scripts/roosevelt-tram-swap-4874.py']
+          paths=['repair/scripts/central-park-snow-4874.py']
           names=['$mediaScript']
           cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
           for path,name in zip(paths,names):
@@ -76,7 +76,7 @@ jobs:
           cmd+="finally{Remove-Item -LiteralPath $mediaScript -Force -ErrorAction SilentlyContinue}"
           pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
           PY
-      - name: Make the four tram photos
+      - name: Make the four snow photos
         shell: bash
         run: |
           set -euo pipefail
@@ -96,12 +96,12 @@ jobs:
               python3 - <<'PY'
           import json,pathlib,re
           obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
-          frames=re.findall(r'(?m)^TRAM_SWAP_OUTCOME=(\[[^\r\n]+\])\s*$',log)
+          frames=re.findall(r'(?m)^SNOW_SWAP_OUTCOME=(\[[^\r\n]+\])\s*$',log)
           if frames:
               evidence=json.loads(frames[-1])
               assert len(evidence)==4 and len({x['sha256'] for x in evidence})==4
               pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
-              print('TRAM_SWAP_VERIFIED='+json.dumps(evidence,separators=(',',':')))
+              print('SNOW_SWAP_VERIFIED='+json.dumps(evidence,separators=(',',':')))
           else:
               print(re.findall(r'(\w+Error: [^\r\n]{0,120})',log)[-3:])
               print('Missing staged verification')
@@ -117,7 +117,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: roosevelt-tram-swap-4874
+          name: central-park-snow-4874
           path: /tmp/media-evidence.json
           retention-days: 30
           if-no-files-found: warn
