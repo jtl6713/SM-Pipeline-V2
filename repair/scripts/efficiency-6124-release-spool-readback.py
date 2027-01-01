@@ -291,7 +291,171 @@ def claim_preflight(root,jobs,observation):
               else "filesystem" if isinstance(exc,OSError) else "validation" if isinstance(exc,(ValueError,RuntimeError,TypeError)) else "other")
         return stopped("preflight_"+kind+"_failed")
 
+
+# Exact prior readback #6218/job 164657961577: bounded cohort, never widen.
+PROTECTED_SCOPE = frozenset(["02c0aa9d22977d5f83c3a4435e54796600083cf0b1187657dbd4fb54e429f6d6","04ba38c898126c50d47e53cb19d8594d5378eba4a4d551d1c3cedc622f4a5a00","150697ef11f6989620a7093e7a381d422ee6b1edb2c794703d08ea1354551fba","1744beb3141ddbb854f9999ada688955870cf2970cf4ce4606173832a89731dd","18f13b6bb5c4cff59c1dc6499b287786ead45b37db51a9e1c3ab647caadbb773","2663b15e8851e5f25e5f3b3df81ec5db6455dfe06ed1071f8368c2c01d7bd38f","282d649762d381fa4959cb0e7f2620137a12e54098488561b43693fba2a73773","34475ff4672b24dae9f6396a2f230bd81cb1f7e022425e1516432d84facf2d13","453b354aaf8a4641bf0767f7a620148b1acdc425acd48cdb26c2156fbea24ae5","6bc121e531318efa5a07379075a4c6d9aea16ec2029edb9a29d39262248a10c7","6c55a5e0d51fa8ce2d5ce96a48bf33f3421c5ceb22b303ace72429d3e096a935","a0573ba735345bf2c47e0fae3be2ee6650ba11faeeb393306edbe24f8540fa97","a827527dafc0f6b4ba071286906346fcbffeb1d9b114a6a940bcbbe486ce5569","a93b705166f9e28e6bbe6496f3f0f3fea3d70dd4151b84a02406e43c680701a6","aa5bf195f40c1efac9e0ce66874153c52e7d7726a1301cfd02aa096ba8109a14","bf0a8e631247f36fecc9eeadc80c937cbeef8a35fde74c22af53e0024e3f9bb2","ce4403440fc98d40b0dd86dbe0d58489b11bf25eb4e6f76f99fc3602c16407ec","d1ac8f3e29597b4723da31a5b3344486f9281b6c4bbcedf9bab8c910fd1fc529","de9001e8d8844614566a2ec30dc18eb761528296bd0b2887062766a85a3f5e76","e30175d44c44b3b3ee71cf67abad5c9c02cc64d13ace59e17f53d1a11dfbe6d9","eb8d9b9bdc9c8ab0aa1e5b818cc1000e5490aa99f3cad06f49973b2a67f09e41"])
+PROTECTED_COLUMNS="airtable_record_id,remotion_job_id,final_file_url,final_file_storage_status,studio_preview_url,drive_id:error_messages->Final_File_ID,preview_key:error_messages->Studio_Preview_R2_Key"
+def protected_candidates(root,h,scope,valid):
+    need(isinstance(scope,(set,frozenset)) and 0<len(scope)<=25 and all(re.fullmatch(r"[a-f0-9]{64}",x) for x in scope),"protected_scope")
+    jobs=h.get("remotionJobs")
+    need(h.get("ok") is True and h.get("service")=="SM Pipeline V2 Remotion Render Server" and isinstance(jobs,list) and len(jobs)<=LIMIT,"health_contract_or_budget")
+    renderer=root/"Remotion_Renderer";db=root/"pipeline-runner"/"service"/"logs"/"remotion-release-3498.sqlite3"
+    roots={k:renderer/v for k,v in {"private":"managed-render-temp-v1","ledger":"managed-render-temp-ledger-v1","receipts":"artifact-release-receipts-v1"}.items()}
+    for p in (db,*roots.values()):safe(p)
+    need(db.is_file(),"protected_spool_missing")
+    reasons={x:"current_owner_unavailable" for x in scope}; candidates={}; seen=set()
+    with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=3) as c:
+        c.execute("PRAGMA query_only=ON")
+        for j in jobs:
+            job=j.get("jobId")
+            if not isinstance(job,str) or not JOB.fullmatch(job):continue
+            key=hashlib.sha256(job.encode()).hexdigest()
+            if key not in scope:continue
+            need(key not in seen,"duplicate_job");seen.add(key)
+            if j.get("status")!="completed" or j.get("holdsRemotionSlot") or not re.fullmatch("managed-v1-"+re.escape(job)+r"-[a-f0-9]{32}\.mp4",str(j.get("filename") or "")):continue
+            private=roots["private"]/job
+            safe(private)
+            if not private.is_dir():reasons[key]="private_directory_changed";continue
+            owner=small_json(roots["ledger"]/(job+".owner.json"))
+            if not isinstance(owner,dict) or owner.get("schema")!=1 or owner.get("jobId")!=job or not re.fullmatch(r"[a-f0-9]{32}",str(owner.get("nonce") or "")):
+                reasons[key]="owner_identity_unverified";continue
+            if not all(absent(p) for p in (roots["ledger"]/(job+".complete.json"),roots["ledger"]/(job+".intent.json"),roots["receipts"]/(job+".json"))):
+                reasons[key]="receipt_or_intent_changed";continue
+            row=c.execute("SELECT state,CASE WHEN length(payload)<=65536 THEN payload END FROM releases WHERE job=?",(job,)).fetchone()
+            if not row or row[0]!="protected":reasons[key]="spool_state_changed";continue
+            try:p=json.loads(row[1])
+            except (ValueError,TypeError):reasons[key]="invalid_spool_payload";continue
+            if not valid(p) or p["job_id"]!=job or p["filename"]!=j["filename"] or not re.fullmatch(r"rec[A-Za-z0-9]{14}",p["output_id"]):
+                reasons[key]="invalid_spool_identity";continue
+            candidates[key]=p;reasons[key]="not_checked"
+    return candidates,reasons
+
+def protected_projection(candidates,reasons,read,drive_read,allow):
+    # One exact indexed airtable_record_id projection. No fallback or mutation.
+    from urllib.parse import urlencode
+    need(len(candidates)<=25 and set(candidates)<=set(reasons),"protected_scope")
+    if not candidates:return 0,0,0
+    if not allow():return 0,0,0
+    ids=collections.Counter(p["output_id"] for p in candidates.values())
+    unique={k:p for k,p in candidates.items() if ids[p["output_id"]]==1}
+    for k in set(candidates)-set(unique):reasons[k]="ambiguous_output_identity"
+    if not unique:return 0,0,0
+    requested={p["output_id"] for p in unique.values()}
+    q="platform_outputs?"+urlencode({"airtable_record_id":"in.("+",".join(sorted(requested))+")","select":PROTECTED_COLUMNS,"limit":"25"})
+    rows=read(q)
+    need(isinstance(rows,list) and len(rows)<=len(requested),"protected_projection_scope")
+    n=len(json.dumps(rows,separators=(",",":")).encode());need(n<65536,"protected_projection_budget")
+    indexed={}
+    fields={"airtable_record_id","remotion_job_id","final_file_url","final_file_storage_status","studio_preview_url","drive_id","preview_key"}
+    for r in rows:
+        need(isinstance(r,dict) and set(r)==fields and r["airtable_record_id"] in requested and r["airtable_record_id"] not in indexed,"protected_projection_identity")
+        indexed[r["airtable_record_id"]]=r
+    remote_calls=0
+    for k,p in sorted(unique.items()):
+        r=indexed.get(p["output_id"])
+        if r is None:reasons[k]="canonical_owner_missing";continue
+        if r["remotion_job_id"]!=p["job_id"]:reasons[k]="canonical_job_changed";continue
+        if r["final_file_storage_status"]!="Uploaded":reasons[k]="canonical_not_uploaded";continue
+        if any(r[f]!=v for f,v in {"final_file_url":p["final_url"],"drive_id":p["drive_file_id"],"preview_key":p["preview_key"],"studio_preview_url":"https://media.chicagoshining.com/"+p["preview_key"]}.items()):
+            reasons[k]="canonical_artifact_identity_changed";continue
+        if not allow():reasons[k]="deferred_pressure";break
+        try:
+            remote_calls+=1
+            d=drive_read(p["drive_file_id"])
+            if not isinstance(d,dict):reasons[k]="drive_readback_unverified";break
+            same=(d.get("id")==p["drive_file_id"] and d.get("trashed") is False and str(d.get("size"))==str(p["size_bytes"]) and d.get("md5Checksum")==p["drive_md5"] and d.get("sha256Checksum")==p["sha256"])
+            reasons[k]="current_identity_matches_requires_local_and_dependency_proof" if same else "drive_identity_mismatch"
+        except Exception:reasons[k]="drive_readback_unavailable";break
+    return len(rows),n,remote_calls
+
+def protected_preflight(root,h):
+    scope=PROTECTED_SCOPE; reasons={x:"not_checked" for x in scope}
+    calls=rows=projected=remote=0;state="unavailable";stage="bootstrap";governor=None
+    try:
+        run=root/"pipeline-runner"/"service";sys.path.insert(0,str(run))
+        from dotenv import load_dotenv
+        need((run/".env").is_file(),"runner_env_missing")
+        load_dotenv(run/".env",override=False)
+        from quality_agent.artifact_release import valid,fast_release_allowed
+        from airtable.constants import PLATFORM_OUTPUTS_TABLE
+        from studio_produce import workload_governor as governor
+        from supabase_reads import runner_table_read_source
+        from supabase_pipeline import _rest
+        from integrations.google_drive import GoogleDriveClient
+        stage="local_exact_candidates"
+        candidates,reasons=protected_candidates(root,h,scope,valid)
+        if not candidates:state="no_current_exact_candidates"
+        elif not governor.enabled() or not governor.database_path().is_file():state="protected_governor"
+        else:
+            stage="governor_admission"
+            with governor.resource_slot("qa_artifact_release",limit=1,wait_seconds=0):
+                allow=lambda:fast_release_allowed(governor.snapshot())
+                if not allow():state="deferred_pressure"
+                else:
+                    stage="canonical_settings"
+                    settings={"supabase_url":os.getenv("SUPABASE_URL",""),"supabase_service_role_key":os.getenv("SUPABASE_SERVICE_ROLE_KEY","")}
+                    need(str(settings["supabase_url"]).rstrip("/")=="https://vkwvscgisqsbuwagdvtb.supabase.co" and runner_table_read_source(settings,PLATFORM_OUTPUTS_TABLE)=="supabase","protected_canonical_authority")
+                    def read(q):
+                        nonlocal calls
+                        need(calls==0,"projection_query_budget");calls+=1
+                        return _rest(settings,q,"GET")
+                    stage="protected_projection"
+                    drive=None
+                    def drive_read(file_id):
+                        nonlocal drive
+                        if drive is None:drive=GoogleDriveClient()
+                        return drive.get_file(file_id,fields="id,size,md5Checksum,sha256Checksum,trashed")
+                    rows,projected,remote=protected_projection(candidates,reasons,read,drive_read,allow)
+                    state="observed_only" if calls else "deferred_or_ambiguous"
+    except Exception as exc:
+        state=("deferred_admission" if governor is not None and isinstance(exc,governor.AdmissionDeferred) else
+               "protected_readback_"+("sqlite" if isinstance(exc,sqlite3.Error) else "filesystem" if isinstance(exc,OSError) else "validation" if isinstance(exc,(ValueError,RuntimeError,TypeError)) else "other"))
+        # A failed request's bytes cannot be inferred.
+        if calls:projected=None
+    return {"schema":1,"scope_count":len(scope),"scope_sha256":hashlib.sha256(json.dumps(sorted(scope),separators=(",",":")).encode()).hexdigest(),
+        "status":state,"stage":stage,"cases":[{"job_sha256":k,"reason":reasons[k]} for k in sorted(scope)],"reason_counts":dict(collections.Counter(reasons.values())),
+        "supabase_calls":calls,"canonical_rows":rows,"projected_bytes":projected,"drive_metadata_calls":remote,"release_authority":False,"mutations":0}
+
+def protected_self_test():
+    from urllib.parse import parse_qs
+    def p(i):return {"output_id":"rec"+str(i)*14,"job_id":"job-"+str(i),"final_url":"https://drive.google.com/x","drive_file_id":"drive123456","preview_key":"studio/previews/x","size_bytes":10,"drive_md5":"a"*32,"sha256":"b"*64}
+    c={"a":p(1),"b":p(2)};rs={k:"not_checked" for k in c};calls=[]
+    def read(q):
+        calls.append(q);x=c["a"];return [{"airtable_record_id":x["output_id"],"remotion_job_id":x["job_id"],"final_file_url":x["final_url"],"final_file_storage_status":"Uploaded","studio_preview_url":"https://media.chicagoshining.com/"+x["preview_key"],"drive_id":x["drive_file_id"],"preview_key":x["preview_key"]}]
+    def drive(fid):return {"id":fid,"size":"10","md5Checksum":"a"*32,"sha256Checksum":"b"*64,"trashed":False}
+    a,b,d=protected_projection(c,rs,read,drive,lambda:True)
+    assert a==d==1 and 0<b<65536 and len(calls)==1 and rs=={"a":"current_identity_matches_requires_local_and_dependency_proof","b":"canonical_owner_missing"}
+    assert parse_qs(calls[0].split("?",1)[1])["airtable_record_id"]==["in.("+c["a"]["output_id"]+","+c["b"]["output_id"]+")"]
+    assert protected_projection({},rs,read,drive,lambda:True)==(0,0,0) and len(calls)==1
+    assert protected_projection(c,rs,read,drive,lambda:False)==(0,0,0) and len(calls)==1
+    rs={k:"not_checked" for k in c}
+    assert protected_projection({"a":p(1),"b":p(1)},rs,read,drive,lambda:True)==(0,0,0) and set(rs.values())=={"ambiguous_output_identity"}
+    try:protected_projection(c,rs,lambda q:[{"airtable_record_id":"wrong"}],drive,lambda:True)
+    except RuntimeError:pass
+    else:raise AssertionError("out-of-scope row accepted")
+    # Fixed local scope: exact completed owner, protected spool row and no receipt.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp);renderer=root/"Remotion_Renderer"
+        job="job-20270101010203-12345678-"+"a"*32;filename="managed-v1-"+job+"-"+"b"*32+".mp4"
+        key=hashlib.sha256(job.encode()).hexdigest()
+        for name in ("managed-render-temp-v1","managed-render-temp-ledger-v1","artifact-release-receipts-v1"):(renderer/name).mkdir(parents=True)
+        (renderer/"managed-render-temp-v1"/job).mkdir()
+        (renderer/"managed-render-temp-ledger-v1"/(job+".owner.json")).write_text(json.dumps({"schema":1,"jobId":job,"nonce":"c"*32}))
+        db=root/"pipeline-runner"/"service"/"logs"/"remotion-release-3498.sqlite3";db.parent.mkdir(parents=True)
+        payload={**p(1),"job_id":job,"filename":filename}
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE releases(job TEXT PRIMARY KEY,state TEXT,payload TEXT)")
+            conn.execute("INSERT INTO releases VALUES(?,?,?)",(job,"protected",json.dumps(payload)))
+        h={"ok":True,"service":"SM Pipeline V2 Remotion Render Server","remotionJobs":[{"status":"completed","jobId":job,"filename":filename}]}
+        found,reasons=protected_candidates(root,h,{key},lambda x:True)
+        assert found=={key:payload} and reasons=={key:"not_checked"}
+        with sqlite3.connect(db) as conn:conn.execute("UPDATE releases SET state='pending' WHERE job=?",(job,))
+        found,reasons=protected_candidates(root,h,{key},lambda x:True)
+        assert not found and reasons=={key:"spool_state_changed"}
+
 def self_test():
+    protected_self_test()
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);p=root/"Remotion_Renderer"; job="job-20270101010203-12345678-"+"a"*32; filename="managed-v1-"+job+"-"+"b"*32+".mp4"
@@ -383,12 +547,16 @@ def self_test():
     print("receipt and indexed claim/reservation scope fixtures passed")
 def main():
     if sys.argv[1:]==["--self-test"]:self_test();return
-    need(os.name=="nt" and sys.argv[1:] in ([],["--claim-preflight"]),"windows_host_scope")
+    need(os.name=="nt" and sys.argv[1:] in ([],["--claim-preflight"],["--protected-preflight"]),"windows_host_scope")
     req=urllib.request.Request("http://127.0.0.1:3333/health")
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=15) as r:
         need(r.status==200,"renderer_health");raw=r.read(4*1024*1024+1)
     need(len(raw)<=4*1024*1024,"health_payload_budget")
-    root=Path.cwd()/"Services"; missing=[] if sys.argv[1:]==["--claim-preflight"] else None
+    root=Path.cwd()/"Services"
+    if sys.argv[1:]==["--protected-preflight"]:
+        result=protected_preflight(root,json.loads(raw))
+        print("EFFICIENCY6124_PROTECTED="+json.dumps(result,separators=(",",":")),flush=True);return
+    missing=[] if sys.argv[1:]==["--claim-preflight"] else None
     result=inspect(root,json.loads(raw),missing)
     if missing is not None:
         result["missing_claim_preflight"]=claim_preflight(root,missing,result)

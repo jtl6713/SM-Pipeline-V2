@@ -9,3 +9,5 @@ Jan 1 post-6184 physical-only readback; no legacy claim replay, no database call
 Jan 1 post-6197 exact native outcome ledger readback; current owners only; no legacy replay, no provider or DB network calls, no restart. New enrollment timestamps and physical linkage are not proof of precommit origin or executor identity.
 
 Jan 1 bounded post-6216 readback with sanitized terminal diagnostics and exact Ops job identity; read-only, no database calls or mutation, no restart.
+
+Jan 1 exact 21 protected owner diagnostic; one indexed canonical projection; no release or retry.

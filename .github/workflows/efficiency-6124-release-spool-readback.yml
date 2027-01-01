@@ -55,7 +55,8 @@ jobs:
           commit=os.environ["GITHUB_SHA"];assert re.fullmatch(r"[0-9a-f]{40}",commit)
           path="repair/scripts/efficiency-6124-release-spool-readback.py";digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
           url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
-          command=f"$ErrorActionPreference='Stop';$proof=Join-Path $env:TEMP ('eff6124-'+[guid]::NewGuid()+'.py');Write-Output 'EFF6124_STAGE=download';Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $proof -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};Write-Output 'EFF6124_STAGE=source_verified';$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){{throw 'runner_venv_missing'}};try{{Write-Output 'EFF6124_STAGE=python_start';& $runnerPython -B -u $proof;if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue}}"
+          mode=" --protected-preflight" if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1]=="Jan 1 exact 21 protected owner diagnostic; one indexed canonical projection; no release or retry." else ""
+          command=f"$ErrorActionPreference='Stop';$proof=Join-Path $env:TEMP ('eff6124-'+[guid]::NewGuid()+'.py');Write-Output 'EFF6124_STAGE=download';Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $proof -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};Write-Output 'EFF6124_STAGE=source_verified';$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){{throw 'runner_venv_missing'}};try{{Write-Output 'EFF6124_STAGE=python_start';& $runnerPython -B -u $proof{mode};if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue}}"
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           for attempt in $(seq 1 40); do
@@ -106,6 +107,30 @@ jobs:
           import json
           from pathlib import Path
           log=json.loads(Path('/tmp/status.json').read_text())['job'].get('log') or ''
+          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1]=="Jan 1 exact 21 protected owner diagnostic; one indexed canonical projection; no release or retry.":
+              import hashlib,collections
+              expected=["02c0aa9d22977d5f83c3a4435e54796600083cf0b1187657dbd4fb54e429f6d6","04ba38c898126c50d47e53cb19d8594d5378eba4a4d551d1c3cedc622f4a5a00","150697ef11f6989620a7093e7a381d422ee6b1edb2c794703d08ea1354551fba","1744beb3141ddbb854f9999ada688955870cf2970cf4ce4606173832a89731dd","18f13b6bb5c4cff59c1dc6499b287786ead45b37db51a9e1c3ab647caadbb773","2663b15e8851e5f25e5f3b3df81ec5db6455dfe06ed1071f8368c2c01d7bd38f","282d649762d381fa4959cb0e7f2620137a12e54098488561b43693fba2a73773","34475ff4672b24dae9f6396a2f230bd81cb1f7e022425e1516432d84facf2d13","453b354aaf8a4641bf0767f7a620148b1acdc425acd48cdb26c2156fbea24ae5","6bc121e531318efa5a07379075a4c6d9aea16ec2029edb9a29d39262248a10c7","6c55a5e0d51fa8ce2d5ce96a48bf33f3421c5ceb22b303ace72429d3e096a935","a0573ba735345bf2c47e0fae3be2ee6650ba11faeeb393306edbe24f8540fa97","a827527dafc0f6b4ba071286906346fcbffeb1d9b114a6a940bcbbe486ce5569","a93b705166f9e28e6bbe6496f3f0f3fea3d70dd4151b84a02406e43c680701a6","aa5bf195f40c1efac9e0ce66874153c52e7d7726a1301cfd02aa096ba8109a14","bf0a8e631247f36fecc9eeadc80c937cbeef8a35fde74c22af53e0024e3f9bb2","ce4403440fc98d40b0dd86dbe0d58489b11bf25eb4e6f76f99fc3602c16407ec","d1ac8f3e29597b4723da31a5b3344486f9281b6c4bbcedf9bab8c910fd1fc529","de9001e8d8844614566a2ec30dc18eb761528296bd0b2887062766a85a3f5e76","e30175d44c44b3b3ee71cf67abad5c9c02cc64d13ace59e17f53d1a11dfbe6d9","eb8d9b9bdc9c8ab0aa1e5b818cc1000e5490aa99f3cad06f49973b2a67f09e41"]
+              found={}
+              for chunk in log.split("EFFICIENCY6124_PROTECTED=")[1:]:
+                  try:
+                      r,_=json.JSONDecoder().raw_decode(chunk.lstrip())
+                      cases=r.get("cases")
+                      ids=[c.get("job_sha256") for c in cases]
+                      reasons=[c.get("reason") for c in cases]
+                      if (r.get("schema")==1 and ids==expected and r.get("scope_count")==21
+                          and r.get("scope_sha256")==hashlib.sha256(json.dumps(expected,separators=(",",":")).encode()).hexdigest()
+                          and all(isinstance(v,str) and len(v)<100 and v.replace("_","").isalnum() for v in reasons)
+                          and r.get("reason_counts")==dict(collections.Counter(reasons))
+                          and type(r.get("supabase_calls")) is int and 0<=r["supabase_calls"]<=1
+                          and type(r.get("canonical_rows")) is int and 0<=r["canonical_rows"]<=21
+                          and (r.get("projected_bytes") is None or type(r["projected_bytes"]) is int and 0<=r["projected_bytes"]<65536)
+                          and type(r.get("drive_metadata_calls")) is int and 0<=r["drive_metadata_calls"]<=21
+                          and r.get("mutations")==0 and r.get("release_authority") is False):
+                          found[json.dumps(r,sort_keys=True)]=r
+                  except (ValueError,AttributeError,TypeError):pass
+              assert len(found)==1
+              print("EFFICIENCY6124_PROTECTED_VERIFIED="+json.dumps(next(iter(found.values())),separators=(",",":")))
+              raise SystemExit(0)
           found={}
           for chunk in log.split('EFFICIENCY6124_SPOOL=')[1:]:
               try:
