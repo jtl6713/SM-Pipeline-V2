@@ -126,7 +126,7 @@ jobs:
           verified=0
           for attempt in $(seq 1 30); do
             HEALTH_CODE=$(curl -sS --connect-timeout 8 --max-time 15 -o /tmp/r2-worker-health.json -w '%{http_code}' "https://chicagoshining-r2-upload.joseph-t-logan.workers.dev/health" || true)
-            if [[ "$HEALTH_CODE" == 200 ]] && jq -e '.ok == true and .service == "chicagoshining-r2-upload" and .version == "1.3.5-atomic-managed-multipart" and .exact_render_preview_read_v1 == true and .managed_render_preview_conditional_put_v1 == true and .managed_render_preview_atomic_multipart_v1 == true and .historical_write_fence_3498.version == 1 and .historical_write_fence_3498.key_count == 3 and .historical_write_fence_3498.deletion_authority == false' /tmp/r2-worker-health.json >/dev/null; then
+            if [[ "$HEALTH_CODE" == 200 ]] && jq -e '.ok == true and .service == "chicagoshining-r2-upload" and .version == "1.3.6-exact-preview-fence" and .exact_render_preview_read_v1 == true and .managed_render_preview_conditional_put_v1 == true and .managed_render_preview_atomic_multipart_v1 == true and .historical_write_fence_3498.version == 1 and .historical_write_fence_3498.key_count == 3 and .historical_write_fence_3498.deletion_authority == false and .historical_write_fence_6124.version == 1 and .historical_write_fence_6124.key_count == 2 and .historical_write_fence_6124.deletion_authority == false' /tmp/r2-worker-health.json >/dev/null; then
               verified=1; break
             fi
             echo "fence_health_pending attempt=$attempt http=$HEALTH_CODE"
