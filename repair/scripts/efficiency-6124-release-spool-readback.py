@@ -163,8 +163,19 @@ def inspect(root,h,missing_scope=None):
                 completions.append(c)
                 if native_chain(roots,j,sp.get(job),c):
                     linked.append(c)
-                    if ack=="scheduled_record_ack" and sp[job][13]*1000<=c["receipt_mtime_ms"]<=sp[job][14]*1000:
-                        ack_linked.append({**c,"identity_sha256":sp[job][12]})
+                    if ack=="scheduled_record_ack":
+                        # completion's receipt_mtime_ms is the physical completion
+                        # ledger time, not the earlier record-only release receipt.
+                        # Compare the release receipt to the claim window instead.
+                        release_path=roots["receipts"]/(job+".json")
+                        try:
+                            safe(release_path); st=release_path.lstat()
+                            release_ms=st.st_mtime_ns//1000000
+                            if (stat.S_ISREG(st.st_mode) and st.st_nlink==1
+                                and int(sp[job][13]*1000)<=release_ms<=int(sp[job][14]*1000)
+                                and release_ms<=c["receipt_mtime_ms"]):
+                                ack_linked.append({**c,"identity_sha256":sp[job][12],"release_receipt_mtime_ms":release_ms})
+                        except (OSError,RuntimeError):pass
                     if origin in ("precommit_intent","verified_enqueue") and outcome=="receipt_recorded" and c["receipt_mtime_ms"]>=sp[job][11]*1000:
                         origin_linked.append({**c,"origin":origin,"identity_sha256":sp[job][10]})
                     if is_new and outcome=="receipt_recorded" and c["receipt_mtime_ms"]>=ENROLLMENT_CUTOVER*1000:new_linked.append(c)
@@ -595,7 +606,9 @@ def self_test():
         assert e["first_origin_identity_counts"]=={"identity_mismatch":1} and e["first_origin_linked_physical_completions"]==0
         # A successful scheduled record acknowledgement is separate from physical
         # execution. Only a receipt inside the exact claim window is linked.
+        # Set deterministic ordering for record-only and later physical receipts.
         mt=rp.stat().st_mtime_ns//1000000
+        os.utime(ledger/(job+".complete.json"),ns=((mt+1)*1000000,(mt+1)*1000000))
         with sqlite3.connect(db) as c:
             c.execute("CREATE TABLE release_native_ack(job TEXT PRIMARY KEY,identity_sha256 TEXT,claimed_at REAL,recorded_at REAL,attempts INTEGER)")
             c.execute("UPDATE releases SET updated=? WHERE job=?",(mt/1000,job))
