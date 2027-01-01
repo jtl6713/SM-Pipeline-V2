@@ -1,0 +1,30 @@
+name: Efficiency 6124 bounded next provider family discovery
+on:
+  pull_request:
+    paths: ['repair/scripts/efficiency-6124-next-provider-families.py','.github/workflows/efficiency-6124-next-provider-families.yml','deploy/efficiency-6124-next-provider-families.txt']
+  push:
+    branches: [main]
+    paths: ['deploy/efficiency-6124-next-provider-families.txt']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('efficiency6124-next-family-{0}',github.event.pull_request.number) || 'issue3498-r2-public-retire' }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 repair/scripts/efficiency-6124-next-provider-families.py --self-test
+      - run: grep -Fx 'distinct provider metadata only; no deletion authority' deploy/efficiency-6124-next-provider-families.txt
+  discovery:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -u repair/scripts/efficiency-6124-next-provider-families.py repair/scripts/efficiency-6124-r2-stage.py
