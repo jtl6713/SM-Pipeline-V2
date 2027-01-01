@@ -47,7 +47,17 @@ def scope(o,d,c):
     for x in o:
         bad=[k for k in ("do_not_publish","test_run_id","published_at","platform_post_url","remotion_job_id","production_approved_at","final_file_url","studio_preview_url","youtube_stage","yt_id","yt_job","post_id","yt_receipt") if x.get(k)]
         if x.get("publish_status") not in (None,"","Not Ready"):bad.append("publish_status")
-        if any(x.get(k) for k in ("studio_scheduled_at","youtube_scheduled_publish_at","scheduled_post_date")) or dest[x["id"]].get("scheduled_at"):bad.append("schedule")
+        # The preexisting unapproved FB Story destination plan is not an actual
+        # output schedule. Pin its exact original value and revision, preserve
+        # it across both family reads; all actual schedules remain disallowed.
+        drow=dest[x["id"]]
+        def exact_time(value,want):
+            try:return datetime.fromisoformat(str(value).replace("Z","+00:00"))==datetime.fromisoformat(want)
+            except (TypeError,ValueError):return False
+        planned=drow.get("scheduled_at")
+        pinned=(x["output_number"]==15224 and x["platform"]=="Facebook" and x["studio_output_type"]=="Story"
+          and exact_time(planned,"2027-03-26T14:10:00+00:00") and exact_time(drow.get("updated_at"),"2027-01-01T07:27:18.047454+00:00"))
+        if any(x.get(k) for k in ("studio_scheduled_at","youtube_scheduled_publish_at","scheduled_post_date")) or (planned and not pinned):bad.append("schedule")
         if x.get("publish_hold_set_at") and not (x.get("publish_hold_released_at") and x["publish_hold_released_at"]>=x["publish_hold_set_at"]):bad.append("hold")
         if x["output_number"]!=IDS[x["id"]] or x["output_status"]!="In Production" or x["render_status"] not in (None,"Ready for Render") or x["review_status"] not in (None,"Pending Review"):bad.append("status")
         if bad:
@@ -166,6 +176,12 @@ if __name__=="__main__":
             out=[{"id":k,"output_number":v,"platform":str(v),"studio_output_type":"Video","output_status":"In Production","render_status":None,"review_status":None} for k,v in IDS.items()]
             d=[{"platform_output_id":k} for k in IDS]
             scope(out,d,[])
+            fb=[dict(x,platform="Facebook",studio_output_type="Story") if x["output_number"]==15224 else x for x in out]
+            plan=[dict(x,scheduled_at="2027-03-26T14:10:00+00:00",updated_at="2027-01-01T07:27:18.047454+00:00") if IDS[x["platform_output_id"]]==15224 else x for x in d]
+            scope(fb,plan,[])
+            try:scope(fb,[dict(x,scheduled_at="2027-03-26T14:11:00+00:00") if x.get("scheduled_at") else x for x in plan],[])
+            except RuntimeError:pass
+            else:raise AssertionError("changed planned slot accepted")
             for changed,c in [([dict(out[0],do_not_publish=True),*out[1:]],[]),(out,[{"output_id":out[0]["id"]}]),([dict(out[0],production_approved_at="now"),*out[1:]],[])]:
                 try:scope(changed,d,c)
                 except RuntimeError:pass
