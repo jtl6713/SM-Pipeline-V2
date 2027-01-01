@@ -47,12 +47,31 @@ test("a typed idea is saved waiting for its tick", async () => {
   assert.deepEqual(s.calls, [["need", "ideas_create"], ["create", "POST", "/api/ideas",
     { title: "Three ways to score sourdough", summary: "Three ways to score sourdough. Show each cut.", content_profile_id: PRACTICE, production_mode: "manual" }, [PRACTICE], undefined]]);
 });
-test("approving uses the existing revision-checked switch", async () => {
-  const s = setup();
-  await run("POST", `/api/next/ideas/${IDEA}/approve`, { profile_id: PRACTICE, revision: "2027-01-01T00:00:00+00:00" }, s);
-  assert.deepEqual(s.calls.at(-1), ["update", "PATCH", "/api/ideas/" + IDEA,
-    { content_profile_id: PRACTICE, production_mode: "automatic", expected_revision: "2027-01-01T00:00:00+00:00" }, [PRACTICE], "/api/ideas/" + IDEA]);
-  assert.deepEqual(s.calls.slice(0, 2), [["need", "ideas_promote"], ["need", "production_configure"]]);
+const REV = "2027-01-01T00:00:00+00:00", ACTOR = "recActor000000001";
+const waiting = (fields = {}) => ({ id: IDEA, revision: REV, fields: { Content_Profile: [PRACTICE], Candidate_Status: "Generated", Candidate_Title: "Scoring bread",
+  Idea_Summary: "Three cuts.", Production_Content_Type: "Vertical Short Video", Studio_Production_Mode: "manual", Studio_Production_Source: "idea", ...fields } });
+function approval({ row = waiting(), job = null, revision = REV } = {}) {
+  const s = setup(), commits = [];
+  Object.assign(s.deps, { loadIdea: async env => { s.scope = env.__contentProfilesCache.map(p => p.id); return row; }, readJob: async () => job,
+    commitApproval: async (_e, input) => { commits.push(input); return { idea_id: IDEA, profile_id: PRACTICE, production_mode: "automatic", revision: "2027-01-01T00:00:01+00:00", audit_id: "a" }; } });
+  auth.user = { record_id: ACTOR };
+  return { s, commits, go: () => run("POST", `/api/next/ideas/${IDEA}/approve`, { profile_id: PRACTICE, revision }, s) };
+}
+test("a tick approves a waiting idea once, at the version the user saw", async () => {
+  const a = approval();
+  assert.deepEqual(await a.go(), { ok: true, idea_id: IDEA, revision: "2027-01-01T00:00:01+00:00" });
+  assert.deepEqual(a.commits, [{ ideaId: IDEA, actor: ACTOR, profileId: PRACTICE, mode: "automatic", revision: REV }]);
+  assert.deepEqual(a.s.calls, [["need", "ideas_promote"], ["need", "production_configure"]]);
+  assert.deepEqual(a.s.scope, [PRACTICE]);
+});
+test("approved, changed, held, linked, busy or foreign ideas are refused without a write", async () => {
+  for (const bad of [{ row: waiting({ Studio_Production_Mode: "automatic" }) }, { revision: "2026-12-31T00:00:00+00:00" }, { revision: "" },
+    { row: waiting({ Studio_Hold_At: "x" }) }, { row: waiting({ "Production Requests": ["recR"] }) }, { job: { status: "running", owner: "x" } },
+    { row: waiting({ Content_Profile: [REAL] }) }]) {
+    const a = approval(bad);
+    await assert.rejects(a.go(), e => e.status === 409);
+    assert.deepEqual(a.commits, []);
+  }
 });
 test("targets are 50 to 1,000 in steps of 50", async () => {
   for (const target of [0, 49, 75, 1050, "x", null]) await assert.rejects(run("PUT", "/api/next/target", { profile_id: PRACTICE, target }, setup()), e => e.status === 400);
