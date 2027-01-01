@@ -1,0 +1,1 @@
+Owner authorization #6124 comment 8273158231; exact three continuously fenced keys, first batch, no retry. Larger two proof only until their dependency gate is verified.
