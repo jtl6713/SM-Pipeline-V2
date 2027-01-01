@@ -6,7 +6,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, quote
 
 ROOT = Path(r"D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service")
 PROJECT = "https://vkwvscgisqsbuwagdvtb.supabase.co"
@@ -111,7 +111,7 @@ def main():
     decoded={"supabase":0,"history":0,"audio":0}
     session=requests.Session()
     session.trust_env=False
-    def read(url,params,headers,bound,counter):
+    def read(url,params,headers,bound,counter, *, binary=False):
         calls[counter]+=1
         with session.get(url,params=params,headers=headers,timeout=(5,20),allow_redirects=False,stream=True) as response:
             if response.status_code!=200:
@@ -122,7 +122,7 @@ def main():
                 data.extend(chunk)
                 need(len(data)<=bound,counter+"_response_limit")
         decoded[counter]+=len(data)
-        return json.loads(data)
+        return bytes(data) if binary else json.loads(data)
     def rows(table,field,ids,projection):
         need(table in ("content_items","production_requests","idea_candidates","content_profiles") and field in ("id","airtable_record_id"),"canonical_scope")
         need(1<=len(ids)<=2 and len(set(ids))==len(ids) and all(re.fullmatch(r"[A-Za-z0-9-]{15,36}",v) for v in ids),"canonical_scope_limit")
@@ -178,6 +178,32 @@ def main():
             else:raise RuntimeError("history_incomplete")
             row.update(summarize_history(items,voice,start,end,texts,runtime,fingerprint),historyWindowComplete=True,
                        state="metadata_observed_not_adoption_authority")
+            # The uniquely scoped original paid whole-script claim is not a
+            # selected timed-scene receipt. Read exact original bytes only;
+            # no new synthesis, upload, local audio persistence, or adoption.
+            _,candidates=original_claim_candidates(items,voice,start,end,fingerprint,runtime)
+            need(len(candidates)==1,"original_claim_candidate_not_unique")
+            candidate=candidates[0]
+            hid=candidate["history_item_id"]
+            base="https://api.elevenlabs.io/v1/history/"+quote(hid,safe="")
+            meta=read(base,{},{"xi-api-key":key,"Accept":"application/json"},65536,"history")
+            need(isinstance(meta,dict) and meta.get("history_item_id")==hid and meta.get("request_id")==candidate["request_id"]
+                 and meta.get("voice_id")==voice and meta.get("model_id")==MODEL and meta.get("source")=="TTS"
+                 and meta.get("content_type")=="audio/mpeg" and isinstance(meta.get("text"),str) and digest(meta["text"])==candidate["text_sha256"],
+                 "exact_original_history_metadata_mismatch")
+            waveform=read(base+"/audio",{},{"xi-api-key":key,"Accept":"audio/mpeg"},4*1024*1024,"audio",binary=True)
+            need(bool(waveform),"empty_original_waveform")
+            duration=None
+            try:
+                import io
+                from mutagen.mp3 import MP3
+                duration=round(float(MP3(io.BytesIO(waveform)).info.length),3)
+            except Exception:pass
+            row.update(originalClaimWaveformRead=True,originalClaimHistoryId=hid,originalClaimRequestId=candidate["request_id"],
+                       originalClaimTextSha256=candidate["text_sha256"],originalClaimAudioSha256=hashlib.sha256(waveform).hexdigest(),
+                       originalClaimAudioBytes=len(waveform),originalClaimDurationMetadataSeconds=duration,
+                       originalSelectedTimedSceneReceiptVerified=False,canonicalAdoptionAuthorized=False,
+                       state="exact_original_candidate_bytes_observed_not_scene_adoption")
         except Exception as exc:
             reason=str(exc)
             row.update(state="unverified",reason=reason if re.fullmatch(r"[a-z_]+",reason) else type(exc).__name__)
