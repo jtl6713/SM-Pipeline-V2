@@ -32,6 +32,8 @@ export function classifyCustomerRecovery({request,job,output=null,opsPaused=fals
   const f=request?.fields||{},o=output?.fields||{},step=text(job?.step),out=text(o.Output_Status),
     review=text(o.Review_Status),pub=text(o.Publish_Status),render=text(o.Render_Status);
   const at=millis(job?.updated_at,now);
+  const entered=f.Studio_Production_Handoff_Receipt?.request_id===request?.id?millis(f.Studio_Production_Handoff_Receipt.entered_production_at,now):null;
+  const factoryTargetExceeded=entered!==null&&now-entered>=30*MIN;
   let stage=Object.hasOwn(STAGES,step)?step:step==="done"?"factory":"unknown";
   if(f.Test_Run_ID||o.Test_Run_ID||f.Active===false||["Cancelled","Archived"].includes(f.Request_Status))
     return state(stage,"not_eligible","inactive_or_test",at,now);
@@ -64,6 +66,8 @@ export function classifyCustomerRecovery({request,job,output=null,opsPaused=fals
     return state(stage,"system_attention","render_or_review_hold_requires_reconciliation",at,now);
   // Queue membership is a wait, not proof of a failed render or free capacity.
   const waiting=/waiting in render queue|ready for render/i.test(render)||/governed capacity|waiting for.*capacity|backoff/i.test(text(job.detail));
+  if(factoryTargetExceeded&&(waiting||at!==null&&now-at<STAGES[stage][2]*MIN))
+    return state(stage,"system_attention","factory_target_exceeded",at,now,{production_age_seconds:Math.floor((now-entered)/1000),factory_target_seconds:1800});
   if(waiting&&at!==null&&now-at<30*MIN)return state("render","waiting","governed_capacity",at,now);
   if(at===null||now-at>=STAGES[stage][2]*MIN||waiting&&now-at>=30*MIN){
     const reason=at===null?"progress_unverified":waiting?"capacity_wait_exceeded":"checkpoint_overdue";
