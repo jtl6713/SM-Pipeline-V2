@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {verifyIndependentPublication,validIndependentPublication,compactFanoutObservation,verifyIndependentFactory,validIndependentFactory} from "./quality-independent-resolution.mjs";
+import {archiveIndependentPublication,verifyIndependentPublication,validIndependentPublication,compactFanoutObservation,verifyIndependentFactory,validIndependentFactory} from "./quality-independent-resolution.mjs";
 const now=Date.parse("2026-12-31T18:00:00Z"),id="recAAAAAAAAAAAAAA",profileId="recBBBBBBBBBBBBBB";
 const r={id,profileId,platform:"Facebook",disposition:"published",remoteId:"exact-provider",evidence:"provider_and_canonical",firstSeen:now-30000,checkedAt:now-10000,publishedAt:now-20000,resolvedAt:now-9000};
 const bucket=proof=>({calls:[],async get(key){this.calls.push(key);return {json:async()=>proof}}});
@@ -65,4 +65,29 @@ test("mixed missing receipts do not prevent other distinct verifications or bypa
  const second=await verifyIndependentPublication({ledger,prior:first,bucket:b,now:now+1});
  assert.equal(second.attempted,5);assert.equal(second.remainingDistinctOutputs,2);assert.equal(new Set(calls).size,55);
  assert.ok(validIndependentPublication(second,now+1));
+});
+
+test("a full Judy live window archives only exact historical proof and drains new receipts",async()=>{
+ const priorRecords=Array.from({length:80},(_,i)=>({...r,id:"rec"+String(i).padStart(14,"0"),verifiedAt:now}));
+ const nextRecord={...r,id:"rec"+String(999).padStart(14,"0")};
+ const source={entries:[],resolved:[priorRecords[79],nextRecord]};
+ const b=bucket({schema:1,...nextRecord});
+ const attempted=[];
+ const next=await verifyIndependentPublication({ledger:source,prior:{verified:priorRecords},bucket:b,now:now+1,archive:async p=>{attempted.push(p.id);return true;}});
+ assert.equal(attempted.length,1);assert.equal(next.archived[0].id,priorRecords[0].id);
+ assert.equal(next.verified.length,80);assert.equal(next.remainingDistinctOutputs,0);
+ assert.equal(next.verifiedThisCycle,1);assert.equal(next.capacityLimited,false);
+ assert.ok(next.verified.some(p=>p.id===priorRecords[79].id));assert.ok(validIndependentPublication(next,now+1));
+ const failed=await verifyIndependentPublication({ledger:source,prior:{verified:priorRecords},bucket:b,now:now+1,archive:async()=>false});
+ assert.equal(failed.verified.length,80);assert.equal(failed.archived.length,0);
+ assert.equal(failed.archiveAttempted,16);assert.equal(failed.remainingDistinctOutputs,1);assert.equal(failed.capacityLimited,true);
+});
+test("archive requires immutable acknowledgement or identical historical readback, never overwrites",async()=>{
+ const proof={...r,verifiedAt:now};
+ let saved=null;
+ const b={async put(key,body,opts){assert.ok(key.endsWith(id+"/"+r.checkedAt+".json"));assert.equal(opts.onlyIf.etagDoesNotMatch,"*");
+   if(saved)return null;saved=JSON.parse(body);return {};},async get(){return {size:512,json:async()=>saved}}};
+ assert.equal(await archiveIndependentPublication(b,proof,now),true);
+ assert.equal(await archiveIndependentPublication(b,proof,now),true);
+ assert.equal(await archiveIndependentPublication(b,{...proof,verifiedAt:now+1},now+1),false);
 });
