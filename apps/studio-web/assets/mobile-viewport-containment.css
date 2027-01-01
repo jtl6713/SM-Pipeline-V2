@@ -31,3 +31,14 @@ pre, code { overflow-wrap:anywhere; }
   table { max-width:none; }
   h1, h2, h3, p, .subtitle, .description { overflow-wrap:break-word; }
 }
+/* Keep the menu, Home and logo tappable beside Help and Profile on phones. */
+@media (max-width: 760px) {
+  .topbar .topbar-leading { flex:0 0 auto; }
+  .topbar .studio-nav-toggle { flex:0 0 40px; width:40px; height:40px; }
+  .topbar .topbar-leading .brand-wrap .brand-studio-copy { display:none !important; }
+  .topbar .topbar-actions { flex:1 1 0; min-width:0; justify-content:flex-end; }
+  .topbar .topbar-help { flex:0 0 auto; }
+  .topbar .topbar-profile { flex:0 1 auto; min-width:0; }
+  .topbar .topbar-profile > span { display:none; }
+  .topbar .topbar-profile select { min-width:0; width:100%; max-width:100%; text-overflow:ellipsis; }
+}
