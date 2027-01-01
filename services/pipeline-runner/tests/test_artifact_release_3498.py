@@ -1,4 +1,5 @@
 import tempfile,unittest,json,sqlite3
+from contextlib import closing
 from pathlib import Path
 from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches,current_due_jobs,fast_release_allowed,stage_enrollment,projected_release_state
 
@@ -90,16 +91,16 @@ class TestReleaseSpool(unittest.TestCase):
                 self.assertIs(staged["drive_readback"],False)
                 return "pending_commit"
             self.assertEqual(reconcile_once(uncommitted,lambda p:self.fail("uncommitted release"),db),"pending")
-            with sqlite3.connect(db) as c:
+            with closing(sqlite3.connect(db)) as c, c:
                 self.assertEqual(c.execute("SELECT reason FROM release_outcomes").fetchone()[0],"canonical_pending_commit")
             # Simulate a later tick, after the authoritative finalization readback.
-            with sqlite3.connect(db) as c:
+            with closing(sqlite3.connect(db)) as c, c:
                 c.execute("UPDATE releases SET next_at=0")
             def verified_release(proof):
                 self.assertEqual(proof,p)
                 return True
             self.assertEqual(reconcile_once(lambda staged:True,verified_release,db),"recorded")
-            with sqlite3.connect(db) as c:
+            with closing(sqlite3.connect(db)) as c, c:
                 saved=json.loads(c.execute("SELECT payload FROM releases").fetchone()[0])
                 self.assertEqual(c.execute("SELECT reason FROM release_outcomes").fetchone()[0],"receipt_recorded")
             self.assertEqual(saved,p)
@@ -122,7 +123,7 @@ class TestReleaseSpool(unittest.TestCase):
                 p={k:v for k,v in fixture().items() if k not in ("canonical_readback","drive_readback")}
                 stage_enrollment(p,db)
                 self.assertEqual(reconcile_once(lambda p:outcome,lambda p:self.fail("unsafe release"),db),"protected")
-                with sqlite3.connect(db) as c:
+                with closing(sqlite3.connect(db)) as c, c:
                     self.assertEqual(c.execute("SELECT reason FROM release_outcomes").fetchone()[0],reason)
                 self.assertEqual(reconcile_once(lambda p:self.fail("protected replay"),lambda p:False,db),"idle")
 
