@@ -16650,7 +16650,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
             const job = await factoryBatchRead(env.STUDIO_MEDIA, profileId, requestId);
             if (job && (["queued", "running"].includes(job.status) ||
                 job.items.some(row=>row.status==="failed" && !factoryBatchFailureRouted(row) &&
-                  factoryBatchFailure(new Error(row.error || "")).supabaseOutage))
+                  (factoryBatchFailure(new Error(row.error || "")).supabaseOutage || isNativeGalleryCountFailure(row.error))))
                 && !factoryBatchQualitySignals(job).some(s => s.code === "QA-FACTORY-BATCH-DUPLICATE-ITEM")) {
               candidates.push({ profileId, requestId, job });
             }

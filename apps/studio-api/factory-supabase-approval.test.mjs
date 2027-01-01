@@ -57,7 +57,7 @@ function output(id, number, state = "Ready for Review") {
     updated_at: ISO,
   };
 }
-function mockSupabase(t, seed, { timeZone = "America/Chicago", missingSlides = false, audioIntent = null, audioLinks = [] } = {}) {
+function mockSupabase(t, seed, { timeZone = "America/Chicago", missingSlides = false, audioIntent = null, audioLinks = [], slideRevision = ISO } = {}) {
   const rows = seed.map(row => structuredClone(row)), calls = [];
   const savedFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = savedFetch; });
@@ -104,7 +104,7 @@ function mockSupabase(t, seed, { timeZone = "America/Chicago", missingSlides = f
       const row = rows.find(item => item.output_number === selectedNumber);
       return Response.json(row ? row.selected_assets.selected_clips.map((clip, i) => ({
         airtable_record_id: "native-test-slide-" + selectedNumber + "-" + i,
-        current_order: i + 1, deleted_from_carousel: false,
+        current_order: i + 1, deleted_from_carousel: false, updated_at: slideRevision,
         fields: {
           "Platform Output": [row.airtable_record_id],
           PO_Output_ID: [row.output_number],
@@ -755,4 +755,25 @@ test("winter Factory approval reserves Centennial Fountain in May with one scope
   assert.match(decodeURIComponent(reads[0].query), /scheduled_post_date=gt\.2027-05-01T05:00/);
   assert.match(mock.rows[0].scheduled_post_date, /^2027-05-/);
   assert.equal(mock.calls.filter(call => call.method === "PATCH").length, 1);
+});
+
+test("exact Quality count retry verifies unchanged original request and final slides", async t => {
+ const row={...output(IDS[1],8948),platform_output_type:"Facebook Photo Set",image_count:2,assets_ready_count:1,fb_publish_status:null};
+ const mock=mockSupabase(t,[row]);
+ await factorySupabaseApproveOutput(env,row.airtable_record_id,PROFILE_ID,{
+   requestId:"original_gallery_request",approvedByUserRecordId:"recAuthUser123456",
+   submittedAt:"2026-11-19T03:25:04Z",galleryCountRepair:true,policy,verifyImages:async r=>r,
+ });
+ assert.equal(mock.rows[0].assets_ready_count,2);
+ assert.equal(mock.rows[0].error_messages.SM_Factory_Supabase_Approval_Receipt.request_id,"original_gallery_request");
+ assert.equal(mock.calls.filter(c=>c.method==="PATCH").length,1);
+});
+test("Quality count retry rejects final slide changes after the original approval", async t => {
+ const row={...output(IDS[1],8948),platform_output_type:"Facebook Photo Set",image_count:2,assets_ready_count:1,fb_publish_status:null};
+ const mock=mockSupabase(t,[row],{slideRevision:"2026-11-20T03:25:04Z"});
+ await assert.rejects(factorySupabaseApproveOutput(env,row.airtable_record_id,PROFILE_ID,{
+   requestId:"original_gallery_request",approvedByUserRecordId:"recAuthUser123456",
+   submittedAt:"2026-11-19T03:25:04Z",galleryCountRepair:true,policy,verifyImages:async r=>r,
+ }),/unchanged original authenticated review/);
+ assert.equal(mock.calls.filter(c=>c.method==="PATCH").length,0);
 });
