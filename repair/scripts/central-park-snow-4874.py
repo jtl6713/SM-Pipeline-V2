@@ -1,7 +1,8 @@
-"""Make four titled, branded Central Park snow photos for #10921 and #10922 (#4874).
+"""Make four branded Central Park snow photos for #10921 and #10922 (#4874).
 
 Owner, Dec 31 2026: replace the autumn photos; both posts return to him for approval.
-Reads four public-domain (CC0) library photos and stores new public images. No post
+Reads four public-domain (CC0) library photos, which already carry
+their own titles, and stores new public images. No post
 is written, no provider is called.
 """
 import argparse, hashlib, io, json, os, sys
@@ -9,7 +10,7 @@ from pathlib import Path
 
 PROJECT = 'https://vkwvscgisqsbuwagdvtb.supabase.co'
 PARENT = 'recJhu1RjdxN0PMDr'
-# library id, Drive file, saved checksum, words on the slide
+# library id, Drive file, saved checksum, title already on the photo
 PHOTOS = [('122ff0c7-db9f-4025-a382-c90b8a598c98', '1JUCIosP57U_eDiuloVsXGLGYbL1zMRfd', '8d9ae42030c22c18c98d6658632ea8ca84025d053f31fa03239356883721fda8', 'Winter in Central Park'),
           ('f570c101-cdff-4ca7-8009-161017633a7e', '1j0U05LGWezg4ODTkZlCY2muFs5YoLIk8', 'b49384b10066578a73194b7e96c5d51d443e7fc871f8229d130795ba6cc388e7', 'Greywacke Arch, 2013'),
           ('287bc382-5ba8-4f85-af9b-df30b8ff485c', '1ybS8jgFJ3GfFslmr9wgxOW3rGDFZ7rGz', '29b754b146362617874acf7b029ef2ea15a44c50e753bed449cb2a28d8a49900', 'Cabinet Bridge, 2013'),
@@ -38,7 +39,6 @@ def main():
     from branding.watermark import FALLBACK_SMALL_WATERMARK_DRIVE_ID, apply_watermark_bytes
     from integrations.google_drive import GoogleDriveClient
     from integrations.r2_upload import R2UploadClient
-    from lettering.compositor import letter_jpeg_bytes
     from studio_produce import native_gallery as ng, workload_governor as governor
     need(os.environ['SUPABASE_URL'].rstrip('/') == PROJECT, 'canonical_project')
     need(governor.enabled() and not governor.recovery_read_only_active() and not governor.circuit_open(), 'governor_unavailable')
@@ -62,7 +62,7 @@ def main():
                 need(size == [1080, 1350], 'photo_size:%d' % order)
                 buf = io.BytesIO()
                 ImageOps.exif_transpose(image).convert('RGB').save(buf, 'JPEG', quality=95)
-            final = letter_jpeg_bytes(apply_watermark_bytes(buf.getvalue(), mark, output_format='jpeg'), title)
+            final = apply_watermark_bytes(buf.getvalue(), mark, output_format='jpeg')
             url, sha = ng._stage(uploader, final, PARENT)
             out.append({'order': order, 'id': record, 'drive': file_id, 'url': url, 'sha256': sha, 'source_sha256': source_sha, 'source_size': size})
     print('SNOW_SWAP_OUTCOME=' + json.dumps(out, separators=(',', ':')), flush=True)
