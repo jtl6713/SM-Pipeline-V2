@@ -1,1 +1,1 @@
-Window 1 ordinary R2 rec-owned previews; metadata shortlist and exact recoverable proof only. No new irreversible authorization or provider deletion. Preserve continuation receipt on host.
+6124 approved twenty key digest export; next R2 provider cursor after 684249f9a01d7c87ecbb43d4b99266e000f8352ea52dc9df650c07446f8e904f
