@@ -88,3 +88,47 @@ export function exactManualDraftManifest(existing, appended, selected) {
   // Preserve all retained source metadata, including ID, crop and timing.
   return selected.map((id, index) => ({ ...byId.get(id), order: index + 1 }));
 }
+
+// Only the held, exact Draft save can establish the protected operator marker
+// on an Idea that already owns a Production Request. The generic writer must
+// continue to strip that marker. Compare-and-set the raw canonical payload
+// while holding the same exact R2 lease as explicit lifecycle release.
+export async function commitHeldDraftIdeaSelection({idea,request,masters,scope,receipt,notes,assertOwned},{read,patch,shape,now=()=>new Date().toISOString()}) {
+  const fail=message=>Object.assign(new Error(message),{status:409});
+  if (!scope.expectedHoldAt || !idea?.revision || typeof assertOwned !== "function" ||
+      !sameManualMediaIds(manualDraftMediaIds(masters),scope.selected))
+    throw fail("Exact held Draft save revision is unavailable. Reopen Manage.");
+  const rows=await read(scope.ideaId);
+  const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  if (!row || row.airtable_record_id!==scope.ideaId || row.updated_at!==idea.revision ||
+      row.status!=="On Hold" || row.production_mode!=="automatic" || row.production_source!=="idea" ||
+      !row.content_profile_id || !row.payload || typeof row.payload!=="object" || Array.isArray(row.payload))
+    throw fail("Idea revision or hold changed before the selection could be confirmed. Reopen Manage.");
+  const current=shape(row);
+  try { assertManualDraftOwner(current,request,masters,scope); }
+  catch(error) { throw fail(error.message); }
+  const payload={...row.payload,
+    Studio_Matched_Media_Assets:[...scope.selected],
+    Studio_Photo_Match_JSON:JSON.stringify(receipt),
+    Studio_Photo_Wait_Status:receipt.action==="ready"?"Ready":"Waiting",
+    Studio_Candidate_Manual_Selection:true,
+    Studio_Idea_Arming_Receipt:null,
+    Production_Config_Notes:notes,
+  };
+  if (receipt.hold_at!==scope.expectedHoldAt || receipt.request_id!==request.id ||
+      !heldOperatorSelection({...current.fields,...payload},masters))
+    throw fail("Held Draft operator selection receipt is invalid.");
+  await assertOwned();
+  const saved=await patch(row,{payload,updated_at:now()});
+  const result=Array.isArray(saved)&&saved.length===1?saved[0]:null;
+  if (!result || result.airtable_record_id!==row.airtable_record_id || result.content_profile_id!==row.content_profile_id ||
+      !result.updated_at || result.status!==row.status || result.production_mode!==row.production_mode || result.production_source!==row.production_source)
+    throw fail("Idea changed before the exact media save was confirmed. Reopen Manage.");
+  const mapped=shape(result);
+  if (!heldAutomaticIdea(mapped.fields) || mapped.fields.Studio_Hold_At!==scope.expectedHoldAt ||
+      !heldOperatorSelection(mapped.fields,masters) ||
+      mapped.fields.Studio_Photo_Wait_Status!==payload.Studio_Photo_Wait_Status ||
+      mapped.fields.Studio_Idea_Arming_Receipt!=null)
+    throw fail("Idea selection and hold readback did not match. Reopen Manage.");
+  return mapped;
+}

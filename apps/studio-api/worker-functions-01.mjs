@@ -1,5 +1,5 @@
 import { buildDirectUploadAcceptance } from "./direct-production-handoff-sla.mjs";
-import { manualDraftSelectionInput, assertManualDraftOwner, exactManualDraftManifest, manualDraftMediaIds, sameManualMediaIds, heldAutomaticIdea, automaticDraftPhoto, heldAutomaticSelectionReceipt, heldOperatorSelection } from "./manual-draft-library-selection.mjs";
+import { manualDraftSelectionInput, assertManualDraftOwner, exactManualDraftManifest, manualDraftMediaIds, sameManualMediaIds, heldAutomaticIdea, automaticDraftPhoto, heldAutomaticSelectionReceipt, heldOperatorSelection, operatorSelectionMarker, commitHeldDraftIdeaSelection } from "./manual-draft-library-selection.mjs";
 import { photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { publicationSeason, inSeason } from "./seasonal-schedule.mjs";
 import { promotionReadAttempts } from "./submitted-approval-recovery.mjs";
@@ -22,7 +22,7 @@ import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligi
 import { canonicalArmingReceipt } from "./idea-production-handoff-sla.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
-import { supabaseRest, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, listSupabaseContentOutputRenderViews, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest, airtableShapedIdeaFromSupabase, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, listSupabaseContentOutputRenderViews, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt, finishedVideoTikTokDraftDelivered } from "./az-finished-staging.mjs";
 import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
 import { withOutputApprovalLock, withHeldIdeaDraftMediaLease } from "./output-approval-lease.mjs";
@@ -5038,6 +5038,8 @@ export async function restoreIdea(request, env, url, authorization) {
   // Only explicit release arms a complete operator-selected automatic draft.
   // Reuse the existing request-bound clock, not a new draft or submission.
   const curated = heldOperatorSelection(record.fields);
+  if (operatorSelectionMarker(record.fields) && !curated)
+    throw new HttpError(409,"Saved image selection is not fully confirmed. Reopen Manage and save before releasing the hold.");
   if (curated?.action === "ready" && curated.hold_at === f(record,"Studio_Hold_At")) {
     const parent = await loadAuthorizedProductionRequest(env, curated.request_id, authorization);
     if (!heldOperatorSelection(record.fields,item4AssetManifest(parent)) || f(parent,"Request_Status")!=="Draft" ||
@@ -8865,17 +8867,29 @@ export async function attachItem4LibraryAssets(request, env, url, authorization,
     if (assertOwned) await assertOwned();
     let saved;
     try {
-      saved = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
-        method: "PATCH",
-        body: JSON.stringify({ fields: {
-          Studio_Matched_Media_Assets: scope.selected,
-          Studio_Photo_Match_JSON: operatorReceipt ? JSON.stringify(operatorReceipt) : null,
-          Studio_Photo_Wait_Status: operatorReceipt ? (operatorReceipt.action === "ready" ? "Ready" : "Waiting") : "Not Needed",
-          ...(operatorReceipt ? { Studio_Candidate_Manual_Selection: true, Studio_Idea_Arming_Receipt: null } : {}),
-          Production_Config_Notes: mergeIdeaProductionNotes(f(idea, "Production_Config_Notes"), undefined, scope.selected),
-        }, typecast: true }),
-      });
+      const notes=mergeIdeaProductionNotes(f(idea, "Production_Config_Notes"), undefined, scope.selected);
+      if (operatorReceipt) {
+        const select="airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at,production_mode,production_source";
+        const path="idea_candidates?airtable_record_id=eq."+encodeURIComponent(idea.id);
+        saved=await commitHeldDraftIdeaSelection({idea,request:confirmed,masters:item4AssetManifest(confirmed),scope,receipt:operatorReceipt,notes,assertOwned},{
+          read:()=>supabaseRest(env,path+"&select="+select+"&limit=2"),
+          patch:(row,body)=>supabaseRest(env,path+"&content_profile_id=eq."+encodeURIComponent(row.content_profile_id)+
+            "&updated_at=eq."+encodeURIComponent(row.updated_at)+"&status=eq.On%20Hold&production_mode=eq.automatic&production_source=eq.idea&select="+select,
+            {method:"PATCH",body,headers:{Prefer:"return=representation"}}),
+          shape:airtableShapedIdeaFromSupabase,
+        });
+      } else {
+        saved = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id, {
+          method: "PATCH",
+          body: JSON.stringify({ fields: {
+            Studio_Matched_Media_Assets:scope.selected,
+            Studio_Photo_Match_JSON:null,Studio_Photo_Wait_Status:"Not Needed",
+            Production_Config_Notes:notes,
+          }, typecast: true }),
+        });
+      }
     } catch (error) {
+      if (error?.status===409) throw error;
       throw new HttpError(503, "Draft media saved, but Idea media links were not confirmed. Reopen Manage and save again.");
     }
     const mapped = (await enrichIdeaAssignedMediaKinds(env, [mapIdea(saved)]))[0];
