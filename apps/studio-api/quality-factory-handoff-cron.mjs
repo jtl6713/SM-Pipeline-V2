@@ -3,6 +3,7 @@ import {
   scanRecentProductionFactoryHandoffs,
   matchesStaleTikTokReviewSignature,
 } from "./quality-factory-handoff.mjs";
+import {recordDailyJudyAcceptance} from "./quality-acceptance-ledger-5787.mjs";
 import {retryHeartbeatReceipt} from "./recovery-heartbeat-watchdog.mjs";
 import {readCustomerRecoveryWorklist,selectCustomerRecoveryTargets,settleCustomerRecoverySignals} from "./customer-production-recovery.mjs";
 import {recordQualityFactoryActivity,readQualityFactoryActivity,selectRetainedQualityCases} from "./quality-factory-activity-5787.mjs";
@@ -204,7 +205,10 @@ export async function runQualityFactoryHandoffCron({activityBucket,...options}={
         });
       } catch {console.warn("QUALITY_LIFECYCLE_GOVERNANCE unavailable");}
       const observation={startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations,retainedTargets};
-      const status=await retryHeartbeatReceipt(()=>recordQualityFactoryActivity(activityBucket,observation),outcome=>console.info("QA_HEARTBEAT_RETRY_5787",JSON.stringify(outcome)));
+      const status=await retryHeartbeatReceipt(()=>recordQualityFactoryActivity(activityBucket,observation,Date.now(),async state=>{
+        const daily=await recordDailyJudyAcceptance(activityBucket,state);
+        console.info("JUDY_ACCEPTANCE_DAY_5787",daily);
+      }),outcome=>console.info("QA_HEARTBEAT_RETRY_5787",JSON.stringify(outcome)));
       if(status!=="recorded")console.warn("QA_FACTORY_ACTIVITY_5787",status);
       else if(customerTargets.length){
         try{
