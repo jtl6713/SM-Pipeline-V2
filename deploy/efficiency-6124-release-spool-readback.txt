@@ -7,3 +7,5 @@ Jan 1 use minimal canonical read settings; independently correlate each post-cut
 Jan 1 post-6184 physical-only readback; no legacy claim replay, no database calls, no service restart.
 
 Jan 1 post-6197 exact native outcome ledger readback; current owners only; no legacy replay, no provider or DB network calls, no restart. New enrollment timestamps and physical linkage are not proof of precommit origin or executor identity.
+
+Jan 1 bounded post-6216 readback with sanitized terminal diagnostics and exact Ops job identity; read-only, no database calls or mutation, no restart.
