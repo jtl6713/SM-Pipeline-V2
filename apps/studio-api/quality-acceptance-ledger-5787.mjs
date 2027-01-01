@@ -30,7 +30,17 @@ export function mergeDailyJudyAcceptance(previous,state){
  const date=day(at),old=previous;
  if(old&&(old.schema!==1||old.day!==date||!time(old.firstSettledAt)||!time(old.lastSettledAt)||!validCount(old.cycles)||old.lastSettledAt>=at||
   !Array.isArray(old.admission)||old.admission.length>CAP||!Array.isArray(old.factory)||old.factory.length>CAP||!Array.isArray(old.publication)||old.publication.length>CAP))return null;
+ if(old&&["openingIds","closingIds","seenIds"].some(k=>old[k]!=null&&(!Array.isArray(old[k])||old[k].length>CAP||!old[k].every(record)||new Set(old[k]).size!==old[k].length)))return null;
  const current=cases(state),e=g.admission?.eventDriven;
+ const closingIds=[...new Set(state.cases.filter(c=>record(c.requestId)).map(c=>c.requestId))].sort();
+ // Legacy first-day summaries lacked opening identities; do not reconstruct
+ // unknown arrivals or exits from counts. Future day keys carry exact identities.
+ const openingIds=old?(Array.isArray(old.openingIds)?old.openingIds:null):closingIds;
+ const seenIds=old&&Array.isArray(old.seenIds)?old.seenIds:openingIds??[];
+ const observedIds=[...new Set([...seenIds,...closingIds])].sort();
+ const clipped=old?.caseIdentityCoverageLimited===true||observedIds.length>CAP;
+ const arrivals=openingIds&&!clipped?observedIds.filter(id=>!openingIds.includes(id)).length:null;
+ const disappeared=openingIds&&!clipped?observedIds.filter(id=>!closingIds.includes(id)).length:null;
  const admission=(e?.cases||[]).filter(r=>record(r.idea_id)&&record(r.profile_id)&&typeof r.selection_revision==="string"&&r.selection_revision.length<=80&&
   typeof r.source==="string"&&r.source.length<=80&&["within_60s","late","pending","overdue_unverified"].includes(r.status)&&time(Date.parse(r.armed_at))&&day(Date.parse(r.armed_at))===date)
   .map(r=>({ideaId:r.idea_id,profileId:r.profile_id,revision:r.selection_revision,source:r.source,requestId:record(r.request_id)?r.request_id:null,
@@ -54,8 +64,9 @@ export function mergeDailyJudyAcceptance(previous,state){
   checkedCycles:(old?.checkedCycles??0)+(a.status==="checked"?1:0),
   allOwnersObservedCycles:(old?.allOwnersObservedCycles??0)+(observedOwners===5?1:0),
   maxGapStages:Math.max(old?.maxGapStages??0,gaps),scope:g.scope,opening:old?.opening??current,closing:current,
+  openingIds,closingIds,seenIds:observedIds.slice(0,CAP),caseIdentityCoverageLimited:clipped||!openingIds,distinctObservedArrivals:arrivals,disappearedNotVerifiedExits:disappeared,
   lastStageCounts:stageCounts,admission:admitted.rows,factory:factories.rows,publication:publications.rows,
-  coverageLimited:!!(old?.coverageLimited||state.coverageLimited||e?.coverageLimited||pub.capacityLimited||f.capacityLimited||admitted.limited||factories.limited||publications.limited),
+  coverageLimited:!!(old?.coverageLimited||clipped||!openingIds||state.coverageLimited||e?.coverageLimited||pub.capacityLimited||f.capacityLimited||admitted.limited||factories.limited||publications.limited),
   unresolvedPublicationReceipts:pub.remainingDistinctOutputs??null,wholeRequestClearance:false,commercialAcceptance:false};
 }
 export async function recordDailyJudyAcceptance(bucket,state){

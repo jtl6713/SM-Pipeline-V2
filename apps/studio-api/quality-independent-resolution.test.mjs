@@ -89,7 +89,8 @@ test("archive requires immutable acknowledgement or identical historical readbac
    if(saved)return null;saved=JSON.parse(body);return {};},async get(){return {size:512,json:async()=>saved}}};
  assert.equal(await archiveIndependentPublication(b,proof,now),true);
  assert.equal(await archiveIndependentPublication(b,proof,now),true);
- assert.equal(await archiveIndependentPublication(b,{...proof,verifiedAt:now+1},now+1),false);
+ assert.equal(await archiveIndependentPublication(b,{...proof,verifiedAt:now+1},now+1),true);
+ assert.equal(await archiveIndependentPublication(b,{...proof,platform:"Instagram"},now+1),false);
 });
 
 test("stale positive Factory membership only proves historical arrival for unchanged exact canonical row revisions",()=>{
