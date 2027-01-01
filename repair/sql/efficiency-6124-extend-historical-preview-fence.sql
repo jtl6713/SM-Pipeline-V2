@@ -14,7 +14,7 @@ declare
 begin
   select array_agg(x order by x) into wanted from unnest(prior||added) x;
   select array_agg(c.relname::text order by c.relname) into actual from pg_class c join pg_namespace s on s.oid=c.relnamespace where s.nspname='public' and c.relkind in ('r','p');
-  if actual is distinct from wanted then raise exception 'historical preview scope changed'; end if;
+  if cardinality(actual) is distinct from cardinality(wanted) or not (actual @> wanted and wanted @> actual) then raise exception 'historical preview scope changed'; end if;
   select count(*) into fenced from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace s on s.oid=c.relnamespace where s.nspname='public' and c.relname=any(prior) and not t.tgisinternal and t.tgname='historical_preview_3498' and t.tgenabled='A' and t.tgtype=21 and t.tgfoid='sm_asset_lifecycle.guard_historical_preview_3498()'::regprocedure and encode(t.tgargs,'escape')=array_to_string(hashes,chr(92)||'000')||chr(92)||'000';
   if fenced<>38 then raise exception 'prior fence changed'; end if;
   select coalesce(sum(pg_total_relation_size(c.oid)),0) into allocated from pg_class c join pg_namespace s on s.oid=c.relnamespace where s.nspname='public' and c.relname=any(added);
