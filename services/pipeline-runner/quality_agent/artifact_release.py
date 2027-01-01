@@ -128,7 +128,7 @@ def production_tick(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
 
 
 def projected_release_matches(p,rest):
-    """Exact one-row, nine scalar/JSON-key fields; never fetch the wide output.
+    """Exact one-row, seven scalar/JSON-key fields; never fetch the wide output.
     Typed canonical identity must be present and agree with the spool; missing
     values are protected rather than guessed from stale legacy JSON.
     """
@@ -147,12 +147,39 @@ def projected_release_matches(p,rest):
         and r["drive_id"]==p["drive_file_id"] and r["preview_key"]==p["preview_key"]
         and r["studio_preview_url"]=="https://media.chicagoshining.com/"+p["preview_key"])
 
+def current_due_jobs(path,health,now=None):
+    """Choose only exact live completed renderer owners; old/restarted jobs
+    cannot block the private-temp lane's FIFO. No remote DB scan."""
+    now=time.time() if now is None else now
+    rows=health.get("remotionJobs") if isinstance(health,dict) else None
+    if health.get("ok") is not True or health.get("service")!="SM Pipeline V2 Remotion Render Server" or not isinstance(rows,list) or len(rows)>2000:
+        raise RuntimeError("renderer_owner_population_unavailable")
+    ids=[]
+    for r in rows:
+        j=r.get("jobId") if isinstance(r,dict) else None
+        if (isinstance(j,str) and re.fullmatch(r"job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}",j)
+            and r.get("status")=="completed" and not r.get("holdsRemotionSlot")
+            and re.fullmatch(r"managed-v1-"+re.escape(j)+r"-[a-f0-9]{32}\.mp4",str(r.get("filename") or ""))):
+            ids.append(j)
+    if len(set(ids))!=len(ids):raise RuntimeError("duplicate_renderer_owner")
+    candidates=[]
+    with closing(connection(path)) as db:
+        for i in range(0,len(ids),200):
+            group=ids[i:i+200]
+            query="SELECT job,created FROM releases WHERE state='pending' AND next_at<=? AND job IN ("+",".join("?" for _ in group)+") ORDER BY created,job LIMIT ?"
+            candidates.extend((r["created"],r["job"]) for r in db.execute(query,[now,*group,MAX_OWNER_SCOPE]))
+    return [j for _,j in sorted(candidates)[:MAX_OWNER_SCOPE]]
+
 def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
     # Fresh canonical readback; existing adapter is Supabase-only.
     from airtable.client import AirtableClient
     from airtable.constants import PLATFORM_OUTPUTS_TABLE
     from integrations.google_drive import GoogleDriveClient
     from render.remotion_client import RemotionClient
+    if eligible_jobs is None:
+        if not snapshot(path).get("pending"):return {"idle":1}
+        eligible_jobs=current_due_jobs(path,RemotionClient("http://127.0.0.1:3333").get_health())
+        if not eligible_jobs:return {"no_current_owner":1}
     client=AirtableClient()
     def verify(p):
         from supabase_reads import runner_table_read_source
