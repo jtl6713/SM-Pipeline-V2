@@ -30,7 +30,7 @@ test("auth, prefix and cursor fail closed",async()=>{
 });
 
 
-for (const fencedHash of ["05b7cc036881e25fdf5470a960bee0ea858f04b812371a8fa14cfd03b3995fe8","27f8b20651d5b60f9ccbe7a7d8873eb20266b2e62c97efd7bdd753f61f0b3235","0173cb75e31402fac7ec70c43afd5ca784de4d2937f624db31be181e9a9d7c77"]) test("exact historical fence denies mutation and mixed delete "+fencedHash.slice(0,8),async()=>{
+for (const fencedHash of ["05b7cc036881e25fdf5470a960bee0ea858f04b812371a8fa14cfd03b3995fe8","27f8b20651d5b60f9ccbe7a7d8873eb20266b2e62c97efd7bdd753f61f0b3235","0173cb75e31402fac7ec70c43afd5ca784de4d2937f624db31be181e9a9d7c77","01bd4622dfaa70415575dba5893f6e73b0b124583b35142056d932eff5d7f88d"]) test("exact historical fence denies mutation and mixed delete "+fencedHash.slice(0,8),async()=>{
   const fixture="studio/previews/recFixture/jobs/old.mp4";
   const hash=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(fixture))).toString("hex");
   // Replace only one production hash in synthetic source. No production IO.
@@ -44,6 +44,7 @@ for (const fencedHash of ["05b7cc036881e25fdf5470a960bee0ea858f04b812371a8fa14cf
   assert.deepEqual(health.historical_write_fence_3498,{version:1,key_count:3,deletion_authority:false});
   assert.deepEqual(health.historical_write_fence_6124,{version:1,key_count:2,deletion_authority:false});
   assert.deepEqual(health.historical_write_fence_6124_twenty,{version:1,key_count:20,deletion_authority:false});
+  assert.deepEqual(health.historical_write_fence_6124_standing,{version:1,key_count:41,deletion_authority:false});
   for(const [method,action] of [["PUT",""],["POST","mpu-create"],["PUT","mpu-part"],["POST","mpu-complete"],["POST","mpu-abort"]]){
     assert.equal((await invoke(method,"/",{key:fixture,action})).status,409);
     assert.equal((await invoke(method,"/",{key:"/"+fixture,action})).status,409);
