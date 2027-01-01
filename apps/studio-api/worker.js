@@ -23,6 +23,7 @@ import {runRecoveryPriorityIdeas,runRecoveryPriorityProduction,runRecoveryPriori
 import {guardedReadyDispatchOptions} from "./ready-production-dispatch-budget.mjs";
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
+import { readNextHome } from "./studio-next-home.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request, resolveProtectedHomeProofProfiles } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
@@ -1656,7 +1657,8 @@ export default {
           // Previous release: 0.10.1572-manual-web-photo-names
           // Previous release: 0.10.1573-manual-draft-media-save
           // Previous release: 0.10.1577-temporary-manual-release-5787
-          version: "0.10.1609-native-judy-orphan-routing",
+          // Previous release: 0.10.1609-native-judy-orphan-routing
+          version: "0.10.1610-studio-next-home-6221",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -2588,6 +2590,16 @@ export default {
       }
       if (!authorization.authorized) {
         throw new HttpError(403, authorization.authorization_error || "Studio membership required");
+      }
+
+      // New Studio home (#6221): one aggregated read, no writes.
+      if (url.pathname === "/api/next/home") {
+        if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+        try { return respond(request, env, await readNextHome(env, authorization)); }
+        catch (error) {
+          console.warn("next home summary unavailable", String(error?.message || error).slice(0, 200));
+          throw new HttpError(503, "Your pipeline numbers can't be loaded right now");
+        }
       }
 
 
