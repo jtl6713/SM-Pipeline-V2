@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { getHome, groupIdeas, jarView } from "./app.js";
+import { each, getHome, groupIdeas, jarView, outcome, send } from "./app.js";
 
 const profile = (count, target = 400) => ({ count, target, in_production: 0, ready_for_approval: 0, scheduled: count });
 test("status follows fill against the target", () => {
@@ -22,8 +22,19 @@ test("an expired sign-in and a failed read are errors, never an empty pipeline",
   await assert.rejects(getHome(async () => ({ ok: false, status: 503, json: async () => ({ error: "Down" }) })), /Down/);
   await assert.rejects(getHome(async () => ({ ok: true, status: 200, json: async () => ({}) })));
 });
-test("view only: one GET, no writes, no timers", () => {
+test("one failed idea is reported and the others still count", async () => {
+  const seen = [];
+  const failed = await each([1, 2, 3, 4, 5], async n => { seen.push(n); if (n === 2) throw new Error("Idea changed"); });
+  assert.equal(seen.length, 5);
+  assert.deepEqual(failed.map(f => f.item), [2]);
+  assert.equal(outcome("Approved", 5, failed).text, "Approved 4 ideas. 1 didn't go through: Idea changed.");
+  assert.equal(outcome("Approved", 1, []).text, "Approved 1 idea.");
+});
+test("writes go only to the new Studio's own routes, as JSON", async () => {
+  let call;
+  await send("POST", "ideas", { text: "x" }, async (path, options) => { call = [path, options.method, options.headers["Content-Type"], options.body]; return { ok: true, json: async () => ({ ok: true }) }; });
+  assert.deepEqual(call, ["/api/next/ideas", "POST", "application/json", '{"text":"x"}']);
   const source = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  assert.equal(source.match(/"\/api\//g).length, 1);
-  assert.doesNotMatch(source, /method:|setInterval|localStorage|innerHTML/);
+  assert.deepEqual([...new Set(source.match(/"\/api\/[^"]*"/g))].sort(), ['"/api/next/"', '"/api/next/home"']);
+  assert.doesNotMatch(source, /setInterval|localStorage|innerHTML/);
 });
