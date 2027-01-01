@@ -465,3 +465,53 @@ test("legacy #3111-shaped selected narrated video with absent sourcing preferenc
  assert.equal(row.payload.Studio_Selected_VO_Pending.status,"queued");
  assert.equal((await run()).queued,0);assert.equal(writes,1);
 });
+
+test("ordinary autonomous scan qualifies ten independent Ideas in three-wide waves without overshooting or extra inventory reads",async()=>{
+ const at=Date.parse("2026-12-30T14:30:00Z"),profile=rec(200);
+ const ideaIds=Array.from({length:14},(_,i)=>rec(8000+i));
+ const rows=ideaIds.map((id,i)=>{
+   const selected=Array.from({length:6},(_,j)=>rec(9000+i*10+j));
+   const payload=chicagoBalanced(profile,selected,null);
+   payload.Studio_Matched_Media_Assets=selected;
+   payload.Production_Config_Notes="media_asset_ids="+selected.join(",");
+   return {airtable_record_id:id,content_profile_id:profile,updated_at:revision,payload};
+ });
+ // One duplicate result is suppressed; a held Idea uses no authorization/
+ // catalog work, and the success budget still reaches ten other identities.
+ rows[1].payload.Studio_Hold_At="2026-12-30T14:00:00Z";
+ const commits=[],inFlight=new Set();let maxInFlight=0,reads=0,assetReads=0;
+ const opts={authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,now:()=>at,limit:10,
+   rest:async(_e,url)=>{reads++;assert.match(url,/order=airtable_record_id.asc&limit=100$/);return [rows[0],...rows];},
+   shape:row=>({id:row.airtable_record_id,fields:row.payload}),
+   resolveProfile:async(_e,id)=>id,readProfile:async(_e,id)=>({id,fields:profileFields}),
+   openRequests:async(_e,id)=>{assert.ok(!inFlight.has(id));inFlight.add(id);maxInFlight=Math.max(maxInFlight,inFlight.size);
+     await new Promise(r=>setTimeout(r,1));inFlight.delete(id);return [];},
+   readAssetFamily:async(_e,ids)=>{assetReads++;return ids.map(id=>asset(id,profile,{Asset_Role:"Raw Photo",Location:"Chicago",Raw_Source_Eligibility:null}));},
+   commit:async(_e,args)=>{commits.push(args.ideaId);return {fields:{Studio_Selected_VO_Pending:{status:"queued"}}};}};
+ const result=await reconcileAutomaticNarratedIdeas(env,opts);
+ assert.deepEqual(result,{examined:10,queued:10,errors:0});
+ assert.equal(maxInFlight,3);assert.equal(reads,1);assert.equal(assetReads,10);
+ assert.equal(new Set(commits).size,10);assert.ok(!commits.includes(ideaIds[1]));
+ assert.equal(inFlight.size,0);
+ const before=reads;
+ assert.deepEqual(await reconcileAutomaticNarratedIdeas(env,{...opts,limit:11}),{status:"scope_or_health_unverified"});
+ assert.equal(reads,before);
+});
+
+test("ordinary autonomous qualification stops launching waves when the shared health fence closes",async()=>{
+ const at=Date.parse("2026-12-30T14:30:00Z"),profile=rec(200);
+ const rows=Array.from({length:6},(_,i)=>{
+  const selected=Array.from({length:5},(_,j)=>rec(12000+i*10+j));
+  const payload=chicagoBalanced(profile,selected,null);
+  payload.Studio_Matched_Media_Assets=selected;
+  payload.Production_Config_Notes="media_asset_ids="+selected.join(",");
+  return {airtable_record_id:rec(13000+i),content_profile_id:profile,updated_at:revision,payload};
+ });
+ let healthy=true,commits=0,reads=0,profiles=0;
+ const result=await reconcileAutomaticNarratedIdeas(env,{authorization:actor,authorizedProfiles:[{id:profile}],rejectReason:reject,
+  now:()=>at,limit:10,healthy:()=>healthy,rest:async()=>{reads++;return rows;},
+  shape:row=>({id:row.airtable_record_id,fields:row.payload}),resolveProfile:async(_e,id)=>id,
+  readProfile:async(_e,id)=>{profiles++;if(profiles===3)healthy=false;return {id,fields:profileFields};},
+  openRequests:async()=>[],readAssetFamily:async(_e,ids)=>ids.map(id=>asset(id,profile)),commit:async()=>{commits++;}});
+ assert.equal(result.queued,0);assert.equal(commits,0);assert.equal(reads,1);assert.equal(profiles,3);
+});

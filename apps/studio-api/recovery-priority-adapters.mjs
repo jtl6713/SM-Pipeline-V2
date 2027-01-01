@@ -31,6 +31,7 @@ async function reconcileAgentSettlement(...args){
 }
 import {runNormalCapacityMaintenance} from './normal-capacity-maintenance.mjs';
 import {reconcileAutomaticNarratedIdeas} from './automatic-narrated-idea-readiness.mjs';
+import {POST_INCIDENT_IDEA_BATCH_MAX} from './recovery-ideas-incident-4874.mjs';
 import {recordIdeaQualificationObservations} from './recovery-shadow-idea-qualification.mjs';
 import {item4PulseStudioProduceJob,resolveStudioCronAuthorization,resolveAuthorizedContentProfiles,ideaLibraryRejectReason} from './worker-functions-01.mjs';
 import {studioHealPromotedMissingFanout,studioActivePipelineSettings} from './worker-functions-03.mjs';
@@ -78,7 +79,7 @@ export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legac
   }
   const observations=[];
   const result=await reconcileAutomaticNarratedIdeas(env,{authorization,authorizedProfiles,rejectReason:ideaLibraryRejectReason,
-   healthy,exactIdeaIds,readAssetFamily:readSupabaseExactMediaFamily,...(exactIdeaIds?{limit:exactIdeaIds.length}:{}),observeQualification:r=>{if(observations.length<64)observations.push(r);}});
+   healthy,exactIdeaIds,readAssetFamily:readSupabaseExactMediaFamily,limit:exactIdeaIds?exactIdeaIds.length:POST_INCIDENT_IDEA_BATCH_MAX,observeQualification:r=>{if(observations.length<64)observations.push(r);}});
   if(observations.length)try{await recordIdeaQualificationObservations(env.STUDIO_MEDIA,'narrated',observations);}catch{/* observation is not a mutation receipt */}
   return result;
  };
