@@ -5,7 +5,8 @@ import { manualDraftSelectionInput, assertManualDraftOwner, exactManualDraftMani
 import { photoReadyUnmaterializedPlanRows } from "./photo-ready-auto-route.mjs";
 import { publicationSeason, inSeason } from "./seasonal-schedule.mjs";
 import { promotionReadAttempts, reserveRecoveredSelectedPhotoProducerWake } from "./submitted-approval-recovery.mjs";
-import {classifyCustomerRecovery,recordCustomerRecoverySignals,readCustomerRecoveryWorklist,selectProductionOwnerTargets,productionIncidentSignal} from "./customer-production-recovery.mjs";
+import {classifyCustomerRecovery,recordCustomerRecoverySignals,readCustomerRecoveryWorklist,selectProductionOwnerTargets,selectUnroutedQualityProductionTargets,productionIncidentSignal} from "./customer-production-recovery.mjs";
+import {readQualityFactoryActivity} from "./quality-factory-activity-5787.mjs";
 import { producerOwnsMetaGallery4522, completedMetaGallery4522, legacyOwnedGalleryPendingReview4522 } from "./native-gallery-lifecycle-4522.mjs";
 import { automaticIdeaRouteDefaults } from "./idea-auto-selected-admission.mjs";
 import { isUnapprovedProductionOutput } from "./preapproval-publish-guard.mjs";
@@ -13451,6 +13452,13 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
     try{
       const worklist=await readCustomerRecoveryWorklist(env.STUDIO_MEDIA,now);
       accountable=selectProductionOwnerTargets(worklist.cases,Math.min(2,Math.max(0,candidateLimit-1)),now);
+      const capacity=Math.min(4,Math.max(0,candidateLimit-1-accountable.length));
+      if(capacity){
+        // One bounded existing-state R2 read; canonical exact requests still
+        // consume the same maxCandidates slots, not additional discovery.
+        const q=(await readQualityFactoryActivity(env.STUDIO_MEDIA,now))?.state;
+        accountable.push(...selectUnroutedQualityProductionTargets(q,worklist.cases,capacity,now,Number.isFinite(scheduledAt)&&scheduledAt>0?Math.floor(scheduledAt/300000):Math.floor(now/300000)));
+      }
     }catch{console.warn("PRODUCTION_SLA_P0","owner_worklist_unavailable");}
   }
   const ownerIds=new Set(accountable.map(t=>t.requestId));
@@ -13489,14 +13497,15 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
 
       if(ownerIds.has(requestId)){
         const target=accountable.find(t=>t.requestId===requestId);
-        if(target?.jobId!==job?.job_id){
+        if(target?.jobId&&target.jobId!==job?.job_id){
           pulses.push({key:"STUDIO_PRODUCE",request:requestId,skipped:"accountability_job_identity_changed"});
           continue;
         }
         const live=classifyCustomerRecovery({request:record,job,now});
-        const signal=incidentFor(record,job,{reason:live.status==="system_attention"?live.reason:target.reason},"production_owner",true);
+        const reason=live.status==="system_attention"?live.reason:target.reason;
+        const signal=reason?incidentFor(record,job,{reason},"production_owner",true):null;
         if(signal)customerSignals.push(signal);
-        pulses.push({key:"STUDIO_PRODUCE",request:requestId,accountability:"exact_owner_inspection",execution_claim_verified:false,
+        pulses.push({key:"STUDIO_PRODUCE",request:requestId,accountability:signal?"exact_owner_inspection":"quality_routed_identity_or_blocker_unverified",execution_claim_verified:false,
           next_action:"reconcile_exact_dependency_and_verify_factory",replayed:false});
         continue;
       }
