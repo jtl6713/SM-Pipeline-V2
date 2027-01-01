@@ -123,3 +123,14 @@ test("new positive Factory receipt prioritizes one retained exact canonical requ
  assert.deepEqual(selectPositiveFactoryProjectionTargets({cases:[state.cases[0],{...state.cases[0],contentId:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}]},projection,at),[]);
  assert.deepEqual(selectPositiveFactoryProjectionTargets({cases:[state.cases[0]],governance:{independentVerification:{factory:{milestones:[{requestId:id,contentId,factoryVisibilityVerified:true,verifiedAt:at}]}}}},projection,at),[]);
 });
+
+test("Overdue active Production cases skip the historical 24h cooldown, exact identity only",async()=>{
+ const {selectOverdueProductionCases}=await import("./quality-factory-activity-5787.mjs");
+ const time=Date.parse("2027-01-01T16:00:00Z");
+ const a={requestId:"recAAAAAAAAAAAAAA",contentId:"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",firstSeen:time-8*3600000,lastStatus:"repair_required",lastStage:"produce",lastReinspectionAt:time-2*3600000};
+ const b={...a,requestId:"recBBBBBBBBBBBBBB",lastReinspectionAt:time-1*3600000};
+ const c={...a,requestId:"recCCCCCCCCCCCCCC",lastStage:"factory"};
+ assert.deepEqual(selectOverdueProductionCases({cases:[b,c,a]},time).map(c=>c.requestId),[a.requestId,b.requestId]);
+ assert.equal(selectOverdueProductionCases({cases:[{...a,lastReinspectionAt:time-5*60000},c]},time).length,0);
+ assert.equal(selectOverdueProductionCases({cases:[a,{...a,contentId:"bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"}]},time).length,0);
+});
