@@ -1,0 +1,102 @@
+name: Efficiency 6124 protected published delivery byte proof
+on:
+  pull_request:
+    paths: ['repair/scripts/efficiency-6124-published-delivery-proof.py','.github/workflows/efficiency-6124-published-delivery-proof.yml','deploy/efficiency-6124-published-delivery-proof.json']
+  push:
+    branches: [main]
+    paths: ['deploy/efficiency-6124-published-delivery-proof.json']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('efficiency6124-delivery-check-{0}',github.event.pull_request.number) || 'issue3498-r2-public-retire' }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 repair/scripts/efficiency-6124-published-delivery-proof.py --self-test
+      - run: jq -e '.schema==1 and .scope=="published_delivery_copy_proof_only" and (.owners|length)<=25' deploy/efficiency-6124-published-delivery-proof.json
+  proof:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Exact retained deliverable and local recovery byte proof only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          BASE="https://ops.chicagoshining.com"
+          selected=""
+          for auth_attempt in $(seq 1 12); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --connect-timeout 10 --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                selected="$candidate"; break
+              fi
+            done
+            [[ -z "$selected" ]] || break
+            sleep 10
+          done
+          test -n "$selected"
+          echo "::add-mask::$selected"
+          python3 - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          commit=os.environ["GITHUB_SHA"];assert re.fullmatch(r"[0-9a-f]{40}",commit)
+          paths=["repair/scripts/efficiency-6124-published-delivery-proof.py","repair/scripts/issue3498-r2-worker-inventory.py","repair/scripts/issue3498-r2-quarantine-stage.py","deploy/efficiency-6124-published-delivery-proof.json"]
+          variables=["$proof","$inv","$q","$scope"]
+          command="$ErrorActionPreference='Stop';"
+          for path,var in zip(paths,variables):
+              digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+              url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
+              command+=f"{var}=Join-Path $env:TEMP ('effdelivery-'+[guid]::NewGuid()+'.py');Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {var} -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};"
+          command+="try{& python -u $proof $inv $q $scope;if($LASTEXITCODE -ne 0){throw 'proof_failed'}}finally{Remove-Item -LiteralPath $proof,$inv,$q,$scope -Force -ErrorAction SilentlyContinue}"
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          for attempt in $(seq 1 40); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            [[ "$code" == 409 ]] || break
+            sleep 5
+          done
+          echo "ops_submit_http=$code"
+          [[ "$code" == 200 || "$code" == 202 ]]
+          job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+          for tick in $(seq 1 180); do
+            if ! curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json; then sleep 5; continue; fi
+            state=$(jq -r '.job.status // empty' /tmp/status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then
+              echo "ops_terminal=$state"
+              test "$state" == ok
+              break
+            fi
+            sleep 5
+          done
+          [[ "$state" == ok ]]
+          for i in $(seq 1 12); do
+            if python3 - <<'PY'
+          import json
+          from pathlib import Path
+          log=json.loads(Path('/tmp/status.json').read_text())['job'].get('log') or ''
+          found={}
+          for chunk in log.split('EFFICIENCY6124_DELIVERY_PROOF=')[1:]:
+              try:
+                  r,_=json.JSONDecoder().raw_decode(chunk.lstrip())
+                  if r.get('removed')==0 and r.get('protected')==r.get('staged') and 0<=r['staged']<=8 and r['bytes']<=1024**3 and r['canonical_rows']<=25 and r['canonical_bytes']<65536:found[json.dumps(r,sort_keys=True)]=r
+              except (ValueError,AttributeError,KeyError):pass
+          assert len(found)==1
+          print('EFFICIENCY6124_DELIVERY_VERIFIED='+json.dumps(next(iter(found.values())),separators=(',',':')))
+          PY
+            then exit 0; fi
+            sleep 5
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+          done
+          exit 1
