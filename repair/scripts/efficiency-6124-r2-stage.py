@@ -21,6 +21,15 @@ def ident(row):
     return (row["key"],row["size"],row["etag"],row["last_modified"],meta(row),row.get("http_metadata"))
 def valid(row):
     return type(row.get("size")) is int and 0<row["size"]<=MAX_OBJECT and isinstance(row.get("etag"),str) and bool(re.fullmatch(r"[A-Fa-f0-9]+(?:-[0-9]+)?",row["etag"])) and isinstance(row.get("last_modified"),str)
+def parse_list(result,limit):
+    rows=result.get("result"); info=result.get("result_info") or {}
+    check(isinstance(rows,list) and isinstance(info,dict),"invalid_list_response")
+    flag=info.get("is_truncated"); cursor=info.get("cursor")
+    # Both pagination properties are optional in the provider contract.
+    # Absence of both means a short page only; at the limit retain ambiguity.
+    check(flag is None or type(flag) is bool,"invalid_truncated_flag")
+    check(cursor is None or isinstance(cursor,str),"invalid_cursor")
+    return rows, bool(cursor) or flag is True or (flag is None and len(rows)>=limit)
 def stage_match(row,now):
     m=PAT.fullmatch(row.get("key",""))
     if not m or not valid(row):return None
@@ -89,9 +98,7 @@ class API:
         return value
     def list(self,prefix,limit):
         result=self.json(self.objects+"?"+urllib.parse.urlencode({"prefix":prefix,"per_page":limit}))
-        rows=result.get("result"); info=result.get("result_info") or {}
-        check(isinstance(rows,list) and type(info.get("is_truncated")) is bool,"list_identity")
-        return rows,info["is_truncated"]
+        return parse_list(result,limit)
     def exact(self,key):
         rows,more=self.list(key,2)
         check(all(r["key"].startswith(key) for r in rows),"exact_prefix_escape")
@@ -133,7 +140,11 @@ def self_test():
         fake=Fake(rows,match);summary=run(fake,now.timestamp(),lambda *a:None)
         assert summary["removed"]==n and len(fake.deleted)==n
         if final in rows:assert target in fake.rows
-    print("7 staging retirement fixtures passed")
+    assert parse_list({"result":[]},100)==([],False)
+    assert parse_list({"result":[{}],"result_info":{"cursor":"next"}},100)[1]
+    assert parse_list({"result":[{}],"result_info":{}},1)[1]
+    assert not parse_list({"result":[{}],"result_info":{"is_truncated":False}},1)[1]
+    print("7 staging retirement and 4 pagination fixtures passed")
 def emit(kind,row):print("R2STAGE6124_"+kind+"="+json.dumps(row,separators=(",",":")),flush=True)
 if __name__=="__main__":
     try:
