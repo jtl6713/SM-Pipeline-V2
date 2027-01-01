@@ -30,11 +30,11 @@ test("auth, prefix and cursor fail closed",async()=>{
 });
 
 
-test("exact historical fence denies mutation and mixed delete before any provider write",async()=>{
+for (const fencedHash of ["05b7cc036881e25fdf5470a960bee0ea858f04b812371a8fa14cfd03b3995fe8","27f8b20651d5b60f9ccbe7a7d8873eb20266b2e62c97efd7bdd753f61f0b3235"]) test("exact historical fence denies mutation and mixed delete "+fencedHash.slice(0,8),async()=>{
   const fixture="studio/previews/recFixture/jobs/old.mp4";
   const hash=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(fixture))).toString("hex");
   // Replace only one production hash in synthetic source. No production IO.
-  const fixtureSource=source.replace("05b7cc036881e25fdf5470a960bee0ea858f04b812371a8fa14cfd03b3995fe8",hash);
+  const fixtureSource=source.replace(fencedHash,hash);
   assert.notEqual(fixtureSource,source);
   const {default:w}=await import("data:text/javascript;base64,"+Buffer.from(fixtureSource).toString("base64"));
   const calls=[];
@@ -42,6 +42,7 @@ test("exact historical fence denies mutation and mixed delete before any provide
   const invoke=(method,pathname,params={},body)=>w.fetch(new Request("https://fixture.invalid"+pathname+"?"+new URLSearchParams(params),{method,headers:{"x-pipeline-secret":"fixture-secret","x-lifecycle-confirm":"DELETE"},...(body===undefined?{}:{body})}),{PUBLISH_BUCKET:bucket,R2_UPLOAD_WORKER_SECRET:"fixture-secret"});
   const health=await (await invoke("GET","/health")).json();
   assert.deepEqual(health.historical_write_fence_3498,{version:1,key_count:3,deletion_authority:false});
+  assert.deepEqual(health.historical_write_fence_6124,{version:1,key_count:2,deletion_authority:false});
   for(const [method,action] of [["PUT",""],["POST","mpu-create"],["PUT","mpu-part"],["POST","mpu-complete"],["POST","mpu-abort"]]){
     assert.equal((await invoke(method,"/",{key:fixture,action})).status,409);
     assert.equal((await invoke(method,"/",{key:"/"+fixture,action})).status,409);

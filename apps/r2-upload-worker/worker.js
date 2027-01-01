@@ -1,5 +1,5 @@
 const SERVICE = "chicagoshining-r2-upload";
-const VERSION = "1.3.5-atomic-managed-multipart";
+const VERSION = "1.3.6-exact-preview-fence";
 const LEGACY_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 const ALLOWED_PREFIXES = ["publish/", "studio/previews/"];
 // Authenticated Studio post-publish release may delete pointed-at production keys.
@@ -19,8 +19,14 @@ const HISTORICAL_FENCE3498 = new Set([
   "45818ff623865c9794aaf1f4de1b6291071537d1b01cee960f47aa13d27ba566",
   "68a83e74b0ff26de166c8c569398bb1e6ae7a617fe4415b1d61e8dd2076190f5",
 ]);
+const HISTORICAL_FENCE6124 = new Set([
+  "27f8b20651d5b60f9ccbe7a7d8873eb20266b2e62c97efd7bdd753f61f0b3235",
+  "258f15ec474cdc9e97bc559f274939b8a6a554200e4ff4dc966941a3be02cf00",
+]);
 async function historicalFence3498(key) {
-  return key.startsWith("studio/previews/") && HISTORICAL_FENCE3498.has(await sha256Hex(key));
+  if (!key.startsWith("studio/previews/")) return false;
+  const digest=await sha256Hex(key);
+  return HISTORICAL_FENCE3498.has(digest) || HISTORICAL_FENCE6124.has(digest);
 }
 const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
 const MAX_LIST = 100;
@@ -47,6 +53,7 @@ export default {
           multipart_actions: ["mpu-create", "mpu-part", "mpu-complete", "mpu-abort"],
           cleanup_prefixes: CLEANUP_PREFIXES,
           historical_write_fence_3498: {version:1, key_count:HISTORICAL_FENCE3498.size, deletion_authority:false},
+          historical_write_fence_6124: {version:1,key_count:HISTORICAL_FENCE6124.size,deletion_authority:false},
           ttl_policy: PUBLISH_TTL_POLICY,
         });
       }
