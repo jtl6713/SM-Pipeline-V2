@@ -13,7 +13,11 @@ LOG=logging.getLogger("pipeline-runner.quality-artifact-release")
 ROOT=Path(__file__).resolve().parents[1]/"logs"
 DB=ROOT/"remotion-release-3498.sqlite3"
 CANONICAL="https://vkwvscgisqsbuwagdvtb.supabase.co"
-INTERVAL=900
+INTERVAL=300
+RETRY_INTERVAL=900
+BATCH_LIMIT=4
+MANUAL_LIMIT=8
+MAX_OWNER_SCOPE=25
 LEASE=300
 _started=False
 _lock=threading.Lock()
@@ -57,13 +61,21 @@ def enqueue(p,path=DB,now=None):
         prior=db.execute("SELECT payload FROM releases WHERE job=?",(p["job_id"],)).fetchone()
         if prior["payload"]!=raw:raise RuntimeError("conflicting_release_identity")
 
-def claim(path=DB,now=None):
+def claim(path=DB,now=None,eligible_jobs=None):
     now=time.time() if now is None else now
     with closing(connection(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         # Recover expired *record-only* receipts; never retry a physical delete.
         if db.execute("SELECT 1 FROM releases WHERE state='claimed' AND lease_until>? LIMIT 1",(now,)).fetchone():return None
-        row=db.execute("SELECT * FROM releases WHERE (state='pending' AND next_at<=?) OR (state='claimed' AND lease_until<=?) ORDER BY created,job LIMIT 1",(now,now)).fetchone()
+        scope=""
+        params=[now,now]
+        if eligible_jobs is not None:
+            ids=sorted(set(eligible_jobs))
+            if not ids:return None
+            if len(ids)>MAX_OWNER_SCOPE or any(not isinstance(j,str) or not re.fullmatch(r"job-[A-Za-z0-9_-]+",j) for j in ids):raise ValueError("invalid_owner_scope")
+            scope=" AND job IN ("+",".join("?" for _ in ids)+")"
+            params.extend(ids)
+        row=db.execute("SELECT * FROM releases WHERE ((state='pending' AND next_at<=?) OR (state='claimed' AND lease_until<=?))"+scope+" ORDER BY created,job LIMIT 1",params).fetchone()
         if not row:return None
         token=uuid.uuid4().hex
         db.execute("UPDATE releases SET state='claimed',attempts=attempts+1,token=?,lease_until=?,updated=? WHERE job=?",(token,now+LEASE,now,row["job"]))
@@ -72,7 +84,7 @@ def claim(path=DB,now=None):
 def settle(job,token,attempts,state,path=DB,now=None):
     now=time.time() if now is None else now
     if state not in ("recorded","protected","pending"):raise ValueError("invalid_release_state")
-    retry=now+min(21600,INTERVAL*2**min(max(attempts-1,0),5))
+    retry=now+min(21600,RETRY_INTERVAL*2**min(max(attempts-1,0),5))
     with closing(connection(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         n=db.execute("UPDATE releases SET state=?,next_at=?,lease_until=0,token=NULL,updated=? WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(state,retry,now,job,token,now)).rowcount
@@ -86,8 +98,8 @@ def snapshot(path=DB):
             if row["state"] in out:out[row["state"]]=row["n"]
         return out
 
-def reconcile_once(verify,release,path=DB):
-    item=claim(path)
+def reconcile_once(verify,release,path=DB,eligible_jobs=None):
+    item=claim(path,eligible_jobs=eligible_jobs)
     if item is None:return "idle"
     job,token,attempts,p=item
     state="pending"
@@ -100,35 +112,54 @@ def reconcile_once(verify,release,path=DB):
         pass
     return state if settle(job,token,attempts,state,path) else "claim_expired"
 
-def production_tick():
-    if not enabled() or not DB.exists():return
+def production_tick(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
+    if not enabled() or not path.exists():return {"idle":1}
+    if type(max_items) is not int or not 1<=max_items<=MANUAL_LIMIT:raise ValueError("invalid_batch_limit")
     if len(os.getenv("REMOTION_CLEANUP_TOKEN","").strip())<32:
-        LOG.info("QA_ARTIFACT_RELEASE_3498 state=blocked_auth counts=%s deletion_authority=false",snapshot())
-        return
+        LOG.info("QA_ARTIFACT_RELEASE_3498 state=blocked_auth counts=%s deletion_authority=false",snapshot(path))
+        return {"blocked_auth":1}
     from studio_produce import workload_governor as governor
     try:
         with governor.resource_slot("qa_artifact_release", limit=1, wait_seconds=0):
-            return _production_tick_admitted()
+            return _production_tick_admitted(path,eligible_jobs=eligible_jobs,max_items=max_items)
     except governor.AdmissionDeferred:
         # Do not claim a spool item while fenced.
-        return
+        return {"deferred":1}
 
 
-def _production_tick_admitted():
+def projected_release_matches(p,rest):
+    """Exact one-row, nine scalar/JSON-key fields; never fetch the wide output.
+    Typed canonical identity must be present and agree with the spool; missing
+    values are protected rather than guessed from stale legacy JSON.
+    """
+    from urllib.parse import quote
+    columns="airtable_record_id,remotion_job_id,final_file_url,final_file_storage_status,studio_preview_url,drive_id:error_messages->Final_File_ID,preview_key:error_messages->Studio_Preview_R2_Key"
+    query="platform_outputs?airtable_record_id=eq."+quote(p["output_id"],safe="")+"&select="+quote(columns,safe=",>:")+"&limit=1"
+    rows=rest(query)
+    if not isinstance(rows,list) or len(rows)>1 or len(json.dumps(rows,separators=(",",":")).encode())>=16384:
+        raise RuntimeError("release_projection_unavailable")
+    if not rows:return False
+    r=rows[0]
+    if not isinstance(r,dict) or not set(("airtable_record_id","remotion_job_id","final_file_url","final_file_storage_status","studio_preview_url","drive_id","preview_key")).issubset(r):
+        raise RuntimeError("release_projection_incomplete")
+    return (r["airtable_record_id"]==p["output_id"] and r["remotion_job_id"]==p["job_id"]
+        and r["final_file_url"]==p["final_url"] and r["final_file_storage_status"]=="Uploaded"
+        and r["drive_id"]==p["drive_file_id"] and r["preview_key"]==p["preview_key"]
+        and r["studio_preview_url"]=="https://media.chicagoshining.com/"+p["preview_key"])
+
+def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
     # Fresh canonical readback; existing adapter is Supabase-only.
     from airtable.client import AirtableClient
     from airtable.constants import PLATFORM_OUTPUTS_TABLE
     from integrations.google_drive import GoogleDriveClient
-    from render.fields import field_str
     from render.remotion_client import RemotionClient
     client=AirtableClient()
     def verify(p):
-        row=client.get_record(PLATFORM_OUTPUTS_TABLE,p["output_id"])
-        if not (field_str(row,"Remotion_Job_ID")==p["job_id"]
-            and field_str(row,"Final_File_ID")==p["drive_file_id"]
-            and field_str(row,"Final_File_URL")==p["final_url"]
-            and field_str(row,"Studio_Preview_R2_Key")==p["preview_key"]
-            and field_str(row,"Final_File_Storage_Status")=="Uploaded"):
+        from supabase_reads import runner_table_read_source
+        from supabase_pipeline import _rest
+        if runner_table_read_source(client._settings,PLATFORM_OUTPUTS_TABLE)!="supabase":
+            raise RuntimeError("release_canonical_authority_unavailable")
+        if not projected_release_matches(p,lambda query:_rest(client._settings,query,"GET")):
             return False
         remote=GoogleDriveClient().get_file(p["drive_file_id"],fields="id,size,md5Checksum,sha256Checksum,trashed")
         return (remote.get("id")==p["drive_file_id"] and remote.get("trashed") is False
@@ -139,8 +170,14 @@ def _production_tick_admitted():
         # Local renderer only. Never send a release credential to a dynamic URL.
         data={k:v for k,v in p.items() if k not in ("drive_md5","final_url")}
         return RemotionClient("http://127.0.0.1:3333").cleanup_job(p["job_id"],filename=p["filename"],release=data) is True
-    state=reconcile_once(verify,release)
-    LOG.info("QA_ARTIFACT_RELEASE_3498 state=%s counts=%s deletion_authority=false",state,snapshot())
+    counts={}
+    for _ in range(max_items):
+        state=reconcile_once(verify,release,path,eligible_jobs=eligible_jobs)
+        counts[state]=counts.get(state,0)+1
+        # Pause on transport/authority failure or empty/contended queue.
+        if state not in ("recorded","protected"):break
+    LOG.info("QA_ARTIFACT_RELEASE_3498 batch=%s counts=%s deletion_authority=false",counts,snapshot(path))
+    return counts
 
 def start_consumer():
     global _started
