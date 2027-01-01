@@ -1,3 +1,4 @@
+import { shortsKnownClaimRisk } from "./youtube-shorts-music-policy.mjs";
 /** Pure helpers for the autonomous produce path (hourly scheduled-target refill). */
 
 import { firstLinkedRecordId } from "./asset-library.mjs";
@@ -140,8 +141,9 @@ function normalizeAirtableRecordId(value) {
 export function pickAutonomousMusicAssetId(poolIds, fallbackId = AUTONOMOUS_DEFAULT_MUSIC_ASSET_ID, random = Math.random) {
   const pool = [...new Set((Array.isArray(poolIds) ? poolIds : [])
     .map(normalizeAirtableRecordId)
-    .filter(Boolean))];
-  if (!pool.length) return normalizeAirtableRecordId(fallbackId) || AUTONOMOUS_DEFAULT_MUSIC_ASSET_ID;
+    .filter(id=>id && !shortsKnownClaimRisk(id)))];
+  const fallback = normalizeAirtableRecordId(fallbackId);
+  if (!pool.length) return fallback && !shortsKnownClaimRisk(fallback) ? fallback : AUTONOMOUS_DEFAULT_MUSIC_ASSET_ID;
   const index = Math.floor(Number(random()) * pool.length) % pool.length;
   return pool[Math.max(0, index)];
 }
