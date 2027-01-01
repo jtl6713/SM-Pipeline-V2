@@ -1,7 +1,7 @@
 name: Efficiency 6124 native private release bounded drain
 on:
   pull_request:
-    paths: ['repair/scripts/efficiency-6124-native-release-drain.py','.github/workflows/efficiency-6124-native-release-drain.yml','deploy/efficiency-6124-native-release-drain.txt']
+    paths: ['services/pipeline-runner/quality_agent/artifact_release.py','services/pipeline-runner/tests/test_artifact_release_3498.py','repair/scripts/efficiency-6124-native-release-drain.py','.github/workflows/efficiency-6124-native-release-drain.yml','deploy/efficiency-6124-native-release-drain.txt']
   push:
     branches: [main]
     paths: ['deploy/efficiency-6124-native-release-drain.txt']
