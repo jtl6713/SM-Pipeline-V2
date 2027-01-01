@@ -41,6 +41,9 @@ section{display:flex;flex-direction:column;gap:14px}
 .single .beaker{width:170px;height:230px}
 .single .count{font-size:104px}
 .single .parts{border:0;padding:0;font-size:17px;max-width:340px;width:100%;justify-self:end}
+.maker{display:flex;flex-direction:column;gap:10px;padding-left:16px;border-left:6px solid var(--ink)}
+.maker.you{border-color:var(--sun);margin-top:12px}
+.maker h2{display:flex;align-items:center;gap:8px;font:700 20px/1.2 "Public Sans",system-ui,sans-serif}
 .group{background:#fff;border-radius:12px;padding:14px 24px 14px 14px}
 .flip{width:100%;min-height:64px;display:flex;align-items:center;gap:18px;text-align:left;border:0;padding:0;background:none}
 .num{flex:none;display:flex;align-items:center;justify-content:center;width:76px;height:64px;border-radius:8px;font-family:var(--display);font-weight:800;line-height:1;font-size:38px}
@@ -88,6 +91,7 @@ section{display:flex;flex-direction:column;gap:14px}
 .bar-pick .yes{border-color:var(--sun);background:var(--sun);color:var(--ink)}
 .bar-pick button[disabled]{opacity:.6;cursor:default}
 @media (max-width:640px){
+  .maker{padding-left:10px;border-left-width:5px}
   .row{flex-direction:column;align-items:stretch;gap:0}
   .write{padding:20px}.write textarea{min-height:170px}
   .bar-pick{padding-left:16px;padding-right:16px}.bar-pick span{flex-basis:100%}.bar-pick button{flex:1}

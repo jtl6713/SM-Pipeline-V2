@@ -1,10 +1,10 @@
 // New Studio home (#6221). One read per open, update or finished action; no polling.
 // Only the practice profile can be changed. The server refuses every other one.
 export const TYPES = [
-  ["refresh", "Refresh pipeline", "Photos are ready"],
-  ["new", "New ideas", "These will need your photos"],
-  ["own", "My own ideas", "Studio looks for photos first"],
-  ["script", "Scripts", "Written and checked by you"],
+  ["refresh", "Refresh pipeline", "Photos are ready", "studio"],
+  ["new", "New ideas", "Will likely need new assets", "studio"],
+  ["own", "My own ideas", "Studio looks for photos first", "you"],
+  ["script", "Scripts", "Written and checked by you", "you"],
 ];
 const WAVE = "M0 11V5C10-1 20-1 30 5s20 6 30 0 20-6 30 0 20 6 30 0v6z";
 
@@ -22,7 +22,7 @@ export function jarView({ count, target, in_production, ready_for_approval, sche
   return { state, chip, parts, surface: at, top: parts.filter(p => p.n).at(-1)?.color || null };
 }
 
-export const groupIdeas = ideas => TYPES.map(([type, name, hint]) => ({ type, name, hint, rows: ideas.filter(i => i.type === type) }));
+export const groupIdeas = ideas => TYPES.map(([type, name, hint, by]) => ({ type, name, hint, by, rows: ideas.filter(i => i.type === type) }));
 
 const el = (tag, props = {}, ...kids) => {
   const node = document.createElement(tag);
@@ -83,6 +83,9 @@ function group({ type, name, hint, rows }, state, act) {
   return el("div", { class: "group" }, el("div", { class: "row" }, flip, el("label", { class: "tick all" }, all, "Select all")), list);
 }
 
+// A spark for Studio, a person for the user: shape as well as color tells them apart.
+const maker = by => svg("0 0 24 24", by === "studio" ? "M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z" : "M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM2 22a10 9 0 0 1 20 0z", { width: 20, height: 20, fill: "currentColor" });
+
 function goal(profile, state, act) {
   const step = (by, sign, label) => el("button", { type: "button", "aria-label": label, on: () => act.target(profile.target + by),
     ...(state.busy || profile.target + by < 50 || profile.target + by > 1000 ? { disabled: "" } : {}) }, sign);
@@ -118,7 +121,10 @@ function show(state, act) {
         : el("p", { class: "card" }, "No active profiles yet.")),
     el("section", { "aria-labelledby": "approve" }, el("h1", { id: "approve" }, "Ideas to approve"),
       state.note ? el("p", { class: "note" + (state.note.bad ? " bad" : ""), role: state.note.bad ? "alert" : "status" }, state.note.text) : null,
-      ...(groups.length ? groups.map(g => group(g, state, act)) : [el("p", { class: "card" }, practice ? "Nothing is waiting. Add an idea below." : "Nothing is waiting.")]),
+      ...(groups.length ? [["studio", "Studio generated"], ["you", "Your own"]].flatMap(([by, name]) => {
+        const mine = groups.filter(g => g.by === by);
+        return mine.length ? [el("div", { class: "maker " + by }, el("h2", {}, maker(by), name), ...mine.map(g => group(g, state, act)))] : [];
+      }) : [el("p", { class: "card" }, practice ? "Nothing is waiting. Add an idea below." : "Nothing is waiting.")]),
       more > 0 ? el("p", { class: "card" }, `Showing the newest ${data.ideas.length} of ${data.ideas_total} ideas.`) : null),
     el("section", { "aria-labelledby": "add" }, el("h1", { id: "add" }, "Add ideas"),
       el("div", { class: "next" }, el("div", { class: "soon ai" }, el("b", {}, "Let Studio find ideas"), el("span", {}, "Coming next.")),

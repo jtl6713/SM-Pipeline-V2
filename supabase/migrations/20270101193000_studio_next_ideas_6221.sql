@@ -50,6 +50,9 @@ with org as (
     case when i.production_source = 'script_a_short' then 'script'
          when coalesce(i.idea_summary, '') ~* 'await owner-(supplied|selected)' then 'new'
          when i.payload->>'Asset_Sourcing_Mode' = 'explore' then 'new'
+         -- Studio's own event calendar and automatic finds are not the user's ideas.
+         when i.payload ? 'Studio_Key_Date' or i.payload->>'Production_Config_Notes' ~ '^origin=autonomous' then
+           case when i.payload->>'Asset_Sourcing_Mode' = 'existing' then 'refresh' else 'new' end
          when i.payload->>'Asset_Sourcing_Mode' in ('existing', 'balanced') then 'refresh'
          else 'own' end as type
   from public.idea_candidates i join prof on prof.id = i.content_profile_id

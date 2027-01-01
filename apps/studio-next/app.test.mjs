@@ -16,6 +16,7 @@ test("layers stack to the count, reach the goal line at target and never overflo
 });
 test("ideas are grouped by type in the approved order", () => {
   assert.deepEqual(groupIdeas([{ type: "own" }, { type: "refresh" }]).map(g => [g.type, g.rows.length]), [["refresh", 1], ["new", 0], ["own", 1], ["script", 0]]);
+  assert.deepEqual(groupIdeas([]).map(g => g.by), ["studio", "studio", "you", "you"]);
 });
 test("an expired sign-in and a failed read are errors, never an empty pipeline", async () => {
   await assert.rejects(getHome(async () => ({ type: "opaqueredirect", status: 0 })), e => e.signIn === true);
