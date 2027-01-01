@@ -5,7 +5,7 @@ records intent only. The spool is durable across runner deployments (logs/ is
 excluded), retries are claimed transactionally, and provider reads are fresh.
 """
 from __future__ import annotations
-import json,logging,os,re,sqlite3,threading,time,uuid
+import hashlib,json,logging,os,re,sqlite3,threading,time,uuid
 from pathlib import Path
 from contextlib import closing
 
@@ -63,6 +63,8 @@ def connection(path=DB):
         db.execute("CREATE TABLE IF NOT EXISTS releases(job TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, next_at REAL NOT NULL, lease_until REAL NOT NULL, token TEXT, created REAL NOT NULL, updated REAL NOT NULL)")
         # Additive table in the existing spool; older runner versions ignore it.
         db.execute("CREATE TABLE IF NOT EXISTS release_outcomes(job TEXT PRIMARY KEY, reason TEXT NOT NULL, updated REAL NOT NULL)")
+        # Insert-only provenance for NEW enrollments, never reconstructed from mutable outcomes.
+        db.execute("CREATE TABLE IF NOT EXISTS release_enrollment_origin(job TEXT PRIMARY KEY, origin TEXT NOT NULL, identity_sha256 TEXT NOT NULL, created REAL NOT NULL)")
         return db
     except BaseException:
         db.close()
@@ -77,6 +79,13 @@ def enqueue(p,path=DB,now=None):
         inserted=db.execute("INSERT OR IGNORE INTO releases VALUES(?,?,'pending',0,?,0,NULL,?,?)",(p["job_id"],raw,now,now,now)).rowcount
         if inserted:
             db.execute("INSERT INTO release_outcomes(job,reason,updated) VALUES(?,?,?)",(p["job_id"],"enrolled_precommit" if p.get("precommit") else "enrolled_verified",now))
+            # Normalizing the immutable identity makes the same digest available
+            # after settlement removes precommit flags. This is intent evidence,
+            # NOT evidence of canonical commitment, executor or physical absence.
+            identity=json.dumps(confirmed_payload(p),sort_keys=True,separators=(",",":"))
+            digest=hashlib.sha256(identity.encode("utf-8")).hexdigest()
+            db.execute("INSERT INTO release_enrollment_origin(job,origin,identity_sha256,created) VALUES(?,?,?,?)",
+                       (p["job_id"],"precommit_intent" if p.get("precommit") else "verified_enqueue",digest,now))
         prior=db.execute("SELECT payload FROM releases WHERE job=?",(p["job_id"],)).fetchone()
         if prior["payload"]!=raw:
             old=json.loads(prior["payload"])
