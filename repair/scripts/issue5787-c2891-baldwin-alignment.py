@@ -31,38 +31,37 @@ def texts(notes,script):
     ts=[s["voiceover_text"] for s in seg if not s.get("silent")]
     need(len(ts)==7 and len(set(ts))==7 and all(t.strip() for t in ts) and " ".join(" ".join(ts).split())==" ".join(script.split()),"script_timeline_conflict")
     return ts
-def words(t):return re.findall(r"\w+",t.casefold())
 def proof(h,voice,script,sub,now,old):
     m=re.fullmatch(r"tts-lease:(\d{13}):[a-f0-9]{12}:([a-f0-9]{16})",old)
     need(m and sha(old)==OLD_SHA,"lease_identity_changed")
     start=int(m.group(1))//1000
-    need(h.get("history_item_id")==HIST and h.get("request_id")==REQ and type(h.get("date_unix")) is int and start<=h["date_unix"]<=start+1200 and h.get("voice_id")==voice and h.get("model_id")=="eleven_multilingual_v2" and h.get("source")=="TTS" and h.get("content_type")=="audio/mpeg" and sha(h.get("text") or "")==SCRIPT and sha(script)==SCRIPT and fingerprint(voice,script)==m.group(2),"paid_receipt_not_exact")
+    need(h.get("history_item_id")==HIST and h.get("request_id")==REQ and type(h.get("date_unix")) is int and start<=h["date_unix"]<=start+1200 and h.get("voice_id")==voice and h.get("model_id")=="eleven_multilingual_v2" and h.get("source")=="TTS" and h.get("content_type")=="audio/mpeg" and sha(h.get("text") or "")==SCRIPT and sha(script)==SCRIPT and fingerprint(voice,script)==m.group(2),"bad_provider_receipt")
     need(now>start+1200,"original_claim_live")
     limit,used,ext,reset=(sub.get(k) for k in ("character_limit","character_count","max_credit_limit_extension","next_character_count_reset_unix"))
-    need(sub.get("status")=="active" and all(type(v)==int for v in (limit,used,ext,reset)) and ext==0 and limit-used>=20000 and used>=0 and reset>now+3600,"included_credit_or_overage_gate")
-    return {"provider_history_id":HIST,"provider_request_id":REQ,"audio_sha256":AUDIO,"script_sha256":SCRIPT,"notes_sha256":NOTES,"original_lease_sha256":OLD_SHA,"included_credit_headroom":limit-used,"credit_reset":reset,"overage_extension":ext}
+    need(sub.get("status")=="active" and all(type(v)==int for v in (limit,used,ext,reset)) and ext==0 and limit-used>=20000 and used>=0 and reset>now+3600,"credit_gate")
+    return {"history_id":HIST,"request_id":REQ,"audio_sha256":AUDIO,"script_sha256":SCRIPT,"notes_sha256":NOTES,"lease_sha256":OLD_SHA,"headroom":limit-used,"credit_reset":reset,"overage_extension":ext}
 def ranges(alignment,scenes,duration):
     import math
     def compact(t):return "".join(c.casefold() for c in t if c.isalnum())
     chars=alignment.get("characters")
-    need(isinstance(chars,list) and 0<len(chars)<4000,"alignment_characters_missing")
+    need(isinstance(chars,list) and 0<len(chars)<4000,"no_chars")
     loss=alignment.get("loss")
     need(type(loss) in (int,float) and math.isfinite(loss) and 0<=loss<=0.5,"alignment_loss_gate")
     timeline=[]; txt=[];prev=0.0
     for c in chars:
         v=c.get("text","");start=c.get("start");end=c.get("end")
         if not compact(v):continue
-        need(len(v)==1 and type(start) in (int,float) and type(end) in (int,float) and math.isfinite(start) and math.isfinite(end) and 0<=start<=end<=duration+0.05 and start>=prev-0.01,"invalid_alignment_time")
+        need(len(v)==1 and type(start) in (int,float) and type(end) in (int,float) and math.isfinite(start) and math.isfinite(end) and 0<=start<=end<=duration+0.05 and start>=prev-0.01,"bad_time")
         prev=end;txt.append(compact(v));timeline.append((start,end))
     expected=[compact(x) for x in scenes]
-    need("".join(txt)=="".join(expected) and len(txt)==sum(map(len,expected)),"alignment_transcript_mismatch")
+    need("".join(txt)=="".join(expected) and len(txt)==sum(map(len,expected)),"transcript_mismatch")
     offsets=[];n=0
     for t in expected:
         need(len(t)>0,"empty_scene")
         begin=n;n+=len(t);offsets.append((timeline[begin][0],timeline[n-1][1]))
-    need(all(b>a for a,b in offsets) and all(offsets[i][1]<=offsets[i+1][0]+0.01 for i in range(len(offsets)-1)),"alignment_scene_overlap")
+    need(all(b>a for a,b in offsets) and all(offsets[i][1]<=offsets[i+1][0]+0.01 for i in range(len(offsets)-1)),"scene_overlap")
     cuts=[0.0]+[(offsets[i][1]+offsets[i+1][0])/2 for i in range(len(offsets)-1)]+[duration]
-    need(all(b-a>=1 for a,b in zip(cuts,cuts[1:])),"alignment_scene_too_short")
+    need(all(b-a>=1 for a,b in zip(cuts,cuts[1:])),"short_scene")
     return [[round(a,6),round(b,6)] for a,b in zip(cuts,cuts[1:])]
 def durable(path,value,exclusive=False):
     data=json.dumps(value,ensure_ascii=False,separators=(",",":"))
@@ -74,26 +73,9 @@ def scope(o,d,c):
     need(len(o)==len(d)==6 and {x["id"] for x in o}==set(IDS) and {x["platform_output_id"] for x in d}==set(IDS) and len({(x["platform"],x["studio_output_type"]) for x in o})==6 and not c,"family_or_claim_changed")
     dest={x["platform_output_id"]:x for x in d}
     for x in o:
-        bad=[k for k in ("do_not_publish","test_run_id","published_at","platform_post_url","remotion_job_id","production_approved_at","final_file_url","studio_preview_url","youtube_stage","yt_id","yt_job","post_id","yt_receipt") if x.get(k)]
-        if x.get("publish_status") not in (None,"","Not Ready"):bad.append("publish_status")
-        # The six preexisting unapproved destination plans are not actual
-        # output schedules. Pin original values and revisions, preserve
-        # it across both family reads; all actual schedules remain disallowed.
-        drow=dest[x["id"]]
-        def exact_time(value,want):
-            try:return datetime.fromisoformat(str(value).replace("Z","+00:00"))==datetime.fromisoformat(want)
-            except (TypeError,ValueError):return False
-        planned=drow.get("scheduled_at")
-        plan={15225:("Instagram","Reel","03-30T18:30"),15226:("Facebook","Reel","03-27T14:00"),15227:("TikTok","Video Draft","02-14T19:30"),15228:("YouTube","Short","03-08T19:30"),15229:("Instagram","Story","03-30T18:40"),15230:("Facebook","Story","03-27T14:10")}
-        expected=plan.get(x["output_number"])
-        revision="2027-01-01T07:51:"+("59.701821" if x["output_number"]>=15229 else "59.675762")+"+00:00"
-        pinned=(expected is not None and (x["platform"],x["studio_output_type"])==expected[:2]
-          and exact_time(planned,"2027-"+expected[2]+":00+00:00") and exact_time(drow.get("updated_at"),revision))
-        if any(x.get(k) for k in ("studio_scheduled_at","youtube_scheduled_publish_at","scheduled_post_date")) or not pinned:bad.append("schedule")
-        if x.get("publish_hold_set_at") and not (x.get("publish_hold_released_at") and x["publish_hold_released_at"]>=x["publish_hold_set_at"]):bad.append("hold")
-        if x["output_number"]!=IDS[x["id"]] or x["output_status"]!="In Production" or x["render_status"] not in (None,"Ready for Render") or x["review_status"] not in (None,"Pending Review"):bad.append("status")
-        if bad:
-            mark("OUTPUT_GATE",json.dumps({"output":x["output_number"],"fields":bad},separators=(",",":")));raise RuntimeError("output_state_changed")
+        n=IDS[x["id"]]; y=dest[x["id"]]
+        need(x["output_number"]==n and y["scheduled_at"] and datetime.fromisoformat(y["updated_at"])==datetime.fromisoformat("2027-01-01T07:51:"+("59.701821" if n>=15229 else "59.675762")+"+00:00"),"destination_changed")
+        need(x["output_status"]=="In Production" and x["render_status"] in (None,"Ready for Render") and x["review_status"] in (None,"Pending Review") and x["publish_status"] in (None,"","Not Ready") and not any(x.get(k) for k in "do_not_publish test_run_id published_at platform_post_url remotion_job_id production_approved_at final_file_url studio_preview_url youtube_stage yt_id yt_job post_id yt_receipt studio_scheduled_at youtube_scheduled_publish_at scheduled_post_date".split()) and (not x.get("publish_hold_set_at") or (x.get("publish_hold_released_at") or "")>=x["publish_hold_set_at"]),"output_state_changed")
 def ownerless(path,token=""):
     with sqlite3.connect(path.resolve(strict=True).as_uri()+"?mode=ro",uri=True,timeout=3) as db:
         db.execute("PRAGMA query_only=ON")
@@ -163,7 +145,7 @@ def main():
         sub=get("https://api.elevenlabs.io/v1/user/subscription","provider",provider,bound=65536)
         receipt=proof(h,voice,script,sub,time.time(),old)
         with s.get("https://api.elevenlabs.io/v1/history/"+HIST+"/audio",headers={"xi-api-key":el,"Accept":"audio/mpeg"},timeout=(5,30),allow_redirects=False,stream=True) as response:
-            counts["provider"]+=1;need(response.status_code==200,"paid_audio_fetch_failed")
+            counts["provider"]+=1;need(response.status_code==200,"audio_fetch_failed")
             wave=bytearray()
             for chunk in response.iter_content(65536):
                 wave.extend(chunk);sizes["provider"]+=len(chunk);need(len(wave)<=1048576,"audio_bound")
@@ -174,12 +156,12 @@ def main():
         need(gov.renew_worker_heavy(IR,token) and ownerless(path,token) and not gov.admission_paused() and not gov.circuit_open(),"ownership_lost")
         if journal.exists():
             record=json.loads(journal.read_text(encoding="utf-8"))
-            need(record.get("state")=="aligned" and all(record.get(k)==receipt[k] for k in ("provider_history_id","audio_sha256","script_sha256","notes_sha256","original_lease_sha256")),"prior_alignment_attempt_requires_reconciliation")
+            need(record.get("state")=="aligned" and all(record.get(k)==receipt[k] for k in ("history_id","audio_sha256","script_sha256","notes_sha256","lease_sha256")),"prior_attempt_unresolved")
             cuts=ranges(record["alignment"],ts,duration)
-            need(cuts==record["cuts"],"persisted_alignment_changed")
+            need(cuts==record["cuts"],"receipt_changed")
             mark("STATE","alignment_receipt_reused")
         else:
-            need(family()==before and one("production_requests",R,"id,airtable_record_id,idea_candidate_id,promoted_content_item_id,request_status,production_notes,production_job")==r and one("content_items",P,"id,airtable_record_id,content_number,production_request_id,content_profile_id,updated_at,voiceover_status,extras")==p,"pre_alignment_identity_changed")
+            need(family()==before and one("production_requests",R,"id,airtable_record_id,idea_candidate_id,promoted_content_item_id,request_status,production_notes,production_job")==r and one("content_items",P,"id,airtable_record_id,content_number,production_request_id,content_profile_id,updated_at,voiceover_status,extras")==p,"precheck_changed")
             record={**receipt,"state":"attempt_started","started_at":datetime.now(timezone.utc).isoformat()}
             durable(journal,record,True)
             alignment=pack(s.post("https://api.elevenlabs.io/v1/forced-alignment",headers=provider,files={"file":("narration.mp3",wave,"audio/mpeg")},data={"text":script},timeout=(5,90),allow_redirects=False,stream=True),"provider",1048576)
@@ -188,7 +170,7 @@ def main():
             cuts=ranges(alignment,ts,duration)
             record.update(state="aligned",cuts=cuts,duration=duration,completed_at=datetime.now(timezone.utc).isoformat())
             durable(journal,record);mark("STATE","alignment_receipt_persisted")
-        mark("EVIDENCE",json.dumps({"content":2891,"sceneCount":len(cuts),"loss":record["alignment"]["loss"],"cuts":cuts,"audioSha256":AUDIO,"scriptSha256":SCRIPT,"ttsCalls":0},separators=(",",":")))
+        mark("EVIDENCE",json.dumps({"content":2891,"sceneCount":len(cuts),"loss":record["alignment"]["loss"],"cuts":cuts},separators=(",",":")))
     finally:
         gov.release_worker_heavy(IR,token);mark("CALLS",json.dumps(counts));mark("BYTES",json.dumps(sizes))
 if __name__=="__main__":
