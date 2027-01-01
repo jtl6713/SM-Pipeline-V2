@@ -69,3 +69,5 @@
 2027-01-01 CT — 0.6.1260-home-button: Add an always-visible Home button to the Studio top bar using the existing unsaved-changes guard; no API, polling or Worker change.
 
 2027-01-01 CT — 0.6.1261-studio-next-6221: Publish the new view-only Studio home at /next/ beside the current Studio. Current Studio screens unchanged; one read per page open, no polling. Requires Worker 0.10.1610.
+
+2027-01-01 CT — 0.6.1262-studio-next-v2-6221: New Studio 2.0.0 at /next/: idea actions on the practice profile, Studio generated and own ideas separated, Basic/Pro preview toggle. Current Studio screens unchanged. Requires Worker 0.10.1611.
