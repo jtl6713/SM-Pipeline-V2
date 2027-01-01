@@ -5,6 +5,9 @@ from pathlib import Path
 JOB=re.compile(r"job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}")
 LIMIT=2000
 STATES={"pending","claimed","recorded","protected"}
+# Exact verified #6197 deployment receipt, 2027-01-01 16:23:17.314 UTC.
+ENROLLMENT_CUTOVER=1798820597.314
+OUTCOME_REASONS={"enrolled_precommit","enrolled_verified","unspecified","invalid_identity","canonical_pending_commit","canonical_identity_mismatch","drive_identity_mismatch","release_unverified","transport_unavailable","receipt_recorded"}
 def need(ok,why):
     if not ok:raise RuntimeError(why)
 def safe(p):
@@ -74,29 +77,41 @@ def inspect(root,h,missing_scope=None):
     need(h.get("ok") is True and h.get("service")=="SM Pipeline V2 Remotion Render Server" and isinstance(jobs,list) and len(jobs)<=LIMIT,"health_contract_or_budget")
     managed=[j for j in jobs if j.get("status")=="completed" and not j.get("holdsRemotionSlot") and isinstance(j.get("jobId"),str) and JOB.fullmatch(j["jobId"]) and re.fullmatch("managed-v1-"+re.escape(j["jobId"])+r"-[a-f0-9]{32}\.mp4",str(j.get("filename") or ""))]
     need(len({j["jobId"] for j in managed})==len(managed),"duplicate_job")
-    counts=collections.Counter(); sp={}; created={}; observed=time.time()
+    counts=collections.Counter(); sp={}; created={}; outcomes={}; outcome_table=False; observed=time.time()
     if db.is_file():
         with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=3) as c:
             c.execute("PRAGMA query_only=ON")
             data=c.execute("SELECT state,count(*) FROM releases GROUP BY state").fetchall()
             need(all(s in STATES for s,n in data),"unknown_spool_state")
             counts.update(dict(data))
+            outcome_table=c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_outcomes'").fetchone() is not None
             # Only exact managed jobs from the existing in-process owner ledger.
             for j in managed:
-                r=c.execute("SELECT state,attempts,next_at,lease_until,updated,CASE WHEN state='recorded' AND length(payload)<=65536 THEN payload END,created FROM releases WHERE job=?",(j["jobId"],)).fetchone()
+                select="SELECT r.state,r.attempts,r.next_at,r.lease_until,r.updated,CASE WHEN r.state='recorded' AND length(r.payload)<=65536 THEN r.payload END,r.created"
+                if outcome_table:
+                    select+=",o.reason,o.updated FROM releases r LEFT JOIN release_outcomes o ON o.job=r.job WHERE r.job=?"
+                else:select+=" ,NULL,NULL FROM releases r WHERE r.job=?"
+                r=c.execute(select,(j["jobId"],)).fetchone()
                 if r:
                     sp[j["jobId"]]=r
                     if isinstance(r[6],(int,float)) and 0<r[6]<=observed:created[j["jobId"]]=r[6]
+                    if r[7] in OUTCOME_REASONS and isinstance(r[8],(int,float)) and 0<r[8]<=observed:outcomes[j["jobId"]]=r[7]
     summary=collections.Counter(); samples=[]; completions=[]; linked=[]; absent_unverified=0
-    oldest_pending=None; protected=[]; pending=0
+    oldest_pending=None; protected=[]; pending=0; outcome_counts=collections.Counter(); new_enrollment=collections.Counter(); new_linked=[]
     for j in sorted(managed,key=lambda j:j["jobId"]):
         job=j["jobId"]; private=roots["private"]/job
         safe(private)
+        outcome=outcomes.get(job,"no_persisted_cause")
+        if job in sp:outcome_counts[outcome]+=1
+        is_new=created.get(job,0)>=ENROLLMENT_CUTOVER
+        if is_new:new_enrollment[sp[job][0]]+=1
         if absent(private):
             c=completion(roots,j)
             if c is not None:
                 completions.append(c)
-                if native_chain(roots,j,sp.get(job),c):linked.append(c)
+                if native_chain(roots,j,sp.get(job),c):
+                    linked.append(c)
+                    if is_new and outcome=="receipt_recorded" and c["receipt_mtime_ms"]>=ENROLLMENT_CUTOVER*1000:new_linked.append(c)
             else:absent_unverified+=1
             continue
         if not private.is_dir():continue
@@ -122,7 +137,7 @@ def inspect(root,h,missing_scope=None):
                 oldest_pending=age if oldest_pending is None else max(oldest_pending,age)
         if reason=="missing_receipt_protected" and len(protected)<25:
             protected.append({"job_sha256":hashlib.sha256(job.encode()).hexdigest(),
-                "attempts":sp[job][1],"reason":"protected_spool_no_persisted_cause"})
+                "attempts":sp[job][1],"reason":outcomes.get(job,"protected_spool_no_persisted_cause")})
         if (missing_scope is not None and len(missing_scope)<25 and db.is_file()
                 and reason=="missing_receipt_missing" and owner.get("schema")==1
                 and re.fullmatch(r"[a-f0-9]{32}",str(owner.get("nonce") or ""))
@@ -144,8 +159,14 @@ def inspect(root,h,missing_scope=None):
         "post_cutover_bytes":sum(c["bytes"] for c in post),"post_cutover_samples":post[:25],
         "completion_set_sha256":hashlib.sha256(json.dumps(positive,sort_keys=True,separators=(",",":")).encode()).hexdigest(),
         "executor_attribution_verified":False}
+    enrollment={"cutover_utc_seconds":ENROLLMENT_CUTOVER,"outcome_table_present":outcome_table,
+        "current_owner_outcome_counts":dict(outcome_counts),"new_spool_rows_by_state":dict(new_enrollment),
+        "new_rows_linked_physical_completions":len(new_linked),"new_rows_linked_files":sum(c["files"] for c in new_linked),
+        "new_rows_linked_bytes":sum(c["bytes"] for c in new_linked),
+        "new_rows_linked_set_sha256":hashlib.sha256(json.dumps(sorted(new_linked,key=lambda c:c["job_sha256"]),sort_keys=True,separators=(",",":")).encode()).hexdigest(),
+        "precommit_origin_verified":False,"executor_attribution_verified":False}
     cleanup=h.get("cleanup") or {}; sweep=(cleanup.get("lastSweep") or {}).get("privateTempRelease") or {}
-    return {"health_ok":True,"physical_completion":physical,"managed_completed":len(managed),"spool_exists":db.is_file(),"spool_counts":dict(counts),"private_owned":dict(summary),"sample_count":len(samples),"queue_evidence":{"pending_current_owners":pending,"oldest_pending_age_seconds":oldest_pending,"protected_current_samples":protected,"eligibility_verified":False},"sweep":{k:sweep.get(k) for k in ("examined","released","blocked","files_removed","bytes_removed","reasons")},"cleanup_authorization_configured":cleanup.get("cleanupAuthorizationConfigured") is True,"native_private_enabled":cleanup.get("privateRenderTempEnabled") is True,"supabase_calls":0,"mutations":0}
+    return {"health_ok":True,"physical_completion":physical,"enrollment_evidence":enrollment,"managed_completed":len(managed),"spool_exists":db.is_file(),"spool_counts":dict(counts),"private_owned":dict(summary),"sample_count":len(samples),"queue_evidence":{"pending_current_owners":pending,"oldest_pending_age_seconds":oldest_pending,"protected_current_samples":protected,"eligibility_verified":False},"sweep":{k:sweep.get(k) for k in ("examined","released","blocked","files_removed","bytes_removed","reasons")},"cleanup_authorization_configured":cleanup.get("cleanupAuthorizationConfigured") is True,"native_private_enabled":cleanup.get("privateRenderTempEnabled") is True,"supabase_calls":0,"mutations":0}
 def claim_projection(jobs,read):
     """Phase one only: exact unique job_id index, no broad output or reservation scan."""
     need(isinstance(jobs,list) and len(jobs)<=25 and len(set(jobs))==len(jobs)
@@ -294,6 +315,16 @@ def self_test():
         q=inspect(root,h)["queue_evidence"]
         assert q["pending_current_owners"]==0 and q["oldest_pending_age_seconds"] is None
         assert q["protected_current_samples"]==[{"job_sha256":hashlib.sha256(job.encode()).hexdigest(),"attempts":1,"reason":"protected_spool_no_persisted_cause"}]
+        with sqlite3.connect(db) as c:
+            c.execute("CREATE TABLE release_outcomes(job TEXT PRIMARY KEY,reason TEXT,updated REAL)")
+            c.execute("INSERT INTO release_outcomes VALUES(?,?,?)",(job,"canonical_identity_mismatch",t))
+        fresh=inspect(root,h)
+        assert fresh["enrollment_evidence"]["outcome_table_present"] is True
+        assert fresh["enrollment_evidence"]["current_owner_outcome_counts"]=={"canonical_identity_mismatch":1}
+        assert fresh["queue_evidence"]["protected_current_samples"][0]["reason"]=="canonical_identity_mismatch"
+        with sqlite3.connect(db) as c:
+            c.execute("UPDATE release_outcomes SET reason='untrusted value' WHERE job=?",(job,))
+        assert inspect(root,h)["queue_evidence"]["protected_current_samples"][0]["reason"]=="protected_spool_no_persisted_cause"
         private=p/"managed-render-temp-v1"/job
         assert private.is_dir()
         private.rmdir()
