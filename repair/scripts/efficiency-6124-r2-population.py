@@ -54,25 +54,13 @@ def stream(media,row,deadline,target=None):
 def main():
     import requests
     from dotenv import dotenv_values
-    check(len(sys.argv)==3,"source_args")
+    check(len(sys.argv)==5,"source_args")
     inv=mod("inventory",sys.argv[1]);q=mod("quarantine",sys.argv[2]);q.BYTES=MAX_BYTES
     root=Path.cwd()/"Deployment Logs"/"Asset Purge Review";q.safe_path(root)
-    # Exact approved manifests, hash-only export. Recovery file bytes are
-    # independently rehashed at the final mutation boundary, not twice here.
-    cohorts=[("159bbd43dfc9a9f01c1a3619ecaf75d4f81da99f0626eca77c892fe17e28dfdb",2,55547625),("5f91a480004a0c919af27363a6118ca19d71f22f49703a84b078a60c3a3ef55d",36,632132604)]
-    exported=[];known=set()
-    for digest,count,size in cohorts:
-        q.DIGEST=digest;q.COUNT=count;q.BYTES=size
-        pairs=q.load_manifest(root/("r2-3498-exact-preview-review-"+digest+".json"))
-        dest=root/("r2-3498-quarantine-"+digest);q.safe_path(dest)
-        marker=dest/"verified-complete.json";q.safe_path(marker)
-        check(json.loads(marker.read_text(encoding="utf-8"))=={"manifest_sha256":digest,"count":count,"bytes":size,"state":"verified_local_recovery_copy_only","deletion_authority":False},"approved_recovery_marker")
-        hashes=sorted(sha(p["candidate"]["key"]) for p in pairs)
-        check(len(set(hashes))==count and not known.intersection(hashes),"approved_hash_scope")
-        known.update(hashes);exported.append({"manifest_sha256":digest,"count":count,"bytes":size,"hashes":hashes})
-    print("R2POP6124_APPROVED_HASHES="+json.dumps(exported,separators=(",",":")),flush=True)
-    q.BYTES=MAX_BYTES
-    prior="379fe76dab102b59461095999412b8db810406ca362d3ff0a3aa96092fbaddf6"
+    # The immutable reviewed activation pins the prior provider checkpoint
+    # and exact deployed Worker version; no read of retired manifests.
+    prior=sys.argv[3];worker_version=sys.argv[4]
+    check(re.fullmatch(r"[a-f0-9]{64}",prior) and re.fullmatch(r"1[.]3[.][0-9]+-exact-preview-fence",worker_version),"activation_scope")
     checkpoint=root/("r2-6124-window-"+prior+".json");q.safe_path(checkpoint)
     raw=checkpoint.read_bytes();check(hashlib.sha256(raw).hexdigest()==prior,"checkpoint_digest")
     previous=json.loads(raw)
@@ -90,7 +78,7 @@ def main():
             res=worker.get(inv.ORIGIN+"/lifecycle/report",params={"prefix":PREFIX,"cursor":cursor},timeout=15,allow_redirects=False)
             check(res.status_code==200,"provider_list")
             d=res.json();page=d.get("objects")
-            check(d.get("ok") is True and d.get("service")=="chicagoshining-r2-upload" and d.get("version")=="1.3.7-exact-preview-fence" and d.get("prefix")==PREFIX and isinstance(page,list) and len(page)<=100 and d.get("count")==len(page),"page_identity")
+            check(d.get("ok") is True and d.get("service")=="chicagoshining-r2-upload" and d.get("version")==worker_version and d.get("prefix")==PREFIX and isinstance(page,list) and len(page)<=100 and d.get("count")==len(page),"page_identity")
             for r in page:
                 key=r["key"];check(key.startswith(PREFIX) and key not in seen and sha(key) not in prior_hashes,"page_scope");seen.add(key);rows.append(r)
             pages+=1
