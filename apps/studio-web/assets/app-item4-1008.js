@@ -359,7 +359,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1254-held-automatic-media";
+  const BUILD_ID = "item4-0.6.1255-held-idea-media-route";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4130,7 +4130,9 @@
     const [suggestions, browsed, draft] = await Promise.allSettled([
       assignedIds.length ? fetchIdeaLibrarySuggested(ideaId) : Promise.resolve({ suggested: [], matches: [] }),
       assignedIds.length ? fetchLibraryBrowse("", ideaId) : Promise.resolve([]),
-      requestId ? api(`/api/production-requests/${encodeURIComponent(requestId)}/item4?snapshot=1`, {
+      requestId && idea.production_mode === "automatic" && manualIdeaDraftId(idea) === requestId
+        ? fetchFullProductionRequest(requestId,idea).then(record=>({assets:record.studio_master_assets}))
+        : requestId ? api(`/api/production-requests/${encodeURIComponent(requestId)}/item4?snapshot=1`, {
         timeoutMs: 20000, retries: 0,
       }) : Promise.resolve({ assets: [] }),
     ]);
@@ -17011,10 +17013,14 @@ function timedScriptAssetLabel(asset, index) {
     });
   }
 
-  async function fetchFullProductionRequest(requestId) {
+  async function fetchFullProductionRequest(requestId, idea = null) {
     const id = String(requestId || "").trim();
     if (!/^rec[A-Za-z0-9]+$/.test(id)) throw new Error("Production Request ID is missing.");
-    const result = await api(`/api/production-requests/${encodeURIComponent(id)}`, {
+    const held = idea?.production_mode === "automatic" && manualIdeaDraftId(idea) === id;
+    const path = held
+      ? `/api/ideas/${encodeURIComponent(idea.id)}/held-draft-media/${encodeURIComponent(id)}?${new URLSearchParams({profile_id:idea.content_profile_links?.[0] || "",expected_hold_at:idea.studio_hold_at || ""})}`
+      : `/api/production-requests/${encodeURIComponent(id)}`;
+    const result = await api(path, {
       timeoutMs: 30000,
       retries: 0,
     });
@@ -17872,7 +17878,7 @@ function timedScriptAssetLabel(asset, index) {
       const idea = activeIdea;
       const requestId = manualIdeaDraftId(idea);
       if (requestId && !manualDraftPickerReady(idea)) {
-        const record = await fetchFullProductionRequest(requestId);
+        const record = await fetchFullProductionRequest(requestId, idea);
         if (activeIdea?.id !== idea.id || !verifiedManualIdeaMediaDraft(activeIdea, record))
           throw new Error("The linked draft is no longer editable here. Reopen Manage.");
         initializeManualDraftPicker(idea, record);
@@ -18695,10 +18701,10 @@ function timedScriptAssetLabel(asset, index) {
         if (!current() || currentIdea?.id !== ideaId || ideaWebPhotoMode(currentIdea) !== "draft" ||
             currentIdea.production_mode !== idea.production_mode || currentIdea.studio_hold_at !== idea.studio_hold_at ||
             ideaLinkId(currentIdea.production_request_links[0]) !== ideaLinkId(idea.production_request_links[0]))
-          throw new Error("The Manual Production idea changed. Reopen Manage.");
-        const record = await fetchFullProductionRequest(ideaLinkId(currentIdea.production_request_links[0]));
+          throw new Error("The editable Idea or hold changed. Reopen Manage.");
+        const record = await fetchFullProductionRequest(ideaLinkId(currentIdea.production_request_links[0]), currentIdea);
         if (!current() || !verifiedManualWebPhotoDraft(currentIdea, record))
-          throw new Error("The existing Manual Production request is no longer an editable Draft. Reopen Manage.");
+          throw new Error("The existing request is no longer an editable Draft. Reopen Manage.");
         if (!sameOrderedIdeaMedia(currentIdea.library_asset_ids || [], idea.library_asset_ids || []))
           throw new Error("The saved Idea selection changed. Reopen Manage before importing.");
         const ids = (record.studio_master_assets || []).map(asset => asset.media_asset_record_id);
@@ -18912,7 +18918,10 @@ function timedScriptAssetLabel(asset, index) {
     syncIdeaLibraryContinue();
     setManageMessage("Saving the checked images and removing unchecked images from this draft…");
     try {
-      const result = await api(`/api/production-requests/${encodeURIComponent(requestId)}/assets/library`, {
+      const path = idea.production_mode === "automatic"
+        ? `/api/ideas/${encodeURIComponent(idea.id)}/held-draft-media/${encodeURIComponent(requestId)}`
+        : `/api/production-requests/${encodeURIComponent(requestId)}/assets/library`;
+      const result = await api(path, {
         method: "POST", timeoutMs: 180000, retries: 0,
         body: JSON.stringify({ media_asset_ids: selected, allow_video: idea.production_mode === "manual", allow_low_quality: true,
           manual_idea_selection: { idea_id: idea.id, profile_id: profileId, expected_media_ids: ids },

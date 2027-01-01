@@ -8666,8 +8666,8 @@ export async function ensureChicagoWatermarkedLibraryAsset(env, media, requestRe
 }
 /*__STUDIO_WORKER_END:ensureChicagoWatermarkedLibraryAsset__*/
 
-export async function attachItem4LibraryAssets(request, env, url, authorization) {
-  const recordId = item4RequestIdFromPath(url);
+export async function attachItem4LibraryAssets(request, env, url, authorization, heldDraft = null) {
+  const recordId = heldDraft?.requestId || item4RequestIdFromPath(url);
   let record = await loadAuthorizedProductionRequest(env, recordId, authorization);
   assertEditableProductionRequest(record);
   // A library selection must not mutate the request before validating the
@@ -8675,7 +8675,14 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
   // could fail before the replacement was even inspected (HTTP 500/503).
   // Preserve timed-script notes: a still swap must not rewrite narration.
   let payload;
-  try { payload = await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
+  const readHeldDraft = Boolean(heldDraft && request.method === "GET");
+  if (readHeldDraft) {
+    const currentIds = manualDraftMediaIds(item4AssetManifest(record));
+    payload = { media_asset_ids:currentIds, expected_hold_at:url.searchParams.get("expected_hold_at"),
+      manual_idea_selection:{idea_id:heldDraft.ideaId,profile_id:url.searchParams.get("profile_id"),expected_media_ids:currentIds} };
+  } else {
+    try { payload = await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
+  }
   const ids = [...new Set((Array.isArray(payload?.media_asset_ids) ? payload.media_asset_ids : [])
     .map((id) => String(id || "").trim())
     .filter((id) => /^rec[A-Za-z0-9]+$/.test(id)))];
@@ -8686,6 +8693,8 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
       throw new HttpError(503, "Manual draft selection requires canonical Studio storage.");
     requirePermission(authorization, "ideas_edit");
   }
+  if (heldDraft && (!scope?.expectedHoldAt || scope.ideaId !== heldDraft.ideaId))
+    throw new HttpError(409,"Exact held Automatic Production Idea and hold generation required.");
   if (!scope) {
     if (!ids.length) throw new HttpError(400, "Choose at least one library item");
   }
@@ -8704,6 +8713,19 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
   };
   if (scope) {
     await verifyManualOwner(await loadAuthorizedIdea(env, scope.ideaId, authorization), record);
+  }
+  if (readHeldDraft) {
+    const rows = await outputRowsForProductionRequest(env,recordId,{includeInactive:true});
+    if (!photoReadyUnmaterializedPlanRows(rows,recordId))
+      throw new HttpError(409,"Draft outputs have already materialized or cannot be verified.");
+    // This Ideas-only read supplies media curation, not a Production editor
+    // snapshot, configuration, rendering, promotion or publication access.
+    return respond(request,env,{ok:true,record:{
+      id:recordId,status:f(record,"Request_Status"),active:f(record,"Active"),
+      idea_record_id:scope.ideaId,idea_candidate_links:f(record,"Idea_Candidate"),
+      promoted_content_item_links:arrayOrEmpty(f(record,"Promoted_Content_Item")),
+      studio_master_assets:existing,
+    },assets:existing});
   }
   const allowVideo = !scope?.expectedHoldAt && (Boolean(payload?.allow_video)
     || item4IsClipInputKind(item4ParseEzOrigin(record).inputKind)
@@ -8876,7 +8898,7 @@ export async function attachItem4LibraryAssets(request, env, url, authorization)
       : "Selected library items were already attached.",
   }, 201);
   };
-  return scope?.expectedHoldAt ? withIdeaDraftAdmissionLease(env, scope.ideaId,
+  return scope?.expectedHoldAt && !readHeldDraft ? withIdeaDraftAdmissionLease(env, scope.ideaId,
     {work:saveSelection, fail:message=>new HttpError(409,message)}) : saveSelection(null);
 }
 /*__STUDIO_WORKER_END:attachItem4LibraryAssets__*/

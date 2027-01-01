@@ -1135,6 +1135,7 @@ export default {
       const isProfilesOverviewRefreshRoute = url.pathname === "/api/profiles/overview/refresh";
       const isProfilesOverviewRefreshStatusRoute = url.pathname === "/api/profiles/overview/refresh-status";
       const isIdeaRecordRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+$/.test(url.pathname);
+      const heldIdeaDraftMatch = /^\/api\/ideas\/(rec[A-Za-z0-9]{14})\/held-draft-media\/(rec[A-Za-z0-9]{14})$/.exec(url.pathname);
       const isIdeaHoldRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/hold$/.test(url.pathname);
       const isIdeaRestoreRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/restore$/.test(url.pathname);
       const isIdeaPromoteRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/promote$/.test(url.pathname);
@@ -1427,6 +1428,7 @@ export default {
         isIdeaEditRoute ||
         isIdeaDeleteRoute ||
         isIdeaHoldWrite ||
+        (heldIdeaDraftMatch && request.method === "POST") ||
         isIdeaPromoteWrite ||
         isIdeaPrepareToReviewWrite ||
         isIdeaWatchPhotosWrite ||
@@ -1648,7 +1650,7 @@ export default {
           // Previous release: 0.10.1572-manual-web-photo-names
           // Previous release: 0.10.1573-manual-draft-media-save
           // Previous release: 0.10.1577-temporary-manual-release-5787
-          version: "0.10.1591-held-automatic-media",
+          version: "0.10.1592-held-idea-media-route",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -4313,6 +4315,19 @@ export default {
           return await createIdea(request, env, authorization, ctx);
         }
         return listIdeas(request, env, url, authorization, ctx);
+      }
+
+      // Idea-owned curation is not access to the ordinary Production editor.
+      // Both GET and POST are re-authorized against the exact held owner,
+      // hold generation and idle, unmaterialized Draft by the shared handler.
+      if (heldIdeaDraftMatch) {
+        if (!["GET","POST"].includes(request.method)) throw new HttpError(405,"Method not allowed");
+        requirePermission(authorization,"ideas_edit");
+        requirePermission(authorization,"production_configure");
+        if (request.method === "POST") assertWriteRequest(request,env);
+        return attachItem4LibraryAssets(request,env,url,authorization,{
+          ideaId:heldIdeaDraftMatch[1],requestId:heldIdeaDraftMatch[2],
+        });
       }
 
       if (isIdeaHoldRoute) {

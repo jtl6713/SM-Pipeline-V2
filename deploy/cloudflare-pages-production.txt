@@ -55,3 +55,5 @@
 2026-12-31 CT — 0.6.1253-held-web-photo-selection: Web photos available for held Manual Production drafts. Store exact named imports in library and stage in shared image selection; explicit Save image selection reconciles Idea and Draft using already deployed Worker 0.10.1573. No API or renderer deployment.
 
 2026-12-31 CT — 0.6.1254-held-automatic-media: Enable save-only existing and named web photo selection for held ordinary Automatic Production Drafts; requires same-commit Worker deployment.
+
+2026-12-31 CT — 0.6.1255-held-idea-media-route: Route held Automatic Production Draft curation through the exact Idea-owned read/save path; requires same-commit Worker deployment.
