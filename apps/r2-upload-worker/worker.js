@@ -1,5 +1,5 @@
 const SERVICE = "chicagoshining-r2-upload";
-const VERSION = "1.3.6-exact-preview-fence";
+const VERSION = "1.3.7-exact-preview-fence";
 const LEGACY_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 const ALLOWED_PREFIXES = ["publish/", "studio/previews/"];
 // Authenticated Studio post-publish release may delete pointed-at production keys.
@@ -23,10 +23,32 @@ const HISTORICAL_FENCE6124 = new Set([
   "27f8b20651d5b60f9ccbe7a7d8873eb20266b2e62c97efd7bdd753f61f0b3235",
   "258f15ec474cdc9e97bc559f274939b8a6a554200e4ff4dc966941a3be02cf00",
 ]);
+const HISTORICAL_FENCE6124_TWENTY = new Set([
+  "0173cb75e31402fac7ec70c43afd5ca784de4d2937f624db31be181e9a9d7c77",
+  "142eee26741fa1ad93542cf51da5d748c50e01f21241a0292ad7f466a3107f8d",
+  "258d59b80dc04dc78038f70c968f3b82990161f0c8a6a917f0b8bf04d5ffe4be",
+  "3487e5f829bc347e322bf85c064d3872af4e126169359294835a2a1cd0ca7f90",
+  "3a2afe743e11659f7db6fdab3ac73c8d4b3a8bd799ca732a17880a32ca0997e2",
+  "3c9fa391ccd8bea3aecb89c9c6ef84c197a3fa1cca9a55eff0d602855b920d5c",
+  "3f74224402c84ee9df325f8af7339e3572a9ef38bdcf35ea105900cc0dd11c5d",
+  "4b7465d867405da4f166271a686134563b1a5ef7d485982df0d8935410e0869c",
+  "53ec2a31fc41d0a4f141905ca385e0c5bddba969ba910b410a693784943880d0",
+  "5d5f2cbee788267f2cd90aa568f64803193b9294ae19f17bc2926ed9441d9586",
+  "6d8b29cdb81497664070aa676ca1468aeec111b3d40d415d51c5337730dfffa8",
+  "71ea4bc4773f63f7bbbb663d82d62c76f286fa8c925a1bf00879a894368e0169",
+  "7cd5f90a28899b3918fbf9c3c1e062371972b3e7057b0da4818853fbf6267de1",
+  "904b7c42a6431437e799f8de3c7967ee0bb58f9176639161ae131e11f7f15a17",
+  "90fb751f19dfa909230ad3bce20b3038b6516ac77c89ee7756cef028ba355a8b",
+  "b4fef5e122aa2361521d779cee499c037fd9044dfbe08a1f66daaa3979bc2ebc",
+  "c0276a2e2379872608b0dbf5e1383ab229f1fbcd03bb236abbb5db9a44bbba32",
+  "dc344fbe8dbd64c830f0ba63cda4f312109ec3caedf5e1addc79ce386d4f7d0e",
+  "f7ad387888a385d40cab659fa016aba155d7de7956bb4667b9a148bec84b7acc",
+  "fae041f06c7ac454ef1fd0655cd81b686104661ab96f7e1b548e4159f57ed972",
+]);
 async function historicalFence3498(key) {
   if (!key.startsWith("studio/previews/")) return false;
   const digest=await sha256Hex(key);
-  return HISTORICAL_FENCE3498.has(digest) || HISTORICAL_FENCE6124.has(digest);
+  return HISTORICAL_FENCE3498.has(digest) || HISTORICAL_FENCE6124.has(digest) || HISTORICAL_FENCE6124_TWENTY.has(digest);
 }
 const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
 const MAX_LIST = 100;
@@ -54,6 +76,7 @@ export default {
           cleanup_prefixes: CLEANUP_PREFIXES,
           historical_write_fence_3498: {version:1, key_count:HISTORICAL_FENCE3498.size, deletion_authority:false},
           historical_write_fence_6124: {version:1,key_count:HISTORICAL_FENCE6124.size,deletion_authority:false},
+          historical_write_fence_6124_twenty: {version:1,key_count:HISTORICAL_FENCE6124_TWENTY.size,deletion_authority:false},
           ttl_policy: PUBLISH_TTL_POLICY,
         });
       }
