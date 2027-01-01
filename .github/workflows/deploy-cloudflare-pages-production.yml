@@ -730,6 +730,25 @@ jobs:
           echo "custom_domain_verified_build_id=$EXPECTED_BUILD_ID"
           echo "custom_domain_content_verify=PASS"
 
+      - name: Verify the new Studio page on the custom domain (#6221)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACCESS_HEADERS=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          for path in '' app.js app.css manifest.webmanifest icon-180.png; do
+            ok=false
+            for attempt in 1 2 3 4 5 6; do
+              if curl -fsS "${ACCESS_HEADERS[@]}" "https://studio.chicagoshining.com/next/$path?sha=$GITHUB_SHA" -o /tmp/next-live \
+                && cmp -s /tmp/next-live "apps/studio-next/${path:-index.html}"; then ok=true; break; fi
+              sleep 10
+            done
+            test "$ok" = true || { echo "::error::New Studio file not live: ${path:-index.html}"; exit 1; }
+          done
+          # Without a sign-in, the page must not be readable.
+          CODE=$(curl -sS -o /dev/null -w '%{http_code}' https://studio.chicagoshining.com/next/)
+          test "$CODE" != 200
+          echo "studio_next_custom_domain_exact_bytes=PASS unauthenticated_http=$CODE"
+
       - name: Publish Studio Pages production deployment status
         if: always()
         shell: bash
