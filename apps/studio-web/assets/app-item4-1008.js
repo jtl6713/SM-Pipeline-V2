@@ -26714,6 +26714,8 @@ function timedScriptAssetLabel(asset, index) {
     await load();
   }
 
+  window.StudioCustomerRecovery=Object.freeze({open:openCustomerRecovery});
+
   function renderOutputsTable(target, records) {
     phase6HideTooltip();
     if (target?.id !== "outputsList") {
