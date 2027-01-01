@@ -16,8 +16,8 @@ def check_manifest():
     require(len(PAIRS)==len(ids)==COUNT and sum(p["bytes"] for p in PAIRS)==TOTAL,"manifest_size")
     require(not ids & {p["survivor"] for p in PAIRS},"survivor_overlap")
     require(all(len(p["sha256"])==64 and len(p["md5"])==32 and p["parent"]=="1l5VyNuNiePjIa1HETfGJhVfit2zr3plY" for p in PAIRS),"manifest_identity")
-def matches(x,p,survivor=False,trashed=False):
-    return x.get("id")==p["survivor" if survivor else "id"] and x.get("parents")==[p["parent"]] and x.get("trashed") is trashed and x.get("mimeType")==p["mime"] and str(x.get("size"))==str(p["bytes"]) and x.get("sha256Checksum")==p["sha256"] and x.get("md5Checksum")==p["md5"] and x.get("shared") is False and (trashed or x.get("modifiedTime")==p["survivor_modified" if survivor else "modified"]) and (survivor or trashed or x.get("capabilities",{}).get("canTrash") is True)
+def matches(x,p,survivor=False,trashed=False,check_modified=True):
+    return x.get("id")==p["survivor" if survivor else "id"] and x.get("parents")==[p["parent"]] and x.get("trashed") is trashed and x.get("mimeType")==p["mime"] and str(x.get("size"))==str(p["bytes"]) and x.get("sha256Checksum")==p["sha256"] and x.get("md5Checksum")==p["md5"] and x.get("shared") is False and (trashed or not check_modified or x.get("modifiedTime")==p["survivor_modified" if survivor else "modified"]) and (survivor or trashed or x.get("capabilities",{}).get("canTrash") is True)
 def meta(drive,fid):
     r=drive.get("https://www.googleapis.com/drive/v3/files/"+fid,params={"fields":"id,mimeType,size,md5Checksum,sha256Checksum,modifiedTime,parents,trashed,capabilities(canTrash),shared,version","supportsAllDrives":"true"},timeout=20,allow_redirects=False)
     require(r.status_code==200,"provider_metadata_unavailable")
@@ -31,37 +31,56 @@ def rpc(db,p,action,state):
 def append(log,kind,**data):
     log.write(json.dumps({"event":kind,"at":datetime.datetime.now(datetime.timezone.utc).isoformat(),**data},separators=(",",":"))+"\n");log.flush();os.fsync(log.fileno())
 def patch(drive,fid,trashed,etag):
-    require(bool(etag),"conditional_etag_unavailable")
-    return drive.patch("https://www.googleapis.com/drive/v3/files/"+fid,params={"supportsAllDrives":"true","fields":"id,trashed"},json={"trashed":trashed},headers={"If-Match":etag},timeout=25,allow_redirects=False)
+    # The exact historical #3498 process is compare/readback/recoverable; Drive v3
+    # does not expose an ETag for these files. Never send a permanent delete.
+    headers={"If-Match":etag} if etag else {}
+    return drive.patch("https://www.googleapis.com/drive/v3/files/"+fid,params={"supportsAllDrives":"true","fields":"id,trashed"},json={"trashed":trashed},headers=headers,timeout=25,allow_redirects=False)
 def retire(db,drive,p,log):
     # Read both exact objects while still accessible. Never run a broad provider or DB scan.
     c,etag=meta(drive,p["id"]);k,_=meta(drive,p["survivor"])
     require(matches(c,p) and matches(k,p,True),"provider_preflight_changed")
-    require(bool(etag) and bool(c.get("version")) and bool(k.get("version")),"provider_revision_or_etag_unavailable")
-    # Check conditional support with a deliberately stale tag and a non-destructive no-op.
-    # A provider that ignores the header cannot authorize physical removal.
-    stale=patch(drive,p["id"],False,'"6091-invalid-etag-canary"')
-    require(stale.status_code==412,"provider_conditional_semantics_unverified")
+    # Exact approved historical exception: same provider identity/modifiedTime
+    # and readback protocol used by completed #3498, with a new canonical fence.
+    # ETag used if available; no claim of atomic provider conditional semantics.
+    first_version=c.get("version");keep_version=k.get("version")
     rpc(db,p,"claim","claimed")
     append(log,"claim",file_id=p["id"],survivor=p["survivor"])
     c,etag=meta(drive,p["id"]);k,_=meta(drive,p["survivor"])
-    if not (matches(c,p) and matches(k,p,True) and etag):
+    if not (matches(c,p) and matches(k,p,True) and c.get("version")==first_version and k.get("version")==keep_version):
         rpc(db,p,"restored","restored");raise RuntimeError("provider_changed_after_claim")
     rpc(db,p,"intent","intent")
-    append(log,"intent",file_id=p["id"],candidate_version=c["version"],survivor_version=k["version"])
+    append(log,"intent",file_id=p["id"],candidate_version=c.get("version"),survivor_version=k.get("version"),conditional=bool(etag))
+    provider_verified=False
     try:
         r=patch(drive,p["id"],True,etag)
         require(r.status_code==200 and r.json().get("id")==p["id"] and r.json().get("trashed") is True,"provider_mutation_unverified")
         actual,_=meta(drive,p["id"]);keep,_=meta(drive,p["survivor"])
         require(matches(actual,p,trashed=True) and matches(keep,p,True) and keep.get("version")==k["version"],"provider_readback_unverified")
+        provider_verified=True
         rpc(db,p,"verified","trashed")
         append(log,"verified",file_id=p["id"],survivor=p["survivor"],bytes=p["bytes"],version=actual.get("version"))
         emit("FILE",{"id":p["id"],"survivor":p["survivor"],"bytes":p["bytes"],"trashed":True,"catalog_tombstone":True})
     except Exception:
-        # Never repeat a possibly accepted trash. Leave the fence held, preserve evidence.
-        append(log,"ambiguous",file_id=p["id"])
-        try:rpc(db,p,"ambiguous","ambiguous")
-        except Exception:pass
+        # If the final DB receipt may already have committed, do not restore or
+        # replay; independently reconcile. Otherwise only restore the exact
+        # unchanged object if provider readback proves that a trash happened.
+        if not provider_verified:
+            try:
+                actual,restore_tag=meta(drive,p["id"])
+                if actual.get("trashed") is True:
+                    require(matches(actual,p,trashed=True),"rollback_identity_changed")
+                    rr=patch(drive,p["id"],False,restore_tag)
+                    require(rr.status_code==200 and rr.json().get("id")==p["id"] and rr.json().get("trashed") is False,"restore_response_unverified")
+                restored,_=meta(drive,p["id"])
+                require(matches(restored,p,check_modified=False),"restore_readback_unverified")
+                rpc(db,p,"restored","restored")
+                append(log,"rollback_verified",file_id=p["id"])
+            except Exception:
+                append(log,"ambiguous",file_id=p["id"])
+                try:rpc(db,p,"ambiguous","ambiguous")
+                except Exception:pass
+        else:
+            append(log,"ambiguous",file_id=p["id"])
         raise
 def main():
     import requests
@@ -74,8 +93,14 @@ def main():
     require(bool(key) and all(creds.values()),"missing_auth")
     dest=Path.cwd()/"Deployment Logs"/"Asset Purge Review"
     require(dest.is_dir(),"journal_folder_unavailable")
-    journal=dest/"drive-6091-retire25-v1.jsonl"
-    # One run only; ambiguous or prior completed journal must never replay.
+    previous=dest/"drive-6091-retire25-v1.jsonl"
+    # Prior protected run stopped on provider_revision_or_etag_unavailable
+    # BEFORE any claim or per-file intent. Verify exact journal before starting.
+    require(previous.is_file(),"previous_preflight_journal_missing")
+    old=[json.loads(line) for line in previous.read_text(encoding="utf-8").splitlines()]
+    require(len(old)==1 and old[0].get("event")=="owner_approved_intent" and old[0].get("count")==COUNT and old[0].get("bytes")==TOTAL,"previous_intent_requires_reconciliation")
+    journal=dest/"drive-6091-retire25-v2.jsonl"
+    # One new run only; ambiguous or prior completed journal must never replay.
     with journal.open("x",encoding="utf-8") as log,requests.Session() as db,requests.Session() as drive:
         append(log,"owner_approved_intent",count=COUNT,bytes=TOTAL)
         db.trust_env=False;drive.trust_env=False
@@ -92,9 +117,14 @@ def self_test():
     p=PAIRS[0];x={"id":p["id"],"parents":[p["parent"]],"trashed":False,"mimeType":p["mime"],"size":str(p["bytes"]),"sha256Checksum":p["sha256"],"md5Checksum":p["md5"],"shared":False,"modifiedTime":p["modified"],"capabilities":{"canTrash":True}}
     assert matches(x,p) and not matches({**x,"shared":True},p) and not matches({**x,"sha256Checksum":"bad"},p) and not matches({**x,"trashed":True},p)
     assert matches({**x,"trashed":True},p,trashed=True)
-    try:patch(None,p["id"],True,None)
-    except RuntimeError as e:assert str(e)=="conditional_etag_unavailable"
-    else:raise AssertionError("missing conditional tag allowed")
+    class FixtureDrive:
+        def patch(self,url,**kwargs):
+            assert kwargs["json"]=={"trashed":True}
+            assert kwargs["headers"] in ({},{"If-Match":"fixture"})
+            return kwargs
+    assert patch(FixtureDrive(),p["id"],True,None)["headers"]=={}
+    assert patch(FixtureDrive(),p["id"],True,"fixture")["headers"]=={"If-Match":"fixture"}
+    assert not matches({**x,"modifiedTime":"changed"},p)
     print("6091 exact provider fixtures passed")
 if __name__=="__main__":
     try:
