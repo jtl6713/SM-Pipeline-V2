@@ -1,6 +1,6 @@
 """Read-only exact managed renderer receipt and runner spool reconciliation.
 No database network, provider mutation, job submission or renderer restart."""
-import collections,json,os,re,sqlite3,stat,sys,time,urllib.request
+import collections,hashlib,json,os,re,sqlite3,stat,sys,time,urllib.request
 from pathlib import Path
 JOB=re.compile(r"job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}")
 LIMIT=2000
@@ -19,6 +19,35 @@ def small_json(p):
     return json.loads(p.read_bytes())
 def valid_receipt(r,j):
     return isinstance(r,dict) and r.get("version")==1 and r.get("job_id")==j["jobId"] and r.get("filename")==j["filename"] and r.get("state")=="retained_pending_dependency_fence" and isinstance(r.get("output_id"),str) and bool(r["output_id"]) and isinstance(r.get("drive_file_id"),str) and bool(r["drive_file_id"]) and isinstance(r.get("preview_key"),str) and r["preview_key"].startswith("studio/previews/") and re.fullmatch(r"[a-f0-9]{64}",str(r.get("sha256") or "")) is not None and type(r.get("size_bytes")) is int and r["size_bytes"]>0
+def absent(p):
+    # A dangling symlink or reparse point is not absence.
+    safe(p.parent)
+    try:p.lstat()
+    except FileNotFoundError:return True
+    return False
+def completion(root,j):
+    job=j["jobId"]; private=root["private"]/job
+    if not absent(private):return None
+    p=root["ledger"]/(job+".complete.json")
+    if absent(p):return None
+    owner_path=root["ledger"]/(job+".owner.json")
+    release_path=root["receipts"]/(job+".json")
+    for f in (p,owner_path,release_path):
+        safe(f)
+        if absent(f):return None
+        st=f.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1:return None
+    done=small_json(p);owner=small_json(owner_path);receipt=small_json(release_path)
+    if not isinstance(owner,dict) or not isinstance(done,dict):return None
+    if not (owner.get("schema")==1 and done.get("schema")==1
+        and owner.get("jobId")==job==done.get("jobId")
+        and re.fullmatch(r"[a-f0-9]{32}",str(owner.get("nonce") or ""))
+        and done.get("nonce")==owner["nonce"]
+        and valid_receipt(receipt,j) and done.get("release_sha256")==receipt["sha256"]):return None
+    n,b=done.get("files_removed"),done.get("bytes_removed")
+    if not (type(n) is int and 0<=n<=20000 and type(b) is int and 0<=b<=2**53-1 and (n!=0 or b==0)):return None
+    if not absent(private):return None
+    return {"job_sha256":hashlib.sha256(job.encode()).hexdigest(),"files":n,"bytes":b,"receipt_mtime_ms":p.stat().st_mtime_ns//1000000}
 def inspect(root,h):
     renderer=root/"Remotion_Renderer"; runner=root/"pipeline-runner"/"service"
     db=runner/"logs"/"remotion-release-3498.sqlite3"
@@ -39,10 +68,15 @@ def inspect(root,h):
             for j in managed:
                 r=c.execute("SELECT state,attempts,next_at,lease_until FROM releases WHERE job=?",(j["jobId"],)).fetchone()
                 if r:sp[j["jobId"]]=r
-    summary=collections.Counter(); samples=[]
+    summary=collections.Counter(); samples=[]; completions=[]; absent_unverified=0
     for j in managed:
         job=j["jobId"]; private=roots["private"]/job
         safe(private)
+        if absent(private):
+            c=completion(roots,j)
+            if c is not None:completions.append(c)
+            else:absent_unverified+=1
+            continue
         if not private.is_dir():continue
         summary["private_owned_directory"]+=1
         owner=small_json(roots["ledger"]/(job+".owner.json"))
@@ -59,8 +93,18 @@ def inspect(root,h):
         else:reason="missing_receipt_"+state
         summary[reason]+=1
         if len(samples)<25:samples.append({"reason":reason,"spool_state":state})
+    # No provider mutation and no attribution to a specific executor: local
+    # completion evidence must still be correlated with native/Judy receipts.
+    positive=sorted(completions,key=lambda c:c["job_sha256"])
+    post=[c for c in positive if c["receipt_mtime_ms"]>=1798791155860]
+    physical={"unique_completions":len(positive),"files":sum(c["files"] for c in positive),
+        "bytes":sum(c["bytes"] for c in positive),"absent_unverified":absent_unverified,
+        "post_cutover_completions":len(post),"post_cutover_files":sum(c["files"] for c in post),
+        "post_cutover_bytes":sum(c["bytes"] for c in post),"post_cutover_samples":post[:25],
+        "completion_set_sha256":hashlib.sha256(json.dumps(positive,sort_keys=True,separators=(",",":")).encode()).hexdigest(),
+        "executor_attribution_verified":False}
     cleanup=h.get("cleanup") or {}; sweep=(cleanup.get("lastSweep") or {}).get("privateTempRelease") or {}
-    return {"health_ok":True,"managed_completed":len(managed),"spool_exists":db.is_file(),"spool_counts":dict(counts),"private_owned":dict(summary),"sample_count":len(samples),"sweep":{k:sweep.get(k) for k in ("examined","released","blocked","files_removed","bytes_removed","reasons")},"cleanup_authorization_configured":cleanup.get("cleanupAuthorizationConfigured") is True,"native_private_enabled":cleanup.get("privateRenderTempEnabled") is True,"supabase_calls":0,"mutations":0}
+    return {"health_ok":True,"physical_completion":physical,"managed_completed":len(managed),"spool_exists":db.is_file(),"spool_counts":dict(counts),"private_owned":dict(summary),"sample_count":len(samples),"sweep":{k:sweep.get(k) for k in ("examined","released","blocked","files_removed","bytes_removed","reasons")},"cleanup_authorization_configured":cleanup.get("cleanupAuthorizationConfigured") is True,"native_private_enabled":cleanup.get("privateRenderTempEnabled") is True,"supabase_calls":0,"mutations":0}
 def self_test():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
@@ -70,7 +114,23 @@ def self_test():
         (p/"managed-render-temp-ledger-v1"/(job+".owner.json")).write_text(json.dumps({"jobId":job}))
         h={"ok":True,"service":"SM Pipeline V2 Remotion Render Server","remotionJobs":[{"jobId":job,"filename":filename,"status":"completed"}]}
         r=inspect(root,h);assert r["private_owned"]["missing_receipt_missing"]==1 and not r["spool_exists"] and r["mutations"]==0
-        assert (p/"managed-render-temp-v1"/job).is_dir()
+        private=p/"managed-render-temp-v1"/job
+        assert private.is_dir()
+        private.rmdir()
+        ledger=p/"managed-render-temp-ledger-v1"
+        owner={"schema":1,"jobId":job,"nonce":"c"*32}
+        done={"schema":1,"jobId":job,"nonce":"c"*32,"release_sha256":"d"*64,"files_removed":2,"bytes_removed":123}
+        receipt={"version":1,"job_id":job,"filename":filename,"state":"retained_pending_dependency_fence","output_id":"rec_test","drive_file_id":"drive_test","preview_key":"studio/previews/test.mp4","sha256":"d"*64,"size_bytes":100}
+        (ledger/(job+".owner.json")).write_text(json.dumps(owner))
+        (ledger/(job+".complete.json")).write_text(json.dumps(done))
+        rp=p/"artifact-release-receipts-v1"/(job+".json")
+        rp.write_text(json.dumps(receipt))
+        v=inspect(root,h)["physical_completion"];assert v["unique_completions"]==1 and v["files"]==2 and v["bytes"]==123
+        private.mkdir()
+        assert inspect(root,h)["physical_completion"]["unique_completions"]==0
+        private.rmdir()
+        receipt["sha256"]="e"*64;rp.write_text(json.dumps(receipt))
+        assert inspect(root,h)["physical_completion"]["unique_completions"]==0
     print("receipt scope fixtures passed")
 def main():
     if sys.argv[1:]==["--self-test"]:self_test();return
