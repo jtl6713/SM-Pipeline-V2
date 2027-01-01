@@ -1,6 +1,7 @@
-import tempfile,unittest
+import tempfile,unittest,json,sqlite3
+from contextlib import closing
 from pathlib import Path
-from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches,current_due_jobs,fast_release_allowed
+from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches,current_due_jobs,fast_release_allowed,stage_enrollment,projected_release_state
 
 def fixture():
     return {"job_id":"job-fixture","filename":"managed-v1-job-fixture-"+"a"*32+".mp4","output_id":"output","drive_file_id":"fixture-drive-file","preview_key":"studio/previews/fixture/jobs/new.mp4","final_url":"https://drive.google.com/file/d/fixture-drive-file/view","sha256":"b"*64,"drive_md5":"c"*32,"size_bytes":7,"canonical_readback":True,"drive_readback":True}
@@ -73,3 +74,65 @@ class TestReleaseSpool(unittest.TestCase):
                     "runnable_queued_jobs":1,"combined_heavy_active":3,"max_jobs":None}.items():
             self.assertFalse(fast_release_allowed({**g,k:v}),k)
         self.assertFalse(fast_release_allowed({}))
+
+    def test_precommit_enrollment_survives_reopen_and_requires_fresh_proof(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            candidate={k:v for k,v in p.items() if k not in ("canonical_readback","drive_readback")}
+            stage_enrollment(candidate,db,now=1)
+            stage_enrollment(candidate,db,now=2)
+            self.assertEqual(snapshot(db)["pending"],1)
+            with self.assertRaises(RuntimeError):
+                stage_enrollment({**candidate,"size_bytes":8},db)
+            def uncommitted(staged):
+                self.assertTrue(staged["precommit"])
+                self.assertIs(staged["canonical_readback"],False)
+                self.assertIs(staged["drive_readback"],False)
+                return "pending_commit"
+            self.assertEqual(reconcile_once(uncommitted,lambda p:self.fail("uncommitted release"),db),"pending")
+            with closing(sqlite3.connect(db)) as c, c:
+                self.assertEqual(c.execute("SELECT reason FROM release_outcomes").fetchone()[0],"canonical_pending_commit")
+            # Simulate a later tick, after the authoritative finalization readback.
+            with closing(sqlite3.connect(db)) as c, c:
+                c.execute("UPDATE releases SET next_at=0")
+            def verified_release(proof):
+                self.assertEqual(proof,p)
+                return True
+            self.assertEqual(reconcile_once(lambda staged:True,verified_release,db),"recorded")
+            with closing(sqlite3.connect(db)) as c, c:
+                saved=json.loads(c.execute("SELECT payload FROM releases").fetchone()[0])
+                self.assertEqual(c.execute("SELECT reason FROM release_outcomes").fetchone()[0],"receipt_recorded")
+            self.assertEqual(saved,p)
+            # Producer retry after a completed consumer must not downgrade proof.
+            stage_enrollment(candidate,db)
+            self.assertEqual(snapshot(db)["recorded"],1)
+            self.assertEqual(reconcile_once(lambda p:self.fail("replayed"),lambda p:False,db),"idle")
+
+    def test_precommit_rejects_caller_supplied_verification(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            with self.assertRaises(ValueError):
+                stage_enrollment(fixture(),db)
+            self.assertFalse(db.exists())
+
+    def test_staged_owner_change_or_drive_mismatch_is_not_retried(self):
+        for outcome,reason in (("mismatch","canonical_identity_mismatch"),("drive_identity_mismatch","drive_identity_mismatch")):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as root:
+                db=Path(root)/"spool.db"
+                p={k:v for k,v in fixture().items() if k not in ("canonical_readback","drive_readback")}
+                stage_enrollment(p,db)
+                self.assertEqual(reconcile_once(lambda p:outcome,lambda p:self.fail("unsafe release"),db),"protected")
+                with closing(sqlite3.connect(db)) as c, c:
+                    self.assertEqual(c.execute("SELECT reason FROM release_outcomes").fetchone()[0],reason)
+                self.assertEqual(reconcile_once(lambda p:self.fail("protected replay"),lambda p:False,db),"idle")
+
+    def test_exact_precommit_projection_only_defers_nonconflicting_current_owner(self):
+        p={**fixture(),"precommit":True,"canonical_readback":False,"drive_readback":False}
+        row={"airtable_record_id":p["output_id"],"remotion_job_id":p["job_id"],
+             "final_file_url":None,"final_file_storage_status":None,"studio_preview_url":None,
+             "drive_id":None,"preview_key":None}
+        self.assertEqual(projected_release_state(p,lambda q:[row]),"pending_commit")
+        for change in ({"remotion_job_id":"other"},{"drive_id":"different"},{"final_file_storage_status":"Uploaded"}):
+            self.assertEqual(projected_release_state(p,lambda q:[{**row,**change}]),"mismatch")
+        self.assertEqual(projected_release_state(p,lambda q:[]),"mismatch")

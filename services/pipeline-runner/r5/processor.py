@@ -876,6 +876,30 @@ def _process_one_output(
                 **preview,
             }
 
+        # Persist exact cleanup enrollment BEFORE committing the final artifact.
+        # The existing native spool verifies canonical/Drive identity afresh;
+        # this intent contains no release proof and authorizes no deletion.
+        native_precommit_enrolled = False
+        if payload.get("artifactLifecycle") == 1 and not field_str(output, "Test_Run_ID"):
+            from quality_agent.artifact_release import enabled, stage_enrollment
+            if enabled():
+                try:
+                    stage_enrollment({
+                        "job_id": job_id, "filename": payload.get("filename"),
+                        "output_id": output["id"], "drive_file_id": file_id,
+                        "preview_key": preview_key, "final_url": drive_link,
+                        "sha256": hashlib.sha256(mp4_bytes).hexdigest(),
+                        "drive_md5": hashlib.md5(mp4_bytes, usedforsecurity=False).hexdigest(),
+                        "size_bytes": len(mp4_bytes),
+                    })
+                    native_precommit_enrolled = True
+                except Exception:
+                    # Final media may already be staged under an exact reservation.
+                    # Preserve it for existing R5 reconciliation; do not publish
+                    # an unowned completion or create another artifact.
+                    return {"processed": False, "reason": "r5_cleanup_enrollment_unverified",
+                            "drive_file_id": file_id, "orphan_preview_key": preview_key, **preview}
+
         completed_at = _now_iso()
         if media_receipt:
             proof = json.loads(media_receipt[RECEIPT_FIELD])
@@ -1013,7 +1037,7 @@ def _process_one_output(
                 and field_str(committed, "Final_File_URL") == drive_link
                 and field_str(committed, "Studio_Preview_R2_Key") == preview_key
                 and field_str(committed, "Final_File_Storage_Status") == "Uploaded")
-            if committed_identity and preview_key and payload.get("artifactLifecycle") == 1:
+            if not native_precommit_enrolled and committed_identity and preview_key and payload.get("artifactLifecycle") == 1:
                 remote = drive.get_file(file_id, fields="id,size,md5Checksum,trashed")
                 if (remote.get("id") == file_id and remote.get("trashed") is False
                         and str(remote.get("size")) == str(len(mp4_bytes))

@@ -38,7 +38,21 @@ def valid(p):
         and re.fullmatch(r"[a-f0-9]{64}",str(p.get("sha256") or "")) is not None
         and re.fullmatch(r"[a-f0-9]{32}",str(p.get("drive_md5") or "")) is not None
         and type(p.get("size_bytes")) is int and p["size_bytes"]>0
-        and p.get("canonical_readback") is True and p.get("drive_readback") is True)
+        and ((p.get("canonical_readback") is True and p.get("drive_readback") is True and "precommit" not in p)
+             or (p.get("precommit") is True and p.get("canonical_readback") is False and p.get("drive_readback") is False)))
+
+def confirmed_payload(p):
+    """Normalize only after fresh canonical and provider verification.
+    Staged identity is not evidence of commitment or release authority.
+    """
+    return {**{k:v for k,v in p.items() if k!="precommit"},
+            "canonical_readback":True,"drive_readback":True}
+
+def stage_enrollment(p,path=DB,now=None):
+    """Durably enroll exact candidate before finalization, without proof flags."""
+    if "precommit" in p or "canonical_readback" in p or "drive_readback" in p:
+        raise ValueError("unexpected_enrollment_proof")
+    enqueue({**p,"precommit":True,"canonical_readback":False,"drive_readback":False},path,now)
 
 def connection(path=DB):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -47,6 +61,8 @@ def connection(path=DB):
         db.row_factory=sqlite3.Row
         db.execute("PRAGMA busy_timeout=3000")
         db.execute("CREATE TABLE IF NOT EXISTS releases(job TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, next_at REAL NOT NULL, lease_until REAL NOT NULL, token TEXT, created REAL NOT NULL, updated REAL NOT NULL)")
+        # Additive table in the existing spool; older runner versions ignore it.
+        db.execute("CREATE TABLE IF NOT EXISTS release_outcomes(job TEXT PRIMARY KEY, reason TEXT NOT NULL, updated REAL NOT NULL)")
         return db
     except BaseException:
         db.close()
@@ -58,9 +74,16 @@ def enqueue(p,path=DB,now=None):
     raw=json.dumps(p,sort_keys=True,separators=(",",":"))
     with closing(connection(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        db.execute("INSERT OR IGNORE INTO releases VALUES(?,?,'pending',0,?,0,NULL,?,?)",(p["job_id"],raw,now,now,now))
+        inserted=db.execute("INSERT OR IGNORE INTO releases VALUES(?,?,'pending',0,?,0,NULL,?,?)",(p["job_id"],raw,now,now,now)).rowcount
+        if inserted:
+            db.execute("INSERT INTO release_outcomes(job,reason,updated) VALUES(?,?,?)",(p["job_id"],"enrolled_precommit" if p.get("precommit") else "enrolled_verified",now))
         prior=db.execute("SELECT payload FROM releases WHERE job=?",(p["job_id"],)).fetchone()
-        if prior["payload"]!=raw:raise RuntimeError("conflicting_release_identity")
+        if prior["payload"]!=raw:
+            old=json.loads(prior["payload"])
+            # A retry may encounter the already verified form. Never downgrade
+            # a recorded row or accept a different artifact identity.
+            if not valid(old) or confirmed_payload(old)!=confirmed_payload(p):
+                raise RuntimeError("conflicting_release_identity")
 
 def claim(path=DB,now=None,eligible_jobs=None):
     now=time.time() if now is None else now
@@ -82,13 +105,29 @@ def claim(path=DB,now=None,eligible_jobs=None):
         db.execute("UPDATE releases SET state='claimed',attempts=attempts+1,token=?,lease_until=?,updated=? WHERE job=?",(token,now+LEASE,now,row["job"]))
         return (row["job"],token,row["attempts"]+1,json.loads(row["payload"]))
 
-def settle(job,token,attempts,state,path=DB,now=None):
+def settle(job,token,attempts,state,path=DB,now=None,confirmed=None,reason="unspecified"):
     now=time.time() if now is None else now
     if state not in ("recorded","protected","pending"):raise ValueError("invalid_release_state")
     retry=now+min(21600,RETRY_INTERVAL*2**min(max(attempts-1,0),5))
     with closing(connection(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        n=db.execute("UPDATE releases SET state=?,next_at=?,lease_until=0,token=NULL,updated=? WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(state,retry,now,job,token,now)).rowcount
+        if confirmed is not None:
+            if state!="recorded" or not valid(confirmed) or confirmed.get("precommit") or confirmed["job_id"]!=job:
+                raise ValueError("invalid_confirmed_release")
+            row=db.execute("SELECT payload FROM releases WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(job,token,now)).fetchone()
+            if not row:return False
+            if confirmed_payload(json.loads(row["payload"]))!=confirmed:
+                raise RuntimeError("conflicting_release_identity")
+            raw=json.dumps(confirmed,sort_keys=True,separators=(",",":"))
+            n=db.execute("UPDATE releases SET state=?,payload=?,next_at=?,lease_until=0,token=NULL,updated=? WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(state,raw,retry,now,job,token,now)).rowcount
+        else:
+            n=db.execute("UPDATE releases SET state=?,next_at=?,lease_until=0,token=NULL,updated=? WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(state,retry,now,job,token,now)).rowcount
+        if n==1:
+            if reason not in ("unspecified","invalid_identity","canonical_pending_commit",
+                              "canonical_identity_mismatch","drive_identity_mismatch",
+                              "release_unverified","transport_unavailable","receipt_recorded"):
+                raise ValueError("invalid_release_reason")
+            db.execute("INSERT INTO release_outcomes(job,reason,updated) VALUES(?,?,?) ON CONFLICT(job) DO UPDATE SET reason=excluded.reason,updated=excluded.updated",(job,reason,now))
         return n==1
 
 def snapshot(path=DB):
@@ -104,14 +143,27 @@ def reconcile_once(verify,release,path=DB,eligible_jobs=None):
     if item is None:return "idle"
     job,token,attempts,p=item
     state="pending"
+    reason="transport_unavailable"
+    confirmed=None
     try:
-        if not valid(p):state="protected"
-        elif verify(p) is not True:state="protected"
-        elif release(p) is True:state="recorded"
+        if not valid(p):
+            state,reason="protected","invalid_identity"
+        else:
+            outcome=verify(p)
+            if outcome=="pending_commit" and p.get("precommit") is True:
+                reason="canonical_pending_commit"
+            elif outcome is not True:
+                state,reason="protected","drive_identity_mismatch" if outcome=="drive_identity_mismatch" else "canonical_identity_mismatch"
+            else:
+                proof=confirmed_payload(p)
+                reason="release_unverified"
+                if release(proof) is True:
+                    confirmed=proof
+                    state,reason="recorded","receipt_recorded"
     except Exception:
         # Transport failures remain pending with bounded exponential backoff.
         pass
-    return state if settle(job,token,attempts,state,path) else "claim_expired"
+    return state if settle(job,token,attempts,state,path,confirmed=confirmed,reason=reason) else "claim_expired"
 
 def production_tick(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
     if not enabled() or not path.exists():return {"idle":1}
@@ -128,7 +180,7 @@ def production_tick(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT):
         return {"deferred":1}
 
 
-def projected_release_matches(p,rest):
+def projected_release_state(p,rest):
     """Exact one-row, seven scalar/JSON-key fields; never fetch the wide output.
     Typed canonical identity must be present and agree with the spool; missing
     values are protected rather than guessed from stale legacy JSON.
@@ -139,14 +191,25 @@ def projected_release_matches(p,rest):
     rows=rest(query)
     if not isinstance(rows,list) or len(rows)>1 or len(json.dumps(rows,separators=(",",":")).encode())>=16384:
         raise RuntimeError("release_projection_unavailable")
-    if not rows:return False
+    if not rows:return "mismatch"
     r=rows[0]
     if not isinstance(r,dict) or not set(("airtable_record_id","remotion_job_id","final_file_url","final_file_storage_status","studio_preview_url","drive_id","preview_key")).issubset(r):
         raise RuntimeError("release_projection_incomplete")
-    return (r["airtable_record_id"]==p["output_id"] and r["remotion_job_id"]==p["job_id"]
-        and r["final_file_url"]==p["final_url"] and r["final_file_storage_status"]=="Uploaded"
-        and r["drive_id"]==p["drive_file_id"] and r["preview_key"]==p["preview_key"]
-        and r["studio_preview_url"]=="https://media.chicagoshining.com/"+p["preview_key"])
+    if r["airtable_record_id"]!=p["output_id"] or r["remotion_job_id"]!=p["job_id"]:
+        return "mismatch"
+    expected={"final_file_url":p["final_url"],"drive_id":p["drive_file_id"],
+              "preview_key":p["preview_key"],"studio_preview_url":"https://media.chicagoshining.com/"+p["preview_key"]}
+    if all(r[k]==v for k,v in expected.items()) and r["final_file_storage_status"]=="Uploaded":
+        return "verified"
+    # Only an exact still-current owner with no conflicting identity and no
+    # committed storage status can be a precommit race. Changed owners and
+    # contradictory committed metadata remain protected, not forever retried.
+    if p.get("precommit") is True and r["final_file_storage_status"]!="Uploaded" and all(r[k] in (None,"",v) for k,v in expected.items()):
+        return "pending_commit"
+    return "mismatch"
+
+def projected_release_matches(p,rest):
+    return projected_release_state(p,rest)=="verified"
 
 def current_due_jobs(path,health,now=None):
     """Choose only exact live completed renderer owners; old/restarted jobs
@@ -188,13 +251,14 @@ def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT
         from supabase_pipeline import _rest
         if runner_table_read_source(client._settings,PLATFORM_OUTPUTS_TABLE)!="supabase":
             raise RuntimeError("release_canonical_authority_unavailable")
-        if not projected_release_matches(p,lambda query:_rest(client._settings,query,"GET")):
-            return False
+        canonical=projected_release_state(p,lambda query:_rest(client._settings,query,"GET"))
+        if canonical!="verified":return canonical
         remote=GoogleDriveClient().get_file(p["drive_file_id"],fields="id,size,md5Checksum,sha256Checksum,trashed")
-        return (remote.get("id")==p["drive_file_id"] and remote.get("trashed") is False
+        matches=(remote.get("id")==p["drive_file_id"] and remote.get("trashed") is False
             and str(remote.get("size"))==str(p["size_bytes"])
             and remote.get("md5Checksum")==p["drive_md5"]
             and remote.get("sha256Checksum")==p["sha256"])
+        return True if matches else "drive_identity_mismatch"
     def release(p):
         # Local renderer only. Never send a release credential to a dynamic URL.
         data={k:v for k,v in p.items() if k not in ("drive_md5","final_url")}
