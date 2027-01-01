@@ -1,3 +1,4 @@
+import {emitIdeaAdmissionEvent} from "./idea-admission-event-hook.mjs";
 import {readNarratedDraftShell,adoptNarratedDraftShell} from "./automatic-narrated-draft-shell.mjs";
 import { preparedCanonicalAdmission, canonicalAdmissionNotStarted, pendingVariantAdmissionEnabled, pendingVariantAdmissionScope, pendingVariantOutputSeed } from "./canonical-admission-batch.mjs";
 import { directHandoffClock, directHandoffRequestMatches, isDirectHandoffSource } from "./direct-production-handoff-sla.mjs";
@@ -4302,7 +4303,7 @@ export async function approveStoryFirstAutomaticHandoff(request,env,url,authoriz
         return loadAuthorizedIdea(env,row.id,authorization);
       },
       readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
-      enqueue:async(id,profileId,acceptedIdea)=>(await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId,handoffClock:ideaHandoffClock(acceptedIdea)})).job,
+      enqueue:async(id,profileId,acceptedIdea)=>{const q=await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId,handoffClock:ideaHandoffClock(acceptedIdea)});if(q?.job)emitIdeaAdmissionEvent(env,"ready",acceptedIdea);return q.job;},
     });
     return respond(request,env,{ok:true,...receipt},receipt.queued?202:200);
   }catch(error){
@@ -4386,7 +4387,7 @@ export async function createProductionRequestFromBody(request, env, authorizatio
           return loadAuthorizedIdea(env,row.id,authorization);
         },
         readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
-        enqueue:async(id,profileId,acceptedIdea)=>(await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId,handoffClock:ideaHandoffClock(acceptedIdea)})).job,
+        enqueue:async(id,profileId,acceptedIdea)=>{const q=await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId,handoffClock:ideaHandoffClock(acceptedIdea)});if(q?.job)emitIdeaAdmissionEvent(env,"ready",acceptedIdea);return q.job;},
       });
       return respond(request,env,{ok:true,...receipt},202);
     }catch(error){if(error instanceof HttpError)throw error;throw new HttpError(409,String(error?.message||"Automatic EZ acceptance needs reconciliation"));}
@@ -15780,7 +15781,9 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       const productionRoute=hasDraft ? null : {content_type:"Vertical Short Video",
         platforms:defaults.platforms.length ? defaults.platforms : [...AUTONOMOUS_STANDARD_PLATFORMS]};
       const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent,{releasePhotoWait,productionRoute});
-      return pendingResponse(selectedVoIdeaShape(saved));
+      const pendingIdea=selectedVoIdeaShape(saved);
+      emitIdeaAdmissionEvent(env,"pending",pendingIdea);
+      return pendingResponse(pendingIdea);
     }
     if (pendingIntentId && (pending?.id!==pendingIntentId || !selectedVoIntentMatches(pending,authorization,intakeIds,recordId,profileId) || !selectedVoCandidate(intake.current.fields)))
       throw new HttpError(409,"The queued selected-photo request changed. Reopen Manage.");
@@ -16165,6 +16168,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       if (!queued?.job || queued.job.idea_id !== recordId || queued.job.profile_id !== profileId ||
           !["queued", "running", "retry_wait", "awaiting_review", "completed"].includes(queued.job.status))
         throw new HttpError(409, "Voiceover saved; automatic queue requires reconciliation. Check progress before retrying.");
+      emitIdeaAdmissionEvent(env,"accepted",accepted);
       return respond(request, env, {ok: true, automatic_selected_media: true, queued: true,
         record: pendingIntentId ? mapIdea(accepted) : (await enrichIdeaAssignedMediaKinds(env,[mapIdea(accepted)]))[0], production_request_id: draft.id, scene_count: ids.length,
         message: "Voiceover timeline saved using all " + ids.length + " assigned photos. Automatic Production will prepare the outputs for Approval Factory. Nothing publishes."}, 202);

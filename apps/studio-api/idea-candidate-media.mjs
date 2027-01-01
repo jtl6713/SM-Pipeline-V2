@@ -1,3 +1,4 @@
+import {emitIdeaAdmissionEvent} from "./idea-admission-event-hook.mjs";
 import { canonicalArmingReceipt } from "./idea-production-handoff-sla.mjs";
 import {existingLibraryNativeSelection,existingLibraryNarratedSelection} from './existing-library-auto-selection.mjs';
 import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseOpenProductionRequestRefsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
@@ -464,6 +465,9 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
         if (!Array.isArray(freshRequests) || freshRequests.length || !healthy()) continue;
       }
       const saved=await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest,mediaPatch);
+      if (mediaPatch.Studio_Idea_Arming_Receipt &&
+          saved?.fields?.Studio_Idea_Arming_Receipt?.selection_revision===mediaPatch.Studio_Idea_Arming_Receipt.selection_revision)
+        emitIdeaAdmissionEvent(env,"arming",saved);
       if (exact) initialRecord=saved;
       scanned++;
     } catch {errors++;} // stale/ambiguous write: never retry the mutation

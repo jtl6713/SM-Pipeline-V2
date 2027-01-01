@@ -1,3 +1,4 @@
+import {attachIdeaAdmissionEvents} from "./idea-admission-event-runtime.mjs";
 import { IDEA_WEB_PHOTOS_ROUTE, searchIdeaWebPhotos, saveIdeaWebPhoto } from "./web-photo-routes.mjs";
 import {recordScheduledHomeInventoryAudit} from "./home-inventory-zero-parity.mjs";
 import {validateExistingCandidateAssignment} from './idea-auto-selected-admission.mjs';
@@ -1101,7 +1102,7 @@ const STUDIO_DEFAULT_DUCKED_MUSIC_VOLUME = 0.0504;
 export default {
   async fetch(request, env, ctx) {
     try { ctx?.waitUntil?.(persistEgressRollup(env).catch(() => {})); } catch {}
-    env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
+    env = attachIdeaAdmissionEvents(concurrentRenderReleaseEnv(productionModeReleaseEnv(env)),ctx);
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/api/internal/qa-agent/"))
@@ -1650,7 +1651,7 @@ export default {
           // Previous release: 0.10.1572-manual-web-photo-names
           // Previous release: 0.10.1573-manual-draft-media-save
           // Previous release: 0.10.1577-temporary-manual-release-5787
-          version: "0.10.1598-judy-armed-draft-triage",
+          version: "0.10.1599-event-driven-idea-admission",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -5063,7 +5064,7 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
-    env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
+    env = attachIdeaAdmissionEvents(concurrentRenderReleaseEnv(productionModeReleaseEnv(env)),ctx);
     // #5098: persist this isolate's hourly egress totals (R2 only, telemetry).
     ctx.waitUntil(persistEgressRollup(env).catch(() => {}));
     // Airtable-retirement evidence: the existing every-minute cron writes

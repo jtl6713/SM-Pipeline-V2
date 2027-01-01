@@ -1,3 +1,4 @@
+import {IDEA_ARMING_EVENTS_KEY,HANDOFF_PROOF_KEY,verifyIdeaAdmissionEvents} from "./idea-admission-event-evidence.mjs";
 import {MAX_PUBLICATION_RECEIPT_READS,verifyIndependentPublication,validIndependentPublication,verifyIndependentFactory,validIndependentFactory} from "./quality-independent-resolution.mjs";
 // Independent Quality Agent governance; only existing R2 evidence. No native
 // admission, publishing, DB reads, media download, lease change or extra cron.
@@ -16,7 +17,7 @@ const CAPS={
  "studio/recovery/coordinator-heartbeats-5787.v1.json":8192,
  "studio/state/recovery-4874/factory-terminal-recovery-5787.v1.json":8192,
  "studio/recovery/agent-heartbeat-watchdog.v1.json":8192,
- [READY]:32768,[SAVED]:8192,[PROJECTION]:24576
+ [READY]:32768,[SAVED]:8192,[PROJECTION]:24576,[IDEA_ARMING_EVENTS_KEY]:32768,[HANDOFF_PROOF_KEY]:49152
 };
 const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
 const stamp=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now?v:null;
@@ -43,7 +44,7 @@ export function governanceReadBucket(bucket){
  return {get:async key=>{
   const exactResolution=/^studio\/state\/recovery-4874\/overdue-resolutions-v1\/rec[A-Za-z0-9]{14}\/[0-9]{13}\.json$/.test(key);
   const cap=CAPS[key]??(exactResolution&&resolutionReads<MAX_PUBLICATION_RECEIPT_READS?8192:null)??(/^studio\/state\/home-dashboard-v3\/[a-f0-9]{64}\/head\.json$/.test(key)?524288:null);
-  if(!cap||used.has(key)||calls>=14+MAX_PUBLICATION_RECEIPT_READS||!exactResolution&&calls-resolutionReads>=14)throw Error("quality_governance_read_budget");
+  if(!cap||used.has(key)||calls>=16+MAX_PUBLICATION_RECEIPT_READS||!exactResolution&&calls-resolutionReads>=16)throw Error("quality_governance_read_budget");
   used.add(key);calls++;if(exactResolution)resolutionReads++;
   const object=await bucket.get(key);
   if(!object)return null;
@@ -117,15 +118,17 @@ function ownerEvidence(activity,now){
 function stage(id,owner,n,unit,evidenceAt,ownerObserved,action,coverage){
  return {id,owner,count:count(n),unit,evidenceAt,status:n===null||!ownerObserved?"verification_required":n>0?"attention_required":"observed_no_exception_in_scope",nextAction:action,coverage};
 }
-export function evaluateQualityGovernance({activity,head,ready,saved,projection,report,receipt,budget,publicationVerification,factoryVerification},now){
+export function evaluateQualityGovernance({activity,head,ready,saved,projection,report,receipt,budget,publicationVerification,factoryVerification,armingEvents,handoffProof},now){
  const home=homeMetrics(head,now),c=home.counts,a=ownerEvidence(activity,now),actual=id=>a.find(x=>x.id===id)?.status==="observed",
   factory=activity?.lanes?.find(x=>x.id==="factory"),overdue=activity?.lanes?.find(x=>x.id==="past_due")?.currentCaseOwnership;
  const savedFinish=savedFinishEvidence(saved,now),admission=admissionEvidence(ready,now),factoryProjection=projectionEvidence(projection,now);
+ admission.eventDriven=verifyIdeaAdmissionEvents(armingEvents,handoffProof,now,GOVERNANCE_PROFILES);
  const q=receipt?.status==="checked"&&report?.status==="ok"?{status:"checked",scanned:count(report.scanned),repairRequired:count(report.incomplete_count),verificationRequired:count(report.verification_required_count)}:{status:"unavailable",scanned:null,repairRequired:null,verificationRequired:null};
  const h=home.observedAt,hasHome=home.status==="observed",fAt=stamp(factory?.terminalRecovery?.latestAt,now),oAt=stamp(overdue?.observedAt,now);
+ const eventIssues=admission.eventDriven.overdueUnverified;
  const stages=[
   stage("asset_arming","asset_ready_ideas",a.find(x=>x.id==="asset_ready_ideas")?.lastInvocation.errors??null,"observed_errors",a.find(x=>x.id==="asset_ready_ideas")?.settledAt??null,actual("asset_ready_ideas"),"inspect_existing_arming_eligibility_and_missing_media_evidence","native_scan_errors_not_exhaustive_arming_failure_inventory"),
-  stage("idea_to_production","asset_ready_ideas",c.readyIdeasStalled??null,"ideas",h,hasHome&&actual("asset_ready_ideas"),"verify_exact_armed_to_production_receipt","home_stall_heuristic_not_canonical_sla"),
+  stage("idea_to_production","asset_ready_ideas",eventIssues?Math.max(c.readyIdeasStalled??0,eventIssues):c.readyIdeasStalled??null,"ideas",h,hasHome&&actual("asset_ready_ideas"),"verify_exact_armed_to_production_receipt","home_stall_heuristic_not_canonical_sla"),
   stage("production","stuck_production",c.productionStalled??null,"outputs",h,hasHome&&actual("stuck_production")&&q.status==="checked","verify_saved_plan_render_transfer_qa_factory_boundary","home_stall_heuristic_and_bounded_quality_sample"),
   stage("factory_review","factory_approval_recovery",c.factoryPackageExceptions??null,"outputs",h,hasHome&&q.status==="checked"&&actual("factory_approval_recovery"),"reconcile_technical_package_and_actual_factory_visibility","package_readiness_partition_not_human_review"),
   stage("factory_approval","factory_approval_recovery",count(factory?.terminalRecovery?.unresolvedOrRouted),"outputs",fAt,recent(fAt,now)&&actual("factory_approval_recovery"),"reconcile_original_approval_transaction_no_owner_approval","bounded_terminal_recovery_history_not_global_inventory"),
@@ -146,15 +149,15 @@ export function evaluateQualityGovernance({activity,head,ready,saved,projection,
 }
 export async function collectQualityGovernance(bucket,{readActivity,readHome,report,receipt,fanoutObservations,clock=Date.now}){
  const bounded=governanceReadBucket(bucket),now=clock();let sources={};
- const [activity,head,ready,saved,projection]=await Promise.all([
+ const [activity,head,ready,saved,projection,armingEvents,handoffProof]=await Promise.all([
   safe(()=>readActivity(bounded,now,value=>{sources=value??{};})),safe(()=>readHome(bounded,now)),
-  safe(()=>boundedObject(bounded,READY)),safe(()=>boundedObject(bounded,SAVED)),safe(()=>boundedObject(bounded,PROJECTION))
+  safe(()=>boundedObject(bounded,READY)),safe(()=>boundedObject(bounded,SAVED)),safe(()=>boundedObject(bounded,PROJECTION)),safe(()=>boundedObject(bounded,IDEA_ARMING_EVENTS_KEY)),safe(()=>boundedObject(bounded,HANDOFF_PROOF_KEY))
  ]);
  const at=clock(),prior=sources.qualityState?.governance?.independentVerification;
  const publicationVerification=await verifyIndependentPublication({ledger:sources.ledger,prior:prior?.publication,bucket:bounded,now:at});
  const factoryVerification=verifyIndependentFactory({observations:fanoutObservations,prior:prior?.factory,boundary:sources.boundary,
   projection,qualityState:sources.qualityState,now:at});
- return evaluateQualityGovernance({activity,head,ready,saved,projection,report,receipt,budget:bounded.budget(),publicationVerification,factoryVerification},clock());
+ return evaluateQualityGovernance({activity,head,ready,saved,projection,report,receipt,budget:bounded.budget(),publicationVerification,factoryVerification,armingEvents,handoffProof},clock());
 }
 // Carry exact observed candidate signals across idle/missing cycles. They can
 // only be closed using independent same-session canonical/provider evidence,
@@ -201,6 +204,6 @@ export function validQualityGovernance(g,now){
   g.savedFinish?.providerCompletionVerified===false&&Array.isArray(g.savedFinish.candidates)&&g.savedFinish.candidates.length<=2&&
   Array.isArray(g.savedFinish.pending)&&g.savedFinish.pending.length<=MAX_PENDING&&unique(g.savedFinish.pending.map(r=>r.outputNumber))&&
   g.savedFinish.pending.every(r=>count(r?.outputNumber)>0&&stamp(r.sourceCheckedAt,g.checkedAt)!==null&&stamp(r.firstSeen,r.sourceCheckedAt)!==null)&&
-  Number.isSafeInteger(g.budget?.r2Reads)&&g.budget.r2Reads>=0&&g.budget.r2Reads<=14+MAX_PUBLICATION_RECEIPT_READS&&count(g.budget?.r2Bytes)!==null&&g.budget.supabaseReads===0&&g.budget.providerWrites===0&&
+  Number.isSafeInteger(g.budget?.r2Reads)&&g.budget.r2Reads>=0&&g.budget.r2Reads<=16+MAX_PUBLICATION_RECEIPT_READS&&count(g.budget?.r2Bytes)!==null&&g.budget.supabaseReads===0&&g.budget.providerWrites===0&&
   (g.schema===1||(validIndependentPublication(g.independentVerification?.publication,g.checkedAt)&&validIndependentFactory(g.independentVerification?.factory,g.checkedAt)));
 }

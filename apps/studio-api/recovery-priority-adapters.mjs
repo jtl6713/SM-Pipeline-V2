@@ -1,3 +1,4 @@
+import {attachIdeaAdmissionEvents} from "./idea-admission-event-runtime.mjs";
 import {FACTORY_DIAGNOSTIC_COHORT,FACTORY_DIAGNOSTIC_OBSERVED_AT} from './recovery-factory-diagnostic-cohort.mjs';
 import {FACTORY_RECEIPT_COHORT,FACTORY_RECEIPT_COHORT_VERSION} from './recovery-factory-receipt-cohort.mjs';
 import {recordOverdueObservation} from './recovery-overdue-accountability.mjs';
@@ -50,7 +51,7 @@ const exactAgentScope=async env=>{
 };
 const effective=env=>concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
 export async function runRecoveryPriorityIdeas(env,ctx,scheduledAt,{actor='legacy',candidateWatchHealthy=()=>true}={}){
- env=withSupabaseEgressLane(effective(env),actor==='agent'?'ideas_agent':'ideas_legacy');
+ env=attachIdeaAdmissionEvents(withSupabaseEgressLane(effective(env),actor==='agent'?'ideas_agent':'ideas_legacy'),ctx);
  const healthy=()=>canonicalHealthy(env)&&env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED!=='true'
   &&env.STUDIO_PRODUCTION_MODE_ROUTING==='true'&&candidateWatchHealthy()
   &&(actor!=='agent'||(windowsOutageGuardedScheduler()&&agentTick(scheduledAt)));

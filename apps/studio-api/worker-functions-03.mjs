@@ -1,3 +1,4 @@
+import {emitIdeaAdmissionEvent} from "./idea-admission-event-hook.mjs";
 import { releaseVerifiedR2Object } from "./efficiency-agent.mjs";
 import { USABLE_PHOTO_RIGHTS, WEB_PHOTO_RIGHTS } from "./web-photo-search.mjs";
 import {nativeStoryEvent,nativeFacebookStoryEvent} from "./native-story-receipt-capture.mjs";
@@ -1470,6 +1471,7 @@ export async function resumeIdeaDirectUploadedAssets(env, idea, state, {authoriz
         ideaId:updated.id,profileId:profile,handoffClock:ideaHandoffClock(updated),
         createdAt:f(updated,"Create_Date") || updated.createdTime || null,
       });
+      emitIdeaAdmissionEvent(env,"ready",updated);
     } catch(error) {
       console.warn("Idea direct photo ready queue deferred",updated.id,String(error?.message || error).slice(0,180));
     }
@@ -1722,6 +1724,7 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
           profileId: firstLinkedRecordId(f(ideaReady, "Content_Profile")) || null,
           createdAt: f(ideaReady, "Create_Date") || ideaReady.createdTime || null,
         });
+        if(queued?.job)emitIdeaAdmissionEvent(env,"ready",ideaReady);
         matchJson.production_queued_at = new Date().toISOString();
         matchJson.production_queued = Boolean(queued?.job);
       } catch (error) {

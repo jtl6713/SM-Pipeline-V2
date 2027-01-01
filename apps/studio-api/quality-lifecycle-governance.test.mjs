@@ -50,7 +50,7 @@ test("only fixed exact receipts and bounded bytes; no scans or mutations",async(
  await assert.rejects(bounded.get("studio/state/fbs3-saved-finish-cron-v1.json"));
  assert.deepEqual(bounded.budget(),{r2Reads:1,r2Bytes:10,supabaseReads:0,providerWrites:0});
  const g=await collectQualityGovernance(bucket,{readActivity:async()=>null,readHome:async()=>null,clock:()=>now});
- assert.equal(g.budget.r2Reads,3);assert.equal(g.budget.supabaseReads,0);
+ assert.equal(g.budget.r2Reads,5);assert.equal(g.budget.supabaseReads,0);
  assert.equal(g.savedFinish.status,"fresh_no_candidate_observed");
  const oversized=governanceReadBucket({get:async()=>({size:8193,json:()=>{throw Error("must not decode")}})});
  await assert.rejects(oversized.get("studio/state/fbs3-saved-finish-cron-v1.json"));
@@ -62,4 +62,31 @@ test("bounded immutable receipt burst permits 50 exact keys, never repeats or ex
  for(let i=0;i<50;i++)await b.get(k(i));
  await assert.rejects(b.get(k(50)));await assert.rejects(b.get(k(0)));
  assert.equal(calls.length,50);assert.equal(b.budget().supabaseReads,0);
+});
+
+
+import {verifyIdeaAdmissionEvents,recordIdeaArmingEvent,IDEA_ARMING_EVENTS_KEY} from "./idea-admission-event-evidence.mjs";
+const eventId=i=>"rec"+String(i).padStart(14,"0");
+const arming={idea_id:eventId(1),profile_id:GOVERNANCE_PROFILES[0],request_id:null,source:"library_selection_ready",selection_revision:"12345678-1234-4abc-8abc-123456789abc",armed_at:"2026-12-31T16:00:00.000001Z"};
+const eventHead={schema:1,evicted:0,events:[arming]};
+const promoted={idea_id:arming.idea_id,profile_id:arming.profile_id,request_id:eventId(2),content_item_id:eventId(3),fully_armed_revision:arming.selection_revision,fully_armed_at:arming.armed_at,entered_production_at:"2026-12-31T16:01:00.000000Z",output_count:6};
+const proofs=(...rows)=>({schema:1,source:"canonical_promoted_write_response",within_target:rows,late:[],armed_fast_successes:[]});
+test("Judy independently joins exact original arming revision and microsecond entry, not dispatch claim",()=>{
+ const good=verifyIdeaAdmissionEvents(eventHead,proofs(promoted,promoted),now,GOVERNANCE_PROFILES);
+ assert.equal(good.within60s,1);assert.equal(good.cases[0].elapsed_ms,59999.999);
+ assert.equal(verifyIdeaAdmissionEvents(eventHead,proofs({...promoted,entered_production_at:"2026-12-31T16:01:00.000001Z"}),now,GOVERNANCE_PROFILES).late,1);
+ for(const bad of [{fully_armed_revision:"other"},{fully_armed_at:"2026-12-31T16:00:00.000002Z"},{output_count:0},{profile_id:eventId(9)}]){
+  const g=verifyIdeaAdmissionEvents(eventHead,proofs({...promoted,...bad}),now,GOVERNANCE_PROFILES);
+  assert.equal(g.within60s,0);assert.equal(g.overdueUnverified,1);
+ }
+ assert.equal(verifyIdeaAdmissionEvents(eventHead,null,now,GOVERNANCE_PROFILES).overdueUnverified,1);
+ assert.equal(verifyIdeaAdmissionEvents(eventHead,proofs(promoted,{...promoted,request_id:eventId(4)}),now,GOVERNANCE_PROFILES).overdueUnverified,1);
+});
+test("event receipt CAS emits only on first exact revision; duplicate cannot reset arming or trigger a second turn",async()=>{
+ let stored=null,writes=0;
+ const bucket={get:async k=>{assert.equal(k,IDEA_ARMING_EVENTS_KEY);return stored?{etag:String(writes),size:stored.length,text:async()=>stored}:null;},
+ put:async(k,v,opts)=>{assert.equal(k,IDEA_ARMING_EVENTS_KEY);assert.ok(opts.onlyIf);stored=v;writes++;return {etag:String(writes)};}};
+ assert.equal(await recordIdeaArmingEvent(bucket,arming),true);
+ assert.equal(await recordIdeaArmingEvent(bucket,{...arming,armed_at:"2026-12-31T16:02:00Z"}),false);
+ assert.equal(writes,1);assert.equal(JSON.parse(stored).events[0].armed_at,arming.armed_at);
 });

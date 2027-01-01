@@ -1,3 +1,4 @@
+import {emitIdeaAdmissionEvent} from "./idea-admission-event-hook.mjs";
 import {ideaLifecycleStatusIds,readIdeaLifecycleStatuses} from "./idea-lifecycle-status.mjs";
 import { buildDirectUploadAcceptance } from "./direct-production-handoff-sla.mjs";
 import { manualDraftSelectionInput, assertManualDraftOwner, exactManualDraftManifest, manualDraftMediaIds, sameManualMediaIds, heldAutomaticIdea, automaticDraftPhoto, heldAutomaticSelectionReceipt, heldOperatorSelection, operatorSelectionMarker, commitHeldDraftIdeaSelection } from "./manual-draft-library-selection.mjs";
@@ -5037,6 +5038,7 @@ export async function restoreIdea(request, env, url, authorization) {
 
   const recordId = ideaRecordIdFromPath(url);
   const initial = await loadAuthorizedIdea(env, recordId, authorization);
+  let armedAfterRelease=null;
   const restore = async (assertOwned) => {
   const record = assertOwned ? await loadAuthorizedIdea(env, recordId, authorization) : initial;
   assertIdeaUnpromoted(record, "Restore");
@@ -5095,6 +5097,7 @@ export async function restoreIdea(request, env, url, authorization) {
   const updated={...record,revision:row.updated_at,fields:{...record.fields,Candidate_Status:row.status,
     Studio_Hold_At:row.hold_at,Studio_Hold_By:row.hold_by,Studio_PreHold_Status:row.pre_hold_status,
     ...(arming ? {Studio_Idea_Arming_Receipt:row.arming_receipt} : {})}};
+  if(arming&&row.arming_receipt?.selection_revision===arming.selection_revision)armedAfterRelease=updated;
 
   return respond(request, env, {
     ok: true,
@@ -5102,9 +5105,10 @@ export async function restoreIdea(request, env, url, authorization) {
     record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(updated)]))[0],
   });
   };
-  if (heldAutomaticIdea(initial.fields) && (arrayOrEmpty(f(initial,"Production Requests")).length || arrayOrEmpty(f(initial,"Production_Request")).length))
-    return withHeldIdeaDraftMediaLease(env.STUDIO_MEDIA, recordId, restore);
-  return restore(null);
+  const result=heldAutomaticIdea(initial.fields) && (arrayOrEmpty(f(initial,"Production Requests")).length || arrayOrEmpty(f(initial,"Production_Request")).length)
+    ? await withHeldIdeaDraftMediaLease(env.STUDIO_MEDIA, recordId, restore) : await restore(null);
+  if(armedAfterRelease)emitIdeaAdmissionEvent(env,"arming",armedAfterRelease);
+  return result;
 }
 /*__STUDIO_WORKER_END:restoreIdea__*/
 
