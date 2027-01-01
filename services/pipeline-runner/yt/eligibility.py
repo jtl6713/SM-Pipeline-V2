@@ -9,6 +9,7 @@ from asset.helpers import as_bool
 from render.fields import field_str
 from yt.constants import STAGE_YT1, STAGE_YT2, STAGE_YT4
 from yt.package import youtube_publish_at
+from yt.music_policy import youtube_short_music_release_issue
 
 YOUTUBE_HANDOFF_LEAD_HOURS = 6
 
@@ -65,7 +66,7 @@ def yt0_eligibility_reason(
         replace_fingerprint=replace_fingerprint,
     ):
         return "replace_address_mismatch"
-    return None
+    return youtube_short_music_release_issue(record)
 
 
 def youtube_handoff_due(record: dict[str, Any], *, now: datetime | None = None) -> bool:
@@ -116,7 +117,7 @@ def ytp1_eligibility_reason(
         replace_fingerprint=replace_fingerprint,
     ):
         return "replace_address_mismatch"
-    return None
+    return youtube_short_music_release_issue(record)
 
 
 def stranded_yt1_upload_poll(record: dict[str, Any]) -> bool:

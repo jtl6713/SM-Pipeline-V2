@@ -1,3 +1,4 @@
+import { youtubeShortMusicReleaseIssue } from "./youtube-shorts-music-policy.mjs";
 import { calendarStore, checkEventReceipt, exactDay, matchesTopic } from "./key-dates.mjs";
 import { seasonalWindow } from "./seasonal-schedule.mjs";
 import { reviewFactoryOutputCopy, factoryOutageCopyRequiresReview } from "./factory-copy-alignment.mjs";
@@ -448,6 +449,8 @@ export function factorySupabaseApprovalDisposition(entry, policy = null, pilotRo
     return { eligible: false, reason: entry.originalAudioIssue };
   const mediaIssue = encodedMediaReviewIssue(row, {allowPlannedDurationDifference:allowCreativeWarnings});
   if (mediaIssue) return { eligible: false, reason: mediaIssue };
+  const musicRightsIssue = youtubeShortMusicReleaseIssue(row);
+  if (musicRightsIssue) return { eligible: false, reason: musicRightsIssue };
   const readiness = evaluateReviewPackage(record);
   if (!formalFactoryApprovalReady(record, readiness)) {
     return { eligible: false, reason: (readiness.missing_requirements || []).join(", ")
