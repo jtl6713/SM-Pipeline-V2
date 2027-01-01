@@ -1,6 +1,6 @@
 import tempfile,unittest
 from pathlib import Path
-from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches,current_due_jobs
+from quality_agent.artifact_release import enqueue,claim,settle,snapshot,reconcile_once,projected_release_matches,current_due_jobs,fast_release_allowed
 
 def fixture():
     return {"job_id":"job-fixture","filename":"managed-v1-job-fixture-"+"a"*32+".mp4","output_id":"output","drive_file_id":"fixture-drive-file","preview_key":"studio/previews/fixture/jobs/new.mp4","final_url":"https://drive.google.com/file/d/fixture-drive-file/view","sha256":"b"*64,"drive_md5":"c"*32,"size_bytes":7,"canonical_readback":True,"drive_readback":True}
@@ -60,3 +60,16 @@ class TestReleaseSpool(unittest.TestCase):
             h={"ok":True,"service":"SM Pipeline V2 Remotion Render Server","remotionJobs":[{"jobId":job,"filename":live["filename"],"status":"completed","holdsRemotionSlot":False}]}
             self.assertEqual(current_due_jobs(db,h,now=3),[job])
             self.assertEqual(current_due_jobs(db,{**h,"remotionJobs":[]},now=3),[])
+
+    def test_fast_release_only_spare_capacity_and_healthy_database(self):
+        g={"enabled":True,"admission_paused":False,"database_circuit_phase":"closed",
+           "supabase_quota_cooldown_until":None,"smv1_maintenance_active":False,
+           "active_exact_preparation":0,"exact_preparation_waiter_pending":False,
+           "runnable_queued_jobs":0,"combined_heavy_active":1,"max_jobs":3}
+        self.assertTrue(fast_release_allowed(g))
+        for k,v in {"enabled":False,"admission_paused":True,"database_circuit_phase":"open",
+                    "supabase_quota_cooldown_until":1,"smv1_maintenance_active":True,
+                    "active_exact_preparation":1,"exact_preparation_waiter_pending":True,
+                    "runnable_queued_jobs":1,"combined_heavy_active":3,"max_jobs":None}.items():
+            self.assertFalse(fast_release_allowed({**g,k:v}),k)
+        self.assertFalse(fast_release_allowed({}))

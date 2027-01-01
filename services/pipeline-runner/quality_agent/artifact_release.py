@@ -17,6 +17,7 @@ INTERVAL=300
 RETRY_INTERVAL=900
 BATCH_LIMIT=4
 MANUAL_LIMIT=8
+FAST_INTERVAL=120
 MAX_OWNER_SCOPE=25
 LEASE=300
 _started=False
@@ -199,13 +200,26 @@ def _production_tick_admitted(path=DB,*,eligible_jobs=None,max_items=BATCH_LIMIT
         data={k:v for k,v in p.items() if k not in ("drive_md5","final_url")}
         return RemotionClient("http://127.0.0.1:3333").cleanup_job(p["job_id"],filename=p["filename"],release=data) is True
     counts={}
-    for _ in range(max_items):
+    for i in range(max_items):
+        if i>=BATCH_LIMIT:
+            # Recheck after the base batch and before each extra exact read.
+            from studio_produce import workload_governor as governor
+            if not fast_release_allowed(governor.snapshot()):break
         state=reconcile_once(verify,release,path,eligible_jobs=eligible_jobs)
         counts[state]=counts.get(state,0)+1
         # Pause on transport/authority failure or empty/contended queue.
         if state not in ("recorded","protected"):break
     LOG.info("QA_ARTIFACT_RELEASE_3498 owner=Efficiency_Agent batch=%s counts=%s deletion_authority=false",counts,snapshot(path))
     return counts
+
+def fast_release_allowed(g):
+    """Spare capacity only; no acceleration during producer, database or quota pressure."""
+    return (isinstance(g,dict) and g.get("enabled") is True and g.get("admission_paused") is False
+        and g.get("database_circuit_phase")=="closed" and g.get("supabase_quota_cooldown_until") is None
+        and g.get("smv1_maintenance_active") is False and g.get("active_exact_preparation")==0
+        and g.get("exact_preparation_waiter_pending") is False and g.get("runnable_queued_jobs")==0
+        and type(g.get("combined_heavy_active")) is int and type(g.get("max_jobs")) is int
+        and 0<=g["combined_heavy_active"]<g["max_jobs"])
 
 def start_consumer():
     global _started
@@ -215,8 +229,16 @@ def start_consumer():
         _started=True
     def worker():
         while True:
-            try:production_tick()
+            pause=INTERVAL
+            try:
+                from studio_produce import workload_governor as governor
+                # No extra database read: snapshot is the existing local SQLite governor.
+                fast=fast_release_allowed(governor.snapshot())
+                result=production_tick(max_items=MANUAL_LIMIT if fast else BATCH_LIMIT)
+                progressed=result.get("recorded",0)+result.get("protected",0)
+                if fast and progressed==MANUAL_LIMIT and fast_release_allowed(governor.snapshot()):
+                    pause=FAST_INTERVAL
             except Exception:LOG.warning("QA_ARTIFACT_RELEASE_3498 state=unavailable deletion_authority=false")
-            time.sleep(INTERVAL)
+            time.sleep(pause)
     threading.Thread(target=worker,name="efficiency-artifact-release-6124",daemon=True).start()
 
