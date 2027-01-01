@@ -5,7 +5,7 @@ from urllib.parse import quote,urlsplit
 PREFIX="studio/previews/rec"
 PAGES=20
 MAX_OWNERS=25
-MAX_STAGE=20
+MAX_STAGE=40
 MAX_OBJECT=256*1024**2
 MAX_BYTES=1024**3
 MAX_READ=3*1024**3
@@ -57,22 +57,22 @@ def main():
     check(len(sys.argv)==3,"source_args")
     inv=mod("inventory",sys.argv[1]);q=mod("quarantine",sys.argv[2]);q.BYTES=MAX_BYTES
     root=Path.cwd()/"Deployment Logs"/"Asset Purge Review";q.safe_path(root)
-    # Export only the exact owner-approved key hashes, and continue from the
-    # durable previous provider cursor. Never expose raw object keys in logs.
-    approved="77b18550d912d7240be145f425ecab3131529c8300483c59ae66476d40746fea"
-    prior="684249f9a01d7c87ecbb43d4b99266e000f8352ea52dc9df650c07446f8e904f"
-    q.DIGEST=approved;q.COUNT=20;q.BYTES=351184780
-    pairs=q.load_manifest(root/("r2-3498-exact-preview-review-"+approved+".json"))
-    dest=root/("r2-3498-quarantine-"+approved);q.safe_path(dest)
-    marker=dest/"verified-complete.json";q.safe_path(marker)
-    check(json.loads(marker.read_text(encoding="utf-8"))=={"manifest_sha256":approved,"count":20,"bytes":351184780,"state":"verified_local_recovery_copy_only","deletion_authority":False},"approved_recovery_marker")
-    hashes=sorted(sha(p["candidate"]["key"]) for p in pairs)
-    check(len(set(hashes))==20,"approved_hash_scope")
-    for p in pairs:
-        name=sha(p["candidate"]["key"])+".mp4"
-        check(q.file_hash(dest/name)==(p["bytes"],p["sha256"]),"approved_recovery_hash")
-    print("R2POP6124_APPROVED_HASHES="+json.dumps({"manifest_sha256":approved,"count":20,"bytes":351184780,"hashes":hashes},separators=(",",":")),flush=True)
+    # Exact approved manifests, hash-only export. Recovery file bytes are
+    # independently rehashed at the final mutation boundary, not twice here.
+    cohorts=[("159bbd43dfc9a9f01c1a3619ecaf75d4f81da99f0626eca77c892fe17e28dfdb",2,55547625),("5f91a480004a0c919af27363a6118ca19d71f22f49703a84b078a60c3a3ef55d",36,632132604)]
+    exported=[];known=set()
+    for digest,count,size in cohorts:
+        q.DIGEST=digest;q.COUNT=count;q.BYTES=size
+        pairs=q.load_manifest(root/("r2-3498-exact-preview-review-"+digest+".json"))
+        dest=root/("r2-3498-quarantine-"+digest);q.safe_path(dest)
+        marker=dest/"verified-complete.json";q.safe_path(marker)
+        check(json.loads(marker.read_text(encoding="utf-8"))=={"manifest_sha256":digest,"count":count,"bytes":size,"state":"verified_local_recovery_copy_only","deletion_authority":False},"approved_recovery_marker")
+        hashes=sorted(sha(p["candidate"]["key"]) for p in pairs)
+        check(len(set(hashes))==count and not known.intersection(hashes),"approved_hash_scope")
+        known.update(hashes);exported.append({"manifest_sha256":digest,"count":count,"bytes":size,"hashes":hashes})
+    print("R2POP6124_APPROVED_HASHES="+json.dumps(exported,separators=(",",":")),flush=True)
     q.BYTES=MAX_BYTES
+    prior="379fe76dab102b59461095999412b8db810406ca362d3ff0a3aa96092fbaddf6"
     checkpoint=root/("r2-6124-window-"+prior+".json");q.safe_path(checkpoint)
     raw=checkpoint.read_bytes();check(hashlib.sha256(raw).hexdigest()==prior,"checkpoint_digest")
     previous=json.loads(raw)
@@ -90,7 +90,7 @@ def main():
             res=worker.get(inv.ORIGIN+"/lifecycle/report",params={"prefix":PREFIX,"cursor":cursor},timeout=15,allow_redirects=False)
             check(res.status_code==200,"provider_list")
             d=res.json();page=d.get("objects")
-            check(d.get("ok") is True and d.get("service")=="chicagoshining-r2-upload" and d.get("version")=="1.3.6-exact-preview-fence" and d.get("prefix")==PREFIX and isinstance(page,list) and len(page)<=100 and d.get("count")==len(page),"page_identity")
+            check(d.get("ok") is True and d.get("service")=="chicagoshining-r2-upload" and d.get("version")=="1.3.7-exact-preview-fence" and d.get("prefix")==PREFIX and isinstance(page,list) and len(page)<=100 and d.get("count")==len(page),"page_identity")
             for r in page:
                 key=r["key"];check(key.startswith(PREFIX) and key not in seen and sha(key) not in prior_hashes,"page_scope");seen.add(key);rows.append(r)
             pages+=1
@@ -163,7 +163,7 @@ def main():
                 q.immutable_json(root/("r2-3498-exact-preview-review-"+digest+".json"),payload)
                 check((root/("r2-3498-exact-preview-review-"+digest+".json")).read_bytes()==raw,"manifest_hash")
                 q.immutable_json(dest/"verified-complete.json",{"manifest_sha256":digest,"count":len(manifest),"bytes":staged_bytes,"state":"verified_local_recovery_copy_only","deletion_authority":False})
-                summary["manifest_sha256"]=digest;summary["staged"]=len(manifest);summary["staged_bytes"]=staged_bytes
+                summary["manifest_sha256"]=digest;summary["staged"]=len(manifest);summary["staged_bytes"]=staged_bytes;summary["candidate_key_sha256"]=sorted(sha(x["candidate"]["key"]) for x in manifest)
         summary["proof_read_bytes"]=read;summary["reasons"]=dict(reasons)
         print("R2POP6124_PASS="+json.dumps(summary,separators=(",",":")),flush=True)
 def self_test():
