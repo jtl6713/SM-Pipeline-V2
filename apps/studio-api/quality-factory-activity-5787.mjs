@@ -148,7 +148,7 @@ export function mergeQualityFactoryActivity(previous,{startedAt,settledAt,report
   cases:[...cases.values()],coverageLimited};
  return validState(next,now)?next:null;
 }
-export async function recordQualityFactoryActivity(bucket,observation,now=Date.now()) {
+export async function recordQualityFactoryActivity(bucket,observation,now=Date.now(),onRecorded=null) {
  if(!bucket?.get||!bucket?.put)return "unavailable";
  // At most two conditional attempts on the same small fixed key.
  for(let attempt=0;attempt<2;attempt++) {
@@ -159,7 +159,12 @@ export async function recordQualityFactoryActivity(bucket,observation,now=Date.n
   if(new TextEncoder().encode(body).length>96*1024)return "receipt_capacity_limited";
   const written=await bucket.put(QUALITY_ACTIVITY_KEY,body,{onlyIf:current?.etag?
    {etagMatches:current.etag}:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json",cacheControl:"no-store"}});
-  if(written)return "recorded";
+  if(written){
+   // Only the existing natural scheduled caller supplies the acceptance sink.
+   // Failure cannot replay the canonical scan, repair, or receipt CAS.
+   if(typeof onRecorded==="function")try{await onRecorded(next);}catch{console.warn("JUDY_ACCEPTANCE_DAY_5787 unavailable");}
+   return "recorded";
+  }
  }
  return "contended";
 }

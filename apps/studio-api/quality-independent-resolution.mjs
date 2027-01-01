@@ -42,13 +42,43 @@ function selectedSummaries(ledger,now){
  for(const r of groups.values())if(r&&!blocked.has(r.id)&&(!latest.has(r.id)||latest.get(r.id).checkedAt<r.checkedAt))latest.set(r.id,r);
  return [...latest.values()].sort((a,b)=>a.checkedAt-b.checkedAt||a.id.localeCompare(b.id));
 }
-export async function verifyIndependentPublication({ledger,prior,bucket,now}){
+// Archive only an already independently verified historical receipt. The
+// immutable output/revision object survives rolling live-window retention.
+// Never overwrite, and never discard the live copy if the archive is unknown.
+export const MAX_PUBLICATION_ARCHIVES_PER_CYCLE=16;
+export async function archiveIndependentPublication(bucket,proof,now){
+ if(!bucket?.put||!bucket?.get||!validPublicationProof(proof,now))return false;
+ const key="studio/recovery/judy-publication-proof-v1/"+proof.id+"/"+proof.checkedAt+".json";
+ const record={schema:1,source:"independently_verified_immutable_publication",proof};
+ try{
+  const written=await bucket.put(key,JSON.stringify(record),{onlyIf:{etagDoesNotMatch:"*"},
+    httpMetadata:{contentType:"application/json",cacheControl:"private, no-store"}});
+  if(written)return true;
+  const existing=await bucket.get(key);
+  if(!existing||!Number.isSafeInteger(existing.size)||existing.size>4096)return false;
+  const saved=await existing.json();
+  return saved?.schema===1&&saved.source===record.source&&validPublicationProof(saved.proof,now)&&
+   ["id","profileId","platform","disposition","checkedAt","firstSeen","resolvedAt","verifiedAt"].every(k=>saved.proof[k]===proof[k]);
+ }catch{return false;}
+}
+export async function verifyIndependentPublication({ledger,prior,bucket,archive,now}){
  const confirmed=new Map((prior?.verified??[]).map(r=>[r.id,r]));
  const retry=new Map((prior?.retry??[]).filter(r=>r.retryAfter>now).map(r=>[r.id,r]));
  const summaries=selectedSummaries(ledger,now);
  const outstanding=summaries.filter(r=>!confirmed.has(r.id)||confirmed.get(r.id).checkedAt<r.checkedAt);
  let status=ledger?"no_new_receipt":"source_unavailable",verifiedThisCycle=0,attempted=0;
- let capacityLimited=false,unavailable=0,mismatched=0;
+ let capacityLimited=false,unavailable=0,mismatched=0,archiveAttempted=0;
+ const archived=[];
+ // Keep current source-window evidence; make room only by durably archiving
+ // independently verified IDs no longer in the authoritative source window.
+ const current=new Set(summaries.map(r=>r.id));
+ if(ledger&&typeof archive==='function'&&outstanding.length&&confirmed.size+outstanding.filter(r=>!confirmed.has(r.id)).length>MAX_VERIFIED){
+  for(const proof of [...confirmed.values()].filter(r=>!current.has(r.id)).sort((a,b)=>a.checkedAt-b.checkedAt||a.id.localeCompare(b.id))){
+   if(archiveAttempted>=MAX_PUBLICATION_ARCHIVES_PER_CYCLE||confirmed.size+outstanding.filter(r=>!confirmed.has(r.id)).length<=MAX_VERIFIED)break;
+   archiveAttempted++;let ok=false;try{ok=await archive(proof)===true;}catch{}
+   if(ok){confirmed.delete(proof.id);archived.push({id:proof.id,checkedAt:proof.checkedAt,verifiedAt:proof.verifiedAt});}
+  }
+ }
  // Drain exact, unique outstanding immutable receipts in this same invocation.
  // No read is repeated for a confirmed revision; each failure retains cooldown.
  for(const target of outstanding){
@@ -77,7 +107,7 @@ export async function verifyIndependentPublication({ledger,prior,bucket,now}){
  return {source:"independent_immutable_publication_receipt",status,attempted,verifiedThisCycle,
   distinctSourceOutputs:summaries.length,remainingDistinctOutputs:outstanding.length-verifiedThisCycle,
   unavailableThisCycle:unavailable,mismatchedThisCycle:mismatched,
-  verified,retry:[...retry.values()],capacityLimited,providerLookupPerformed:false,
+  verified,retry:[...retry.values()],archived,archiveAttempted,capacityLimited,providerLookupPerformed:false,
   published:verified.filter(v=>v.disposition==="published").length,
   deliveredToInbox:verified.filter(v=>v.disposition==="delivered_to_inbox").length};
 }
@@ -90,7 +120,8 @@ export function validIndependentPublication(v,now){
   Number.isSafeInteger(v.distinctSourceOutputs)&&v.distinctSourceOutputs>=0&&Number.isSafeInteger(v.remainingDistinctOutputs)&&v.remainingDistinctOutputs>=0&&v.remainingDistinctOutputs<=v.distinctSourceOutputs&&
   Array.isArray(v.verified)&&v.verified.length<=MAX_VERIFIED&&v.verified.every(r=>validPublicationProof(r,now))&&unique(v.verified.map(r=>r.id))&&
   Array.isArray(v.retry)&&v.retry.length<=MAX_RETRY&&unique(v.retry.map(r=>r.id))&&v.retry.every(r=>REC.test(r.id)&&stamp(r.checkedAt,now)&&Number.isSafeInteger(r.retryAfter)&&r.retryAfter>r.checkedAt)&&
-  typeof v.capacityLimited==="boolean"&&v.published===v.verified.filter(r=>r.disposition==="published").length&&v.deliveredToInbox===v.verified.filter(r=>r.disposition==="delivered_to_inbox").length;
+  (v.archived===undefined&&v.archiveAttempted===undefined||Array.isArray(v.archived)&&v.archived.length<=MAX_PUBLICATION_ARCHIVES_PER_CYCLE&&unique(v.archived.map(r=>r.id))&&v.archived.every(r=>REC.test(r.id)&&stamp(r.checkedAt,now)&&stamp(r.verifiedAt,now)&&r.verifiedAt>=r.checkedAt)&&Number.isSafeInteger(v.archiveAttempted)&&v.archiveAttempted>=v.archived.length&&v.archiveAttempted<=MAX_PUBLICATION_ARCHIVES_PER_CYCLE)&&
+ typeof v.capacityLimited==="boolean"&&v.published===v.verified.filter(r=>r.disposition==="published").length&&v.deliveredToInbox===v.verified.filter(r=>r.disposition==="delivered_to_inbox").length;
 }
 // Current fully reciprocal typed plan from an independent existing Quality
 // query. Require same request, content and complete exact output identities;
@@ -111,7 +142,7 @@ export function compactFanoutObservation(request,outputs,destinations,report){
   unique(links.map(r=>r.platform+":"+r.output_type))&&links.every(r=>plan.includes(r.platform+":"+r.output_type))&&
   Array.isArray(report.findings)&&!report.findings.some(r=>r.stage==="plan"||r.stage==="fanout");
  return {requestId:request.airtable_record_id,contentId:request.promoted_content_item_id,plan:intended,
-  complete,outputs:complete?actual.map(r=>({id:r.airtable_record_id,number:r.output_number})):[]};
+  complete,outputs:complete?actual.map(r=>({id:r.airtable_record_id,number:r.output_number,rowUpdatedAt:Number.isFinite(Date.parse(r.updated_at))?Date.parse(r.updated_at):null})):[]};
 }
 export async function fingerprintFanoutObservations(observations){
  return Promise.all(observations.map(async o=>{
@@ -130,8 +161,14 @@ export function verifyIndependentFactory({observations,prior,boundary,projection
   // Current canonical query + independently re-read complete saved plan.
   // A positive authenticated Factory projection must include every exact
   // output and request, not just the count. Human review remains separate.
-  const visible=projection?.schema===1&&projection.source==="authenticated_factory_desk_needs_eyes"&&stamp(projection.observedAt,now)&&now-projection.observedAt<600000&&
+  const matched=projection?.schema===1&&projection.source==="authenticated_factory_desk_needs_eyes"&&stamp(projection.observedAt,now)&&
     Number.isSafeInteger(projection.positiveCount)&&projection.positiveCount>=0&&Array.isArray(projection.sample)&&projection.sample.length===Math.min(projection.positiveCount,64)&&unique(projection.sample.map(p=>p.recordId))&&obs.outputs.every(o=>projection.sample.some(p=>p.recordId===o.id&&p.requestId===obs.requestId&&p.outputNumber===o.number));
+  const fresh=matched&&now-projection.observedAt<600000;
+  // A historical positive server membership is durable evidence of actual
+  // arrival only if all current canonical output row revisions still match.
+  // This must never be called a fresh projection or used to infer absence.
+  const sameRevision=matched&&obs.outputs.every(o=>stamp(o.rowUpdatedAt,projection.observedAt)&&projection.sample.some(p=>p.recordId===o.id&&p.requestId===obs.requestId&&p.outputNumber===o.number&&p.rowUpdatedAt===o.rowUpdatedAt));
+  const visible=fresh||sameRevision;
   const blocking=(qualityState?.cases??[]).find(c=>c.requestId===obs.requestId&&c.contentId===obs.contentId&&c.lastBlockingStage==="fanout"&&c.planIdentity===obs.plan);
   const fanoutResolution=!!blocking&&stamp(blocking.lastBlockingAt,proof.verifiedAt)&&proof.verifiedAt>blocking.lastBlockingAt;
   distinctCurrent++;
@@ -139,7 +176,7 @@ export function verifyIndependentFactory({observations,prior,boundary,projection
   if(old&&old.contentId===obs.contentId&&old.boundaryAt>=proof.verifiedAt&&(!visible||old.factoryVisibilityVerified)&&(!fanoutResolution||old.fanoutResolutionVerified))continue;
   if(!old&&milestones.size>=MAX_MILESTONES){capacityLimited=true;continue;}
   milestones.set(obs.requestId,{requestId:obs.requestId,contentId:obs.contentId,outputCount:ids.length,boundaryAt:proof.verifiedAt,verifiedAt:now,
-    factoryVisibilityVerified:!!visible,fanoutResolutionVerified:fanoutResolution});
+    factoryVisibilityVerified:!!visible,...(visible?{factoryVisibilityAt:projection.observedAt,factoryVisibilityBasis:fresh?"fresh_positive_projection":"historical_same_row_revision"}:{}),fanoutResolutionVerified:fanoutResolution});
   verifiedThisCycle++;
  }
  return {source:"independent_canonical_plan_and_saved_boundary",milestones:[...milestones.values()],distinctCurrent,verifiedThisCycle,
@@ -148,6 +185,6 @@ export function verifyIndependentFactory({observations,prior,boundary,projection
 export function validIndependentFactory(v,now){
  return v?.source==="independent_canonical_plan_and_saved_boundary"&&v.creativeClearance===false&&
  Array.isArray(v.milestones)&&v.milestones.length<=MAX_MILESTONES&&unique(v.milestones.map(r=>r.requestId))&&
- v.milestones.every(r=>REC.test(r.requestId)&&UUID.test(r.contentId)&&positive(r.outputCount)&&r.outputCount<=20&&stamp(r.boundaryAt,now)&&stamp(r.verifiedAt,now)&&r.verifiedAt>=r.boundaryAt&&typeof r.factoryVisibilityVerified==="boolean"&&typeof r.fanoutResolutionVerified==="boolean")&&
+ v.milestones.every(r=>REC.test(r.requestId)&&UUID.test(r.contentId)&&positive(r.outputCount)&&r.outputCount<=20&&stamp(r.boundaryAt,now)&&stamp(r.verifiedAt,now)&&r.verifiedAt>=r.boundaryAt&&typeof r.factoryVisibilityVerified==="boolean"&&(r.factoryVisibilityAt===undefined&&r.factoryVisibilityBasis===undefined||r.factoryVisibilityVerified===true&&stamp(r.factoryVisibilityAt,r.verifiedAt)&&["fresh_positive_projection","historical_same_row_revision"].includes(r.factoryVisibilityBasis))&&typeof r.fanoutResolutionVerified==="boolean")&&
  Number.isSafeInteger(v.distinctCurrent)&&v.distinctCurrent>=0&&v.distinctCurrent<=8&&Number.isSafeInteger(v.verifiedThisCycle)&&v.verifiedThisCycle>=0&&v.verifiedThisCycle<=v.distinctCurrent&&typeof v.capacityLimited==="boolean";
 }
