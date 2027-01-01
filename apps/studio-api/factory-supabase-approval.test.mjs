@@ -5,6 +5,7 @@ import {
   factorySupabaseApprovalDisposition, factorySupabaseApproveOutput, encodedMediaReviewIssue, nativeGalleryInitialReadiness,
 } from "./factory-supabase-approval.mjs";
 import { factoryGlobalPolicy } from "./factory-batch-global-policy.mjs";
+import { maeZonedWallToUtcMs } from "./mae-schedule.mjs";
 
 const BASE = "https://example.supabase.co";
 const CDN = "https://media.chicagoshining.com/";
@@ -776,4 +777,21 @@ test("Quality count retry rejects final slide changes after the original approva
    submittedAt:"2026-11-19T03:25:04Z",galleryCountRepair:true,policy,verifyImages:async r=>r,
  }),/unchanged original authenticated review/);
  assert.equal(mock.calls.filter(c=>c.method==="PATCH").length,0);
+});
+
+
+test("Factory booking does not wait until day 90 when a closer MAE closing is available",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.parse("2027-01-01T06:17:00Z")});
+  const candidate={...output(IDS[1],8948),platform_output_type:"Facebook Photo Set",image_count:2,assets_ready_count:2,fb_publish_status:null};
+  const reservations=[];
+  for(let day=0;day<89;day++)for(const hour of [5,11,16]){
+    const d=new Date(Date.UTC(2027,0,1+day));
+    const utc=maeZonedWallToUtcMs(d.getUTCFullYear(),d.getUTCMonth()+1,d.getUTCDate(),hour,30,"America/New_York");
+    reservations.push({...output("recBooked"+String(reservations.length).padStart(8,"0"),10000+reservations.length,"Approved for Publishing"),platform:"Facebook",scheduled_post_date:new Date(utc).toISOString()});
+  }
+  const mock=mockSupabase(t,[candidate,...reservations],{timeZone:"America/New_York"});
+  await factorySupabaseApproveOutput(env,IDS[1],PROFILE_ID,{requestId:"factory_earliest_day_proof",policy,verifyImages:async r=>r});
+  assert.equal(mock.rows[0].scheduled_post_date,"2027-01-01T12:00:00.000Z");
+  assert.equal(mock.calls.filter(c=>c.query.includes("scheduled_post_date=gt.")).length,1);
+  assert.equal(mock.calls.filter(c=>c.method==="PATCH").length,1);
 });

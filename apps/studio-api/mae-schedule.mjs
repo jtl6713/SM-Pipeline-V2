@@ -328,24 +328,38 @@ function maeLocalDayPostCounts(times, timeZone) {
  * MAE-first chronological walk, then least-populated-day overflow with widest gap.
  * Returns ISO string or "" on capacity failure.
  */
-function maePickFromCivils(civils, nowMs, blockers, timeZone, avoidCivilKeys, laneTimes, gapMs = MAE_SCHEDULE_GAP_MS) {
+function maePickFromCivils(civils, nowMs, blockers, timeZone, avoidCivilKeys, laneTimes, gapMs = MAE_SCHEDULE_GAP_MS, preferEarlierMaeDay = false) {
   const avoid = maeAvoidCivilKeys(avoidCivilKeys);
   const countsFrom = laneTimes || blockers;
 
-  // Primary: Day 1 Morning → Afternoon → Evening, then Day 2, … Day X.
-  for (const civil of civils) {
+  // A live Factory approval is a booking, not a bulk redistribution. A
+  // near-term valid closing time must not lose to a distant opening time.
+  // Preserve bulk suggestions' deliberate horizon-wide spread by default.
+  if (preferEarlierMaeDay) for (const civil of civils) {
     if (avoid.has(civil.key)) continue;
-    const mae = maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs);
-    if (mae) return mae;
+    const primary = maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs);
+    if (primary) return primary;
+    const closing = maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs, MAE_PRIORITY_SCHEDULE_WINDOWS, 1);
+    if (closing) return closing;
   }
 
-  // Owner decision 2026-12-30: once every opening time is taken, use each window's
-  // closing time (7:00, then 13:00, then 18:00) before any time outside the windows.
-  // One window at a time across all days, so the extra posts spread evenly.
-  for (const window of MAE_PRIORITY_SCHEDULE_WINDOWS) for (const civil of civils) {
-    if (avoid.has(civil.key)) continue;
-    const second = maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs, [window], 1);
-    if (second) return second;
+  if (!preferEarlierMaeDay) {
+    // Primary: Day 1 Morning → Afternoon → Evening, then Day 2, … Day X.
+    for (const civil of civils) {
+      if (avoid.has(civil.key)) continue;
+      const mae = maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs);
+      if (mae) return mae;
+    }
+
+    // Owner decision 2026-12-30: once every opening time is taken, use each window's
+    // closing time (7:00, then 13:00, then 18:00) before any time outside the windows.
+    // One window at a time across all days, so the extra posts spread evenly.
+    for (const window of MAE_PRIORITY_SCHEDULE_WINDOWS) for (const civil of civils) {
+      if (avoid.has(civil.key)) continue;
+      const second = maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs, [window], 1);
+      if (second) return second;
+    }
+
   }
 
   // Overflow: among days whose MAE trio is full, prefer the least-populated
@@ -382,9 +396,9 @@ export function maePickBalancedSuggestedIso(_windows, now = new Date(), options 
   const avoid = maeAvoidCivilKeys(options.avoidCivilKeys);
   const gapMs = Number(options.gapMs) > 0 ? Number(options.gapMs) : MAE_SCHEDULE_GAP_MS;
 
-  const spread = maePickFromCivils(civils, nowMs, blockers, timeZone, avoid, platformOccupiedMs, gapMs);
+  const spread = maePickFromCivils(civils, nowMs, blockers, timeZone, avoid, platformOccupiedMs, gapMs, options.preferEarlierMaeDay === true);
   if (spread) return spread;
-  if (avoid.size) return maePickFromCivils(civils, nowMs, blockers, timeZone, new Set(), platformOccupiedMs, gapMs);
+  if (avoid.size) return maePickFromCivils(civils, nowMs, blockers, timeZone, new Set(), platformOccupiedMs, gapMs, options.preferEarlierMaeDay === true);
   return "";
 }
 
@@ -407,6 +421,7 @@ export function maeScheduleNextSlot(options = {}) {
     gapMs: options.gapMs,
     startCivilIndex: options.startCivilIndex,
     avoidCivilKeys: options.avoidCivilKeys,
+    preferEarlierMaeDay: options.preferEarlierMaeDay === true,
   });
   if (!iso) {
     return {
