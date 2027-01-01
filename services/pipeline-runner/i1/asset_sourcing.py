@@ -256,6 +256,27 @@ def load_sourcing_context(settings: dict, profile_id: str, mode: str, *, automat
     return context
 
 
+def load_subject_context(settings: dict, profile_id: str, mode: str) -> dict:
+    """Recent titles only, for a profile about a subject rather than places (#6221).
+
+    Two small indexed reads of at most 60 titles each. No media inventory,
+    because photos are matched by place. On any failure the caller must stop.
+    """
+    context = {"mode": sourcing_mode(mode), "available": False, "assets": [], "recent": [], "published": [],
+               "location_counts": {}, "overused": [], "locations": []}
+    if not settings:
+        return context
+    try:
+        uuid = quote(_read_profile_uuid(settings, profile_id), safe="")
+        tail = "&content_profile_id=eq." + uuid + "&order=created_at.desc&limit=60"
+        context["recent"] = _request(settings, "idea_candidates?select=candidate_title" + tail)
+        context["published"] = _request(settings, "content_items?select=content_title" + tail)
+        context["available"] = True
+    except Exception as error:
+        context["inventory_error"] = type(error).__name__
+    return context
+
+
 def sourcing_prompt(context: dict) -> str:
     mode = sourcing_mode(context.get("mode"))
     availability = bool(context.get("available"))
