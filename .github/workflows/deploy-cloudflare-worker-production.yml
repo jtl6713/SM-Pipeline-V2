@@ -1095,7 +1095,20 @@ jobs:
                 const data=await positive.json().catch(()=>({}));
                 const negative=await env.STUDIO_API.fetch(new Request(path,{method:"POST",headers,body:'{"action":"publish"}'}));
                 const ok=positive.status===200&&data.ok===true&&typeof data.progress?.status==="string"&&data.publishing_authorized===false&&negative.status===400;
-                return Response.json({ok,read_status:positive.status,invalid_action_status:negative.status,stage:data.progress?.stage||null,publishing_authorized:data.publishing_authorized===false?false:null},{status:ok?200:502});
+                // Independently read Judy's existing bounded receipt, not the producer's success label.
+                let judy={status:"unverified"};
+                try{
+                  const object=await env.STUDIO_MEDIA.get("studio/recovery/quality-factory-activity-5787.v1.json");
+                  if(object&&object.size<=98304){
+                    const q=await object.json();
+                    const m=q.governance?.independentVerification?.factory?.milestones?.find(v=>v.requestId==="recoLfW7vGrOuHI6P");
+                    const c=q.cases?.find(v=>v.requestId==="recoLfW7vGrOuHI6P");
+                    judy={status:m?.factoryVisibilityVerified===true&&m.outputCount===6?"exact_factory_membership_verified":"independent_acceptance_pending",
+                      governance_checked_at:q.governance?.checkedAt||null,retained_case:!!c,
+                      output_count:m?.outputCount||null,factory_visibility_verified:m?.factoryVisibilityVerified===true,verified_at:m?.verifiedAt||null};
+                  }
+                }catch{}
+                return Response.json({ok,read_status:positive.status,invalid_action_status:negative.status,stage:data.progress?.stage||null,publishing_authorized:data.publishing_authorized===false?false:null,judy},{status:ok?200:502});
               }
               // #4632: bounded GET-only projection canary for the four owner profiles.
               if (url.pathname === "/$TOKEN/ideas-handoff-4632" && request.method === "GET") {
@@ -1630,6 +1643,7 @@ jobs:
             code=$(curl -sS --max-time 40 -o /tmp/customer-recovery-5787.json -w '%{http_code}' "$URL" || true)
             if [[ "$code" == "200" ]] && jq -e '.ok==true and .read_status==200 and .invalid_action_status==400 and .publishing_authorized==false' /tmp/customer-recovery-5787.json; then
               echo "customer_recovery_authenticated_read_and_no_write_fence=PASS"
+              jq -c '{stage,judy}' /tmp/customer-recovery-5787.json
               exit 0
             fi
             # No retry of an application-level denial or uncertain write. Retry only bridge transport.
