@@ -1011,5 +1011,5 @@ test("recovered selected-photo complete fanout gets a single original producer w
  const owner=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  assert.match(owner,/guardedSelectedPhotoOnly && selectedPhotoReviewFanout\(f\(latest,"Production_Notes"\),"Submitted"\)[\s\S]*?resumeExistingProducerOnly:true/);
  const watchdog=readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
- assert.match(watchdog,/reserveRecoveredSelectedPhotoProducerWake\(env\.STUDIO_MEDIA,record,job,now\)[\s\S]*?resume: isBlocked \|\| recoveredSelectedWake/);
+ assert.match(watchdog,/reserveRecoveredSelectedPhotoProducerWake\(env\.STUDIO_MEDIA,record,job,now\)[\s\S]*?const payload = recoveredSelectedWake\s*\?\s*await enqueueStudioProductionJob\(env, requestId, \{ resume: true \}\)\s*:\s*await enqueueStudioProductionJob\(env, requestId, \{ resume: isBlocked \}\)/);
 });
