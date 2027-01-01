@@ -16,6 +16,8 @@ on:
       - 'repair/scripts/efficiency-6091-all-writer-shadow.test.*'
       - 'repair/sql/efficiency-6091-bounded-historical-bootstrap.sql'
       - 'repair/scripts/efficiency-6091-bounded-historical-bootstrap.test.sql'
+      - 'repair/sql/efficiency-6091-exact-bootstrap-gap-168.sql'
+      - 'repair/scripts/efficiency-6091-exact-bootstrap-gap-168.test.sql'
       - '.github/workflows/efficiency-6091-ledger-fixture.yml'
 permissions:
   contents: read
@@ -50,3 +52,4 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f repair/scripts/efficiency-6091-media-assets-shadow.test.sql
           psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f repair/scripts/efficiency-6091-all-writer-shadow.test.sql
           psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f repair/scripts/efficiency-6091-bounded-historical-bootstrap.test.sql
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d fixture6091 -f repair/scripts/efficiency-6091-exact-bootstrap-gap-168.test.sql
