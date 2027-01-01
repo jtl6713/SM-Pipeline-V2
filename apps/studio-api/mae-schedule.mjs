@@ -328,7 +328,7 @@ function maeLocalDayPostCounts(times, timeZone) {
  * MAE-first chronological walk, then least-populated-day overflow with widest gap.
  * Returns ISO string or "" on capacity failure.
  */
-function maePickFromCivils(civils, nowMs, blockers, timeZone, avoidCivilKeys, laneTimes, gapMs = MAE_SCHEDULE_GAP_MS, preferEarlierMaeDay = false) {
+function maePickFromCivils(civils, nowMs, blockers, timeZone, avoidCivilKeys, laneTimes, gapMs = MAE_SCHEDULE_GAP_MS, preferEarlierMaeDay = false, priorityOnly = false) {
   const avoid = maeAvoidCivilKeys(avoidCivilKeys);
   const countsFrom = laneTimes || blockers;
 
@@ -361,6 +361,8 @@ function maePickFromCivils(civils, nowMs, blockers, timeZone, avoidCivilKeys, la
     }
 
   }
+
+  if (priorityOnly) return "";
 
   // Overflow: among days whose MAE trio is full, prefer the least-populated
   // eligible day (earliest on ties). Place one post in that day's widest gap.
@@ -396,9 +398,9 @@ export function maePickBalancedSuggestedIso(_windows, now = new Date(), options 
   const avoid = maeAvoidCivilKeys(options.avoidCivilKeys);
   const gapMs = Number(options.gapMs) > 0 ? Number(options.gapMs) : MAE_SCHEDULE_GAP_MS;
 
-  const spread = maePickFromCivils(civils, nowMs, blockers, timeZone, avoid, platformOccupiedMs, gapMs, options.preferEarlierMaeDay === true);
+  const spread = maePickFromCivils(civils, nowMs, blockers, timeZone, avoid, platformOccupiedMs, gapMs, options.preferEarlierMaeDay === true, options.priorityOnly === true);
   if (spread) return spread;
-  if (avoid.size) return maePickFromCivils(civils, nowMs, blockers, timeZone, new Set(), platformOccupiedMs, gapMs, options.preferEarlierMaeDay === true);
+  if (avoid.size) return maePickFromCivils(civils, nowMs, blockers, timeZone, new Set(), platformOccupiedMs, gapMs, options.preferEarlierMaeDay === true, options.priorityOnly === true);
   return "";
 }
 
@@ -422,6 +424,7 @@ export function maeScheduleNextSlot(options = {}) {
     startCivilIndex: options.startCivilIndex,
     avoidCivilKeys: options.avoidCivilKeys,
     preferEarlierMaeDay: options.preferEarlierMaeDay === true,
+    priorityOnly: options.priorityOnly === true,
   });
   if (!iso) {
     return {
