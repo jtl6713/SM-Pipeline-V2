@@ -27,3 +27,14 @@ test('recorded production stage remains distinct from live progress, readiness a
  assert.equal(productionPriorityTriage({mode:'unknown',productionDiagnostic:{state:'submitted'}}),'unverified_owner');
  assert.equal(productionPriorityTriage({mode:'automatic',productionDiagnostic:{state:'blocked',owner:'user'}}),'user_review');
 });
+
+test("Judy retains an exact armed linked narrated draft and pending intake until canonical entry",()=>{
+ const linked=rid(100),profile=rid(90),rev="11111111-1111-4111-8111-111111111111";
+ const fields={...native,Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Yes",Production_Carousel_Slide_Count_Mode:"Target range",Production_Carousel_Slide_Count_Min:5,Production_Carousel_Slide_Count_Max:10,Verified_Library_Asset_IDs:ids,
+   "Production Requests":[linked],Studio_Idea_Arming_Receipt:{schema:"studio.idea-arming.1",source:"library_selection_ready",idea_id:rid(99),profile_id:profile,request_id:null,selection_revision:rev,selected_ids:ids,armed_at:"2026-12-16T00:00:00Z"}};
+ assert.equal(ideaPriorityTriage(fields,now),"narrated_selection_candidate");
+ assert.equal(ideaPriorityTriage({...fields,Studio_Selected_VO_Pending:{selected_ids:ids,empty_draft:{schema:"studio.selected-vo-empty-draft.1",request_id:linked,arming_revision:rev}}},now),"selected_intent_reference");
+ assert.equal(ideaPriorityTriage({...fields,Studio_Idea_Arming_Receipt:null},now),"existing_handoff_reference");
+ assert.equal(ideaPriorityTriage({...fields,Promoted_Content_Record_ID:rid(200)},now),"existing_handoff_reference");
+ assert.equal(ideaPriorityTriage({...fields,Studio_Hold_At:"2026-12-16T00:00:00Z"},now),"manual_or_held");
+});
