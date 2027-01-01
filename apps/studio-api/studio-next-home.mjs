@@ -54,3 +54,10 @@ export async function saveNextTarget(env, { organization, profileId, target }, {
     method: "POST", body: { p_organization: organization, p_profile: profileId, p_target: target }, headers: { Prefer: "return=representation" },
   });
 }
+
+export async function commitNextApproval(env, { ideaId, actor, profileId, mode, revision }, { rest = supabaseRest } = {}) {
+  return rest(env, "rpc/studio_transition_idea_mode_3094", {
+    method: "POST", headers: { Prefer: "return=representation" },
+    body: { p_idea: ideaId, p_profile: profileId, p_actor: actor, p_mode: mode, p_revision: revision },
+  });
+}

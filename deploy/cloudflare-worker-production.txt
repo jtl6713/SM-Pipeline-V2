@@ -424,3 +424,5 @@
 2027-01-01 CT — 0.10.1610-studio-next-home-6221: Ideas that name a place in their text only accept photos of that exact place, and Ideas waiting for new photos are never filled from the library; operator selections unchanged. Add read-only GET /api/next/home (one aggregated RPC per page open, no polling or writes) for the new Studio home.
 
 2027-01-01 CT — 0.10.1611-studio-next-ideas-6221: New Studio can add, edit, approve and delete Ideas and set a target for the inactive practice profile only, through the existing Idea functions. Real profiles are refused. Home summary adds that profile, targets and approved Ideas; still one RPC, no polling.
+
+2027-01-01 CT — 0.10.1612-studio-next-approve-6221: Approving a waiting practice Idea no longer takes a heavy production slot per tick. Same eligibility, version, production-request and audit checks; the current Studio is unchanged.

@@ -7,6 +7,8 @@
  * uses with a profile list that holds only that row. A real profile can never
  * be reached from here, whatever ID the browser sends.
  */
+import { transitionIdeaMode } from "./idea-mode-transition.mjs";
+
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
 export const NEXT_IDEAS_ROUTE = /^\/api\/next\/ideas(?:\/(rec[A-Za-z0-9]{14})(\/approve)?)?$/;
 export const NEXT_TARGET_ROUTE = "/api/next/target";
@@ -37,8 +39,36 @@ export function practiceScope(env, profile, authorization) {
   return { ...env, __contentProfilesPromise: null, __contentProfilesCache: [{ ...profile, fields: { ...fields, Active: true } }] };
 }
 
+/**
+ * The tick. Same checks, database function and audit row as the current
+ * Studio's Production mode switch, without its rendering-slot lease. That lease
+ * keeps a switch from racing work in progress, but takes one heavy slot on the
+ * production machine per idea. An idea still waiting for its tick has never
+ * been admitted to production, and the database function locks the row, checks
+ * its version and refuses any idea that already has a production request.
+ */
+export async function approveWaitingIdea({ ideaId, profileId, revision, actor, load, readJob, commit }, HttpError) {
+  const free = async () => ({ admitted: true });
+  try {
+    const receipt = await transitionIdeaMode({
+      input: { profileId, mode: "automatic", revision: String(revision || "") }, ideaId, actor, token: crypto.randomUUID(),
+      claim: free, renew: free, release: free, readJob, commit,
+      load: async (id) => {
+        const row = await load(id);
+        if (row?.fields?.Studio_Production_Mode !== "manual" || row.fields.Studio_Production_Source !== "idea")
+          throw new Error("Idea is not waiting for approval");
+        return row;
+      },
+    });
+    return { idea_id: receipt.idea_id, revision: receipt.revision };
+  } catch (error) {
+    console.warn("New Studio approval refused", ideaId, String(error?.message || error).slice(0, 160));
+    throw new HttpError(409, "This idea changed or was already approved. Update and try again");
+  }
+}
+
 export async function handleNextWrite(request, env, url, authorization, ctx, deps) {
-  const { HttpError, requirePermission, readProfile, createIdea, updateIdea, deleteIdea, saveTarget, respond } = deps;
+  const { HttpError, requirePermission, readProfile, createIdea, updateIdea, deleteIdea, loadIdea, readJob, commitApproval, saveTarget, respond } = deps;
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Request body must be valid JSON");
   const profileId = String(body.profile_id || "");
@@ -67,11 +97,10 @@ export async function handleNextWrite(request, env, url, authorization, ctx, dep
   if (approve) {
     requirePermission(authorization, "ideas_promote");
     requirePermission(authorization, "production_configure");
-    // The existing revision-checked switch: a second tap cannot approve twice.
-    const [next, target] = forward("PATCH", "/api/ideas/" + ideaId, {
-      content_profile_id: profileId, production_mode: "automatic", expected_revision: String(body.revision || ""),
-    });
-    return updateIdea(next, scope, target, authorization);
+    return respond(request, env, { ok: true, ...(await approveWaitingIdea({
+      ideaId, profileId, revision: body.revision, actor: authorization.user?.record_id,
+      load: id => loadIdea(scope, id, authorization), readJob: id => readJob(scope, id), commit: input => commitApproval(scope, input),
+    }, HttpError)) });
   }
   const idea = ideaFromText(body.text);
   if (!idea) throw new HttpError(400, `Write your idea in 1 to ${NEXT_IDEA_MAX.toLocaleString("en-US")} characters`);
