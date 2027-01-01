@@ -143,15 +143,52 @@ def hash_final(p,expected,helper,allow,remaining,deadline):
         return ("local_identity_verified" if sha.hexdigest()==expected["sha256"] and md5.hexdigest()==expected["drive_md5"] else "local_checksum_mismatch"),count
     except FileNotFoundError:return "local_final_missing",0
     except (OSError,ValueError,RuntimeError):return "local_final_unverified",count
-def current_identity(row,old,helper):
+def current_reason(row,old,helper):
+    if not row:return "current_owner_missing"
     j=row.get("remotion_job_id");d=row.get("drive_id");k=row.get("preview_key")
-    return (isinstance(j,str) and helper.JOB.fullmatch(j) and j!=old["job_id"]
-        and row.get("final_file_storage_status")=="Uploaded" and isinstance(d,str)
-        and re.fullmatch(r"[A-Za-z0-9_-]{10,200}",d) and d!=old["drive_file_id"]
-        and row.get("final_file_url")=="https://drive.google.com/file/d/"+d+"/view"
-        and isinstance(k,str) and k.startswith("studio/previews/") and len(k)<=1024
-        and k!=old["preview_key"] and "\\" not in k and not any(x in ("",".","..") for x in k.split("/"))
-        and row.get("studio_preview_url")=="https://media.chicagoshining.com/"+k)
+    if not isinstance(j,str) or not helper.JOB.fullmatch(j):return "replacement_job_identity_unverified"
+    if j==old["job_id"]:return "canonical_still_old_job"
+    if row.get("final_file_storage_status")!="Uploaded":return "replacement_not_uploaded"
+    if not isinstance(d,str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}",d):return "replacement_drive_identity_unverified"
+    if d==old["drive_file_id"]:return "replacement_reuses_old_drive"
+    if row.get("final_file_url")!="https://drive.google.com/file/d/"+d+"/view":return "replacement_drive_url_unverified"
+    if not isinstance(k,str) or not k.startswith("studio/previews/") or len(k)>1024 or "\\" in k or any(x in ("",".","..") for x in k.split("/")):return "replacement_preview_identity_unverified"
+    if k==old["preview_key"]:return "replacement_reuses_old_preview"
+    if row.get("studio_preview_url")!="https://media.chicagoshining.com/"+k:return "replacement_preview_url_unverified"
+    return None
+class DriveReadError(Exception):
+    def __init__(self,reason,stop=True):
+        self.reason=reason;self.stop=stop
+class ScopedDriveMetadata:
+    """Existing #6091 exact OAuth route: single auth, no ambient proxy or redirects."""
+    def __init__(self,session,env):
+        self.session=session;self.env=env;self.auth_attempts=0;self.metadata_calls=0;self.ready=False
+    def __call__(self,file_id):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{10,200}",file_id):raise DriveReadError("old_drive_id_invalid",False)
+        if not self.ready:
+            if self.auth_attempts:raise DriveReadError("drive_auth_failed_no_retry")
+            creds={k:str(self.env.get(k) or "").strip() for k in ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN")}
+            if not all(creds.values()):raise DriveReadError("drive_auth_config_missing")
+            self.auth_attempts+=1
+            try:
+                r=self.session.post("https://oauth2.googleapis.com/token",data={"client_id":creds["GOOGLE_CLIENT_ID"],"client_secret":creds["GOOGLE_CLIENT_SECRET"],"refresh_token":creds["GOOGLE_REFRESH_TOKEN"],"grant_type":"refresh_token"},timeout=15,allow_redirects=False)
+                if r.status_code!=200:raise DriveReadError("drive_auth_http_error")
+                token=r.json().get("access_token")
+                if not isinstance(token,str) or not token:raise DriveReadError("drive_auth_token_unverified")
+                self.session.headers.update({"Authorization":"Bearer "+token});self.ready=True
+            except DriveReadError:raise
+            except Exception:raise DriveReadError("drive_auth_transport_unavailable")
+        self.metadata_calls+=1
+        try:
+            r=self.session.get("https://www.googleapis.com/drive/v3/files/"+file_id,params={"fields":"id,size,md5Checksum,sha256Checksum,trashed","supportsAllDrives":"true"},timeout=10,allow_redirects=False)
+            if r.status_code==404:raise DriveReadError("old_drive_not_found",False)
+            if r.status_code in (401,403):raise DriveReadError("drive_metadata_access_denied")
+            if r.status_code==429:raise DriveReadError("drive_metadata_throttled")
+            if r.status_code!=200:raise DriveReadError("drive_metadata_http_error")
+            if len(r.content)>4096:raise DriveReadError("drive_metadata_budget")
+            return r.json()
+        except DriveReadError:raise
+        except Exception:raise DriveReadError("drive_metadata_transport_unavailable")
 def owner_snapshot(root,p,helper):
     j=p["job_id"];r=root/"Remotion_Renderer";ledger=r/"managed-render-temp-ledger-v1"
     owner=ledger/(j+".owner.json");private=r/"managed-render-temp-v1"/j
@@ -170,8 +207,10 @@ def superseded(root,h,helper,valid,read,drive_read,allow):
     scope=helper.PROTECTED_SCOPE;reasons={k:"not_checked" for k in scope}
     result={"scope_count":len(scope),"scope_sha256":hashlib.sha256(json.dumps(sorted(scope),separators=(",",":")).encode()).hexdigest(),
             "supabase_calls":0,"canonical_rows":0,"projected_bytes":0,"drive_metadata_calls":0,"local_bytes_read":0,"old_drive_verified":0,
-            "old_final_identity_verified":0,"retirement_authority":False,"mutations":0}
+            "old_final_identity_verified":0,"drive_auth_attempts":0,"retirement_authority":False,"mutations":0}
     def report(status):
+        result["drive_auth_attempts"]=getattr(drive_read,"auth_attempts",0)
+        result["drive_metadata_calls"]=getattr(drive_read,"metadata_calls",result["drive_metadata_calls"])
         result.update(status=status,reason_counts=dict(collections.Counter(reasons.values())),
                       cases=[{"job_sha256":k,"reason":reasons[k]} for k in sorted(scope)])
         return result
@@ -200,7 +239,8 @@ def superseded(root,h,helper,valid,read,drive_read,allow):
     for k,p in sorted(unique.items()):
         if not allow() or time.monotonic()>deadline:reasons[k]="deferred_pressure_or_time";break
         row=idx.get(p["output_id"])
-        if not row or not current_identity(row,p,helper):reasons[k]="current_replacement_identity_unverified";continue
+        why=current_reason(row,p,helper)
+        if why:reasons[k]=why;continue
         try:
             before=owner_snapshot(root,p,helper)
             if before is None or not still_protected(root,p,helper):reasons[k]="owner_or_spool_changed";continue
@@ -222,6 +262,9 @@ def superseded(root,h,helper,valid,read,drive_read,allow):
                 reasons[k]="owner_or_spool_changed";continue
             result["old_final_identity_verified"]+=1
             reasons[k]="old_final_and_drive_verified_requires_dependency_cas"
+        except DriveReadError as exc:
+            reasons[k]=exc.reason
+            if exc.stop:break
         except FileNotFoundError:reasons[k]="local_final_or_owner_missing"
         except Exception:reasons[k]="protected_metadata_or_local_unverified"
     return report("evidence_only")
@@ -286,13 +329,32 @@ def main():
                 assert result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==0
             finally:
                 helper.PROTECTED_SCOPE=old_scope;helper.protected_candidates=old_candidates
+        class Reply:
+            def __init__(self,code,payload):self.status_code=code;self.payload=payload;self.content=json.dumps(payload).encode()
+            def json(self):return self.payload
+        class FakeSession:
+            def __init__(self,code=200):self.headers={};self.auth=0;self.gets=0;self.code=code
+            def post(self,*a,**k):self.auth+=1;return Reply(self.code,{"access_token":"fixture-only"})
+            def get(self,*a,**k):self.gets+=1;return Reply(404 if self.gets==1 else 200,{"id":"old-drive-123456"})
+        conf={"GOOGLE_CLIENT_ID":"fixture","GOOGLE_CLIENT_SECRET":"fixture","GOOGLE_REFRESH_TOKEN":"fixture"}
+        session=FakeSession();provider=ScopedDriveMetadata(session,conf)
+        try:provider("old-drive-123456")
+        except DriveReadError as exc:assert exc.reason=="old_drive_not_found" and not exc.stop
+        else:raise AssertionError("404 not protected")
+        assert provider("old-drive-123456")["id"]=="old-drive-123456" and provider.auth_attempts==1 and provider.metadata_calls==2
+        session=FakeSession(401);provider=ScopedDriveMetadata(session,conf)
+        for _ in range(2):
+            try:provider("old-drive-123456")
+            except DriveReadError as exc:assert exc.stop
+            else:raise AssertionError("failed auth accepted")
+        assert session.auth==1 and session.gets==0
         print("6124 protected index and superseded evidence fixtures passed");return
-    if os.name!="nt" or len(sys.argv)!=3:raise RuntimeError("windows_host_scope")
+    if os.name!="nt" or len(sys.argv)<3 or sys.argv[3:] not in ([],["--superseded-only"]):raise RuntimeError("windows_host_scope")
     root=Path.cwd()/"Services";run=root/"pipeline-runner/service"
     sys.path.insert(0,str(run))
     receipt={"schema":1,"index":{"status":"bootstrap_unavailable"},"superseded":None}
     try:
-        from dotenv import load_dotenv
+        from dotenv import load_dotenv, dotenv_values
         if not (run/".env").is_file():raise RuntimeError("runner_env_missing")
         load_dotenv(run/".env",override=False)
         from quality_agent.artifact_release import valid,fast_release_allowed
@@ -300,7 +362,7 @@ def main():
         from studio_produce import workload_governor as governor
         from supabase_reads import runner_table_read_source
         from supabase_pipeline import _rest
-        from integrations.google_drive import GoogleDriveClient
+        import requests
         settings={"supabase_url":os.getenv("SUPABASE_URL",""),"supabase_service_role_key":os.getenv("SUPABASE_SERVICE_ROLE_KEY","")}
         if str(settings["supabase_url"]).rstrip("/")!="https://"+PROJECT+".supabase.co" or runner_table_read_source(settings,PLATFORM_OUTPUTS_TABLE)!="supabase":
             receipt["index"]["status"]="protected_canonical_authority"
@@ -316,18 +378,17 @@ def main():
                     if r.status!=200 or len(raw)>4*1024*1024:raise RuntimeError("renderer_health")
                 h=json.loads(raw)
                 if h.get("ok") is not True or h.get("service")!="SM Pipeline V2 Remotion Render Server":raise RuntimeError("renderer_health")
-                receipt["index"]=index_phase(allow,sql,os.environ)
-                drive=None
-                def drive_read(file_id):
-                    nonlocal drive
-                    if drive is None:drive=GoogleDriveClient()
-                    return drive.get_file(file_id,fields="id,size,md5Checksum,sha256Checksum,trashed")
-                # Independent cohort: only after index phase reached a terminal decision.
-                # Do not perform application reads after an unsuccessful/uncertain DDL.
+                if sys.argv[3:]==["--superseded-only"]:
+                    receipt["index"]={"status":"previous_direct_route_blocked_no_replay","ddl_attempts":0,"catalog_calls":0,"plan_calls":0,"index_verified":False}
+                else:receipt["index"]=index_phase(allow,sql,os.environ)
+                # Never repeat the index attempt in this evidence-only continuation.
                 if receipt["index"]["ddl_attempts"] and not receipt["index"]["index_verified"]:
                     receipt["superseded"]={"status":"deferred_index_reconciliation"}
                 else:
-                    receipt["superseded"]=superseded(root,h,helper,valid,lambda q:_rest(settings,q,"GET"),drive_read,allow)
+                    with requests.Session() as session:
+                        session.trust_env=False
+                        drive=ScopedDriveMetadata(session,dotenv_values(run/".env"))
+                        receipt["superseded"]=superseded(root,h,helper,valid,lambda q:_rest(settings,q,"GET"),drive,allow)
     except Exception as e:
         receipt["error_class"]=type(e).__name__
     print("EFFICIENCY6124_ACTIVATION="+json.dumps(receipt,separators=(",",":")),flush=True)
