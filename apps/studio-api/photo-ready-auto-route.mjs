@@ -1,3 +1,4 @@
+import { heldOperatorSelection, automaticDraftPhoto, operatorSelectionMarker } from "./manual-draft-library-selection.mjs";
 import { restoredIdeaReleaseClock } from "./idea-production-handoff-sla.mjs";
 import { selectedVoCommittedReady } from "./selected-voiceover-intake.mjs";
 import { timedScriptFromNotes } from "./idea-timed-script.mjs";
@@ -17,11 +18,14 @@ export function ordinaryPhotoReadyDraft(idea, request, masters) {
   return idea?.Studio_Production_Mode === "automatic" &&
     idea?.Studio_Production_Source === "idea" &&
     /(?:^|\n)origin=autonomous(?:\r?\n|$)/.test(text(request?.Production_Notes)) &&
-    list(masters).some(a => a?.source === "idea_photo_wait");
+    (list(masters).some(a => a?.source === "idea_photo_wait") || Boolean(operatorSelectionMarker(idea)));
 }
 
 export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = Date.now()} = {}) {
   if (!ordinaryPhotoReadyDraft(idea,request,masters)) return null;
+  const operator = heldOperatorSelection(idea,masters);
+  if (operatorSelectionMarker(idea) && (!operator || operator.action !== "ready"))
+    throw new Error("Photo-ready operator selection changed or incomplete");
   if (idea.Studio_Photo_Wait_Status !== "Ready") throw new Error("Photo-ready automatic draft is not ready for production");
   if (!["Generated","Approved"].includes(idea.Candidate_Status) || idea.Studio_Hold_At ||
       idea.Test_Run_ID || request.Test_Run_ID || !request.Active ||
@@ -29,7 +33,7 @@ export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = D
       idea.Promoted_Content_Record_ID || list(idea["Content Items"]).length ||
       list(request.Promoted_Content_Item).length ||
       !same(list(request.Idea_Candidate),[ideaId]) ||
-      productionPhotoWaitAutoOff(request.Production_Notes) ||
+      (productionPhotoWaitAutoOff(request.Production_Notes) && !operator) ||
       ideaManagePhotoPauseActive(idea.Production_Config_Notes,now) ||
       /\[factory-revision/i.test(text(request.Production_Notes))) {
     throw new Error("Photo-ready automatic draft is held, changed, or not editable");
@@ -43,7 +47,7 @@ export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = D
   if (ids.length<min || ids.length>Math.max(max,10) ||
       (idea.Production_Carousel_Slide_Count_Mode==="Exact" && ids.length!==Number(idea.Production_Carousel_Slide_Count)) || new Set(ids).size!==ids.length ||
       !same(ids,assets.map(a=>a?.media_asset_record_id)) ||
-      assets.some(a=>a?.source!=="idea_photo_wait" || a?.media_kind!=="photo" ||
+      assets.some(a=>(operator ? !automaticDraftPhoto(a) : a?.source!=="idea_photo_wait") || a?.media_kind!=="photo" ||
         !/^image\//.test(text(a?.mime_type)) || !a?.google_drive_file_id)) {
     throw new Error("Photo-ready source selection changed or insufficient eligible photos");
   }
@@ -65,7 +69,7 @@ export function photoReadyDraftEvidence(idea, request, masters, {ideaId, now = D
   const platforms = autonomousItem4Platforms(canonical,{fallback:!explicit.length});
   if (!platforms.length || (explicit.length && platforms.length!==explicit.length))
     throw new Error("Photo-ready production destinations require configuration");
-  return {ids,type,platforms,still:stillTypes.has(type)};
+  return {ids,type,platforms,still:stillTypes.has(type),...(operator ? {operator:true,allowLowQuality:operator.allow_low_quality===true} : {})};
 }
 
 export function photoReadyRoutePlan(route) {
@@ -172,7 +176,9 @@ export function verifyPhotoReadyCatalog(route,ideaFields,assets,profileId,reject
   for (let i=0;i<route.ids.length;i++) {
     const asset=assets[i],fields=asset?.fields||{};
     if(asset?.id!==route.ids[i] || !same(list(fields.Content_Profile),[profileId]) ||
-       rejectReason(asset) || !acquisitionPhotoLocationMatches(ideaFields,fields))
+       (route.operator && !["owned","licensed","public domain","cleared"].includes(text(fields.Rights_Status).toLowerCase())) ||
+       (route.operator ? rejectReason(asset,{allowLowQuality:route.allowLowQuality===true}) : rejectReason(asset)) ||
+       (!route.operator && !acquisitionPhotoLocationMatches(ideaFields,fields)))
       throw new Error("Photo-ready media needs correction: "+route.ids[i]);
   }
   return true;
@@ -258,7 +264,8 @@ export function photoReadyCommittedContinuation(idea,request,masters,{boundReque
      (boundRequestId&&boundRequestId!==request.id)||!same(list(r.Idea_Candidate),[idea.id])||r.Active!==true)
     return fail("submitted_photo_owner_unverified");
   if(!["Generated","Approved","Promoted"].includes(i.Candidate_Status)||i.Studio_Hold_At||i.Test_Run_ID||r.Test_Run_ID||
-     (!restored&&productionPhotoWaitAutoOff(r.Production_Notes))||ideaManagePhotoPauseActive(i.Production_Config_Notes,now)||/\[factory-revision/i.test(text(r.Production_Notes)))
+     (!restored&&!heldOperatorSelection(i,masters)&&productionPhotoWaitAutoOff(r.Production_Notes))||
+     (operatorSelectionMarker(i)&&!heldOperatorSelection(i,masters))||ideaManagePhotoPauseActive(i.Production_Config_Notes,now)||/\[factory-revision/i.test(text(r.Production_Notes)))
     return fail("submitted_photo_hold_or_revision");
   return {blocked:false,request_id:request.id,stage:"awaiting_i4",retry_delay_ms:restored?60*1000:30*60*1000,...(restored?{restored:true}:{})};
 }

@@ -359,7 +359,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1253-held-web-photo-selection";
+  const BUILD_ID = "item4-0.6.1254-held-automatic-media";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4196,7 +4196,7 @@
   // Held manual drafts can safely be edited without releasing the hold.
   function manualIdeaDraftId(idea) {
     if (!idea?.id || ideaIsPromoted(idea) || selectedVoOwnsSelection(idea) ||
-        idea.production_mode !== "manual" || idea.production_source !== "idea" || idea.story_first) return "";
+        (idea.production_mode !== "manual" && !(idea.production_mode === "automatic" && idea.is_on_hold && idea.studio_hold_at)) || idea.production_source !== "idea" || idea.story_first) return "";
     const links = Array.isArray(idea.production_request_links) ? idea.production_request_links : [];
     const id = links.length === 1 ? ideaLinkId(links[0]) : null;
     return id && (!ideaLinkId(idea.production_request_id) || ideaLinkId(idea.production_request_id) === id) ? id : "";
@@ -4430,7 +4430,7 @@
     }
     if (!blocked) return;
     for (const id of ["configureProductionButton", "openIdeaProductionButton", "createIdeaTimelineButton",
-      ...(!candidateMediaUiAllowed(idea) ? ["useExistingLibraryButton", "ideaLibraryContinueButton"] : [])]) {
+      ...(!candidateMediaUiAllowed(idea) && !manualIdeaDraftId(idea) ? ["useExistingLibraryButton", "ideaLibraryContinueButton"] : [])]) {
       if (id === "createIdeaTimelineButton" && selectedVo) continue;
       const control = $(id);
       if (control) { control.hidden = true; control.disabled = true; }
@@ -4595,7 +4595,7 @@
     if (webPhotosButton) {
       webPhotosButton.hidden = promoted;
       webPhotosButton.disabled = !ideaWebPhotoMode(idea);
-      webPhotosButton.title = ideaWebPhotoMode(idea) ? "" : "Web photos require an editable idea or its own Manual Production draft.";
+      webPhotosButton.title = ideaWebPhotoMode(idea) ? "" : "Web photos require an editable idea or its own editable draft.";
     }
     if ($("ideaWebPhotos") && ideaWebPhotos.ideaId !== idea?.id) resetIdeaWebPhotos();
     const timelineButton = $("createIdeaTimelineButton");
@@ -18693,6 +18693,7 @@ function timedScriptAssetLabel(asset, index) {
         const fresh = await api(`${base}`, { timeoutMs: 30000, retries: 0 });
         const currentIdea = fresh?.record;
         if (!current() || currentIdea?.id !== ideaId || ideaWebPhotoMode(currentIdea) !== "draft" ||
+            currentIdea.production_mode !== idea.production_mode || currentIdea.studio_hold_at !== idea.studio_hold_at ||
             ideaLinkId(currentIdea.production_request_links[0]) !== ideaLinkId(idea.production_request_links[0]))
           throw new Error("The Manual Production idea changed. Reopen Manage.");
         const record = await fetchFullProductionRequest(ideaLinkId(currentIdea.production_request_links[0]));
@@ -18913,12 +18914,14 @@ function timedScriptAssetLabel(asset, index) {
     try {
       const result = await api(`/api/production-requests/${encodeURIComponent(requestId)}/assets/library`, {
         method: "POST", timeoutMs: 180000, retries: 0,
-        body: JSON.stringify({ media_asset_ids: selected, allow_video: true, allow_low_quality: true,
-          manual_idea_selection: { idea_id: idea.id, profile_id: profileId, expected_media_ids: ids } }),
+        body: JSON.stringify({ media_asset_ids: selected, allow_video: idea.production_mode === "manual", allow_low_quality: true,
+          manual_idea_selection: { idea_id: idea.id, profile_id: profileId, expected_media_ids: ids },
+          ...(idea.production_mode === "automatic" ? { expected_hold_at: idea.studio_hold_at } : {}) }),
       });
       const saved = result?.idea, assets = result?.assets;
       if (result?.manual_draft_media_saved !== true || saved?.id !== idea.id ||
           !verifiedManualIdeaMediaDraft(saved, result.record) || !Array.isArray(assets) ||
+          saved.production_mode !== idea.production_mode || saved.studio_hold_at !== idea.studio_hold_at ||
           !sameOrderedIdeaMedia(assets.map(a => a.media_asset_record_id), selected) ||
           !sameOrderedIdeaMedia(saved.library_asset_ids, selected))
         throw new Error("Save not fully confirmed. Reopen Manage before retrying.");
@@ -18932,7 +18935,7 @@ function timedScriptAssetLabel(asset, index) {
       ideaLibrarySelected = new Set(selected);
       updateIdeaDrawer(saved);
       refreshIdeaListRow(saved);
-      setManageMessage(`${selected.length} media items saved. Unchecked items detached from the draft. Manual Production and lifecycle hold unchanged.`, "success");
+      setManageMessage(`${selected.length} media items saved. Unchecked items detached from the draft. Production mode and lifecycle hold unchanged.`, "success");
       return true;
     } catch (error) {
       if (activeIdea?.id === idea.id && selectedProfileId === profile)

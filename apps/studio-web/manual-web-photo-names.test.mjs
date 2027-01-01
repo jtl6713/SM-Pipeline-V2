@@ -149,3 +149,12 @@ test("web photo launch and save do not depend on lifecycle release",()=>{
   assert.doesNotMatch(save,/\/assets\/library/);
   assert.match(save,/stageManualWebPhotoSelection\(draftIdea, draftRecord, saved,/);
 });
+
+test("held automatic 3080 has the same named web import staging route; released automatic remains fenced",()=>{
+  const held={...idea,production_mode:"automatic",is_on_hold:true,studio_hold_at:"2027-01-01T02:44:24.193Z"};
+  assert.equal(context.ideaWebPhotoMode(held),"draft");
+  assert.equal(context.verifiedManualWebPhotoDraft(held,draft),true);
+  assert.equal(context.ideaWebPhotoMode({...held,is_on_hold:false}),"");
+  assert.equal(context.ideaWebPhotoMode({...held,studio_hold_at:null}),"");
+  assert.equal(context.verifiedManualWebPhotoDraft(held,{...draft,status:"Submitted"}),false);
+});
