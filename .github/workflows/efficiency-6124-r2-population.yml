@@ -88,10 +88,20 @@ jobs:
           [[ "$state" == ok ]]
           for proof_attempt in $(seq 1 12); do
             if python3 - <<'PY'
-          import json
+          import json,re
           from pathlib import Path
           r=json.loads(Path("/tmp/status.json").read_text())
           log=r["job"].get("log") or ""
+          export="R2POP6124_APPROVED_HASHES="
+          hashes={}
+          for chunk in log.split(export)[1:]:
+              try:
+                  value,_=json.JSONDecoder().raw_decode(chunk.lstrip())
+                  if value.get("manifest_sha256")=="77b18550d912d7240be145f425ecab3131529c8300483c59ae66476d40746fea" and value.get("count")==20 and value.get("bytes")==351184780 and len(set(value.get("hashes",[])))==20 and all(re.fullmatch(r"[a-f0-9]{64}",x) for x in value["hashes"]):
+                      hashes[json.dumps(value,sort_keys=True)]=value
+              except (ValueError,TypeError,AttributeError):pass
+          assert len(hashes)==1
+          print("R2POP6124_APPROVED_VERIFIED="+json.dumps(next(iter(hashes.values())),separators=(",",":")))
           marker="R2POP6124_PASS="
           decoded={}
           for chunk in log.split(marker)[1:]:
