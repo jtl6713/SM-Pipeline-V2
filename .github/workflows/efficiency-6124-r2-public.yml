@@ -86,16 +86,33 @@ jobs:
             sleep 5
           done
           [[ "$state" == ok ]]
-          python3 - <<'PY'
+          # Ops may append the transcript asynchronously after marking a job ok.
+          # Recover the unique JSON envelope from the same accepted job only.
+          for proof_attempt in $(seq 1 12); do
+            if python3 - <<'PY'
           import json
           from pathlib import Path
           r=json.loads(Path("/tmp/status.json").read_text())
-          lines=r["job"]["log"].splitlines()
-          values=[json.loads(x.split("=",1)[1]) for x in lines if x.startswith("R2PUBLIC6124_DATA=")]
-          assert len(values)==1
-          Path("/tmp/6124-proof.json").write_text(json.dumps(values[0]))
+          log=r["job"].get("log") or ""
+          assert isinstance(log,str)
+          marker="R2PUBLIC6124_DATA="
+          decoded={}
+          for chunk in log.split(marker)[1:]:
+              try:
+                  value,_=json.JSONDecoder().raw_decode(chunk.lstrip())
+                  if isinstance(value,dict) and set(value)=={"verified","blocked","canonical_rows","canonical_bytes","canonical_calls"}:
+                      decoded[json.dumps(value,sort_keys=True)]=value
+              except ValueError:pass
+          print("ops_proof_shape="+json.dumps({"log_chars":len(log),"marker_count":log.count(marker),"unique_envelopes":len(decoded)}))
+          assert len(decoded)==1
+          Path("/tmp/6124-proof.json").write_text(json.dumps(next(iter(decoded.values()))))
           print("op_exact_proof_received=true")
           PY
+            then break; fi
+            sleep 5
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+          done
+          test -s /tmp/6124-proof.json
           python3 -u repair/scripts/efficiency-6124-r2-public-delete.py /tmp/6124-proof.json repair/scripts/efficiency-6124-r2-stage.py | tee /tmp/r2public6124-evidence.txt
           python3 - <<'PY'
           import json
