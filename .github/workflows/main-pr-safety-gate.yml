@@ -69,6 +69,18 @@ jobs:
             apps/studio-api/vibe-preflight-500-boundary.test.mjs
 
 
+      - name: Require YouTube Short music-policy boundary regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test apps/studio-api/youtube-shorts-music-policy.test.mjs
+          PYTHONPATH=services/pipeline-runner python3 - <<'PY'
+          import runpy
+          for name, test in runpy.run_path('services/pipeline-runner/tests/test_6177_music_policy.py').items():
+              if name.startswith('test_'):
+                  test()
+          PY
+
       # The existing unconditional pr-safety check is the enforcement point.
       # A failed real render fails this job; no optional/continue-on-error path.
       - name: Use tested renderer Node version
