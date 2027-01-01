@@ -6,7 +6,7 @@ import {
 import {FACTORY_PROJECTION_KEY} from "./factory-projection-observation-5787.mjs";
 import {recordDailyJudyAcceptance} from "./quality-acceptance-ledger-5787.mjs";
 import {retryHeartbeatReceipt} from "./recovery-heartbeat-watchdog.mjs";
-import {readCustomerRecoveryWorklist,selectCustomerRecoveryTargets,settleCustomerRecoverySignals,recordCustomerRecoverySignals,summarizeProductionAccountability} from "./customer-production-recovery.mjs";
+import {readCustomerRecoveryWorklist,selectCustomerRecoveryTargets,settleCustomerRecoverySignals,recordCustomerRecoverySignals,summarizeProductionAccountability,unroutedQualityProductionCases} from "./customer-production-recovery.mjs";
 import {recordQualityFactoryActivity,readQualityFactoryActivity,selectRetainedQualityCases,selectPositiveFactoryProjectionTargets,selectOverdueProductionCases} from "./quality-factory-activity-5787.mjs";
 import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
 import {collectQualityGovernance,GOVERNANCE_PROFILES} from "./quality-lifecycle-governance.mjs";
@@ -230,7 +230,9 @@ export async function runQualityFactoryHandoffCron({activityBucket,...options}={
         }
         const worklist=await readCustomerRecoveryWorklist(activityBucket);
         productionAccountability=summarizeProductionAccountability(worklist.cases);
-        if(productionAccountability.executionUnconfirmed)console.warn("PRODUCTION_SLA_P0",JSON.stringify(productionAccountability));
+        const q=(await readQualityFactoryActivity(activityBucket))?.state;
+        productionAccountability.unroutedKnownProductionRequests=unroutedQualityProductionCases(q,worklist.cases).length;
+        if(productionAccountability.executionUnconfirmed||productionAccountability.unroutedKnownProductionRequests)console.warn("PRODUCTION_SLA_P0",JSON.stringify(productionAccountability));
       }catch{console.warn("PRODUCTION_SLA_P0","accountability_unavailable");}
       const observation={startedAt,settledAt:Date.now(),report,receipt,technicalObservation,technicalCandidates,governance,fanoutObservations,retainedTargets,productionAccountability};
       const status=await retryHeartbeatReceipt(()=>recordQualityFactoryActivity(activityBucket,observation,Date.now(),async state=>{
