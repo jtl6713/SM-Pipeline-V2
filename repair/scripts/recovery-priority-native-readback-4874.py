@@ -1804,6 +1804,52 @@ def quality_governance_snapshot(q, now, release_at):
             "coverageComplete":False,"mutationAuthority":False}
 
 
+def tracked_quality_case_snapshot(raw, projection, now, release_at):
+    """Fixed exact IDs only. A natural Judy receipt, fresh positive desk membership
+    and original output identities are separate evidence, not inferred closure."""
+    tracked = {
+        "recoLfW7vGrOuHI6P": ("recGzh3WS70IgfSwt", [15213,15214,15215,15216,15217,15218]),
+        "recnLOrmi6XyR3F3E": ("rec75ZlfietWJ7Z1h", [15219,15220,15221,15222,15223,15224]),
+        "recamF7QNGZWnO8xX": ("recZQgylBRQlWVrM8", [15225,15226,15227,15228,15229,15230]),
+    }
+    q = raw if isinstance(raw,dict) else {}
+    g = quality_governance_snapshot(q,now,release_at)
+    natural = g.get("fresh") is True and g.get("afterRelease") is True and g.get("currentInvocation") is True
+    cases=q.get("cases") if isinstance(q.get("cases"),list) else []
+    iv=(q.get("governance") or {}).get("independentVerification",{}) if isinstance(q.get("governance"),dict) else {}
+    fac=iv.get("factory",{}) if isinstance(iv,dict) else {}
+    milestones=fac.get("milestones",[]) if isinstance(fac,dict) else []
+    if not isinstance(milestones,list) or len(milestones)>128: milestones=[]
+    p=factory_projection_snapshot(projection,now,release_at)
+    current=p.get("status")=="verified_positive_server_card_membership"
+    sample=projection.get("sample",[]) if current else []
+    results=[]
+    for rid,(cid,numbers) in tracked.items():
+        c=[r for r in cases if isinstance(r,dict) and r.get("requestId")==rid and r.get("contentId")==cid]
+        m=[r for r in milestones if isinstance(r,dict) and r.get("requestId")==rid and r.get("contentId")==cid]
+        matched=sorted({r["outputNumber"] for r in sample if r["requestId"]==rid and r["outputNumber"] in numbers})
+        proof=bool(natural and len(m)==1 and m[0].get("factoryVisibilityVerified") is True and m[0].get("outputCount")==len(numbers)
+                   and integer(m[0].get("verifiedAt")) and release_at<=m[0]["verifiedAt"]<=now)
+        results.append({"requestId":rid,"contentId":cid,"expectedOutputNumbers":numbers,
+                       "retained":len(c)==1,"lastStatus":c[0].get("lastStatus") if len(c)==1 else None,
+                       "lastStage":c[0].get("lastStage") if len(c)==1 else None,
+                       "lastReinspectionAt":c[0].get("lastReinspectionAt") if len(c)==1 else None,
+                       "reinspectionStatus":c[0].get("reinspectionStatus") if len(c)==1 else None,
+                       "independentFactoryMembershipVerified":proof,
+                       "verifiedAt":m[0].get("verifiedAt") if proof else None,
+                       "freshProjectionMatchedNumbers":matched,"freshProjectionAllExpected":matched==numbers})
+    return {"naturalJudyReceiptCurrent":natural,"projectionFresh":current,"cases":results,
+            "wholeRequestClearance":False,"supabaseReads":0,"providerWrites":0}
+
+
+class TrackedQualityCaseTests(unittest.TestCase):
+    def test_missing_or_stale_never_proves_clearance(self):
+        result=tracked_quality_case_snapshot(None,None,1000000,1)
+        self.assertEqual(len(result["cases"]),3)
+        self.assertFalse(result["naturalJudyReceiptCurrent"])
+        self.assertTrue(all(not r["independentFactoryMembershipVerified"] and not r["freshProjectionAllExpected"] for r in result["cases"]))
+
+
 def activity_snapshot(records, now, release_at, tracked_factory_ids=None):
     def time_value(v):
         return v if integer(v) and 0<v<=now else None
@@ -2535,6 +2581,8 @@ def main():
         tracked=m.get("tracked_factory_output_ids",[])
         if not isinstance(tracked,list) or len(tracked)>18 or not all(isinstance(v,str) and re.fullmatch(r"rec[A-Za-z0-9]{14}",v) for v in tracked) or len(set(tracked))!=len(tracked):raise ValueError("invalid_factory_projection_scope")
         result=activity_snapshot(records,observed,min_at,tracked)
+        if m.get("tracked_customer_recovery_cases") is True:
+            result["customerRecoveryCases"]=tracked_quality_case_snapshot(records.get("quality"),records.get("factory_projection"),observed,min_at)
         cohort=m.get("tracked_publication_cohort",[])
         if not isinstance(cohort,list) or len(cohort)>35 or any(not isinstance(row,dict) or set(row)!={"id","number","platform"} or not IDEA_ID.fullmatch(str(row.get("id",""))) or not integer(row.get("number")) or row["number"]<=0 or row.get("platform") not in ("Facebook","Instagram","TikTok","YouTube") for row in cohort) or len({row["id"] for row in cohort})!=len(cohort) or len({row["number"] for row in cohort})!=len(cohort):raise ValueError("invalid_publication_cohort")
         if cohort:result["publicationCohort"]=cohort_publication_snapshot(records.get("overdue"),cohort,observed)
