@@ -1,3 +1,4 @@
+import { youtubeShortMusicReleaseIssue } from "./youtube-shorts-music-policy.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {commitFinishedVideoImmediate} from "./finished-video-immediate-release.mjs";
@@ -40,7 +41,7 @@ test("only the verified finished-video immediate path avoids calendar authority"
  const end=source.indexOf("/*__STUDIO_WORKER_END:approveOutputRecordForPublishing__*/",start);
  let immediate=0,calendar=0;
  const row={id,fields:{Platform:"Instagram",Output_Status:"Ready for Review",Content_Profile:[profile],Content_Item:[content]}};
- const ctx={withOutputApprovalLock:async(_bucket,_id,fn)=>fn(),airtableFetch:async()=>row,f:(r,k)=>r.fields[k],
+ const ctx={youtubeShortMusicReleaseIssue,withOutputApprovalLock:async(_bucket,_id,fn)=>fn(),airtableFetch:async()=>row,f:(r,k)=>r.fields[k],
   renderingReviewHoldPresent:()=>false,studioOutputReadyForPublishApproval:()=>true,studioWriteSource:()=>"supabase",studioSupabaseConfigured:()=>true,
   commitFinishedVideoImmediate:async opts=>{immediate++;assert.equal(await opts.guard(row),true);return row;},
   studioOutputIsNativePhoto:()=>false,scheduleReservationAuthorityEnabled:()=>true,
