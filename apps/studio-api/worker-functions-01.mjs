@@ -20,12 +20,12 @@ import { replaceFlaggedSelectedVoPhoto, selectedVoIntentOwnsSelection } from "./
 import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode, modeTransitionJobIdle } from "./idea-mode-transition.mjs";
 import { canonicalArmingReceipt } from "./idea-production-handoff-sla.mjs";
-import { runnerWorkerLease, withIdeaDraftAdmissionLease } from "./worker-shared-admission.mjs";
+import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
 import { supabaseRest, readSupabaseContentProfile, listSupabaseContentPlatformOutputs, listSupabaseContentOutputRenderViews, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt, finishedVideoTikTokDraftDelivered } from "./az-finished-staging.mjs";
 import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
-import { withOutputApprovalLock } from "./output-approval-lease.mjs";
+import { withOutputApprovalLock, withHeldIdeaDraftMediaLease } from "./output-approval-lease.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
 import { candidateMediaEligible, candidateMediaIds, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, candidateWatchPresentation, candidateLocationReviewPhrases, candidateLocationReviewEvidence, setCandidateMediaWatch, scanCandidateMediaWatches, enrichIdeaAssignedMediaKinds } from "./idea-candidate-media.mjs";
@@ -5073,7 +5073,7 @@ export async function restoreIdea(request, env, url, authorization) {
   });
   };
   if (heldAutomaticIdea(initial.fields) && (arrayOrEmpty(f(initial,"Production Requests")).length || arrayOrEmpty(f(initial,"Production_Request")).length))
-    return withIdeaDraftAdmissionLease(env, recordId, {work:restore, fail:message=>new HttpError(409,message)});
+    return withHeldIdeaDraftMediaLease(env.STUDIO_MEDIA, recordId, restore);
   return restore(null);
 }
 /*__STUDIO_WORKER_END:restoreIdea__*/
@@ -8898,8 +8898,7 @@ export async function attachItem4LibraryAssets(request, env, url, authorization,
       : "Selected library items were already attached.",
   }, 201);
   };
-  return scope?.expectedHoldAt && !readHeldDraft ? withIdeaDraftAdmissionLease(env, scope.ideaId,
-    {work:saveSelection, fail:message=>new HttpError(409,message)}) : saveSelection(null);
+  return scope?.expectedHoldAt && !readHeldDraft ? withHeldIdeaDraftMediaLease(env.STUDIO_MEDIA, scope.ideaId, saveSelection) : saveSelection(null);
 }
 /*__STUDIO_WORKER_END:attachItem4LibraryAssets__*/
 

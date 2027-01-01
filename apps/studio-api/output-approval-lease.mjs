@@ -68,3 +68,33 @@ export async function withOutputApprovalLock(bucket, id, execute, { owner = null
     });
   }
 }
+
+// Held Idea media edits are metadata-only. Use the shared exact Idea R2
+// ownership mutex, not the render governor's capacity/admission broker.
+// Explicit release uses the identical key; the caller still proves the hold
+// generation, exact Draft ownership and absence of active/materialized work.
+export async function withHeldIdeaDraftMediaLease(bucket, ideaId, work, { owner = null, now = Date.now } = {}) {
+  if (!/^rec[A-Za-z0-9]{14}$/.test(String(ideaId || "")))
+    throw approvalError(400, "Invalid held Idea record ID");
+  let lease;
+  try {
+    lease = await acquireOutputApprovalLock(bucket, ideaId, owner || crypto.randomUUID(), now());
+  } catch (error) {
+    if (error?.status === 409)
+      throw approvalError(409, "An Idea image save or lifecycle release is already in progress. Reopen Manage before retrying.");
+    throw error;
+  }
+  const assertOwned = async () => {
+    const current = await readLock(bucket, lease.key);
+    if (current?.data?.owner !== lease.owner || !(Number(current.data.expires_ms) > now()))
+      throw approvalError(409, "Idea image save ownership changed or expired. Reopen Manage before retrying.");
+  };
+  try {
+    await assertOwned();
+    return await work(assertOwned);
+  } finally {
+    await releaseOutputApprovalLock(bucket, lease).catch(() => {
+      console.warn("Held Idea media lease release deferred to expiry", ideaId);
+    });
+  }
+}
