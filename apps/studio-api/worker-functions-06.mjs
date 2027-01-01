@@ -1121,6 +1121,7 @@ export async function harvestAutonomousYoutube(env, options = {}) {
 /*__STUDIO_WORKER_END:harvestAutonomousYoutube__*/
 
 export async function harvestAutonomousLibraryCatalog(env, subject = "", profileId = "", { refillOnly = false } = {}) {
+  if (refillOnly && !/^rec[A-Za-z0-9]{14}$/.test(String(profileId || ""))) throw new Error("Pipeline Refresh profile unavailable");
   const pin = autonomousPreferredSubject(subject);
   // Unattended inventory refill uses only the profile's own library.
   const crossScope = refillOnly ? false : await readLibraryCrossScopeSetting(env);
@@ -1142,23 +1143,28 @@ export async function harvestAutonomousLibraryCatalog(env, subject = "", profile
           limit: Math.min(pageSize, want - collected.length),
           offset: pageOffset,
           kind: "photo",
+          automaticOriginalPhotos: refillOnly,
           profileId: crossScope ? "" : (profileId || ""),
           query: pin ? String(pin).toLowerCase() : "",
           sortField: "Added_At",
           sortDirection: "desc",
         });
-        if (!Array.isArray(packed?.records)) break;
+        if (!Array.isArray(packed?.records)) {
+          if (refillOnly) throw new Error("Pipeline Refresh inventory unavailable");
+          break;
+        }
         collected.push(...packed.records);
         if (!packed.has_more || !packed.offset) break;
         pageOffset = packed.offset;
       }
-      if (collected.length) records = collected;
+      if (refillOnly || collected.length) records = collected;
     } catch (error) {
+      if (refillOnly) throw error;
       console.warn("supabase autonomous library catalog failed; falling back to Airtable", profileId, error);
     }
   }
   // No legacy fallback or unverified inventory for autonomous refill.
-  if (refillOnly && !records) return [];
+  if (refillOnly && !records) throw new Error("Pipeline Refresh inventory unavailable");
   if (!records) {
     try {
       records = await listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, {
@@ -1194,6 +1200,8 @@ export async function harvestAutonomousLibraryCatalog(env, subject = "", profile
     if (!ideaLibraryIsEligibleImage(record)) continue;
     if (refillOnly && (
       String(f(record, "Media_Class") || "").trim().toLowerCase() !== "image"
+      || String(f(record, "Asset_Role") || "").trim().toLowerCase() !== "raw photo"
+      || !Array.isArray(f(record, "Content_Profile")) || f(record, "Content_Profile").length !== 1 || f(record, "Content_Profile")[0] !== profileId
       || String(f(record, "Classification_Status") || "").trim().toLowerCase() !== "classified"
       || String(f(record, "Raw_Source_Eligibility") || "").trim().toLowerCase() !== "eligible"
       || String(f(record, "Asset_Status") || "").trim().toLowerCase() !== "available"

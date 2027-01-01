@@ -37,23 +37,23 @@ test("6242: an insufficient refill cannot reach duplicate detection or persisten
   await assert.rejects(create({}, {id:"recProfile"}, {pipeline_refresh:true, media_asset_ids:["recOnly"]}), /requires enough existing images/);
 });
 test("6242: catalog scopes to the exact profile, excludes unknown rights, and never falls back to an unverified library", async () => {
-  const good = {id:"rec1", fields:{Media_Class:"Image",Classification_Status:"Classified",Raw_Source_Eligibility:"Eligible",
+  const good = {id:"rec1", fields:{Media_Class:"Image",Asset_Role:"Raw Photo",Content_Profile:["rec12345678901234"],Classification_Status:"Classified",Raw_Source_Eligibility:"Eligible",
     Asset_Status:"Available",Active:true,Rights_Status:"Owned",Location:"Navy Pier","Google Drive File ID":"drive1"}};
   const bad = {id:"rec2", fields:{...good.fields,Rights_Status:null}};
   let fallback=0, options;
   const globals = {
     autonomousPreferredSubject: () => "", readLibraryCrossScopeSetting: async () => {throw Error("not consulted");},
-    mediaAssetProfileScopeForId: async (_e, id, opts) => {assert.equal(id,"recProfile");assert.equal(opts.crossScope,false);return "";},
+    mediaAssetProfileScopeForId: async (_e, id, opts) => {assert.equal(id,"rec12345678901234");assert.equal(opts.crossScope,false);return "";},
     studioSupabaseConfigured: () => true, studioAssetsReadSource: () => "supabase",
     AUTONOMOUS_LIBRARY_SCAN_CAP:500, listSupabaseAssetLibraryRecords: async (_e, opts) => {options=opts;return {records:[good,bad]};},
     listRecords: async () => {fallback++;return [good];}, ideaLibraryIsEligibleImage: () => true,
     f, googleDriveFileId: r => f(r,"Google Drive File ID"), ideaLibraryIntakeDate: () => null, console:{warn(){}},
   };
   const run = () => runInNewContext(extract("harvestAutonomousLibraryCatalog") + "\nharvestAutonomousLibraryCatalog", globals);
-  const rows = await run()({}, "", "recProfile", {refillOnly:true});
-  assert.equal(rows.length,1);assert.equal(rows[0].drive_id,"drive1");assert.equal(options.profileId,"recProfile");assert.equal(fallback,0);
+  const rows = await run()({}, "", "rec12345678901234", {refillOnly:true});
+  assert.equal(rows.length,1);assert.equal(rows[0].drive_id,"drive1");assert.equal(options.profileId,"rec12345678901234");assert.equal(options.automaticOriginalPhotos,true);assert.equal(fallback,0);
   globals.listSupabaseAssetLibraryRecords = async () => {throw Error("unavailable");};
-  assert.equal((await run()({}, "", "recProfile", {refillOnly:true})).length,0);
+  await assert.rejects(run()({}, "", "rec12345678901234", {refillOnly:true}), /unavailable/);
   assert.equal(fallback,0);
 });
 function runner(run) {
