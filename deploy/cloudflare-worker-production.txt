@@ -450,3 +450,5 @@
 2027-01-01 CT — 0.10.1623-titles-and-photo-search-6221: a typed title is never refused, only flagged when used in the last 14 days. Script a short searches every usable original photo and returns all matches.
 
 2027-01-01 CT — 0.10.1624-small-photo-previews-6221: light photo previews on request (?size=small or medium). Existing previews are unchanged.
+
+2027-01-02 CT — 0.10.1625-studio-next-works-6221: GET /api/next/works, a small read of every approved idea until final approval, for the new Studio home. Read only.
