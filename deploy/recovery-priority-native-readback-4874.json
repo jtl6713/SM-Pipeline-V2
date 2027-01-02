@@ -11,6 +11,6 @@
   "source_artifact_digest": "sha256:ede30cf656679eda190a7b9226c7e6513f0742f8e04af27c411e5a03ebd38d08",
   "source_min_observed_at": "2027-01-02T03:20:17Z",
   "previous_idea_slot": 29980999,
-  "verify_ap1c_exact_cursors_only": true,
-  "wait_for_handoff_entry_seconds": 0
+  "wait_for_handoff_entry_seconds": 0,
+  "verify_story_reservation_exact_lanes_only": true
 }
