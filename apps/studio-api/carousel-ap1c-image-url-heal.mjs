@@ -12,7 +12,7 @@
 import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 import { proposeCarouselProvenanceRepair, repairCarouselSlideProvenance } from "./carousel-provenance-repair.mjs";
 import { EXACT_ALIAS, exactAliasDriveProof } from "./carousel-exact-source-alias-5787.mjs";
-import { restoreLegacyCarouselManifest } from "./carousel-legacy-manifest-repair.mjs";
+import { restoreLegacyCarouselManifest,legacyPrecreationCountMismatch,LEGACY_COUNT_REPAIR } from "./carousel-legacy-manifest-repair.mjs";
 import { LEGACY_ORIGIN_ROSTER, LEGACY_ORIGIN_PUBLIC_HEADS, legacyOriginPriorities, legacyOriginAdvance, legacyOriginSettlement, legacyOriginHead } from "./carousel-legacy-origin-4874.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -114,7 +114,8 @@ function cursorActivity(cursor,result,candidate,nowMs,last){
     ...(Number.isSafeInteger(cursor?.legacy_origin_last)?{legacy_origin_last:cursor.legacy_origin_last}:{}),
     ...(Number.isSafeInteger(cursor?.legacy_origin_pending)?{legacy_origin_pending:cursor.legacy_origin_pending}:{}),
     ...(cursor?.legacy_origin_complete===true?{legacy_origin_complete:true}:{}),
-    ...(["attempted","manifest_restored","readback_attempted"].includes(cursor?.exact_alias_10006)?{exact_alias_10006:cursor.exact_alias_10006}:{})};
+    ...(["attempted","manifest_restored","readback_attempted"].includes(cursor?.exact_alias_10006)?{exact_alias_10006:cursor.exact_alias_10006}:{}),
+    ...(["attempted","manifest_restored","readback_attempted"].includes(cursor?.exact_count_8059)?{exact_count_8059:cursor.exact_count_8059}:{})};
 }
 
 // Preserve every authorization condition, but retain the actual predicate
@@ -135,6 +136,7 @@ const futureScheduledAP0C=(row,nowMs)=>row?.publish_status==="Ready to Schedule"
 // Keep the public AP1C exclusion predicate unchanged. Admit this separate
 // future-only recovery state to the same bounded sweep, not to AP1C delivery.
 function carouselAp1cImageUrlRecoveryCandidate(row, nowMs) {
+  if(legacyPrecreationCountMismatch(row)&&futureScheduledAP0C(row,nowMs))return true;
   if (carouselAp1cImageUrlSticky(row)) return true;
   return row?.ig_carousel_status === "Ready for Asset Prep" &&
     futureScheduledAP0C(row, nowMs) &&
@@ -181,8 +183,8 @@ export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
   if(assetPrepOnly&&(["IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs"].some(k=>text(bag[k])&&!["[]","{}"].includes(text(bag[k])))||
       ["IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count"].some(k=>Number(bag[k]||0)!==0)))
     return blocked("saved_or_ambiguous_child_activity");
-  const rejection=CHILD_REJECTION.exec(text(bag.IG_Carousel_Error_Message));
-  if(!rejection||Number(bag.IG_Carousel_Retry_Count)!==1)return blocked("exact_first_rejection_unverified");
+  const rejection=CHILD_REJECTION.exec(text(bag.IG_Carousel_Error_Message)),countRepair=legacyPrecreationCountMismatch(row)&&assetPrepOnly&&Boolean(orphanedLock);
+  if((!rejection&&!countRepair)||Number(bag.IG_Carousel_Retry_Count)!==1)return blocked("exact_first_rejection_unverified");
   const pkg=inspectNativeGalleryPublicationPackage(row,slides);
   if(!pkg.applicable||!pkg.eligible)return blocked(pkg.reason||"native_gallery_unverified");
   const sources=slides.map(slide=>slide.fields.Asset_4x5_Public_URL);
@@ -196,16 +198,16 @@ export function carouselAp1cMediaDecision(row, slides, nowMs=Date.now()) {
   let children=bag.IG_Carousel_Children_JSON;
   if(typeof children==="string"&&children.trim()){try{children=JSON.parse(children);}catch{return blocked("saved_child_state_unverified");}}
   if(children&& (typeof children!=="object"||Array.isArray(children)||Object.keys(children).some(k=>!["ready_count","expected_count","verified_at"].includes(k))))return blocked("saved_child_state_unverified");
-  if(Number(rejection[1])!==1||
+  if((!countRepair&&Number(rejection[1])!==1)||
       Number(bag.IG_Carousel_Children_Ready_Count||0)!==0||
       slides.some((slide,i)=>{
         const f=slide.fields;
         const count=Number(f.IG_Child_Container_Attempt_Count||0);
         const status=text(f.IG_Child_Container_Status).toLowerCase();
         const reply=text(f.IG_Child_Container_Response_JSON);
-        return text(f.IG_Child_Container_ID)||!Number.isSafeInteger(count)||count<0||count>(i===0?1:0)||
+        return text(f.IG_Child_Container_ID)||!Number.isSafeInteger(count)||count<0||count>(!countRepair&&i===0?1:0)||
           !["","not created","retry pending","failed","error"].includes(status)||
-          (reply&&!(i===0&&/image_url is required/i.test(reply)&&!/"id"\s*:/.test(reply)));
+          (reply&&!(!countRepair&&i===0&&/image_url is required/i.test(reply)&&!/"id"\s*:/.test(reply)));
       }))return blocked("saved_or_ambiguous_child_activity");
   return {ok:true,stage:"Ready for Asset Prep",proof:orphanedLock?"orphaned_ap1c_lock_asset_prep_verified":assetPrepOnly?"future_scheduled_asset_prep_verified":"definite_first_child_rejection_approved_sources",urls:sources,...(assetPrepOnly?{assetPrepOnly:true}:{}),...(orphanedLock?{orphanedLock}:{})};
 }
@@ -302,7 +304,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
     "id","airtable_record_id","output_number","content_profile_id","platform","platform_output_type","studio_output_type",
     "test_run_id","published_at","platform_post_url","ig_carousel_status","do_not_publish","publish_hold_reason",
     "review_status","output_status","publish_status","publish_method","auto_publish_enabled","scheduled_post_date","publish_retry_eligible","publish_hold_set_at","publish_hold_released_at",
-    "selected_assets","render_clip_list","selected_clip_count","error_messages:studio_home_overview_error_messages","updated_at",
+    "selected_assets","render_clip_list","selected_clip_count","image_count","studio_scheduled_at","error_messages:studio_home_overview_error_messages","updated_at",
   ].join(",");
   try{return await lock("recAp1cImageUrlRecoverySweep",async()=>{
     const stored=await bucket.get(CURSOR_KEY);
@@ -311,19 +313,22 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
     const legacyPriority=originBucket?.head&&(!options.verifyPublic||options.legacyOriginPriority===true)?legacyOriginPriorities(cursor):[];
     const aliasMode=Boolean(originBucket?.head&&(!options.verifyPublic||options.exactAliasPriority===true)&&(!cursor.exact_alias_10006||cursor.exact_alias_10006==="manifest_restored"));
     const aliasAdvanced={...cursor,exact_alias_10006:cursor.exact_alias_10006==="manifest_restored"?"readback_attempted":"attempted"};
-    const legacyMode=!aliasMode&&legacyPriority.length>0;
+    const countMode=Boolean(!aliasMode&&originBucket?.head&&(!options.verifyPublic||options.exactCountPriority===true)&&(!cursor.exact_count_8059||cursor.exact_count_8059==="manifest_restored"));
+    const countAdvanced={...cursor,exact_count_8059:cursor.exact_count_8059==="manifest_restored"?"readback_attempted":"attempted"};
+    const legacyMode=!aliasMode&&!countMode&&legacyPriority.length>0;
     const wasPending=legacyMode&&legacyPriority.length===1&&cursor.legacy_origin_pending===legacyPriority[0];
-    const priority=aliasMode?[EXACT_ALIAS.number]:legacyMode?legacyPriority:options.verifyPublic?[]:externalPriorityCandidates(cursor,nowMs);
+    const priority=aliasMode?[EXACT_ALIAS.number]:countMode?[LEGACY_COUNT_REPAIR.number]:legacyMode?legacyPriority:options.verifyPublic?[]:externalPriorityCandidates(cursor,nowMs);
     const priorityMode=priority.length>0;
     const candidateFilter=priorityMode?"&output_number=in.("+priority.join(",")+")":"&output_number=gt."+cursor.last;
-    const exactLegacyFilter=aliasMode?"&airtable_record_id=eq."+EXACT_ALIAS.output:legacyMode?"&airtable_record_id=in.("+legacyPriority.map(n=>LEGACY_ORIGIN_ROSTER[n]).join(",")+")":"";
-    const rows=await read(scope+candidateFilter+exactLegacyFilter+"&select=airtable_record_id,output_number&order=output_number.asc&limit=1");
+    const exactLegacyFilter=aliasMode?"&airtable_record_id=eq."+EXACT_ALIAS.output:countMode?"&airtable_record_id=eq."+LEGACY_COUNT_REPAIR.id:legacyMode?"&airtable_record_id=in.("+legacyPriority.map(n=>LEGACY_ORIGIN_ROSTER[n]).join(",")+")":"";
+    const candidateScope=countMode?scope.replace(imageUrl,encodeURIComponent('"*AP1C slide-set mismatch:*"')):scope;
+    const rows=await read(candidateScope+candidateFilter+exactLegacyFilter+"&select=airtable_record_id,output_number&order=output_number.asc&limit=1");
     if(!Array.isArray(rows)||rows.length>1)return {healed:[],skipped:"candidate_read_unverified"};
     const candidate=rows[0];
     if(!candidate){
       const result={healed:[],deferred:[]};
       // One bounded R2 observation; no database read or provider action.
-      const next=aliasMode?aliasAdvanced:legacyMode?legacyOriginAdvance(cursor,null):priorityMode?{...cursor,external_priority_complete:true}:cursor;
+      const next=aliasMode?aliasAdvanced:countMode?countAdvanced:legacyMode?legacyOriginAdvance(cursor,null):priorityMode?{...cursor,external_priority_complete:true}:cursor;
       await bucket.put(CURSOR_KEY,JSON.stringify(cursorActivity(next,result,null,nowMs,priorityMode?cursor.last:0)));
       return result;
     }
@@ -331,11 +336,11 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       return {healed:[],skipped:"candidate_identity_unverified"};
     // Advance before evaluating this one exact candidate; no tight loop over
     // the oldest failed package. A failed/changed lease keeps its diagnosis.
-    const advanced=aliasMode?aliasAdvanced:legacyMode?legacyOriginAdvance(cursor,candidate.output_number):priorityMode?{...cursor,external_priority_last:candidate.output_number}:{...cursor,last:candidate.output_number};
+    const advanced=aliasMode?aliasAdvanced:countMode?countAdvanced:legacyMode?legacyOriginAdvance(cursor,candidate.output_number):priorityMode?{...cursor,external_priority_last:candidate.output_number}:{...cursor,last:candidate.output_number};
     const saved=await bucket.put(CURSOR_KEY,JSON.stringify(advanced));
     if(!saved)return {healed:[],skipped:"cursor_write_unverified"};
     const id=candidate.airtable_record_id;
-    if((aliasMode&&id!==EXACT_ALIAS.output)||(legacyMode&&LEGACY_ORIGIN_ROSTER[candidate.output_number]!==id)){
+    if((aliasMode&&id!==EXACT_ALIAS.output)||(countMode&&id!==LEGACY_COUNT_REPAIR.id)||(legacyMode&&LEGACY_ORIGIN_ROSTER[candidate.output_number]!==id)){
       const result={healed:[],deferred:[{airtable_record_id:id,reason:"legacy_priority_identity_mismatch"}]};
       await bucket.put(CURSOR_KEY,JSON.stringify(cursorActivity(advanced,result,candidate,nowMs,advanced.last)));
       return result;
@@ -359,7 +364,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       if(!decision.ok&&decision.reason==="native_gallery_selected_render_manifest_missing_or_inconsistent"&&
           row.selected_assets===null&&row.render_clip_list===null&&originBucket?.head){
         const restored=await restoreLegacyCarouselManifest({row,slides,read,readSlides,patch:patchSlides,
-          head:key=>legacyOriginHead(originBucket,row,key),verifyDecision:(target,linked)=>carouselAp1cMediaDecision(target,linked,nowMs),
+          head:key=>legacyPrecreationCountMismatch(row)&&key===`studio/previews/watermarked/${LEGACY_COUNT_REPAIR.id}/0.jpg`?originBucket.head(key):legacyOriginHead(originBucket,row,key),verifyDecision:(target,linked)=>carouselAp1cMediaDecision(target,linked,nowMs),
           verifyAlias:()=>exactAliasDriveProof(env),at:new Date(nowMs).toISOString()});
         if(!restored.ok)return deferred(restored.reason);
         provenanceRepaired=restored.restored;
@@ -393,14 +398,14 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       if(provenanceRepaired)patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].provenance_repaired_slide_count=provenanceRepaired;
       const updated=await write("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)
         +"&published_at=is.null&ig_carousel_status=eq."+encodeURIComponent(row.ig_carousel_status),
-        {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Publish_Started_At","Last_Publish_Attempt_At","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs","IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count",...RENDER_REVIEW_HOLD_FIELDS,"SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]});
+        {method:"PATCH",body:patch.body,headers:{Prefer:"return=minimal"},scannedBag:row.error_messages,scannedRow: row,guardReceiptKeys:["Publish_Locked_At","Publish_Locked_By","Publish_Started_At","Last_Publish_Attempt_At","Manual_Published_URL","Platform_Media_ID","IG_Carousel_Published_At","IG_Carousel_Package_Revision","IG_Carousel_Children_Ready_Count","IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs","IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count","Studio_Publish_Dispatch_Count","Studio_Publish_Dispatch_At","Publish_Attempt_Count","IG_Carousel_Parent_ID",...RENDER_REVIEW_HOLD_FIELDS,"SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593"]});
       return Array.isArray(updated)&&updated.length===1&&updated[0].airtable_record_id===id
         ?{healed:[{airtable_record_id:id,output_number:row.output_number,stage:decision.stage,proof:provenanceRepaired?"owner_exact_source_provenance_repaired":decision.proof,externalHeadProofCount:publicProof.externalProofCount}],deferred:[],...(provenanceRepaired?{provenanceRestored:provenanceRepaired}:{})}
         :deferred("conditional_rearm_unconfirmed");
     });}catch(error){result={healed:[],skipped:error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"owner_busy":"repair_unverified",...(provenanceRepaired?{provenanceRestored:provenanceRepaired}:{})};}
     // The position was already advanced before exact reads. This second
     // small R2 write never retries a provider call or modifies canonical rows.
-    const settled=aliasMode&&advanced.exact_alias_10006==="attempted"&&result?.deferred?.[0]?.reason==="legacy_manifest_metadata_restored"?{...advanced,exact_alias_10006:"manifest_restored"}:legacyMode?legacyOriginSettlement(advanced,candidate,result,wasPending):advanced;
+    const settled=aliasMode&&advanced.exact_alias_10006==="attempted"&&result?.deferred?.[0]?.reason==="legacy_manifest_metadata_restored"?{...advanced,exact_alias_10006:"manifest_restored"}:countMode&&advanced.exact_count_8059==="attempted"&&result?.deferred?.[0]?.reason==="legacy_manifest_metadata_restored"?{...advanced,exact_count_8059:"manifest_restored"}:legacyMode?legacyOriginSettlement(advanced,candidate,result,wasPending):advanced;
     await bucket.put(CURSOR_KEY,JSON.stringify(cursorActivity(settled,result,candidate,nowMs,advanced.last)))
       .catch(()=>console.warn("AP1C activity receipt unavailable"));
     return result;
