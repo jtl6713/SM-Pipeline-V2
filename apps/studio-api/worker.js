@@ -1674,7 +1674,8 @@ export default {
           // Previous release: 0.10.1616-existing-refill-only-6242
           // Previous release: 0.10.1617-tick-before-photos-6221
           // Previous release: 0.10.1620-judy-two-carousel-repairs-5787
-          version: "0.10.1621-studio-next-script-6221",
+          // Previous release: 0.10.1621-studio-next-script-6221
+          version: "0.10.1622-studio-next-script-subject-6221",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
