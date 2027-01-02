@@ -36,8 +36,15 @@ function fixture(){
   async put(k,body,opts){calls.push(["put",k,opts.onlyIf?.get("If-None-Match")]);
    const data=new Uint8Array(await new Response(body).arrayBuffer());
    if(opts.onlyIf?.get("If-None-Match")==="*"&&objects.has(k))return null;
-   objects.set(k,{data,meta:{key:k,size:data.byteLength,etag:"final",httpMetadata:opts.httpMetadata}});
-   return {key:k,size:data.byteLength};},
+   let checksums;
+   if(opts.sha256){
+    const sha256=await crypto.subtle.digest("SHA-256",data);
+    if(Buffer.from(sha256).toString("hex")!==opts.sha256)throw Error("provider checksum mismatch");
+    checksums={sha256};
+   }
+   const meta={key:k,size:data.byteLength,etag:"final",version:"fixture-version",httpMetadata:opts.httpMetadata,...(checksums?{checksums}:{})};
+   objects.set(k,{data,meta});
+   return meta;},
   async delete(k){assert.ok(k.startsWith(prefix));calls.push(["delete",k]);objects.delete(k);}
  };
  return {env:{PUBLISH_BUCKET:bucket,R2_UPLOAD_WORKER_SECRET:"fixture-secret"},objects,uploads,calls};
@@ -110,4 +117,24 @@ test("legacy multipart namespace remains compatible",async()=>{
  const r=await request(f.env,"mpu-complete","POST",id,JSON.stringify({parts:[{partNumber:1,etag:(await p.json()).etag}]}),{},legacy);
  assert.equal(r.status,200);
  assert.equal(text(f,legacy),"legacy");
+});
+
+test("managed staged promotion validates native full-object SHA and preserves atomic create-only",async()=>{
+ const f=fixture(),data="checksum video",s=await staged(f.env,data);
+ const manifest=JSON.parse(s.manifest);
+ const sha=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(data))).toString("hex");
+ const bad=await finish(f.env,{...s,manifest:JSON.stringify({...manifest,sha256:"bad"})});
+ assert.equal(bad.status,400);assert.ok(!f.objects.has(key));
+ const result=await finish(f.env,{...s,manifest:JSON.stringify({...manifest,sha256:sha})});
+ assert.equal(result.status,200);
+ assert.deepEqual((await result.json()).native_preview_receipt,{schema:"studio.r2-native-preview.1",key,version:"fixture-version",sha256:sha,size_bytes:data.length});
+ assert.equal(text(f,key),data);assert.equal(f.objects.size,1);
+ assert.deepEqual(f.calls.filter(c=>c[0]==="put"),[["put",key,"*"]]);
+});
+test("managed staged SHA mismatch leaves exact stage protected, no final object",async()=>{
+ const f=fixture(),s=await staged(f.env,"wrong bytes");
+ const result=await finish(f.env,{...s,manifest:JSON.stringify({...JSON.parse(s.manifest),sha256:"b".repeat(64)})});
+ assert.equal(result.status,500);assert.ok(!f.objects.has(key));
+ assert.equal(f.objects.size,1);assert.ok([...f.objects.keys()][0].startsWith(prefix));
+ assert.equal(f.calls.filter(c=>c[0]==="delete").length,0);
 });
