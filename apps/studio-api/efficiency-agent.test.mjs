@@ -209,3 +209,11 @@ test("Judy real receipt store binds to existing verifier and never writes failed
  assert.equal(replay.status,"already_verified");assert.equal(replay.bytes,0);
  assert.equal(bucket.objects.size,1);
 });
+
+test("Judy durable store projects only exact receipt fields",async()=>{
+ const p=await storedJudyProof().proof(),bucket=fakeEfficiencyBucket(),store=createEfficiencyCloudJudyReceiptStore({bucket});
+ assert.equal(await store.recordIndependentReceipt({...p,extra:"omit",artifact:{...p.artifact,extra:"omit"}}),"new");
+ const raw=await [...bucket.objects.values()][0].text(),saved=JSON.parse(raw);
+ assert.equal(saved.extra,undefined);assert.equal(saved.artifact.extra,undefined);
+ assert.equal(saved.artifact.providerId,p.artifact.providerId);
+});

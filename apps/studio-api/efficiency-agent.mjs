@@ -182,7 +182,14 @@ export function createEfficiencyCloudJudyReceiptStore({bucket}={}){
     const equal=p=>JSON.stringify(independentIdentity(p))===JSON.stringify(identity);
     const prior=await readSmallReceipt(bucket,key);
     if(prior.object)return equal(prior.value)?"already_verified":"receipt_identity_conflict";
-    const raw=JSON.stringify(proof);
+    const exact=a=>({id:a.id,provider:a.provider,providerId:a.providerId,providerRevision:a.providerRevision,
+      role:a.role,sha256:a.sha256,bytes:a.bytes});
+    const raw=JSON.stringify({schema:2,owner:"Judy",eventId:proof.eventId,ownerId:proof.ownerId,
+      manifestDigest:proof.manifestDigest,fenceId:proof.fenceId,fenceEpoch:proof.fenceEpoch,
+      attemptDigest:proof.attemptDigest,executorReceiptSha256:proof.executorReceiptSha256,
+      artifact:exact(proof.artifact),survivor:exact(proof.survivor),providerOutcome:proof.providerOutcome,
+      bytes:proof.bytes,observedAt:proof.observedAt,
+      ...(proof.retainedDriveFinal?{retainedDriveFinal:exact(proof.retainedDriveFinal)}:{})});
     if(new TextEncoder().encode(raw).length>4096)return "invalid_independent_receipt";
     let saved;
     try{
