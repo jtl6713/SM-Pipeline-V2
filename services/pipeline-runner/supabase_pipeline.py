@@ -1986,9 +1986,12 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         patch_fields = dict(record.get("fields") or {})
         mode = patch_fields.pop("Studio_Production_Mode", None)
         source = patch_fields.pop("Studio_Production_Source", None)
-        # Internal create marker, never stored: only a profile whose Ideas wait
-        # for the user's tick may start one as "manual" (#6221).
+        # Only a search or profile whose Ideas wait for the user's tick may start
+        # one as "manual". The marker is stored with the Idea, so background photo
+        # jobs leave it alone until the tick turns its mode to automatic (#6221).
         waits_for_tick = patch_fields.pop("Studio_Waits_For_Tick", None) is True
+        if waits_for_tick and creating:
+            patch_fields["Studio_Waits_For_Tick"] = True
         capturing = creating and production_mode_capture_enabled(settings.get("supabase_url", "")) and (mode is not None or source is not None)
         if capturing and (mode != ("manual" if waits_for_tick else "automatic") or source != "idea"):
             raise RuntimeError("Invalid I1 Production mode capture")

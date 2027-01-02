@@ -4587,6 +4587,8 @@ export async function createIdea(request, env, authorization, ctx = null) {
   // Capture the exact dedicated Finished Video source without changing its
   // approval or scheduling modes. Vibe Cut retains its separate contract.
   const finishedVideo = modeSource === "finished_video";
+  // Only the new Studio asks for this, and only with an explicit manual start (#6221).
+  if (payload?.waits_for_tick === true && modeSource === "idea" && requestedProductionMode === "manual") fields.Studio_Waits_For_Tick = true;
   if (storyFirst) Object.assign(fields, newIdeaProductionCapture(env, "script_a_short"));
   else if (finishedVideo) {
     Object.assign(fields, newIdeaProductionCapture(env, "finished_video"));

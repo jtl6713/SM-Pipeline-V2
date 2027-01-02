@@ -50,7 +50,7 @@ test("a typed idea is saved waiting for its tick", async () => {
   const s = setup();
   await run("POST", "/api/next/ideas", { profile_id: PRACTICE, text: "Three ways to score sourdough. Show each cut." }, s);
   assert.deepEqual(s.calls, [["need", "ideas_create"], ["create", "POST", "/api/ideas",
-    { title: "Three ways to score sourdough", summary: "Three ways to score sourdough. Show each cut.", content_profile_id: PRACTICE, production_mode: "manual" }, [PRACTICE], undefined]]);
+    { title: "Three ways to score sourdough", summary: "Three ways to score sourdough. Show each cut.", content_profile_id: PRACTICE, production_mode: "manual", waits_for_tick: true }, [PRACTICE], undefined]]);
 });
 const REV = "2027-01-01T00:00:00+00:00", ACTOR = "recActor000000001";
 const waiting = (fields = {}) => ({ id: IDEA, revision: REV, fields: { Content_Profile: [PRACTICE], Candidate_Status: "Generated", Candidate_Title: "Scoring bread",

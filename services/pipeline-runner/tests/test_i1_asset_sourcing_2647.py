@@ -77,7 +77,8 @@ def fake_rest_factory(profile_id=MIAMI, *, media=None, titles=None):
                 and all(rule(row) for rule in used)
             ]
             limit, offset = (int(re.search(rf"[?&]{name}=(\d+)", path)[1]) for name in ("limit", "offset"))
-            return [{"airtable_record_id": row["airtable_record_id"], "location": row["metadata"]["location"]}
+            return [{"airtable_record_id": row["airtable_record_id"], "location": row["metadata"]["location"],
+                     "exclusions": row["metadata"].get("exclusion_reasons")}
                     for row in rows[offset:offset + limit]]
         if path.startswith("idea_candidates?"):
             assert "content_profile_id=eq.00000000-0000-4000-a000-000000000001" in path
@@ -321,3 +322,19 @@ def test_new_ideas_are_about_places_without_photos(monkeypatch):
         context = sourcing.load_sourcing_context({"url": "mock"}, MIAMI, mode)
         assert not sourcing.already_photographed(here, context)
         assert "RAW source locations" in sourcing.sourcing_prompt(context)
+
+
+def test_flagged_photos_are_never_counted_as_usable(monkeypatch):
+    flagged = {**HAVANA, "airtable_record_id": "rec" + "L" * 14,
+               "metadata": {**HAVANA["metadata"], "exclusion_reasons": ["Low Quality"]}}
+    fake, _ = fake_rest_factory(media=[HAVANA, flagged, {**VIZ, "metadata": {**VIZ["metadata"], "exclusion_reasons": []}}])
+    monkeypatch.setattr(sourcing, "_rest", fake)
+    context = sourcing.load_sourcing_context({"url": "mock"}, MIAMI, "balanced")
+    assert sorted(a["id"] for a in context["assets"]) == sorted([HAVANA["airtable_record_id"], VIZ["airtable_record_id"]])
+
+    def row(n, exclusions):
+        return {"airtable_record_id": f"rec{n:014d}", "google_drive_file_id": f"d{n}", "media_class": "Image", "asset_role": "Raw Photo",
+                "active": True, "asset_status": "Available", "do_not_use": False, "profile": MIAMI, "location": "Ping Tom Memorial Park, Chicago",
+                "rights": "Owned", "classification": "Classified", "eligibility": "Eligible", "exclusions": exclusions}
+    monkeypatch.setattr(sourcing, "_rest", lambda *a: [row(1, []), row(2, None), row(3, ["Low Quality"])])
+    assert [a["id"] for a in sourcing._existing_photo_pool({}, MIAMI)] == [f"rec{1:014d}", f"rec{2:014d}"]

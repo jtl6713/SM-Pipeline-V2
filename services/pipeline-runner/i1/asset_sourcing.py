@@ -110,7 +110,8 @@ def _existing_photo_pool(settings: dict, profile_id: str) -> list[dict]:
         "media_assets?select=airtable_record_id,google_drive_file_id,media_class,asset_role,"
         "active,asset_status,do_not_use,profile:metadata->>content_profile_airtable_id,"
         "location:metadata->>location,rights:metadata->>rights_status,"
-        "classification:metadata->>classification_status,eligibility:metadata->>raw_source_eligibility"
+        "classification:metadata->>classification_status,eligibility:metadata->>raw_source_eligibility,"
+        "exclusions:metadata->exclusion_reasons"
         "&metadata->>content_profile_airtable_id=eq." + quote(profile_id, safe="")
         + "&asset_role=eq.Raw%20Photo&media_class=eq.Image&asset_status=eq.Available"
         "&metadata->>classification_status=eq.Classified&metadata->>raw_source_eligibility=eq.Eligible"
@@ -127,6 +128,9 @@ def _existing_photo_pool(settings: dict, profile_id: str) -> list[dict]:
                 or row.get("asset_role") != "Raw Photo" or row.get("media_class") != "Image"
                 or row.get("do_not_use") is not False or row.get("asset_status") != "Available"
                 or row.get("classification") != "Classified" or row.get("eligibility") != "Eligible"
+                # Production refuses flagged photos, such as Low Quality. Counting them
+                # promised ideas enough photos that they could never use (#6221).
+                or row.get("exclusions")
                 or str(row.get("rights") or "").lower() not in {"owned", "licensed", "public domain", "cleared"}
                 or not topic_key(location) or len(location) > 140 or _place(location) in GENERIC_PLACES):
             continue
@@ -157,7 +161,7 @@ def _read_source_media(settings: dict, profile_id: str) -> list[dict]:
     verified, seen = [], set()
     for role in ("Raw Photo", "Raw Footage"):
         url = (
-            "media_assets?select=airtable_record_id,location:metadata->>location"
+            "media_assets?select=airtable_record_id,location:metadata->>location,exclusions:metadata->exclusion_reasons"
             "&metadata->>content_profile_airtable_id=eq." + quote(profile_id, safe="")
             + "&asset_role=eq." + quote(role, safe="")
             + "&metadata->>rights_status=ilike.owned&metadata->>classification_status=eq.Classified"
@@ -171,7 +175,7 @@ def _read_source_media(settings: dict, profile_id: str) -> list[dict]:
                 rid = str(row.get("airtable_record_id") or "")
                 location = str(row.get("location") or "").strip()[:140]
                 key = place_key(location)
-                if rid in seen or not key or not re.fullmatch(r"rec[A-Za-z0-9]{14}", rid):
+                if rid in seen or not key or row.get("exclusions") or not re.fullmatch(r"rec[A-Za-z0-9]{14}", rid):
                     continue
                 seen.add(rid)
                 verified.append({"id": rid, "location": location, "key": key})

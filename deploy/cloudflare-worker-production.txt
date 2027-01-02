@@ -434,3 +434,5 @@
 2027-01-01 CT — 0.10.1615-studio-next-open-6221: New Studio can be opened for one real profile at a time; searches wait for the tick; Auto approve setting for refresh ideas.
 
 2027-01-01 CT — 0.10.1616-existing-refill-only-6242: Scheduled daily refill explicitly requests existing-source I1; only exact settled inventory shortfalls are accepted. Hourly refill requires enough distinct qualified same-profile, same-place images, no unverified fallback; records shortage through existing hour receipt. Manual Explore/Blend and Key Dates unchanged. No additional recurring queries, no renderer/Runner restart, no live test ideas. Verify actual runtime and natural cadence separately.
+
+2027-01-01 CT — 0.10.1617-tick-before-photos-6221: Background photo matching leaves Ideas that wait for the new Studio tick alone, so no draft opens before approval. River North photos no longer match Chicago River.

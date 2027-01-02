@@ -140,7 +140,7 @@ export async function handleNextWrite(request, env, url, authorization, ctx, dep
   }
   requirePermission(authorization, "ideas_create");
   // "manual" means it waits for the tick. Nothing enters production until then.
-  const [next] = forward("POST", "/api/ideas", { ...idea, content_profile_id: profileId, production_mode: "manual" });
+  const [next] = forward("POST", "/api/ideas", { ...idea, content_profile_id: profileId, production_mode: "manual", waits_for_tick: true });
   return createIdea(next, scope, authorization, ctx);
 }
 

@@ -1805,6 +1805,8 @@ export async function listSupabaseIdeaLane(env, { lane, limit = 100 } = {}) {
     if (lane === "ready_production") filter += "&status=neq.Promoted";
   } else if (lane === "photo_waiting") {
     filter += `&payload->>Studio_Photo_Wait_Status=eq.${encodeDeskFilterValue("Waiting")}`;
+    // Ideas waiting for the user's tick are skipped, so they must not hold queue slots (#6221).
+    if (productionModeRoutingEnabled(env)) filter += "&or=(payload->>Studio_Waits_For_Tick.is.null,payload->>Studio_Waits_For_Tick.neq.true,production_mode.is.null,production_mode.neq.manual)";
     filter += "&or=(payload->>Promoted_Content_Record_ID.is.null,payload->>Promoted_Content_Record_ID.eq.)";
     filter += "&status=neq.On Hold";
   } else if (lane === "photo_quality") {
