@@ -186,7 +186,13 @@ def handle_identity(f,p,helper):
     actual_path=buf.value
     prefix=chr(92)*2+"?"+chr(92)
     if not actual_path.startswith(prefix) or not re.match(r"^[A-Za-z]:",actual_path[len(prefix):]):raise ValueError("unsafe_path_identity")
-    if os.path.normcase(os.path.normpath(actual_path[len(prefix):]))!=os.path.normcase(os.path.abspath(p)):
+    # Windows TEMP and configured paths may use DOS 8.3 components. Expand the
+    # expected path using GetLongPathNameW, not a link-resolving filesystem walk.
+    longpath=kernel.GetLongPathNameW
+    longpath.argtypes=[wintypes.LPCWSTR,wintypes.LPWSTR,wintypes.DWORD];longpath.restype=wintypes.DWORD
+    length=longpath(os.path.abspath(p),buf,len(buf))
+    if not length or length>=len(buf):raise ValueError("unsafe_path_identity")
+    if os.path.normcase(os.path.normpath(actual_path[len(prefix):]))!=os.path.normcase(os.path.normpath(buf.value)):
         raise ValueError("unsafe_path_identity")
     helper.safe(p)
     # Access time deliberately excluded: reading the file can update it.
@@ -469,6 +475,9 @@ def main():
             assert snapshot_file(f,helper)!=snapshot_file(twin,helper)
             with f.open("rb") as one,f.open("rb") as two:
                 assert handle_identity(one,f,helper)==handle_identity(two,f,helper)==snapshot_file(f,helper)
+                try:handle_identity(one,twin,helper)
+                except ValueError:pass
+                else:raise AssertionError("different pathname accepted")
             link=Path(t)/"hardlink.mp4";os.link(f,link)
             try:
                 assert hash_final(f,p,helper,lambda:True,100,time.monotonic()+1)==("local_final_unverified",0)
