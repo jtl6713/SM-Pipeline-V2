@@ -80,12 +80,16 @@ function claimFor(e=cloud){return {schema:2,eventId:e.eventId,owner:EFFICIENCY_A
  artifact:e.artifact,survivor:e.survivor,fenceId:"fence1",fenceEpoch:1,observedAt:t-100,expiresAt:t+1000,
  dependencyCoverageDigest:d,dependencyCoverageComplete:true,acquisitionFenceVerified:true,exclusiveFenceVerified:true,canonicalCasVerified:true,disposableVerified:true,
  hold:false,original:false,irreplaceable:false,sharedItem4:false,currentPreview:false,canonicalDelivery:false,activeDependency:false,providerIdentityVerified:true,survivorIdentityVerified:true,
- publicationReceiptSha256:d,independentPublicationVerified:true,recoveryManifestSha256:d,recoveryCopyVerified:true,retainedDriveFinalVerified:true,
+ publicationReceiptSha256:d,independentPublicationVerified:true,
+ publicationProof:{ownerId:e.ownerId,receiptSha256:d,dispatchReceiptSha256:"b".repeat(64),profileId:"profileFixture",
+ platform:"youtube",remoteId:"remoteFixture",canonicalOwnerVerified:true,publishedArtifact:e.survivor},
+ recoveryManifestSha256:d,recoveryCopyVerified:true,retainedDriveFinalVerified:true,
  retainedDriveFinal:{...artifact,id:"drive-final",provider:"google_drive",providerId:"drive_final_fixture",providerRevision:"3",role:"retained_final"},
  providerWriteFenceVerified:true,providerWriteFenceDigest:d,inflightProviderWrites:0,recreationFenced:true,conditionalProviderVerified:true};}
 function receiptFor(e=cloud,c=claimFor(e)){return {...receipt,eventId:e.eventId,artifactId:e.artifact.id,manifestDigest:c.manifestDigest,fenceId:c.fenceId,fenceEpoch:c.fenceEpoch,attemptDigest:d,
  artifact:e.artifact,survivor:e.survivor,survivorVerified:true,newIntentVerified:true,providerOutcome:e.artifact.provider==="r2"?"absent":"recoverably_trashed",
- executorReceiptSha256:d,intentCommittedAt:t-50,finishedAt:t-1,retainedDriveFinal:c.retainedDriveFinal};}
+ executorReceiptSha256:d,intentCommittedAt:t-50,finishedAt:t-1,retainedDriveFinal:c.retainedDriveFinal,
+ publicationReceiptSha256:c.publicationReceiptSha256,publicationDispatchReceiptSha256:c.publicationProof?.dispatchReceiptSha256};}
 test("cloud admission requires exact producer identity, retains current, excludes Item4 and cross-owner preview",()=>{
  assert.equal(classifyEfficiencyCandidate(cloud),"candidate");
  for(const a of [{providerId:"studio/previews/recFixture/current.mp4"},{providerId:"studio/previews/item4/jobs/old.mp4"},{providerId:"studio/previews/recFixture/jobs/../old.mp4"},{providerRevision:null},{role:"retained_final"}])
@@ -258,4 +262,26 @@ test("Judy provider adapter integrates with exact outcome and immutable receipt 
  assert.equal(proof.status,"verified");assert.equal(proof.providerCalls,3);assert.equal(bucket.objects.size,1);
  const replay=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId,readProvider});
  assert.equal(replay.verified,0);assert.equal(replay.bytes,0);
+});
+
+
+test("output-only publication receipts and wrong revision cannot authorize cloud cleanup",async()=>{
+ const c=claimFor(),q=c.publicationProof;
+ for(const publicationProof of [undefined,{...q,ownerId:"otherOwner"},{...q,receiptSha256:"f".repeat(64)},
+   {...q,dispatchReceiptSha256:null},{...q,canonicalOwnerVerified:false},{...q,remoteId:""},
+   {...q,publishedArtifact:{...q.publishedArtifact,providerRevision:"another-revision"}},
+   {...q,publishedArtifact:{...q.publishedArtifact,sha256:"c".repeat(64)}}]){
+   let calls=0;
+   const result=await runEfficiencyAgentEvents({events:[cloud],now:()=>t,authority:{
+     readExactClaim:async()=>({...c,publicationProof}),claimAndRelease:async()=>{calls++;return receiptFor();}}});
+   assert.equal(result.deferred,1);assert.equal(calls,0);
+ }
+ assert.equal(validateCloudCandidateClaim(cloud,{...c,publicationProof:{...q,publishedArtifact:c.retainedDriveFinal}},t),true);
+});
+test("Judy rejects an executor receipt not bound to the exact publication dispatch",async()=>{
+ for(const field of ["publicationReceiptSha256","publicationDispatchReceiptSha256"]){
+   const f=judyFixture();f.r[field]="e".repeat(64);
+   const result=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId});
+   assert.equal(result.status,"execution_unverified");assert.equal(result.providerCalls,0);
+ }
 });

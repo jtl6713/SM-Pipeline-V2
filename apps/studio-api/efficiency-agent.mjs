@@ -80,7 +80,20 @@ export function validateCloudCandidateClaim(event,p,now=Date.now()){
   if(event.artifact.provider==="r2"&&(p.providerWriteFenceVerified!==true||
      !hash(p.providerWriteFenceDigest)||p.inflightProviderWrites!==0||p.recreationFenced!==true))return false;
   if(event.artifact.provider==="google_drive"&&p.conditionalProviderVerified!==true)return false;
-  if(event.kind!=="intake_duplicate"&&(!hash(p.publicationReceiptSha256)||p.independentPublicationVerified!==true))return false;
+  // A verified remote ID alone is not evidence that these exact bytes were
+  // dispatched. Require the independently resolved publication and its
+  // immutable dispatch receipt to bind to the same owner and an exact
+  // artifact revision in this claim. Legacy output-only receipts stay protected.
+  if(event.kind!=="intake_duplicate"){
+    const q=p.publicationProof;
+    if(!hash(p.publicationReceiptSha256)||p.independentPublicationVerified!==true||
+       q?.ownerId!==event.ownerId||q.receiptSha256!==p.publicationReceiptSha256||
+       !hash(q.dispatchReceiptSha256)||!id(q.profileId)||!id(q.platform)||
+       !revision(q.remoteId)||q.canonicalOwnerVerified!==true||
+       !providerIdentity(q.publishedArtifact)||
+       !(sameRevision(q.publishedArtifact,event.artifact)||sameRevision(q.publishedArtifact,event.survivor)||
+         (event.kind==="superseded_preview"&&sameRevision(q.publishedArtifact,p.retainedDriveFinal))))return false;
+  }
   if(event.kind==="superseded_preview"){
     const f=p.retainedDriveFinal;
     if(!hash(p.recoveryManifestSha256)||p.recoveryCopyVerified!==true||p.retainedDriveFinalVerified!==true||
@@ -102,6 +115,9 @@ function cloudExecutionMatches(event,claim,receipt,now){
     receipt.intentCommittedAt>=claim.observedAt&&receipt.intentCommittedAt<claim.expiresAt&&
     receipt.finishedAt>=receipt.intentCommittedAt&&receipt.finishedAt<=now&&
     receipt.providerOutcome===(event.artifact.provider==="r2"?"absent":"recoverably_trashed")&&
+    (event.kind==="intake_duplicate"||
+      (receipt.publicationReceiptSha256===claim.publicationReceiptSha256&&
+       receipt.publicationDispatchReceiptSha256===claim.publicationProof.dispatchReceiptSha256))&&
     (event.kind!=="superseded_preview"||sameRevision(receipt.retainedDriveFinal,claim.retainedDriveFinal));
 }
 
