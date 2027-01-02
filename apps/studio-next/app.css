@@ -279,3 +279,4 @@ main>.link{align-self:flex-start}.note .link{margin-left:12px}
   .one{grid-template-columns:minmax(0,1fr)}.one>.face{width:150px;border-width:6px;border-radius:18px}.shelf{grid-template-columns:1fr 1fr}
 }
 @media (min-width:861px) and (max-width:1060px){.small-jars{grid-template-columns:1fr 1fr}}
+@media (min-width:861px) and (max-width:1300px){.needs .first strong{max-width:10.5em}}
