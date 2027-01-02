@@ -56,7 +56,7 @@ import { isFacebookPublishRateLimitError } from "./desk-inventory.mjs";
 import { overdueSkipReceiptFields, publishDispatchAttemptStampFields } from "./overdue-retry-receipt.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { readyProductionEnqueue } from "./ready-production-queue.mjs";
-import { acquisitionPhotoLocationMatches, exploreIdeaNeedsApproval, ideaPhotoMatchingSlaFinding, selectProfileFairIdeaPhotoCandidates, photoMatchSkippableOverlayReview } from "./idea-photo-wait.mjs";
+import { acquisitionPhotoLocationMatches, exploreIdeaNeedsApproval, ideaWaitsForTick, ideaPhotoMatchingSlaFinding, selectProfileFairIdeaPhotoCandidates, photoMatchSkippableOverlayReview } from "./idea-photo-wait.mjs";
 import { persistVerifiedRecoveryInAirtable } from "./qa-recovery-ledger.mjs";
 import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
@@ -1485,6 +1485,9 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
   // entering Production writes a permanent Not Needed/ez-photo-wait=off lock.
   idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id).catch(() => idea);
   const waitStatusNow = String(f(idea, "Studio_Photo_Wait_Status") || "").trim();
+  if (!force && ideaWaitsForTick(idea.fields)) {
+    return { action: "needs_approval", idea, production_request: productionRequest || null, skipped: true };
+  }
   if (!force && exploreIdeaNeedsApproval({
     productionMode: f(idea, "Studio_Production_Mode"),
     productionSource: f(idea, "Studio_Production_Source"),

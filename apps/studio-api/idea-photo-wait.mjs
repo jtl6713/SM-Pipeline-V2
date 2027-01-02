@@ -430,6 +430,16 @@ export function selectProfileFairIdeaPhotoCandidates(records, {
 }
 
 /**
+ * An Idea from the new Studio that still needs the user's tick (#6221). Until
+ * then nothing may attach photos to it or open a Production request, because
+ * approval refuses an Idea that already has one. The tick changes the typed
+ * mode to automatic, which ends the wait.
+ */
+export function ideaWaitsForTick(fields = {}) {
+  return fields.Studio_Waits_For_Tick === true && fields.Studio_Production_Mode === "manual";
+}
+
+/**
  * Explore describes asset sourcing, not production authorization.
  * A canonical ordinary Idea explicitly captured as automatic can use the
  * existing discovery/admission lifecycle without a separate Idea approval.
@@ -559,7 +569,9 @@ export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {
   // No specific named location in a generic one-word brief.
   if (geographic.length === 0 || (geographic.length === 1 &&
       (IDEA_LIBRARY_AMBIGUOUS_PLACE_TOKENS.has(geographic[0]) || IDEA_LIBRARY_WEAK_TOKENS.has(geographic[0])))) return true;
-  const location = components.join(" ");
+  // "Chicago, River North" holds both words of "Chicago River" but is a district.
+  const joined = components.join(" ");
+  const location = geographic.includes("north") ? joined : joined.replace(/\briver north\b/g, " ");
   const subject = norm([assetFields["Asset Name"], assetFields.Asset_Description, assetFields.Description, assetFields.Location].join(" "));
   const title = norm(ideaFields.Candidate_Title);
   const brief = norm([ideaFields.Candidate_Title, ideaFields.Idea_Summary].join(" "));

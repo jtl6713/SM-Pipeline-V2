@@ -137,7 +137,7 @@ def test_a_waiting_idea_needs_its_marker_and_is_inserted_once(monkeypatch, mode,
     if ok:
         assert pipeline.commit_idea_candidates(*args, creating=True)["ok"]
         assert [(row["production_mode"], row["production_source"]) for row in writes] == [(mode, "idea")]
-        assert "Studio_Waits_For_Tick" not in writes[0]["payload"]
+        assert writes[0]["payload"].get("Studio_Waits_For_Tick") is (True if marked else None)
     else:
         with pytest.raises(RuntimeError):
             pipeline.commit_idea_candidates(*args, creating=True)

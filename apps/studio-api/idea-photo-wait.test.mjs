@@ -5,6 +5,8 @@ import {
   buildIdeaLibraryKeys,
   acquisitionPhotoLocationMatches,
   exploreIdeaNeedsApproval,
+  ideaWaitsForTick,
+  acquisitionPhotoLocationMatches as placeMatches6221,
   photoMatchSkippableOverlayReview,
   ideaAutoListenContentType,
   ideaLibraryFilterKeys,
@@ -845,4 +847,22 @@ test("3334: broad Koreatown nightscape brief accepts classified source photos wi
   ]) assert.equal(acquisitionPhotoLocationMatches(variant,photo),false,JSON.stringify(variant));
   assert.equal(acquisitionPhotoLocationMatches({...brief,Idea_Summary:"Night photos specifically at Wilshire and Normandie"},
     {...photo,Location:"Wilshire and Normandie, Koreatown, Los Angeles"}),true);
+});
+
+test("#6221 an idea waiting for the tick is left alone until its mode is automatic", async () => {
+  assert.equal(ideaWaitsForTick({ Studio_Waits_For_Tick: true, Studio_Production_Mode: "manual" }), true);
+  assert.equal(ideaWaitsForTick({ Studio_Waits_For_Tick: true, Studio_Production_Mode: "automatic" }), false);
+  // A manual idea from the current Studio keeps its photo listening.
+  for (const marker of [undefined, null, "true", false]) assert.equal(ideaWaitsForTick({ Studio_Waits_For_Tick: marker, Studio_Production_Mode: "manual" }), false);
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("./worker-functions-03.mjs", import.meta.url), "utf8");
+  const body = source.slice(source.indexOf("export async function evaluateAndMaybeAttachWaitingIdeaPhotos("));
+  assert.ok(body.indexOf("ideaWaitsForTick(idea.fields)") > 0);
+  assert.ok(body.indexOf("ideaWaitsForTick(idea.fields)") < body.indexOf("createDraftForIdea("));
+});
+test("#6221 River North photos are not Chicago River photos", () => {
+  const river = { Primary_Location: "Chicago River, Chicago", Candidate_Title: "River buildings" };
+  for (const Location of ["Chicago, River North", "Chicago - River North", "River North, Chicago, Illinois"]) assert.equal(placeMatches6221(river, { Location }), false);
+  for (const Location of ["Chicago River, Chicago", "Chicago, Downtown Riverwalk/Chicago River", "Chicago River, River North, Chicago"]) assert.equal(placeMatches6221(river, { Location }), true);
+  assert.equal(placeMatches6221({ Primary_Location: "River North" }, { Location: "Chicago, River North" }), true);
 });
