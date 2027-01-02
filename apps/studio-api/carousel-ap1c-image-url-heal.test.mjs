@@ -447,3 +447,21 @@ test("existing future AP0C state with definite first AP1C rejection is recovered
  assert.equal(writes[0][1].body.publish_retry_eligible,undefined);assert.equal(writes[0][1].body.scheduled_post_date,undefined);
  assert.equal(writes[0][1].body.error_messages.IG_Carousel_Error_Message,"");
 });
+
+test("5787 exact alias priority is bounded to one exact candidate and one separate readback, without disturbing normal cursor",async()=>{
+ const key="studio/state/recovery-4874/ap1c-image-url-cursor-v2.json";
+ for(const initial of [undefined,"manifest_restored"]){
+  let cursor={schema:1,last:9000,legacy_origin_complete:true,external_priority_complete:true,...(initial?{exact_alias_10006:initial}:{})};
+  const reads=[];
+  const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://fixture.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"fixture",
+   STUDIO_MEDIA:{get:async k=>{assert.equal(k,key);return {text:async()=>JSON.stringify(cursor)}},put:async(k,v)=>{cursor=JSON.parse(v);return {etag:"stored"}}},
+   QA_RENDER_PREVIEWS:{head:async()=>assert.fail("no candidate, no origin read")}};
+  const opts={nowMs:now,exactAliasPriority:true,lock:async(_id,fn)=>fn(),read:async p=>{reads.push(p);return []},verifyPublic:async()=>assert.fail("no candidate, no public check"),write:async()=>assert.fail("no candidate, no update")};
+  await studioHealIgCarouselAp1cImageUrl(env,opts);
+  assert.equal(reads.length,1);assert.match(reads[0],/output_number=in\.\(10006\)&airtable_record_id=eq\.recSbBoXbYtlYSZ1w/);
+  assert.equal(cursor.last,9000);assert.equal(cursor.exact_alias_10006,initial?"readback_attempted":"attempted");
+  await studioHealIgCarouselAp1cImageUrl(env,opts);
+  assert.equal(reads.length,2);assert.match(reads[1],/output_number=gt\.9000/);
+  assert.equal(cursor.exact_alias_10006,initial?"readback_attempted":"attempted");
+ }
+});

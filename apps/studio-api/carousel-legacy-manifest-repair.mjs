@@ -3,6 +3,7 @@
  * provider publication, creative approval, or permission to clear a retry.
  * The existing AP0C guard still owns rearming on a later sweep.
  */
+import { resolveExactLegacyAlias } from './carousel-exact-source-alias-5787.mjs';
 import { inspectNativeGalleryPublicationPackage } from './native-gallery-package-guard.mjs';
 const REC=/^rec[A-Za-z0-9]{14}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,18 +68,24 @@ export function proposeLegacyCarouselManifest(row,slides,assets,profile,heads,at
 
 // Called under the existing per-output approval lease. The only output write
 // is absent-manifest CAS; no approval, error, retry, schedule or provider fields.
-export async function restoreLegacyCarouselManifest({row,slides,read,readSlides,patch,head,verifyDecision,at,clock=Date.now}){
+export async function restoreLegacyCarouselManifest({row,slides,read,readSlides,patch,head,verifyDecision,verifyAlias,at,clock=Date.now}){
   const found=legacyApprovedSlideSources(row,slides);if(!found.ok)return found;
   if(!['Assets Ready','Ready for Asset Prep'].includes(row.ig_carousel_status))return fail('legacy_carousel_state_unverified');
   if(new TextEncoder().encode(JSON.stringify(slides)).length>128*1024)return fail('legacy_payload_budget_exceeded');
   const deadline=clock()+25000,live=()=>clock()<deadline;
   const profiles=await read('content_profiles?id=eq.'+enc(row.content_profile_id)+'&select=airtable_record_id&limit=2');
   if(!Array.isArray(profiles)||profiles.length!==1||!live())return fail('legacy_profile_unverified');
-  const assets=await read('media_assets?google_drive_file_id=in.('+found.sources.map(s=>enc(s.drive)).join(',')+')&select=airtable_record_id,google_drive_file_id,active,do_not_use,asset_status,rights:metadata->>rights_status,profile:metadata->>content_profile_airtable_id&limit=11');
-  if(!Array.isArray(assets)||assets.length!==found.sources.length||!live())return fail('legacy_catalog_unverified');
+  let assets=await read('media_assets?google_drive_file_id=in.('+found.sources.map(s=>enc(s.drive)).join(',')+')&select=airtable_record_id,google_drive_file_id,active,do_not_use,asset_status,rights:metadata->>rights_status,profile:metadata->>content_profile_airtable_id&limit=11');
+  if(!Array.isArray(assets)||!live())return fail('legacy_catalog_unverified');
+  let sourceSlides=slides;
+  if(assets.length!==found.sources.length){
+    const alias=await resolveExactLegacyAlias({row,slides,sources:found.sources,assets,profile:profiles[0].airtable_record_id,read,verify:verifyAlias,at});
+    if(!alias||!live())return fail('legacy_catalog_unverified');
+    assets=alias.assets;sourceSlides=alias.slides;
+  }
   const heads=[];
   for(const s of found.sources){if(!live())return fail('legacy_budget_exhausted');heads.push(await head(s.key));}
-  const plan=proposeLegacyCarouselManifest(row,slides,assets,profiles[0].airtable_record_id,heads,at);
+  const plan=proposeLegacyCarouselManifest(row,sourceSlides,assets,profiles[0].airtable_record_id,heads,at);
   if(!plan.ok)return plan;
   const decision=verifyDecision(plan.target,plan.slides);
   if(!decision?.ok||decision.stage!=='Ready for Asset Prep'||!decision.assetPrepOnly||!decision.orphanedLock)return fail('legacy_exact_asset_prep_fence_unverified');
