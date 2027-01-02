@@ -24,6 +24,7 @@ import {guardedReadyDispatchOptions} from "./ready-production-dispatch-budget.mj
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { commitNextApproval, readNextHome, saveNextOption } from "./studio-next-home.mjs";
+import { NEXT_WORKS_ROUTE, readNextWorks } from "./studio-next-works.mjs";
 import { handleNextFindStatus, handleNextScriptRead, handleNextWrite, isNextWrite } from "./studio-next-ideas.mjs";
 import { listSupabaseAssetLibraryRecords as nextListPhotos } from "./supabase-pipeline-reads.mjs";
 import { ideaLibraryRejectReason as nextPhotoProblem } from "./worker-functions-01.mjs";
@@ -1678,7 +1679,8 @@ export default {
           // Previous release: 0.10.1621-studio-next-script-6221
           // Previous release: 0.10.1622-studio-next-script-subject-6221
           // Previous release: 0.10.1623-titles-and-photo-search-6221
-          version: "0.10.1624-small-photo-previews-6221",
+          // Previous release: 0.10.1624-small-photo-previews-6221
+          version: "0.10.1625-studio-next-works-6221",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -2629,6 +2631,15 @@ export default {
         return await handleNextFindStatus(request, env, url, authorization, { HttpError, respond, readProfile: recoveryReadProfile4615 });
       if (/^\/api\/next\/scripts\/rec[A-Za-z0-9]{14}$/.test(url.pathname) && request.method === "GET")
         return await handleNextScriptRead(request, env, url, authorization, { HttpError, respond, readProfile: recoveryReadProfile4615, loadIdea: loadAuthorizedIdea });
+
+      if (url.pathname === NEXT_WORKS_ROUTE) {
+        if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+        try { return respond(request, env, await readNextWorks(env, authorization)); }
+        catch (error) {
+          console.warn("next works unavailable", String(error?.message || error).slice(0, 200));
+          throw new HttpError(503, "Progress can't be loaded right now");
+        }
+      }
 
       // New Studio home (#6221): one aggregated read, no writes.
       if (url.pathname === "/api/next/home") {
