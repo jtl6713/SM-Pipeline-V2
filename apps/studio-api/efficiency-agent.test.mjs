@@ -89,6 +89,7 @@ function claimFor(e=cloud){return {schema:2,eventId:e.eventId,owner:EFFICIENCY_A
 function receiptFor(e=cloud,c=claimFor(e)){return {...receipt,eventId:e.eventId,artifactId:e.artifact.id,manifestDigest:c.manifestDigest,fenceId:c.fenceId,fenceEpoch:c.fenceEpoch,attemptDigest:d,
  artifact:e.artifact,survivor:e.survivor,survivorVerified:true,newIntentVerified:true,providerOutcome:e.artifact.provider==="r2"?"absent":"recoverably_trashed",
  executorReceiptSha256:d,intentCommittedAt:t-50,finishedAt:t-1,retainedDriveFinal:c.retainedDriveFinal,
+ ...(e.artifact.provider==="google_drive"?{providerOutcomeRevision:"2"}:{}),
  publicationReceiptSha256:c.publicationReceiptSha256,publicationDispatchReceiptSha256:c.publicationProof?.dispatchReceiptSha256};}
 test("cloud admission requires exact producer identity, retains current, excludes Item4 and cross-owner preview",()=>{
  assert.equal(classifyEfficiencyCandidate(cloud),"candidate");
@@ -139,7 +140,7 @@ function judyFixture(e=cloud){
  const c=claimFor(e),r=receiptFor(e,c);
  let reads=0,records=0;
  const retained=a=>({...a,state:"retained"});
- const provider=new Map([[e.artifact.providerId,e.artifact.provider==="r2"?null:{...e.artifact,providerRevision:"updated",state:"recoverably_trashed"}],
+ const provider=new Map([[e.artifact.providerId,e.artifact.provider==="r2"?null:{...e.artifact,providerRevision:"2",state:"recoverably_trashed"}],
  [e.survivor.providerId,retained(e.survivor)],[c.retainedDriveFinal.providerId,retained(c.retainedDriveFinal)]]);
  const authority={readCommittedExecution:async(id)=>{reads++;assert.equal(id,e.eventId);return {event:e,claim:c,receipt:r};},
  recordIndependentReceipt:async(p)=>{assert.equal(p.owner,"Judy");assert.equal(p.attemptDigest,r.attemptDigest);records++;return records===1?"new":"already_verified";}};
@@ -240,15 +241,17 @@ test("Judy exact R2 provider reader uses native SHA and version, not ETag or cus
 });
 test("Judy Drive exact metadata requires native SHA, MD5, size, version and explicit recoverable trash",async()=>{
  const a=claimFor().retainedDriveFinal;
- const metadata={id:a.providerId,version:"3",size:"25",sha256Checksum:a.sha256,md5Checksum:"b".repeat(32),trashed:false,mimeType:"video/mp4"};
+ const metadata={id:a.providerId,version:"3",size:"25",sha256Checksum:a.sha256,md5Checksum:"b".repeat(32),trashed:false,explicitlyTrashed:false,mimeType:"video/mp4"};
  let count=0;
- const read=createEfficiencyCloudProviderReader({readDriveMetadata:async(id,fields)=>{count++;assert.equal(id,a.providerId);assert.equal(fields,"id,version,size,sha256Checksum,md5Checksum,trashed,mimeType");return metadata;}});
+ const read=createEfficiencyCloudProviderReader({readDriveMetadata:async(id,fields)=>{count++;assert.equal(id,a.providerId);assert.equal(fields,"id,version,size,sha256Checksum,md5Checksum,trashed,explicitlyTrashed,mimeType");return metadata;}});
  assert.equal((await read({provider:"google_drive",providerId:a.providerId})).state,"retained");
  metadata.trashed=true;
+ assert.equal((await read({provider:"google_drive",providerId:a.providerId})).state,"parent_trashed");
+ metadata.explicitlyTrashed=true;
  assert.equal((await read({provider:"google_drive",providerId:a.providerId})).state,"recoverably_trashed");
  delete metadata.sha256Checksum;
  await assert.rejects(read({provider:"google_drive",providerId:a.providerId}),/identity_unverified/);
- assert.equal(count,3);
+ assert.equal(count,4);
  const missing=createEfficiencyCloudProviderReader({readDriveMetadata:async()=>null});
  await assert.rejects(missing({provider:"google_drive",providerId:a.providerId}),/identity_unverified/);
 });
@@ -257,7 +260,7 @@ test("Judy provider adapter integrates with exact outcome and immutable receipt 
  Object.assign(f.authority,createEfficiencyCloudJudyReceiptStore({bucket}));
  const r2={head:async key=>key===cloud.artifact.providerId?null:{key,version:cloud.survivor.providerRevision,size:25,checksums:{sha256:new Uint8Array(32).fill(0xaa).buffer}}};
  const final=claimFor().retainedDriveFinal;
- const readProvider=createEfficiencyCloudProviderReader({bucket:r2,readDriveMetadata:async id=>({id,version:final.providerRevision,size:"25",sha256Checksum:final.sha256,md5Checksum:"b".repeat(32),trashed:false,mimeType:"video/mp4"})});
+ const readProvider=createEfficiencyCloudProviderReader({bucket:r2,readDriveMetadata:async id=>({id,version:final.providerRevision,size:"25",sha256Checksum:final.sha256,md5Checksum:"b".repeat(32),trashed:false,explicitlyTrashed:false,mimeType:"video/mp4"})});
  const proof=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId,readProvider});
  assert.equal(proof.status,"verified");assert.equal(proof.providerCalls,3);assert.equal(bucket.objects.size,1);
  const replay=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId,readProvider});
@@ -284,4 +287,34 @@ test("Judy rejects an executor receipt not bound to the exact publication dispat
    const result=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId});
    assert.equal(result.status,"execution_unverified");assert.equal(result.providerCalls,0);
  }
+});
+
+test("Judy requires an exact explicitly trashed Drive post-mutation version, not parent trash or a later version",async()=>{
+ const e={...cloud,kind:"intake_duplicate",artifact:{...cloud.artifact,provider:"google_drive",providerId:"drive_old_fixture",providerRevision:"1",role:"disposable_working_copy"},
+ survivor:{...cloud.survivor,provider:"google_drive",providerId:"drive_keep_fixture",providerRevision:"2",role:"retained_final"}};
+ for(const version of [undefined,"1","0","invalid","9223372036854775808"]){
+   const f=judyFixture(e);f.r.providerOutcomeRevision=version;
+   const result=await verifyEfficiencyCloudOutcome({...f,eventId:e.eventId});
+   assert.equal(result.status,"execution_unverified");assert.equal(result.providerCalls,0);
+ }
+ for(const change of [{providerRevision:"3"},{state:"parent_trashed"}]){
+   const f=judyFixture(e);f.provider.set(e.artifact.providerId,{...f.provider.get(e.artifact.providerId),...change});
+   const result=await verifyEfficiencyCloudOutcome({...f,eventId:e.eventId});
+   assert.equal(result.status,"candidate_outcome_unverified");assert.equal(f.counts().records,0);
+ }
+ const f=judyFixture(e),bucket=fakeEfficiencyBucket(),store=createEfficiencyCloudJudyReceiptStore({bucket});
+ Object.assign(f.authority,store);
+ assert.equal((await verifyEfficiencyCloudOutcome({...f,eventId:e.eventId})).status,"verified");
+ const saved=JSON.parse(await [...bucket.objects.values()][0].text());
+ assert.equal(saved.providerOutcomeRevision,"2");
+ assert.equal(await store.recordIndependentReceipt({...saved,providerOutcomeRevision:"3"}),"receipt_identity_conflict");
+ assert.equal((await verifyEfficiencyCloudOutcome({...f,eventId:e.eventId})).status,"already_verified");
+});
+test("Drive reader rejects missing explicit trash evidence or a contradictory flag",async()=>{
+ const a=claimFor().retainedDriveFinal;
+ const metadata={id:a.providerId,version:"3",size:"25",sha256Checksum:a.sha256,md5Checksum:"b".repeat(32),trashed:false,mimeType:"video/mp4"};
+ const read=createEfficiencyCloudProviderReader({readDriveMetadata:async()=>metadata});
+ await assert.rejects(read({provider:"google_drive",providerId:a.providerId}),/identity_unverified/);
+ metadata.explicitlyTrashed=true;
+ await assert.rejects(read({provider:"google_drive",providerId:a.providerId}),/identity_unverified/);
 });

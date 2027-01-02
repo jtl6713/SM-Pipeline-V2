@@ -17,9 +17,12 @@ const PREVIEW_REV=/^studio\/previews\/(?!item4\/)[A-Za-z0-9_-]+\/jobs\/[A-Za-z0-
 const PREVIEW_CURRENT=/^studio\/previews\/(?!item4\/)[A-Za-z0-9_-]+\/(?:current|jobs\/[A-Za-z0-9_.-]+)\.mp4$/;
 const DELIVERY=/^publish\/platform-output-[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.mp4$/;
 const revision=x=>typeof x==="string"&&x.length>=1&&x.length<=200&&/^[A-Za-z0-9_.:-]+$/.test(x);
+// Drive files.version is a monotonically increasing int64 string, not an ETag.
+const driveVersion=x=>typeof x==="string"&&/^[1-9][0-9]{0,18}$/.test(x)&&BigInt(x)<=9223372036854775807n;
+const advancedDriveVersion=(before,after)=>driveVersion(before)&&driveVersion(after)&&BigInt(after)>BigInt(before);
 function providerIdentity(a) {
   if(!validArtifact(a)||!revision(a.providerRevision))return false;
-  if(a.provider==="google_drive")return id(a.providerId);
+  if(a.provider==="google_drive")return id(a.providerId)&&driveVersion(a.providerRevision);
   if(a.provider!=="r2"||typeof a.providerId!=="string"||a.providerId.length>512||a.providerId.includes(".."))return false;
   return PREVIEW_CURRENT.test(a.providerId)||DELIVERY.test(a.providerId);
 }
@@ -115,6 +118,8 @@ function cloudExecutionMatches(event,claim,receipt,now){
     receipt.intentCommittedAt>=claim.observedAt&&receipt.intentCommittedAt<claim.expiresAt&&
     receipt.finishedAt>=receipt.intentCommittedAt&&receipt.finishedAt<=now&&
     receipt.providerOutcome===(event.artifact.provider==="r2"?"absent":"recoverably_trashed")&&
+    (event.artifact.provider==="r2"?receipt.providerOutcomeRevision==null:
+      advancedDriveVersion(event.artifact.providerRevision,receipt.providerOutcomeRevision))&&
     (event.kind==="intake_duplicate"||
       (receipt.publicationReceiptSha256===claim.publicationReceiptSha256&&
        receipt.publicationDispatchReceiptSha256===claim.publicationProof.dispatchReceiptSha256))&&
@@ -175,6 +180,7 @@ function independentIdentity(p){
      p.artifact.sha256!==p.survivor.sha256||p.artifact.bytes!==p.survivor.bytes||
      p.bytes!==p.artifact.bytes||!Number.isSafeInteger(p.observedAt)||p.observedAt<=0||
      p.providerOutcome!==(p.artifact.provider==="r2"?"absent":"recoverably_trashed"))return null;
+  if(p.artifact.provider==="google_drive"?!advancedDriveVersion(p.artifact.providerRevision,p.providerOutcomeRevision):p.providerOutcomeRevision!=null)return null;
   if(p.retainedDriveFinal!=null&&(!providerIdentity(p.retainedDriveFinal)||
      p.retainedDriveFinal.provider!=="google_drive"||p.retainedDriveFinal.role!=="retained_final"||
      p.retainedDriveFinal.sha256!==p.artifact.sha256||p.retainedDriveFinal.bytes!==p.artifact.bytes))return null;
@@ -182,7 +188,7 @@ function independentIdentity(p){
   const exact=a=>[a.id,a.provider,a.providerId,a.providerRevision,a.role,a.sha256,a.bytes];
   return [p.schema,p.owner,p.eventId,p.ownerId,p.manifestDigest,p.fenceId,p.fenceEpoch,
     p.attemptDigest,p.executorReceiptSha256,exact(p.artifact),exact(p.survivor),
-    p.providerOutcome,p.bytes,p.retainedDriveFinal?exact(p.retainedDriveFinal):null];
+    p.providerOutcome,p.providerOutcomeRevision??null,p.bytes,p.retainedDriveFinal?exact(p.retainedDriveFinal):null];
 }
 async function independentKey(artifact){
   const input=new TextEncoder().encode(JSON.stringify([artifact.provider,artifact.providerId]));
@@ -205,6 +211,7 @@ export function createEfficiencyCloudJudyReceiptStore({bucket}={}){
       attemptDigest:proof.attemptDigest,executorReceiptSha256:proof.executorReceiptSha256,
       artifact:exact(proof.artifact),survivor:exact(proof.survivor),providerOutcome:proof.providerOutcome,
       bytes:proof.bytes,observedAt:proof.observedAt,
+      ...(proof.artifact.provider==="google_drive"?{providerOutcomeRevision:proof.providerOutcomeRevision}:{}),
       ...(proof.retainedDriveFinal?{retainedDriveFinal:exact(proof.retainedDriveFinal)}:{})});
     if(new TextEncoder().encode(raw).length>4096)return "invalid_independent_receipt";
     let saved;
@@ -247,15 +254,16 @@ export function createEfficiencyCloudProviderReader({bucket,readDriveMetadata}={
     }
     if(provider!=="google_drive"||!id(providerId)||typeof readDriveMetadata!=="function")
       throw Error("exact_drive_reader_unavailable");
-    const m=await readDriveMetadata(providerId,"id,version,size,sha256Checksum,md5Checksum,trashed,mimeType");
-    if(!m||m.id!==providerId||typeof m.version!=="string"||!revision(m.version)||
+    const m=await readDriveMetadata(providerId,"id,version,size,sha256Checksum,md5Checksum,trashed,explicitlyTrashed,mimeType");
+    if(!m||m.id!==providerId||!driveVersion(m.version)||
        typeof m.size!=="string"||!/^[1-9][0-9]*$/.test(m.size)||!bytes(Number(m.size))||
        !hash(m.sha256Checksum)||typeof m.md5Checksum!=="string"||!/^[a-f0-9]{32}$/.test(m.md5Checksum)||
-       typeof m.trashed!=="boolean"||typeof m.mimeType!=="string"||!m.mimeType||
+       typeof m.trashed!=="boolean"||typeof m.explicitlyTrashed!=="boolean"||
+       (!m.trashed&&m.explicitlyTrashed)||typeof m.mimeType!=="string"||!m.mimeType||
        m.mimeType.startsWith("application/vnd.google-apps."))
       throw Error("drive_identity_unverified");
     return {provider,providerId,providerRevision:m.version,sha256:m.sha256Checksum,
-      bytes:Number(m.size),state:m.trashed?"recoverably_trashed":"retained"};
+      bytes:Number(m.size),state:m.trashed?(m.explicitlyTrashed?"recoverably_trashed":"parent_trashed"):"retained"};
   };
 }
 
@@ -286,7 +294,8 @@ export async function verifyEfficiencyCloudOutcome({eventId,authority,readProvid
       v.sha256===a.sha256&&v.bytes===a.bytes;
     const retained=(v,a)=>matchesBytes(v,a)&&v.providerRevision===a.providerRevision&&v.state==="retained";
     const absent=event.artifact.provider==="r2"?actual===null:
-      matchesBytes(actual,event.artifact)&&revision(actual.providerRevision)&&actual.state==="recoverably_trashed";
+      matchesBytes(actual,event.artifact)&&actual.providerRevision===receipt.providerOutcomeRevision&&
+      actual.state==="recoverably_trashed";
     if(!absent)return {...out,status:"candidate_outcome_unverified"};
     if(!retained(await read(event.survivor),event.survivor))return {...out,status:"survivor_unverified"};
     if(event.kind==="superseded_preview"&&!retained(await read(claim.retainedDriveFinal),claim.retainedDriveFinal))
@@ -297,6 +306,7 @@ export async function verifyEfficiencyCloudOutcome({eventId,authority,readProvid
       fenceId:claim.fenceId,fenceEpoch:claim.fenceEpoch,attemptDigest:receipt.attemptDigest,
       executorReceiptSha256:receipt.executorReceiptSha256,artifact:event.artifact,survivor:event.survivor,
       providerOutcome:receipt.providerOutcome,bytes:event.artifact.bytes,observedAt,
+      ...(event.artifact.provider==="google_drive"?{providerOutcomeRevision:receipt.providerOutcomeRevision}:{}),
       ...(event.kind==="superseded_preview"?{retainedDriveFinal:claim.retainedDriveFinal}:{})};
     const durable=await authority.recordIndependentReceipt(independent);
     if(durable==="new")return {...out,status:"verified",verified:1,bytes:event.artifact.bytes,independentPhysicalVerified:true};
