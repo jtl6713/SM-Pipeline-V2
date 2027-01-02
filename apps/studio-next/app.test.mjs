@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { askFor, each, getHome, groupIdeas, isOutdated, jarView, needed, outcome, promise, searchResult, send } from "./app.js";
+import { lengthNote, lineSeconds, looksPasted, savedNote } from "./script.js";
 
 const profile = (count, target = 400) => ({ count, target, in_production: 0, ready_for_approval: 0, scheduled: count });
 test("status follows fill against the target", () => {
@@ -47,6 +48,33 @@ test("the version shown matches the files the page loads", () => {
   const version = /Studio version (\d+\.\d+\.\d+)</.exec(html)[1];
   assert.equal(html.match(/\?v=([\d.]+)"/g).length, 2);
   for (const ref of html.match(/\?v=([\d.]+)"/g)) assert.equal(ref, `?v=${version}"`);
+});
+test("the writer page loads the same release and saves only through the new Studio", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8"), version = /Studio version (\d+\.\d+\.\d+)</.exec(html)[1];
+  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8"), script = readFileSync(new URL("./script.js", import.meta.url), "utf8");
+  assert.ok(app.includes(`"./script.js?v=${version}"`));
+  assert.deepEqual([...new Set(script.match(/\/api\/[a-z-]+(?:\/[a-z]+)?/g))].sort(), ["/api/media-assets", "/api/next/scripts"]);
+  assert.doesNotMatch(script, /setInterval|innerHTML|fetch\(/);
+  assert.equal(script.match(/localStorage/g).length, script.match(/try \{[^}]*localStorage/g).length);
+  assert.doesNotMatch(html + app, /id="tabs"|getElementById\("tabs"\)/);
+});
+test("a pasted script is told apart from a few words about one", () => {
+  assert.equal(looksPasted("A hidden garden in Lincoln Park\n"), false);
+  assert.equal(looksPasted("Scene 1\nVisual: gate\nNarration: Go in."), true);
+  assert.equal(looksPasted("word ".repeat(60)), true);
+});
+test("length is shown against the goal, or alone for a pasted script", () => {
+  const line = { text: "one two three four five six seven eight nine ten" }; // 4.4 seconds
+  assert.equal(lineSeconds(line.text), 4.4);
+  assert.equal(lengthNote([line, line], 30).text, "About 9 of 30 seconds");
+  assert.deepEqual(lengthNote(Array(8).fill(line), 30), { n: 35, over: true, text: "About 35 seconds, 5 over" });
+  assert.equal(lengthNote([line, line], null).text, "About 9 seconds");
+});
+test("saving says what still stands between the script and its tick", () => {
+  const ok = { photo: "a" }, none = { photo: null };
+  assert.equal(savedNote({ photos: true, lines: [ok, ok] }).text, "Script saved. Tick it when you're ready to make it.");
+  assert.match(savedNote({ photos: true, lines: [ok, none] }).text, /1 line needs a photo/);
+  assert.equal(savedNote({ photos: false, lines: [ok] }).bad, true);
 });
 test("a blend keeps its two numbers apart; single choices ask for only their own", () => {
   assert.deepEqual(askFor({ mode: "blend", fresh: 5, refresh: 15 }), { new: 5, refresh: 15 });

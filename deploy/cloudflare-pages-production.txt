@@ -81,3 +81,5 @@
 2027-01-01 CT — 0.6.1266-studio-next-221-6221: New Studio 2.2.1: an open page loads a newer release by itself. Current Studio screens unchanged.
 
 2027-01-01 CT — 0.6.1267-no-low-quality-6221: Photo picker no longer mentions Low Quality.
+
+2027-01-01 CT — 0.6.1268-studio-next-script-6221: new Studio 2.3.0. Script a short works, and lives under Add ideas instead of its own tab. No change in the current Studio.
