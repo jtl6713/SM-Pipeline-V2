@@ -83,3 +83,5 @@
 2027-01-01 CT — 0.6.1267-no-low-quality-6221: Photo picker no longer mentions Low Quality.
 
 2027-01-01 CT — 0.6.1268-studio-next-script-6221: new Studio 2.3.0. Script a short works, and lives under Add ideas instead of its own tab. No change in the current Studio.
+
+2027-01-01 CT — 0.6.1269-studio-next-files-6221: release every new Studio file. 2.3.0 went out without script.js and stopped at the loading message.

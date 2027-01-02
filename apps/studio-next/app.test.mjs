@@ -106,3 +106,8 @@ test("an open page notices a newer release, and never reloads on doubt", async (
   for (const fetcher of [page("sign in"), page(html, false), async () => { throw new Error("offline"); }]) assert.equal(await isOutdated("0.0.1", fetcher), false);
   assert.equal(await isOutdated(null, page(html)), false);
 });
+test("the release copies the whole folder, so a new file can't be left behind", () => {
+  const release = readFileSync(new URL("../../.github/workflows/deploy-cloudflare-pages-production.yml", import.meta.url), "utf8");
+  assert.ok(release.includes("cp -a apps/studio-next/. /tmp/pages-deploy/next/"));
+  assert.match(release, /for path in '' app\.js script\.js /);
+});
