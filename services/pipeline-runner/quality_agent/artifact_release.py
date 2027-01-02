@@ -48,11 +48,31 @@ def confirmed_payload(p):
     return {**{k:v for k,v in p.items() if k!="precommit"},
             "canonical_readback":True,"drive_readback":True}
 
-def stage_enrollment(p,path=DB,now=None):
+def _native_preview_origin(p, receipt):
+    """Persist only a native checksum/version already observed by R5.
+    This is producer lineage, never a publication, dependency or deletion proof.
+    """
+    if receipt is None:
+        return None
+    if (not isinstance(receipt,dict) or receipt.get("schema")!="studio.r2-native-preview.1"
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}",str(p.get("output_id") or ""))
+            or p["output_id"]=="item4"
+            or p.get("preview_key")!="studio/previews/"+p["output_id"]+"/jobs/"+p["job_id"]+".mp4"
+            or receipt.get("key")!=p["preview_key"]
+            or receipt.get("sha256")!=p["sha256"]
+            or type(receipt.get("size_bytes")) is not int or receipt["size_bytes"]!=p["size_bytes"]
+            or not isinstance(receipt.get("version"),str)
+            or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}",receipt["version"])):
+        raise ValueError("invalid_native_preview_origin")
+    return json.dumps({k:receipt[k] for k in ("schema","key","version","sha256","size_bytes")},
+                      sort_keys=True,separators=(",",":"))
+
+def stage_enrollment(p,path=DB,now=None,*,preview_receipt=None):
     """Durably enroll exact candidate before finalization, without proof flags."""
     if "precommit" in p or "canonical_readback" in p or "drive_readback" in p:
         raise ValueError("unexpected_enrollment_proof")
-    enqueue({**p,"precommit":True,"canonical_readback":False,"drive_readback":False},path,now)
+    enqueue({**p,"precommit":True,"canonical_readback":False,"drive_readback":False},
+            path,now,preview_receipt=preview_receipt)
 
 def connection(path=DB):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -65,6 +85,9 @@ def connection(path=DB):
         db.execute("CREATE TABLE IF NOT EXISTS release_outcomes(job TEXT PRIMARY KEY, reason TEXT NOT NULL, updated REAL NOT NULL)")
         # Insert-only provenance for NEW enrollments, never reconstructed from mutable outcomes.
         db.execute("CREATE TABLE IF NOT EXISTS release_enrollment_origin(job TEXT PRIMARY KEY, origin TEXT NOT NULL, identity_sha256 TEXT NOT NULL, created REAL NOT NULL)")
+        # Immutable, optional provider lineage attached to the original native
+        # enrollment. No historical reconstruction, queue or independent scanner.
+        db.execute("CREATE TABLE IF NOT EXISTS release_preview_origin(job TEXT PRIMARY KEY, receipt TEXT NOT NULL, created REAL NOT NULL)")
         # Record-only acknowledgements from the in-process scheduled consumer.
         # Never infer these from a legacy row or treat them as physical deletion.
         db.execute("CREATE TABLE IF NOT EXISTS release_native_ack(job TEXT PRIMARY KEY, identity_sha256 TEXT NOT NULL, claimed_at REAL NOT NULL, recorded_at REAL NOT NULL, attempts INTEGER NOT NULL)")
@@ -73,8 +96,11 @@ def connection(path=DB):
         db.close()
         raise
 
-def enqueue(p,path=DB,now=None):
+def enqueue(p,path=DB,now=None,*,preview_receipt=None):
     if not valid(p):raise ValueError("invalid_release_identity")
+    if preview_receipt is not None and p.get("precommit") is not True:
+        raise ValueError("native_preview_requires_precommit")
+    native_origin=_native_preview_origin(p,preview_receipt)
     now=time.time() if now is None else now
     raw=json.dumps(p,sort_keys=True,separators=(",",":"))
     with closing(connection(path)) as db, db:
@@ -89,6 +115,15 @@ def enqueue(p,path=DB,now=None):
             digest=hashlib.sha256(identity.encode("utf-8")).hexdigest()
             db.execute("INSERT INTO release_enrollment_origin(job,origin,identity_sha256,created) VALUES(?,?,?,?)",
                        (p["job_id"],"precommit_intent" if p.get("precommit") else "verified_enqueue",digest,now))
+            if native_origin is not None:
+                db.execute("INSERT INTO release_preview_origin(job,receipt,created) VALUES(?,?,?)",
+                           (p["job_id"],native_origin,now))
+        if native_origin is not None:
+            prior_native=db.execute("SELECT receipt FROM release_preview_origin WHERE job=?",(p["job_id"],)).fetchone()
+            # Missing first-origin receipt stays missing; a retry may not
+            # manufacture historical provenance. Conflicting versions fail closed.
+            if prior_native is not None and prior_native["receipt"]!=native_origin:
+                raise RuntimeError("conflicting_native_preview_origin")
         prior=db.execute("SELECT payload FROM releases WHERE job=?",(p["job_id"],)).fetchone()
         if prior["payload"]!=raw:
             old=json.loads(prior["payload"])

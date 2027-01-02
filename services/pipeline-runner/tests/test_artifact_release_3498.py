@@ -230,3 +230,44 @@ class TestReleaseSpool(unittest.TestCase):
             self.assertTrue(settle(b[0],b[1],b[2],"recorded",db,now=402,confirmed=p,reason="receipt_recorded",native_ack=True))
             with closing(sqlite3.connect(db)) as c:
                 self.assertEqual(c.execute("SELECT claimed_at,recorded_at,attempts FROM release_native_ack").fetchone(),(401,402,2))
+
+    def test_native_preview_origin_is_immutable_and_not_renderer_payload(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            p["preview_key"]="studio/previews/output/jobs/job-fixture.mp4"
+            candidate={k:v for k,v in p.items() if k not in ("canonical_readback","drive_readback")}
+            receipt={"schema":"studio.r2-native-preview.1","key":p["preview_key"],
+                     "version":"exact-r2-version","sha256":p["sha256"],"size_bytes":p["size_bytes"]}
+            stage_enrollment(candidate,db,now=1,preview_receipt=receipt)
+            stage_enrollment(candidate,db,now=2,preview_receipt=receipt)
+            with self.assertRaises(RuntimeError):
+                stage_enrollment(candidate,db,now=3,preview_receipt={**receipt,"version":"changed"})
+            def verify(staged):
+                self.assertNotIn("native_preview_receipt",staged)
+                return True
+            def release(confirmed):
+                self.assertEqual(confirmed,p)
+                return True
+            self.assertEqual(reconcile_once(verify,release,db),"recorded")
+            stage_enrollment(candidate,db,preview_receipt=receipt)
+            with closing(sqlite3.connect(db)) as c:
+                saved,created=c.execute("SELECT receipt,created FROM release_preview_origin").fetchone()
+                self.assertEqual(json.loads(saved),receipt)
+                self.assertEqual(created,1)
+    def test_native_preview_origin_rejects_mismatch_and_does_not_backfill(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            p=fixture()
+            p["preview_key"]="studio/previews/output/jobs/job-fixture.mp4"
+            candidate={k:v for k,v in p.items() if k not in ("canonical_readback","drive_readback")}
+            receipt={"schema":"studio.r2-native-preview.1","key":p["preview_key"],
+                     "version":"exact-r2-version","sha256":p["sha256"],"size_bytes":p["size_bytes"]}
+            for change in ({"key":"studio/previews/output/current.mp4"},{"version":""},{"sha256":"a"*64},{"size_bytes":8}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    stage_enrollment(candidate,db,preview_receipt={**receipt,**change})
+            self.assertFalse(db.exists())
+            stage_enrollment(candidate,db,now=1)
+            stage_enrollment(candidate,db,now=2,preview_receipt=receipt)
+            with closing(sqlite3.connect(db)) as c:
+                self.assertEqual(c.execute("SELECT count(*) FROM release_preview_origin").fetchone()[0],0)
