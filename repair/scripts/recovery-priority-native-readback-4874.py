@@ -1548,6 +1548,50 @@ def ap1c_cursor_snapshot(cursor,now):
     return {"status":"bounded_distinct_decisions","lastObservation":last,"distinctOutputCount":len(kept),"reasonCounts":counts,
             "rearmedUnique":sum(r["outcome"]=="rearmed" for r in kept),"rearmedWithExternalHeadR2Match":sum(r.get("externalHeadR2MatchCount",0)>0 for r in kept),"providerPublicationProof":False,"recent":kept,"provenanceRestorations":provenance,**position}
 
+STORY_RESERVATION_LANE_TARGETS=(
+    (10619,"recgtK8Z7eNADNtVy","rec5X6C2s3CQy3SsV","rec7Af3AJzhDPUxok","2027-01-13T10:40:00Z"),
+    (10728,"recF7UAn0LkMZZrWZ","recg9YjRRmuFEPzdk","recDnNqXfHS7kLUjw","2027-01-13T13:40:00Z"),
+)
+def exact_story_reservation_snapshot(raw,target,now,min_at):
+    """Fixed lane's bounded R2 mirror; never equate missing/truncated index with live DO proof."""
+    number,profile,record,content,scheduled=target
+    result={"outputNumber":number,"status":"snapshot_unavailable","originalScheduledFor":scheduled,
+            "liveReservationAuthorityVerified":False,"providerPublicationProof":False,
+            "exactCommitObserved":False,"absenceProved":False}
+    def stamp(v):
+        try:return int(datetime.fromisoformat(v.replace("Z","+00:00")).timestamp()*1000)
+        except (ValueError,TypeError,AttributeError,OverflowError):return None
+    if not isinstance(raw,dict) or raw.get("schema")!="studio.schedule-reservation-lane.1":return result
+    lane=raw.get("lane")
+    if not isinstance(lane,dict) or lane.get("content_profile_id")!=profile or lane.get("platform")!="instagram" or lane.get("lock_key")!=profile+"::instagram":return result
+    updated=stamp(raw.get("updated_at"))
+    count=raw.get("recent_reservation_count")
+    rows=raw.get("recent_reservations")
+    if updated is None or updated>now or not integer(count) or count>512 or not isinstance(rows,list) or len(rows)!=min(count,64) or any(not isinstance(x,dict) for x in rows):return result
+    due=stamp(scheduled)
+    own=[x for x in rows if x.get("platform_output_record_id")==record]
+    active=raw.get("active_reservation")
+    lock=raw.get("lock")
+    if active is not None and not isinstance(active,dict) or lock is not None and not isinstance(lock,dict):return result
+    result.update(status="observed_snapshot",snapshotUpdatedAt=raw["updated_at"],postReleaseSnapshot=updated>=min_at,
+                  recentReservationCount=count,visibleReservationCount=len(rows),indexTruncated=count>len(rows),
+                  lockPresent=bool(lock),lockExpiredAtSnapshot=bool(lock and lock.get("lease_expired") is True),
+                  quarantined=bool(raw.get("quarantine")),activeReservationForTarget=bool(active and active.get("platform_output_record_id")==record),
+                  targetReservationCount=len(own))
+    if len(own)==1:
+        r=own[0]
+        committed=stamp(r.get("committed_timestamp"))
+        exact_type=r.get("output_type")=="Instagram Story"
+        exact_time=stamp(r.get("scheduled_iso"))==due
+        exact_content=r.get("content_item_id")==content
+        identity=isinstance(r.get("reservation_id"),str) and r["reservation_id"].startswith(record+"::") and integer(r.get("fencing_generation")) and r["fencing_generation"]>0
+        result.update(exactOutputTypeMatches=exact_type,exactScheduleMatches=exact_time,exactContentMatches=exact_content,
+                      exactCommitObserved=bool(exact_type and exact_time and exact_content and identity and committed is not None and committed<=now))
+        result["status"]="exact_commit_visible" if result["exactCommitObserved"] else "target_reservation_mismatch"
+    elif len(own)>1:result["status"]="target_reservation_ambiguous"
+    else:result["status"]="target_not_visible_truncated" if result["indexTruncated"] else "target_not_in_recent_index"
+    return result
+
 def exact_ap1c_cursor_snapshot(cursor,now,min_at):
     """Observe only the two exact natural repair cursors, never publication."""
     base={"status":"not_observed_or_invalid","providerPublicationProof":False,
@@ -1670,6 +1714,23 @@ class CompactRecoveryEvidenceTests(unittest.TestCase):
         e={"at":row["at"],"output_number":10151,"outcome":"rearmed","reason":"future_scheduled_asset_prep_verified","external_head_r2_match_count":4}
         ex=ap1c_cursor_snapshot({**c,"last_observation":e,"recent":[e],"external_priority_last":10151},now)
         self.assertEqual((ex["externalPriorityLast"],ex["rearmedWithExternalHeadR2Match"],ex["recent"][0]["externalHeadR2MatchCount"]),(10151,1,4))
+    def test_exact_story_reservation_snapshot_redacted_and_truncation(self):
+        target=STORY_RESERVATION_LANE_TARGETS[0]
+        number,profile,record,content,scheduled=target
+        now=int(datetime.fromisoformat("2027-01-02T03:30:00+00:00").timestamp()*1000)
+        row={"platform_output_record_id":record,"reservation_id":record+"::private-op","output_type":"Instagram Story",
+             "content_item_id":content,"scheduled_iso":scheduled,"fencing_generation":1,"committed_timestamp":"2027-01-01T20:00:00Z"}
+        raw={"schema":"studio.schedule-reservation-lane.1","lane":{"content_profile_id":profile,"platform":"instagram","lock_key":profile+"::instagram"},
+             "updated_at":"2027-01-02T03:29:00Z","recent_reservation_count":1,"recent_reservations":[row],"lock":None,"quarantine":None,"active_reservation":None}
+        valid=exact_story_reservation_snapshot(raw,target,now,now-120000)
+        self.assertTrue(valid["exactCommitObserved"]);self.assertFalse(valid["liveReservationAuthorityVerified"]);self.assertFalse(valid["absenceProved"])
+        self.assertNotIn("private-op",json.dumps(valid));self.assertNotIn(record,json.dumps(valid))
+        self.assertEqual(exact_story_reservation_snapshot({**raw,"recent_reservations":[{**row,"output_type":"Story"}]},target,now,0)["status"],"target_reservation_mismatch")
+        truncated={**raw,"recent_reservation_count":512,"recent_reservations":[{"platform_output_record_id":"private-"+str(i)} for i in range(64)]}
+        t=exact_story_reservation_snapshot(truncated,target,now,0)
+        self.assertEqual(t["status"],"target_not_visible_truncated");self.assertFalse(t["absenceProved"])
+        self.assertEqual(exact_story_reservation_snapshot({**raw,"recent_reservation_count":0,"recent_reservations":[]},target,now,0)["status"],"target_not_in_recent_index")
+        self.assertEqual(exact_story_reservation_snapshot({**raw,"lane":{"content_profile_id":"wrong"}},target,now,0)["status"],"snapshot_unavailable")
     def test_exact_ap1c_cursor_flags_and_natural_post_release_proof(self):
         now=1798443600000;minimum=now-5000
         fresh=datetime.fromtimestamp((now-1000)/1000,timezone.utc).isoformat()
@@ -2548,6 +2609,25 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_story_reservation_exact_lanes_only") is True:
+        if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_story_reservation_exact_lanes_only" and v is True for k,v in m.items()):
+            raise ValueError("invalid_story_reservation_exact_lane_marker")
+        # Exactly two fixed private R2 snapshot GETs; no listing, DO mutation,
+        # database, provider operation, renderer action or raw artifact fields.
+        checked=[]
+        for target in STORY_RESERVATION_LANE_TARGETS:
+            key="studio/state/schedule-reservation-lanes/v1/"+quote(target[1]+"::instagram",safe="")+".json"
+            try: raw_lane=get(prefix+quote(key,safe=""),131072)
+            except (ValueError,KeyError,TypeError): raw_lane=None
+            checked.append(exact_story_reservation_snapshot(raw_lane,target,now_ms(),min_at))
+        observed=now_ms()
+        pins()
+        report={"schema":1,"operation":"story_reservation_exact_lanes_only","sourceVersion":expected_source,
+                "targetVersion":expected_target,"observedAt":observed,"minObservedAt":min_at,
+                "r2GetCalls":2,"r2Writes":0,"supabaseReads":0,"providerCalls":0,"targets":checked}
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:json.dump(report,out,indent=2)
+        print("EXACT_STORY_RESERVATION_LANES_5787="+json.dumps(report,separators=(",",":")),flush=True)
+        return
     if m.get("verify_ap1c_exact_cursors_only") is True:
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_ap1c_exact_cursors_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_exact_ap1c_cursor_marker")
