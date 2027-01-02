@@ -14,3 +14,4 @@ Jan 1 22:xx UTC owner-requested fresh governor-gated read-only observation, afte
 Jan 1 exact 21 protected owner diagnostic; one indexed canonical projection; no release or retry.
 Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.
 Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart.
+Jan 2 bounded verified direct or session index admission and exact 21 superseded survivor evidence only; no deletion or restart.

@@ -9,9 +9,9 @@ PROJECT="vkwvscgisqsbuwagdvtb"
 INDEX="platform_outputs_remotion_job_id_6124_idx"
 MAX_LOCAL_BYTES=1024**3
 MAX_LOCAL_SECONDS=150
-# Independent dashboard receipt: Jan 1 22:55 UTC, CPU 11%, RAM 24%, disk
-# 58%, 15/160 connections, egress 172.636/250 GB; expires after 20 minutes.
-DASHBOARD_EXPIRY_ISO="2027-01-01T23:15:00Z"
+# Independent dashboard observation Jan 2 02:51 UTC: CPU 11%, RAM 24%,
+# disk 58%, 16/160 connections, egress 173.678/250 GB (up to one hour lag).
+DASHBOARD_EXPIRY_ISO="2027-01-02T03:12:00Z"
 SETTINGS="SET lock_timeout='100ms'; SET statement_timeout='5s';"
 CATALOG="""
 SELECT json_build_object(
@@ -38,23 +38,50 @@ def load_helper(path):
     mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
     return mod
 def direct_env(env):
-    # Only already configured credentials for the exact canonical direct host.
-    # No pooler, credential retrieval, password logging or TLS weakening.
+    # Explicitly configured direct or dashboard-verified session-pooler connection.
+    # All permitted forms are forced to TLS verify-full, never weakened.
     host="db."+PROJECT+".supabase.co"
-    for name in ("SUPABASE_DB_URL","SUPABASE_DATABASE_URL","DATABASE_URL","POSTGRES_URL_NON_POOLING"):
+    pool="aws-0-us-east-1.pooler.supabase.com"
+    def target(h,port,user):
+        return (h==host and port in (None,5432) and bool(user)
+                or h==pool and port==5432 and user=="postgres."+PROJECT)
+    def result(h,user,pw):
+        return {"PGHOST":h,"PGPORT":"5432","PGDATABASE":"postgres","PGUSER":user,
+                "PGPASSWORD":pw,"PGSSLMODE":"verify-full"}
+    for name in ("SUPABASE_DB_URL","SUPABASE_DATABASE_URL","DATABASE_URL","POSTGRES_URL_NON_POOLING","SUPABASE_POSTGRES_URL","POSTGRES_URL"):
         raw=env.get(name)
         if not raw:continue
         try:
             p=urlsplit(raw);q=parse_qs(p.query,strict_parsing=True)
-            if (p.scheme not in ("postgres","postgresql") or p.hostname!=host or p.port not in (None,5432)
-                or p.path!="/postgres" or not p.username or not p.password or p.fragment
-                or q!={"sslmode":["verify-full"]}):continue
-            return {"PGHOST":host,"PGPORT":"5432","PGDATABASE":"postgres","PGUSER":unquote(p.username),
-                    "PGPASSWORD":unquote(p.password),"PGSSLMODE":"verify-full"}
+            user=unquote(p.username or "");pw=unquote(p.password or "")
+            if (p.scheme not in ("postgres","postgresql") or not target(p.hostname,p.port,user)
+                or p.path!="/postgres" or not pw or p.fragment or set(q)-{"sslmode"}
+                or q.get("sslmode",["verify-full"]) not in (["require"],["verify-ca"],["verify-full"])):continue
+            return result(p.hostname,user,pw)
         except (ValueError,TypeError):continue
-    if (env.get("PGHOST")==host and env.get("PGPORT","5432")=="5432" and env.get("PGDATABASE")=="postgres"
-        and env.get("PGUSER") and env.get("PGPASSWORD") and env.get("PGSSLMODE")=="verify-full"):
-        return {k:env[k] for k in ("PGHOST","PGDATABASE","PGUSER","PGPASSWORD","PGSSLMODE")}|{"PGPORT":"5432"}
+    try:
+        h=env.get("PGHOST");port=int(env.get("PGPORT","5432"));user=env.get("PGUSER")
+        if (target(h,port,user) and env.get("PGDATABASE")=="postgres" and env.get("PGPASSWORD")
+            and env.get("PGSSLMODE","verify-full") in ("require","verify-ca","verify-full")):
+            return result(h,user,env["PGPASSWORD"])
+    except (ValueError,TypeError):pass
+    # Supabase's documented dedicated project password, if it already exists in
+    # the exact canonical Runner configuration. Never substitute API/service keys.
+    if (env.get("SUPABASE_DB_PASSWORD") and str(env.get("SUPABASE_URL","")).rstrip("/")=="https://"+PROJECT+".supabase.co"
+        and all(not env.get(k) or env[k]==PROJECT for k in ("SUPABASE_PROJECT_REF","SUPABASE_PROJECT_ID"))
+        and env.get("SUPABASE_DB_USER","postgres")=="postgres"):
+        return result(host,"postgres",env["SUPABASE_DB_PASSWORD"])
+    return None
+def installed_psql(env,which=shutil.which):
+    p=which("psql")
+    if p:return p
+    # Do not install anything or scan disks. Exact standard vendor install paths.
+    for name in ("ProgramFiles","ProgramW6432"):
+        root=env.get(name)
+        if not root:continue
+        for version in ("18","17","16","15"):
+            p=Path(root)/"PostgreSQL"/version/"bin"/"psql.exe"
+            if p.is_file() and not p.is_symlink():return str(p)
     return None
 def psql(sql,exe,auth,seconds):
     # Remove other libpq service/options to make the target and TLS explicit.
@@ -81,7 +108,7 @@ def plan_index(x):
 def index_phase(allow,sql_text,env,run=psql,exe=None,now=time.time):
     result={"status":"not_checked","direct_credentials":False,"psql_available":False,
             "catalog_calls":0,"ddl_attempts":0,"plan_calls":0,"index_verified":False}
-    auth=direct_env(env);exe=exe if exe is not None else shutil.which("psql")
+    auth=direct_env(env);exe=exe if exe is not None else installed_psql(env)
     result.update(direct_credentials=auth is not None,psql_available=bool(exe))
     if not allow():result["status"]="deferred_pressure";return result
     if not auth or not exe:result["status"]="protected_direct_route_unavailable";return result
@@ -203,16 +230,43 @@ def still_protected(root,p,helper):
         c.execute("PRAGMA query_only=ON")
         row=c.execute("SELECT state,CASE WHEN length(payload)<=65536 THEN payload END FROM releases WHERE job=?",(p["job_id"],)).fetchone()
     return bool(row and row[0]=="protected" and isinstance(row[1],str) and json.loads(row[1])==p)
-def superseded(root,h,helper,valid,read,drive_read,allow):
+R2_ORIGIN="https://chicagoshining-r2-upload.joseph-t-logan.workers.dev"
+class ScopedR2Metadata:
+    def __init__(self,session,env):
+        self.session=session;self.calls=0
+        try:
+            p=urlsplit(str(env.get("R2_UPLOAD_WORKER_URL") or ""))
+            self.ready=(p.scheme=="https" and p.netloc==urlsplit(R2_ORIGIN).netloc
+                        and bool(str(env.get("R2_UPLOAD_WORKER_SECRET") or "").strip()))
+        except ValueError:self.ready=False
+        if self.ready:session.headers["x-pipeline-secret"]=str(env["R2_UPLOAD_WORKER_SECRET"]).strip()
+    def __call__(self,key):
+        if not self.ready:return False
+        if not re.fullmatch(r"studio/previews/[A-Za-z0-9_-]+/(?:jobs/[A-Za-z0-9_.-]+|current)\.mp4",key):return False
+        self.calls+=1
+        try:
+            r=self.session.get(R2_ORIGIN+"/lifecycle/object",params={"key":key},timeout=10,allow_redirects=False)
+            if r.status_code!=200 or len(r.content)>4096:return False
+            data=r.json();row=data.get("object") or {}
+            return (data.get("ok") is True and row.get("key")==key and type(row.get("size")) is int
+                    and row["size"]>0 and bool(row.get("etag")) and bool(row.get("uploaded")))
+        except Exception:return False
+UUID=re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
+RES_FIELDS="output_id,output_record_id,job_id,status_url,filename,sha256,size_bytes,drive_id"
+def superseded(root,h,helper,valid,read,drive_read,allow,r2_read=lambda k:False):
     scope=helper.PROTECTED_SCOPE;reasons={k:"not_checked" for k in scope}
+    replacement={k:"not_checked" for k in scope};old={k:"not_checked" for k in scope};survivor={k:"not_checked" for k in scope}
     result={"scope_count":len(scope),"scope_sha256":hashlib.sha256(json.dumps(sorted(scope),separators=(",",":")).encode()).hexdigest(),
-            "supabase_calls":0,"canonical_rows":0,"projected_bytes":0,"drive_metadata_calls":0,"local_bytes_read":0,"old_drive_verified":0,
-            "old_final_identity_verified":0,"drive_auth_attempts":0,"retirement_authority":False,"mutations":0}
+            "supabase_calls":0,"canonical_rows":0,"projected_bytes":0,"reservation_rows":0,"reservation_bytes":0,
+            "drive_metadata_calls":0,"local_bytes_read":0,"old_drive_verified":0,"old_local_verified":0,
+            "old_final_identity_verified":0,"replacement_provider_verified":0,"r2_metadata_calls":0,
+            "drive_auth_attempts":0,"retirement_authority":False,"mutations":0}
     def report(status):
         result["drive_auth_attempts"]=getattr(drive_read,"auth_attempts",0)
         result["drive_metadata_calls"]=getattr(drive_read,"metadata_calls",result["drive_metadata_calls"])
+        result["r2_metadata_calls"]=getattr(r2_read,"calls",result["r2_metadata_calls"])
         result.update(status=status,reason_counts=dict(collections.Counter(reasons.values())),
-                      cases=[{"job_sha256":k,"reason":reasons[k]} for k in sorted(scope)])
+                      cases=[{"job_sha256":k,"reason":reasons[k],"replacement":replacement[k],"old":old[k],"survivor":survivor[k]} for k in sorted(scope)])
         return result
     if not allow():return report("deferred_pressure")
     candidates,reasons=helper.protected_candidates(root,h,scope,valid)
@@ -223,59 +277,133 @@ def superseded(root,h,helper,valid,read,drive_read,allow):
     if not unique:return report("no_unique_candidates")
     if not allow():return report("deferred_pressure")
     requested={p["output_id"] for p in unique.values()}
-    q="platform_outputs?"+urlencode({"airtable_record_id":"in.("+",".join(sorted(requested))+")","select":helper.PROTECTED_COLUMNS,"limit":"25"})
+    q="platform_outputs?"+urlencode({"airtable_record_id":"in.("+",".join(sorted(requested))+")","select":"id,"+helper.PROTECTED_COLUMNS,"limit":"25"})
     result["supabase_calls"]=1;result["projected_bytes"]=None
     try:
         rows=read(q);n=len(json.dumps(rows,separators=(",",":")).encode())
         if not isinstance(rows,list) or len(rows)>len(requested) or n>=65536:return report("protected_projection")
         idx={}
-        fields=set("airtable_record_id,remotion_job_id,final_file_url,final_file_storage_status,studio_preview_url,drive_id,preview_key".split(","))
+        fields=set("id,airtable_record_id,remotion_job_id,final_file_url,final_file_storage_status,studio_preview_url,drive_id,preview_key".split(","))
         for row in rows:
-            if not isinstance(row,dict) or set(row)!=fields or row["airtable_record_id"] not in requested or row["airtable_record_id"] in idx:return report("protected_projection")
+            if (not isinstance(row,dict) or set(row)!=fields or row["airtable_record_id"] not in requested or row["airtable_record_id"] in idx
+                or not isinstance(row["id"],str) or not UUID.fullmatch(row["id"])):return report("protected_projection")
             idx[row["airtable_record_id"]]=row
+        if len({r["id"] for r in idx.values()})!=len(idx):return report("protected_projection")
         result.update(canonical_rows=len(rows),projected_bytes=n)
     except Exception:return report("protected_projection_unavailable")
     deadline=time.monotonic()+MAX_LOCAL_SECONDS
+    # Classify every canonical owner before any provider request; old proof is
+    # independent so even a missing replacement remains explicitly protected.
+    for k,p in unique.items():
+        why=current_reason(idx.get(p["output_id"]),p,helper)
+        replacement[k]=why or "distinct_replacement_pointer"
+        reasons[k]=why or "old_evidence_not_checked"
+    eligible={};owner_before={};provider_stopped=False
     for k,p in sorted(unique.items()):
-        if not allow() or time.monotonic()>deadline:reasons[k]="deferred_pressure_or_time";break
-        row=idx.get(p["output_id"])
-        why=current_reason(row,p,helper)
-        if why:reasons[k]=why;continue
+        if not allow() or time.monotonic()>deadline:
+            old[k]="deferred_pressure_or_time";break
         try:
             before=owner_snapshot(root,p,helper)
-            if before is None or not still_protected(root,p,helper):reasons[k]="owner_or_spool_changed";continue
+            if before is None or not still_protected(root,p,helper):old[k]="owner_or_spool_changed";continue
             f=root/"Remotion_Renderer/out"/p["filename"]
-            if snapshot_file(f,helper)[2]!=p["size_bytes"]:reasons[k]="local_size_mismatch";continue
-            if p["size_bytes"]>MAX_LOCAL_BYTES-result["local_bytes_read"]:reasons[k]="deferred_local_budget";continue
-            if not allow():reasons[k]="deferred_pressure";break
+            # No content download; hash retained local bytes once within budget.
+            reason,n=hash_final(f,p,helper,allow,MAX_LOCAL_BYTES-result["local_bytes_read"],deadline)
+            result["local_bytes_read"]+=n;old[k]=reason
+            if reason!="local_identity_verified":continue
+            result["old_local_verified"]+=1
+            if not allow() or time.monotonic()>deadline:old[k]="local_verified_provider_deferred";break
             result["drive_metadata_calls"]+=1
             d=drive_read(p["drive_file_id"])
             if not (isinstance(d,dict) and d.get("id")==p["drive_file_id"] and d.get("trashed") is False
                     and str(d.get("size"))==str(p["size_bytes"]) and d.get("md5Checksum")==p["drive_md5"]
                     and d.get("sha256Checksum")==p["sha256"]):
-                reasons[k]="old_drive_identity_unverified";continue
+                old[k]="local_verified_old_drive_identity_unverified";continue
             result["old_drive_verified"]+=1
-            reason,n=hash_final(f,p,helper,allow,MAX_LOCAL_BYTES-result["local_bytes_read"],deadline)
-            result["local_bytes_read"]+=n
-            if reason!="local_identity_verified":reasons[k]=reason;continue
             if owner_snapshot(root,p,helper)!=before or not still_protected(root,p,helper):
-                reasons[k]="owner_or_spool_changed";continue
+                old[k]="owner_or_spool_changed";continue
             result["old_final_identity_verified"]+=1
-            reasons[k]="old_final_and_drive_verified_requires_dependency_cas"
+            old[k]="old_local_and_drive_verified"
+            if replacement[k]=="distinct_replacement_pointer":
+                eligible[k]=idx[p["output_id"]];owner_before[k]=before
         except DriveReadError as exc:
-            reasons[k]=exc.reason
+            old[k]=exc.reason
+            if exc.stop:
+                provider_stopped=True
+                for j in unique:
+                    if old[j]=="not_checked":old[j]="deferred_provider_failure"
+                break
+        except FileNotFoundError:old[k]="local_final_or_owner_missing"
+        except Exception:old[k]="protected_metadata_or_local_unverified"
+    # The second exact indexed reservation projection is only necessary when
+    # the old retained bytes were verified and the replacement pointer differs.
+    # No fallback scan, widening, or retries.
+    def summarize():
+        for k in unique:
+            if replacement[k]!="distinct_replacement_pointer":reasons[k]=replacement[k]
+            elif old[k]!="old_local_and_drive_verified":reasons[k]=old[k]
+            elif survivor[k]!="replacement_drive_and_r2_metadata_verified":reasons[k]=survivor[k] if survivor[k]!="not_checked" else "old_verified_replacement_provider_pending"
+            else:reasons[k]="artifact_evidence_verified_dependency_cas_required"
+    if not eligible or provider_stopped or not allow() or time.monotonic()>deadline:
+        summarize();return report("evidence_only")
+    pairs="("+",".join("and(output_id.eq."+r["id"]+",job_id.eq."+r["remotion_job_id"]+")" for r in sorted(eligible.values(),key=lambda r:r["id"]))+")"
+    q="studio_r5_final_artifact_reservations?"+urlencode({"or":pairs,"select":RES_FIELDS,"limit":"25"})
+    result["supabase_calls"]+=1;result["reservation_bytes"]=None
+    for k in eligible:survivor[k]="replacement_reservation_unverified"
+    try:
+        rows=read(q);n=len(json.dumps(rows,separators=(",",":")).encode())
+        if not isinstance(rows,list) or len(rows)>len(eligible) or n>=65536:raise ValueError("reservation_scope")
+        expected={(r["id"],r["remotion_job_id"]):k for k,r in eligible.items()};reserved={}
+        for row in rows:
+            if (not isinstance(row,dict) or set(row)!=set(RES_FIELDS.split(",")) or (row["output_id"],row["job_id"]) not in expected
+                or (row["output_id"],row["job_id"]) in reserved):raise ValueError("reservation_scope")
+            reserved[(row["output_id"],row["job_id"])]=row
+        result.update(reservation_rows=len(rows),reservation_bytes=n)
+    except Exception:
+        summarize();return report("protected_reservation_unavailable")
+    for k,r in sorted(eligible.items()):
+        if not allow() or time.monotonic()>deadline:survivor[k]="replacement_deferred_pressure_or_time";break
+        rr=reserved.get((r["id"],r["remotion_job_id"]));p=unique[k];job=r["remotion_job_id"]
+        if not rr:survivor[k]="replacement_reservation_missing";continue
+        if (rr["output_record_id"]!=r["airtable_record_id"] or rr["drive_id"]!=r["drive_id"] or
+            not isinstance(rr["filename"],str) or not re.fullmatch("managed-v1-"+re.escape(job)+r"-[a-f0-9]{32}\.mp4",rr["filename"]) or
+            not isinstance(rr["sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",rr["sha256"]) or
+            type(rr["size_bytes"]) is not int or not 0<rr["size_bytes"]<=2147483648 or
+            rr["status_url"] not in ("https://render.chicagoshining.com/status/"+job,"http://127.0.0.1:3333/status/"+job)):
+            survivor[k]="replacement_reservation_mismatch";continue
+        try:
+            result["drive_metadata_calls"]+=1
+            d=drive_read(r["drive_id"])
+            if not (isinstance(d,dict) and d.get("id")==r["drive_id"] and d.get("trashed") is False
+                    and str(d.get("size"))==str(rr["size_bytes"]) and d.get("sha256Checksum")==rr["sha256"]
+                    and isinstance(d.get("md5Checksum"),str) and re.fullmatch(r"[a-f0-9]{32}",d["md5Checksum"])):
+                survivor[k]="replacement_drive_identity_unverified";continue
+            if not allow() or time.monotonic()>deadline:survivor[k]="replacement_r2_deferred";break
+            result["r2_metadata_calls"]+=1
+            if not r2_read(r["preview_key"]):survivor[k]="replacement_r2_metadata_unverified";continue
+            if owner_snapshot(root,p,helper)!=owner_before[k] or not still_protected(root,p,helper):
+                survivor[k]="owner_or_spool_changed";continue
+            result["replacement_provider_verified"]+=1
+            survivor[k]="replacement_drive_and_r2_metadata_verified"
+        except DriveReadError as exc:
+            survivor[k]="replacement_provider_"+exc.reason
             if exc.stop:break
-        except FileNotFoundError:reasons[k]="local_final_or_owner_missing"
-        except Exception:reasons[k]="protected_metadata_or_local_unverified"
-    return report("evidence_only")
+        except Exception:survivor[k]="replacement_provider_or_owner_unverified"
+    summarize();return report("evidence_only")
 def main():
     helper=load_helper(sys.argv[1]);sql=Path(sys.argv[2]).read_text()
     if len(sys.argv)==4 and sys.argv[3]=="--self-test":
         from datetime import datetime
         e={"SUPABASE_DB_URL":"postgresql://u:p@db."+PROJECT+".supabase.co:5432/postgres?sslmode=verify-full"}
-        assert direct_env(e) and not direct_env({"SUPABASE_DB_URL":e["SUPABASE_DB_URL"].replace("verify-full","require")})
+        assert direct_env(e) and direct_env({"SUPABASE_DB_URL":e["SUPABASE_DB_URL"].replace("verify-full","require")})["PGSSLMODE"]=="verify-full"
+        assert not direct_env({"SUPABASE_DB_URL":e["SUPABASE_DB_URL"].replace("verify-full","disable")})
+        pool="postgresql://postgres."+PROJECT+":p@aws-0-us-east-1.pooler.supabase.com:5432/postgres"
+        assert direct_env({"DATABASE_URL":pool})["PGSSLMODE"]=="verify-full"
+        assert not direct_env({"DATABASE_URL":pool.replace(":5432",":6543")})
+        assert not direct_env({"DATABASE_URL":pool.replace("postgres."+PROJECT,"postgres.wrong")})
+        assert direct_env({"SUPABASE_DB_PASSWORD":"fixture-only","SUPABASE_URL":"https://"+PROJECT+".supabase.co"})["PGUSER"]=="postgres"
+        assert not direct_env({"SUPABASE_DB_PASSWORD":"fixture-only","SUPABASE_URL":"https://other.supabase.co"})
         assert not direct_env({"SUPABASE_DB_URL":e["SUPABASE_DB_URL"].replace(PROJECT,"other")})
-        now=lambda:datetime.fromisoformat("2027-01-01T23:00:00+00:00").timestamp()
+        now=lambda:datetime.fromisoformat("2027-01-02T02:58:00+00:00").timestamp()
         c={"database_ok":True,"column_ok":True,"version":170001,"table_bytes":50000,"competing_builds":0,"competing_locks":0,"long_transactions":0,"connections":2,"max_connections":160,"target_exists":False,"leading_count":0}
         post={**c,"target_exists":True,"target_valid":True,"leading_count":1}
         outcomes=iter((json.dumps(c),"",json.dumps(post),json.dumps([{"Plan":{"Plans":[{"Index Name":INDEX}]}}])))
@@ -310,7 +438,7 @@ def main():
             with sqlite3.connect(db) as conn:
                 conn.execute("CREATE TABLE releases(job text primary key,state text,payload text)")
                 conn.execute("INSERT INTO releases VALUES(?,?,?)",(job,"protected",json.dumps(p)))
-            row={"airtable_record_id":rec,"remotion_job_id":current,"final_file_storage_status":"Uploaded",
+            row={"id":"11111111-1111-1111-1111-111111111111","airtable_record_id":rec,"remotion_job_id":current,"final_file_storage_status":"Uploaded",
                  "drive_id":"new-drive-123456","preview_key":"studio/previews/new",
                  "final_file_url":"https://drive.google.com/file/d/new-drive-123456/view","studio_preview_url":"https://media.chicagoshining.com/studio/previews/new"}
             d={"id":p["drive_file_id"],"trashed":False,"size":str(len(b)),"md5Checksum":p["drive_md5"],"sha256Checksum":p["sha256"]}
@@ -318,14 +446,24 @@ def main():
             try:
                 helper.PROTECTED_SCOPE=frozenset([key])
                 helper.protected_candidates=lambda *a:({key:p},{key:"not_checked"})
-                result=superseded(root,{},helper,lambda x:True,lambda q:[row],lambda i:d,lambda:True)
-                assert result["old_final_identity_verified"]==1 and result["drive_metadata_calls"]==1 and not result["retirement_authority"] and result["mutations"]==0
-                result=superseded(root,{},helper,lambda x:True,lambda q:[{**row,"remotion_job_id":job}],lambda i:d,lambda:True)
-                assert result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==0
-                result=superseded(root,{},helper,lambda x:True,lambda q:[row],lambda i:{**d,"trashed":True},lambda:True)
-                assert result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==1
+                rr={"output_id":row["id"],"output_record_id":rec,"job_id":current,
+                    "status_url":"http://127.0.0.1:3333/status/"+current,"filename":"managed-v1-"+current+"-"+"d"*32+".mp4",
+                    "sha256":"e"*64,"size_bytes":100,"drive_id":row["drive_id"]}
+                replacement_meta={"id":row["drive_id"],"trashed":False,"size":"100","sha256Checksum":"e"*64,"md5Checksum":"a"*32}
+                def read(q):return [row] if q.startswith("platform_outputs?") else [rr]
+                def provider(i):return d if i==p["drive_file_id"] else replacement_meta
+                result=superseded(root,{},helper,lambda x:True,read,provider,lambda:True,lambda k:True)
+                assert result["old_final_identity_verified"]==1 and result["old_local_verified"]==1
+                assert result["replacement_provider_verified"]==1 and result["drive_metadata_calls"]==2 and result["supabase_calls"]==2
+                assert result["r2_metadata_calls"]==1 and not result["retirement_authority"] and result["mutations"]==0
+                result=superseded(root,{},helper,lambda x:True,lambda q:[{**row,"remotion_job_id":job}],provider,lambda:True)
+                assert result["old_final_identity_verified"]==1 and result["replacement_provider_verified"]==0 and result["supabase_calls"]==1
+                result=superseded(root,{},helper,lambda x:True,read,lambda i:{**d,"trashed":True},lambda:True)
+                assert result["old_local_verified"]==1 and result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==1 and result["supabase_calls"]==1
+                result=superseded(root,{},helper,lambda x:True,read,provider,lambda:True,lambda k:False)
+                assert result["replacement_provider_verified"]==0 and result["old_final_identity_verified"]==1 and result["r2_metadata_calls"]==1
                 (ledger/(job+".intent.json")).write_text("{}")
-                result=superseded(root,{},helper,lambda x:True,lambda q:[row],lambda i:d,lambda:True)
+                result=superseded(root,{},helper,lambda x:True,read,provider,lambda:True)
                 assert result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==0
             finally:
                 helper.PROTECTED_SCOPE=old_scope;helper.protected_candidates=old_candidates
@@ -352,7 +490,7 @@ def main():
     if os.name!="nt" or len(sys.argv)<3 or sys.argv[3:] not in ([],["--superseded-only"]):raise RuntimeError("windows_host_scope")
     root=Path.cwd()/"Services";run=root/"pipeline-runner/service"
     sys.path.insert(0,str(run))
-    receipt={"schema":1,"index":{"status":"bootstrap_unavailable"},"superseded":None}
+    receipt={"schema":1,"index":{"status":"bootstrap_unavailable"},"superseded":None,"governor_admitted":False}
     try:
         from dotenv import load_dotenv, dotenv_values
         if not (run/".env").is_file():raise RuntimeError("runner_env_missing")
@@ -368,9 +506,12 @@ def main():
             receipt["index"]["status"]="protected_canonical_authority"
         elif not governor.enabled() or not governor.database_path().is_file():
             receipt["index"]["status"]="protected_governor"
+        elif not fast_release_allowed(governor.snapshot()):
+            receipt["index"]["status"]="deferred_pressure_new_observation"
         else:
             with governor.resource_slot("qa_artifact_release",limit=1,wait_seconds=0):
                 allow=lambda:fast_release_allowed(governor.snapshot())
+                receipt["governor_admitted"]=True
                 # Confirm renderer health before either protected phase, never restart.
                 req=urllib.request.Request("http://127.0.0.1:3333/health")
                 with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=15) as r:
@@ -385,11 +526,12 @@ def main():
                 if receipt["index"]["ddl_attempts"] and not receipt["index"]["index_verified"]:
                     receipt["superseded"]={"status":"deferred_index_reconciliation"}
                 else:
-                    with requests.Session() as session:
-                        session.trust_env=False
-                        drive=ScopedDriveMetadata(session,dotenv_values(run/".env"))
-                        receipt["superseded"]=superseded(root,h,helper,valid,lambda q:_rest(settings,q,"GET"),drive,allow)
+                    with requests.Session() as session,requests.Session() as r2session:
+                        session.trust_env=False;r2session.trust_env=False
+                        cfg=dotenv_values(run/".env");drive=ScopedDriveMetadata(session,cfg);r2=ScopedR2Metadata(r2session,cfg)
+                        receipt["superseded"]=superseded(root,h,helper,valid,lambda q:_rest(settings,q,"GET"),drive,allow,r2)
     except Exception as e:
         receipt["error_class"]=type(e).__name__
+        if type(e).__name__=="AdmissionDeferred":receipt["index"]["status"]="deferred_slot_no_phases"
     print("EFFICIENCY6124_ACTIVATION="+json.dumps(receipt,separators=(",",":")),flush=True)
 if __name__=="__main__":main()
