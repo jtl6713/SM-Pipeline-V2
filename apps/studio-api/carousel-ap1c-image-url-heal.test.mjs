@@ -8,7 +8,7 @@ import {
   carouselAp1cMediaDecision, carouselAp1cApprovalReason, studioHealIgCarouselAp1cImageUrl,publicJpegAvailable,verifyPublicSources,exactExternalHeadR2Proof,externalPriorityCandidates,AP1C_PUBLIC_HEAD_TTL_MS,
 } from "./carousel-ap1c-image-url-heal.mjs";
 import { deskHealOutputFilter } from "./supabase-pipeline-reads.mjs";
-import { AP1C_PUBLIC_HEAD_OBSERVATIONS,AP1C_PUBLIC_HEAD_PRIORITY } from "./carousel-ap1c-external-head-5787.mjs";
+import { AP1C_PUBLIC_HEAD_OBSERVATIONS,AP1C_PUBLIC_HEAD_PRIORITY,AP1C_EXACT_CASE_PUBLIC_HEADS } from "./carousel-ap1c-external-head-5787.mjs";
 import { LEGACY_ORIGIN_ROSTER, LEGACY_ORIGIN_PUBLIC_HEADS, legacyOriginPriorities, legacyOriginAdvance, legacyOriginSettlement, legacyOriginHead } from "./carousel-legacy-origin-4874.mjs";
 
 const sticky = {
@@ -487,4 +487,14 @@ test('exact #10006 changed evidence retries pre-write failure once, then exact #
  await studioHealIgCarouselAp1cImageUrl(env,opts);assert.match(reads[0],/output_number=in\.\(10006\)/);assert.equal(cursor.exact_alias_10006_evidence_v2,true);
  await studioHealIgCarouselAp1cImageUrl(env,opts);assert.match(reads[1],/output_number=in\.\(8059\)&airtable_record_id=eq\.rec2vayWtSoOmPps3/);assert.match(reads[1],/AP1C%20slide-set%20mismatch/);assert.equal(cursor.exact_count_8059,'attempted');
  await studioHealIgCarouselAp1cImageUrl(env,opts);assert.match(reads[2],/output_number=gt\.9000/);
+});
+
+test('exact current independent public HEAD proof covers seven distinct approved source objects; only #8059 exact first watermarked cover is allowed',async()=>{
+ assert.equal(AP1C_EXACT_CASE_PUBLIC_HEADS.length,7);assert.equal(new Set(AP1C_EXACT_CASE_PUBLIC_HEADS.map(p=>p.etag)).size,7);
+ const at=Math.max(...AP1C_EXACT_CASE_PUBLIC_HEADS.map(p=>p.checkedAt))+1000;
+ for(const p of AP1C_EXACT_CASE_PUBLIC_HEADS){const id=p.number===8059?'rec2vayWtSoOmPps3':'recSbBoXbYtlYSZ1w',key=new URL(p.url).pathname.slice(1),bucket={head:async()=>({key,etag:p.etag,size:p.size,httpMetadata:{contentType:'image/jpeg'}})};
+  assert.equal(await exactExternalHeadR2Proof(bucket,{output_number:p.number,airtable_record_id:id},p.url,at,AP1C_EXACT_CASE_PUBLIC_HEADS),true);
+  assert.equal(await exactExternalHeadR2Proof(bucket,{output_number:8060,airtable_record_id:id},p.url,at,AP1C_EXACT_CASE_PUBLIC_HEADS),false);
+  assert.equal(await exactExternalHeadR2Proof(bucket,{output_number:p.number,airtable_record_id:id},p.url,at+AP1C_PUBLIC_HEAD_TTL_MS,AP1C_EXACT_CASE_PUBLIC_HEADS),false);
+ }
 });
