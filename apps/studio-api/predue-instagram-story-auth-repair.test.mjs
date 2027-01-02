@@ -54,6 +54,35 @@ test("native sweep requires reservation, owner and full canonical readback",asyn
  assert.equal((await runPreDueStoryAuthRepair(env,args)).repaired.length,0);assert.equal(writes,1);
 });
 
+test("production default REST is registered and reaches bounded inventory and guarded CAS (no real network)",async()=>{
+ const e=entry(),calls=[];const oldFetch=globalThis.fetch;
+ const env={STUDIO_MEDIA:{},SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"hermetic-test"};
+ try{
+  globalThis.fetch=async(raw,options)=>{
+   const uri=new URL(raw);calls.push({uri,method:options.method});
+   assert.equal(uri.hostname,"example.supabase.co");assert.equal(uri.pathname,"/rest/v1/platform_outputs");
+   if(options.method==="GET"){
+    assert.equal(uri.searchParams.get("limit"),"4");
+    assert.equal(uri.searchParams.get("select"),"airtable_record_id,output_number");
+    assert.equal(uri.searchParams.get("error_messages->>IG_Story_Status"),"eq.Failed");
+    return new Response(JSON.stringify([{airtable_record_id:id,output_number:10619}]));
+   }
+   assert.equal(options.method,"PATCH");assert.equal(uri.searchParams.get("airtable_record_id"),"eq."+id);
+   assert.ok(uri.searchParams.get("error_messages").startsWith("eq."));
+   const p=JSON.parse(options.body);assert.equal(p.publish_status,"Ready to Publish");
+   assert.equal(p.studio_scheduled_at,due);assert.equal(p.scheduled_post_date,undefined);
+   assert.equal(p.error_messages.IG_Story_Attempt_Count,1);assert.equal(p.error_messages.Studio_Publish_Dispatch_Count,2);
+   Object.assign(e.row,p);
+   return new Response(JSON.stringify([{airtable_record_id:id,publish_status:p.publish_status,studio_scheduled_at:p.studio_scheduled_at}]));
+  };
+  const result=await runPreDueStoryAuthRepair(env,{now:()=>now,lock:async(_id,fn)=>fn(),
+   read:async()=>structuredClone(e),reservation:async()=>lane(),readProfile:async()=>({id:profile}),
+   readSettings:async()=>({}),verifyAccount:async()=>({ok:true,account})});
+  assert.equal(result.status,"repaired");assert.equal(result.repaired.length,1);
+  assert.deepEqual(calls.map(x=>x.method),["GET","PATCH"]);assert.equal(result.provider_publish_calls,0);
+ }finally{globalThis.fetch=oldFetch;}
+});
+
 test("live native reservation gate distinguishes lock owner, quarantine, missing and mismatch; no bypass",()=>{
  const e=entry();
  assert.equal(storyReservationGate(e,lane()).ok,true);
