@@ -80,14 +80,30 @@ export async function verifyStoryRecoveryAccount({profile,settings,fetcher=fetch
   } catch { return REJECT("story_provider_auth_still_blocked"); }
 }
 
-function committedStoryReservation(entry,lane) {
+export function storyReservationGate(entry,lane) {
   const r=entry?.row;
-  if(!r||lane?.lock?.owner_operation_id||(lane?.active_reservation&&lane.active_reservation.committed!==true)
-      || !freshVideoReservationMatches(entry,lane))return false;
-  return lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id
-    &&x.output_type===r.platform_output_type&&x.content_item_id===r.content_item_airtable_id
+  if(!r||lane?.ok!==true)return REJECT("story_schedule_lane_unavailable");
+  if(lane.bypass)return REJECT("story_schedule_lane_bypassed");
+  if(lane.quarantine)return REJECT("story_schedule_lane_quarantined");
+  if(lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!=="instagram"||!Array.isArray(lane.recent_reservations))
+    return REJECT("story_schedule_lane_identity_unverified");
+  if(lane.lock?.owner_operation_id){
+    if(lane.lock.lease_expired!==true)return REJECT("story_schedule_active_owner");
+    return REJECT(lane.lock.external_commit_possible===true||["Verifying","Recovery Required"].includes(lane.lock.state)
+      ?"story_schedule_expired_owner_commit_ambiguous":"story_schedule_expired_owner_pending_native_release");
+  }
+  if(lane.active_reservation&&lane.active_reservation.committed!==true)
+    return REJECT("story_schedule_uncommitted_active_reservation");
+  const owned=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
+  if(!owned.length)return REJECT(lane.recent_reservations.length>=512?"story_schedule_target_missing_full_recent_index":"story_schedule_target_missing_recent_index");
+  const exact=owned.filter(x=>x.output_type===r.platform_output_type&&x.content_item_id===r.content_item_airtable_id
     &&ms(x.scheduled_iso)===ms(r.scheduled_post_date)&&text(x.reservation_id).startsWith(r.airtable_record_id+"::")
-    &&Number.isSafeInteger(x.fencing_generation)&&x.fencing_generation>0&&Number.isFinite(ms(x.committed_timestamp))).length===1;
+    &&Number.isSafeInteger(x.fencing_generation)&&x.fencing_generation>0&&Number.isFinite(ms(x.committed_timestamp)));
+  if(exact.length!==1||!freshVideoReservationMatches(entry,lane))return REJECT("story_schedule_exact_commit_mismatch");
+  return {ok:true};
+}
+export function committedStoryReservation(entry,lane) {
+  return storyReservationGate(entry,lane).ok;
 }
 function exactFilter(key,value) {
   return "&"+key+(value==null?"=is.null":"=eq."+encodeURIComponent(typeof value==="object"?JSON.stringify(value):String(value)));
@@ -153,23 +169,31 @@ export async function runPreDueStoryAuthRepair(env,{
     const id=item.airtable_record_id;
     if(!RECORD.test(id||"")||!healthy()||seen.has(id))continue;
     seen.add(id);
+    let stage="output_lease";
     try {
       const result=await lock(id,async()=>{
+        stage="canonical_read";
         const entry=await read(id),g=storyAuthRepairGate(entry,now());
         if(!g.ok)return g;
-        const lane=await reservation(entry);
-        if(!committedStoryReservation(entry,lane))return REJECT("story_schedule_authority_unverified");
+        stage="reservation_read";
+        const lane=await reservation(entry),authority=storyReservationGate(entry,lane);
+        if(!authority.ok)return authority;
+        stage="profile_read";
         const profile=await readProfile(entry.profileId,entry.profileUuid);
         if(profile?.id!==entry.profileId)return REJECT("story_owning_profile_unverified");
+        stage="settings_read";
         const settings=await readSettings(["META_GRAPH_API_ACCESS_TOKEN","META_GRAPH_API_VERSION","INSTAGRAM_BUSINESS_ACCOUNT_ID"],profile);
+        stage="account_get";
         const account=await verifyAccount({profile,settings});
         if(!account.ok)return account;
         if(!healthy())return REJECT("story_repair_capacity_unavailable");
         const built=buildStoryAuthRepair(entry,account.account,now());
         if(!built)return REJECT("story_compact_cas_unavailable");
+        stage="compact_cas";
         const saved=await rest(built.query,{method:"PATCH",body:built.body,headers:{Prefer:"return=representation"}});
         if(!Array.isArray(saved)||saved.length!==1||saved[0].airtable_record_id!==id
           ||saved[0].publish_status!=="Ready to Publish"||ms(saved[0].studio_scheduled_at)!==g.due)return REJECT("story_repair_cas_miss");
+        stage="independent_readback";
         const v=await read(id),b=v?.row?.error_messages;
         if(!b||!sameJson(b[STORY_AUTH_REPAIR],built.receipt)||!sameJson(b,built.body.error_messages)
            ||ms(v.row.scheduled_post_date)!==g.due||ms(v.row.studio_scheduled_at)!==g.due
@@ -179,7 +203,7 @@ export async function runPreDueStoryAuthRepair(env,{
       });
       if(result?.ok)repaired.push({output_record_id:id,output_number:item.output_number});
       else blocked.push({output_record_id:id,output_number:item.output_number,reason:result?.reason||"story_repair_deferred"});
-    }catch{blocked.push({output_record_id:id,output_number:item.output_number,reason:"story_repair_unavailable"});}
+    }catch{blocked.push({output_record_id:id,output_number:item.output_number,reason:"story_"+stage+"_unavailable"});}
   }
   return {status:repaired.length?"repaired":"no_verified_repair",repaired,blocked,provider_publish_calls:0};
 }
