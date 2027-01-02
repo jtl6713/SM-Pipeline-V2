@@ -17,3 +17,4 @@ Jan 1 exact 21 superseded evidence corrected provider route only; no index repla
 Jan 2 bounded verified direct or session index admission and exact 21 superseded survivor evidence only; no deletion or restart.
 Jan 2 Windows native handle identity correction; exact 21 superseded-only evidence, no index replay, release, deletion or restart.
 Jan 2 exact 21 selected-photo reservation evidence only; one indexed projection, no old rehash, index replay, release, deletion or restart.
+Jan 2 post-6222 deployed 8f24da60 physical-only receipt observation; no claim, protected cohort replay, database/provider network calls, release, deletion or restart.
