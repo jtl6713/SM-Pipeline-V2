@@ -4,6 +4,7 @@ import collections, hashlib, json, os, re, shutil, sqlite3, stat, subprocess, sy
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, unquote, parse_qs
 import importlib.util
+from contextlib import closing
 
 PROJECT="vkwvscgisqsbuwagdvtb"
 INDEX="platform_outputs_remotion_job_id_6124_idx"
@@ -278,7 +279,7 @@ def owner_snapshot(root,p,helper):
     return (snapshot_file(owner,helper),v["nonce"],private.stat().st_ino)
 def still_protected(root,p,helper):
     db=root/"pipeline-runner/service/logs/remotion-release-3498.sqlite3";helper.safe(db)
-    with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=3) as c:
+    with closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=3)) as c:
         c.execute("PRAGMA query_only=ON")
         row=c.execute("SELECT state,CASE WHEN length(payload)<=65536 THEN payload END FROM releases WHERE job=?",(p["job_id"],)).fetchone()
     return bool(row and row[0]=="protected" and isinstance(row[1],str) and json.loads(row[1])==p)
@@ -498,7 +499,7 @@ def main():
             p={"job_id":job,"output_id":rec,"filename":f.name,"size_bytes":len(b),"sha256":hashlib.sha256(b).hexdigest(),
                "drive_md5":hashlib.md5(b,usedforsecurity=False).hexdigest(),"drive_file_id":"old-drive-123456","preview_key":"studio/previews/old"}
             (ledger/(job+".owner.json")).write_text(json.dumps({"schema":1,"jobId":job,"nonce":"f"*32}))
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("CREATE TABLE releases(job text primary key,state text,payload text)")
                 conn.execute("INSERT INTO releases VALUES(?,?,?)",(job,"protected",json.dumps(p)))
             row={"id":"11111111-1111-1111-1111-111111111111","airtable_record_id":rec,"remotion_job_id":current,"final_file_storage_status":"Uploaded",
