@@ -1,8 +1,8 @@
 // New Studio home (#6221). One read per open, update or finished action; no polling.
 // A profile can be changed only when the server says so (can_edit). It refuses every other one.
-import { homeViews, sentWords } from "./home.js?v=2.5.2";
-import { measure, putPart, sendVideo } from "./upload.js?v=2.5.2";
-import { scriptStudio } from "./script.js?v=2.5.2";
+import { homeViews, sentWords } from "./home.js?v=2.5.3";
+import { measure, putPart, sendVideo } from "./upload.js?v=2.5.3";
+import { scriptStudio } from "./script.js?v=2.5.3";
 export const TYPES = [
   ["refresh", "Refresh pipeline", "Photos are ready", "studio"],
   ["new", "New ideas", "Will likely need new assets", "studio"],
@@ -283,7 +283,7 @@ if (typeof document !== "undefined") {
   const main = document.getElementById("main"), plan = document.getElementById("plan");
   const bar = el("div", { class: "bar-pick", hidden: "" });
   main.after(bar);
-  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, script: null, offer: false, find: null, searches: {}, page: "home", at: "", works: null, upload: null, can: new Set(), shown: [], pick: "" };
+  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, script: null, offer: false, find: null, searches: {}, page: "home", at: "", works: null, posts: null, watch: "", player: null, upload: null, can: new Set(), shown: [], pick: "" };
   // A preview of each plan on this device only. Private windows can refuse storage.
   try { state.pro = localStorage.getItem("studio-plan") === "pro"; } catch {}
   const frame = () => {
@@ -317,7 +317,15 @@ if (typeof document !== "undefined") {
   };
   // Progress is a separate small read. If it fails, the rest of the page still works.
   const readWorks = async () => { const seen = await getWorks().catch(() => null); state.works = seen || (state.works && Date.now() - Date.parse(state.works.generated_at) < 300000 ? state.works : null); };
-  const load = async () => { try { [state.data] = await Promise.all([getHome(), readWorks()]); draw(); return true; } catch (error) { fail(error); return false; } };
+  // The posts of the video on screen. A failed read keeps what was known.
+  const readPosts = async () => {
+    const id = state.at, row = state.page === "video" && [...(state.works?.works || []), ...(state.works?.ready || [])].find(item => item.id === id && item.posts);
+    if (!row) return;
+    const seen = await call(`/api/next/works/${id}/posts`).catch(() => null);
+    if (seen && state.at === id) state.posts = { id, rows: seen.posts };
+  };
+  const playing = () => Boolean(state.player?.isConnected && !state.player.paused && !state.player.ended);
+  const load = async () => { try { [state.data] = await Promise.all([getHome(), readWorks()]); await readPosts(); draw(); return true; } catch (error) { fail(error); return false; } };
   const work = async run => {
     if (state.busy) return;
     state.busy = true; draw();
@@ -361,7 +369,7 @@ if (typeof document !== "undefined") {
     clearTimeout(following);
     following = setTimeout(async () => {
       const seen = ["home", "video", "ready"].includes(state.page) && !document.hidden && !state.script && !state.draft && !state.find && !state.busy;
-      if (seen && state.works?.works.some(row => !row.problem)) { await readWorks(); if (!state.busy && !state.script && !state.draft && !state.find) draw(); }
+      if (seen && state.works?.works.some(row => !row.problem)) { await readWorks(); await readPosts(); if (!playing() && !state.busy && !state.script && !state.draft && !state.find) draw(); }
       follow();
     }, 30000);
   };
@@ -372,18 +380,20 @@ if (typeof document !== "undefined") {
     readPage();
     if (!state.data) return;
     state.script?.close(); state.script = null; state.draft = null; state.find = null; state.asking = false; if (state.moving) state.moving = false; else state.note = null;
+    if (state.page !== "video") { state.player?.pause(); state.player = null; state.watch = ""; }
     draw(); scrollTo(0, 0);
+    if (state.page === "video") readPosts().then(() => { if (state.page === "video" && idle()) draw(); });
   });
   addEventListener("popstate", () => { if (state.script) { state.script.close(); state.script = null; draw(); } });
   // A page left open, or kept by the iPhone home screen, would miss new releases.
   // It reloads when the user comes back, but never over something in progress.
   const mine = new URL(import.meta.url).searchParams.get("v");
   let checked = Date.now();
-  const idle = () => !(state.upload && !state.upload.error) && !state.draft && !state.script && !state.find && !state.ticked.size && !state.busy;
+  const idle = () => !playing() && !(state.upload && !state.upload.error) && !state.draft && !state.script && !state.find && !state.ticked.size && !state.busy;
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden || !state.data) return;
     if (running().length) watch(false);
-    if (!state.draft && !state.script && !state.find && !state.busy && state.works && Date.now() - Date.parse(state.works.generated_at) > 30000) readWorks().then(() => { if (idle()) draw(); });
+    if (!state.draft && !state.script && !state.find && !state.busy && state.works && Date.now() - Date.parse(state.works.generated_at) > 30000) readWorks().then(readPosts).then(() => { if (idle()) draw(); });
     if (Date.now() - checked < 60000 || !idle()) return;
     checked = Date.now();
     if (await isOutdated(mine) && idle()) location.reload();
@@ -392,6 +402,7 @@ if (typeof document !== "undefined") {
   const go = (page, at = "") => { const hash = page === "home" ? "" : `#${page}${at ? "-" + at : ""}`; if (location.hash === hash) { draw(); scrollTo(0, 0); return; } state.moving = Boolean(state.note); if (hash) location.hash = hash; else { history.pushState(null, "", location.pathname + location.search); dispatchEvent(new Event("hashchange")); } };
   const act = {
     picked,
+    watch(id) { state.player?.pause(); if (state.player?.error) state.player = null; state.watch = id; draw(); state.player?.play().catch(() => {}); },
     go(page, at) { state.note = null; go(page, at); },
     /** Opens the current Studio on the right page and profile. */
     current(page, profile, idea = "") { try { if (profile) localStorage.setItem("studio.content_profile_id", profile); } catch {} location.href = "/?open=" + page + (idea ? "&idea=" + idea : ""); },

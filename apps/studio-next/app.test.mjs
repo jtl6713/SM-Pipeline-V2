@@ -166,3 +166,10 @@ test("only a video of a size Studio can take is sent", () => {
   assert.match(refusal(clip(1700 * MB)), /1\.5 GB/);
   assert.equal(safeName("my clip (1).mov"), "my-clip-1-.mov");
 });
+test("a finished post plays from Studio and a refresh never cuts it off", () => {
+  const home = readFileSync(new URL("./home.js", import.meta.url), "utf8"), app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  assert.match(home, /playsinline/);
+  assert.match(home, /`\/api\/outputs\/\$\{on\.id\}\/preview`/);
+  assert.match(app, /const idle = \(\) => !playing\(\)/);
+  assert.match(app, /if \(!playing\(\) && !state\.busy/);
+});

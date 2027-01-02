@@ -35,3 +35,22 @@ export async function readNextWorks(env, authorization, { rest = supabaseRest } 
   if (!organization || !studioSupabaseConfigured(env)) throw new Error("Progress unavailable");
   return shapeNextWorks(await rest(env, "rpc/studio_next_works", { method: "POST", body: { p_organization: organization }, headers: { Prefer: "return=representation" } }));
 }
+
+/** One video's posts, and which can be watched already. Only for a video this organization's own list holds. */
+export const nextPostsId = pathname => /^\/api\/next\/works\/(rec[A-Za-z0-9]{14})\/posts$/.exec(pathname)?.[1] || null;
+const ORDER = ["Instagram Reel", "Facebook Reel", "TikTok Video", "YouTube Short", "Instagram Story", "Facebook Story"];
+export function shapeNextPosts(rows) {
+  if (!Array.isArray(rows)) throw new Error("Posts unavailable");
+  const place = name => (ORDER.indexOf(name) + ORDER.length + 1) % (ORDER.length + 1);
+  return rows.filter(row => recordId(row?.airtable_record_id)).map(row => {
+    const made = row.render_status === "Rendered" && Boolean(row.studio_preview_url);
+    return { id: row.airtable_record_id, name: String(row.platform_output_type || "Post"), video: made && /\.mp4(?:$|\?)/i.test(row.studio_preview_url),
+      state: made ? "made" : /fail|error/i.test(row.render_status || "") ? "failed" : row.render_status === "Rendering" ? "making" : "waiting" };
+  }).sort((a, b) => place(a.name) - place(b.name));
+}
+export async function readNextPosts(env, authorization, id, { rest = supabaseRest } = {}) {
+  const { works, ready } = await readNextWorks(env, authorization, { rest });
+  if (![...works, ...ready].some(row => row.id === id)) return null;
+  const query = new URLSearchParams({ select: "airtable_record_id,platform_output_type,render_status,studio_preview_url,content_items!inner(airtable_record_id)", "content_items.airtable_record_id": `eq.${id}`, limit: "30" });
+  return { ok: true, id, posts: shapeNextPosts(await rest(env, `platform_outputs?${query}`)) };
+}

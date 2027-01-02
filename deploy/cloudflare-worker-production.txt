@@ -456,3 +456,5 @@
 2027-01-02 CT — 0.10.1626-vibe-video-upload-6221: a saved Vibe Cut can receive its video again (its thumbnail choice was lost on read, so every upload was refused). GET /api/next/works names the request a video belongs to.
 
 2027-01-02 CT — 0.10.1627-vibe-drive-link-6221: a Vibe Cut whose compression ends after its Drive save gets its Drive link attached automatically, so the cut can start.
+
+2027-01-02 CT — 0.10.1628-studio-next-watch-6221: GET /api/next/works/{id}/posts, which posts of a video can be watched already. Read only.
