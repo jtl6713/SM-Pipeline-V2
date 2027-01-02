@@ -40,9 +40,9 @@ test("year guard uses paginated prefix matches and fail-closed results",async()=
   await assert.rejects(()=>studioFindRecentDuplicateTitle("Miami or Miami Beach",async()=>Array(1001).fill(row)),/safety cap/);
   await assert.rejects(()=>studioFindRecentDuplicateTitle("Miami or Miami Beach",async()=>{throw Error("Airtable 503")}),/Airtable 503/);
 });
-test("manual, autonomous, and worker modules include guard before insertion",()=>{
-  assert.match(f01,/export async function createIdea[\s\S]*?studioFindRecentDuplicateTitle[\s\S]*?method: "POST"/);
-  assert.match(f01,/export async function updateIdea[\s\S]*?studioFindRecentDuplicateTitle[\s\S]*?method: "PATCH"/);
+test("typed titles are checked to flag them, found ideas are still refused",()=>{
+  assert.match(f01,/export async function createIdea[\s\S]*?studioTitleUsedRecently[\s\S]*?method: "POST"/);
+  assert.match(f01,/export async function updateIdea[\s\S]*?studioTitleUsedRecently[\s\S]*?method: "PATCH"/);
   assert.match(f06,/export async function createAutonomousIdea[\s\S]*?studioFindRecentDuplicateTitle[\s\S]*?method: "POST"/);
   assert.match(f06,/autonomous hour skipped repeat subject/);
   assert.match(worker,/idea-title-uniqueness\.mjs/);
@@ -55,8 +55,8 @@ test("Vibe Cut media intake can reuse an existing title without weakening editor
   }
   const createIdea = f01.split("export async function createIdea(")[1]
     .split("/*__STUDIO_WORKER_END:createIdea__*/")[0];
-  assert.match(createIdea, /if \(studioRequiresUniqueIdeaTitleForCreate\(payload\?\.input_kind\)\) \{/);
-  assert.match(createIdea, /if \(studioRequiresUniqueIdeaTitleForCreate[\s\S]*?studioFindRecentDuplicateTitle[\s\S]*?if \(duplicateTitle\)[\s\S]*?\}/);
+  assert.match(createIdea, /studioRequiresUniqueIdeaTitleForCreate\(payload\?\.input_kind\) && await studioTitleUsedRecently/);
+  assert.doesNotMatch(createIdea, /already used within/);
   assert.match(createIdea, /const created = vibeIdentity\s*\? await commitIdempotentVibeIdea\(env,fields,vibeIdentity\)\s*:\s*await airtableFetch\(env, env\.AIRTABLE_IDEA_TABLE_ID, "", \{/);
   assert.match(createIdea, /payload\.input_kind!=="vibe-cut"/);
 });

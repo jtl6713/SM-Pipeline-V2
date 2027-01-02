@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { handleNextScriptRead, handleNextWrite, isNextWrite } from "./studio-next-ideas.mjs";
-import { lineSeconds, matchPhotos, narrationLines, pastedScenes, pastedTitle, toStoryboard } from "./studio-next-script.mjs";
+import { lineSeconds, matchPhotos, narrationLines, pastedScenes, pastedTitle, searchWords, toStoryboard } from "./studio-next-script.mjs";
 import { normalizeStoryFirst, upsertStoryFirstNotes } from "./idea-first-storyboard.mjs";
 
 const P = "recT2rbKX3MF7cVFU", IDEA = "recIdea0000000001", A = "recPhotoA00000001", B = "recPhotoB00000001", C = "recPhotoC00000001";
@@ -94,7 +94,7 @@ function run(method, path, body, { record = saved(), library = LIBRARY, scenes =
   const calls = [], url = new URL("https://studio.test/api/next/" + path);
   const log = name => async request => { const sent = await request.json(); calls.push([name, sent]); if (name === "update" && failPatch) throw new HttpError(409, "no"); return new Response(JSON.stringify({ ok: true, record: { id: IDEA } })); };
   const deps = { HttpError, requirePermission: (_a, p) => calls.push(["need", p]), respond: (_r, _e, data) => data, readProfile: async () => open, createIdea: log("create"), updateIdea: log("update"),
-    loadIdea: async () => record, listPhotos: async (_e, options) => { calls.push(["photos", options.profileId]); if (!library) throw new Error("down"); return { records: library, offset: null }; },
+    loadIdea: async () => record, listPhotos: async (_e, options) => { calls.push(["photos", options.profileId, options.everyWord]); if (!library) throw new Error("down"); const has = row => options.everyWord.every(word => JSON.stringify(row.fields).toLowerCase().includes(word)); return { records: library.filter(has), offset: null }; }, photoProblem: row => row.fields.Bad || null,
     writeScript: async (_e, idea, _c, options) => { calls.push(["write", idea.fields.Idea_Summary, options]); return { scenes }; }, approveScript: async (request, _s, target) => { calls.push(["approve", target.pathname, await request.json()]); return "approved"; } };
   const request = new Request(url, { method, ...(method === "GET" ? {} : { body: JSON.stringify({ profile_id: P, ...body }) }) });
   return { calls, done: method === "GET" ? handleNextScriptRead(request, {}, url, auth, deps) : handleNextWrite(request, {}, url, auth, null, deps) };
@@ -121,7 +121,7 @@ test("pasted problems say which scene", async () => {
 });
 test("saving waits for the tick: a plain create first, then the checked photos, and no production call", async () => {
   const r = run("POST", "scripts", { title: "The garden", lines: LINES });
-  assert.deepEqual(await r.done, { ok: true, id: IDEA, photos: true });
+  assert.deepEqual(await r.done, { ok: true, id: IDEA, photos: true, title_used_recently: false });
   const [, made] = r.calls.find(c => c[0] === "create"), [, patch] = r.calls.find(c => c[0] === "update");
   assert.equal(made.input_kind, "story-first");
   assert.ok(made.storyboard.scenes.every(s => !s.assigned_asset_id));
@@ -129,7 +129,7 @@ test("saving waits for the tick: a plain create first, then the checked photos, 
   assert.equal(patch.storyboard.scenes[0].assigned_asset_id, B);
   assert.ok(!r.calls.some(c => c[0] === "approve"));
   // The script is safe even when a photo is refused.
-  assert.deepEqual(await run("POST", "scripts", { title: "The garden", lines: LINES }, { failPatch: true }).done, { ok: true, id: IDEA, photos: false });
+  assert.deepEqual(await run("POST", "scripts", { title: "The garden", lines: LINES }, { failPatch: true }).done, { ok: true, id: IDEA, photos: false, title_used_recently: false });
   for (const bad of [{ title: "", lines: LINES }, { title: "x", lines: [LINES[0]] }, { title: "x", lines: [LINES[0], { ...LINES[1], photo: B }] }, { title: "x", lines: [LINES[0], { text: " " }] }])
     await assert.rejects(run("POST", "scripts", bad).done, e => e.status === 400);
 });
@@ -159,6 +159,18 @@ test("a saved script opens for editing, only on an open profile", async () => {
   for (const [method, path] of [["GET", `scripts/${IDEA}?profile_id=${P}`], ["POST", "scripts"], ["POST", "script/write"], ["POST", "script/photos"], ["PATCH", "scripts/" + IDEA], ["POST", `scripts/${IDEA}/approve`]])
     await assert.rejects(run(method, path, { text: "x", lines: LINES }, { open: closed }).done, e => e.status === 403);
   assert.ok(isNextWrite("/api/next/scripts", "POST") && !isNextWrite("/api/next/scripts", "DELETE") && !isNextWrite("/api/next/scripts/" + IDEA, "GET"));
+});
+test("a search returns every photo that has the words, however many, and none that would be refused later", async () => {
+  const many = Array.from({ length: 1200 }, (_, i) => photo("recRiver" + String(i).padStart(9, "0"), i === 1199 ? "Chicago River 1" : "Boat " + i, { Visible_Subjects: "river", ...(i === 5 ? { Bad: "blocked" } : {}) }));
+  const r = run("POST", "script/photos", { find: "Chicago River", taken: [A] }, { library: [...many, ...LIBRARY] }), out = await r.done;
+  assert.equal(out.photos.length, 1199);
+  assert.equal(out.photos[0].name, "Chicago River 1"); // the exact words come first, old or new
+  assert.deepEqual(r.calls.find(c => c[0] === "photos")[2], ["river"]);
+  assert.deepEqual(searchWords("Chicago", "Chicago"), ["chicago"]);
+  assert.deepEqual(searchWords("photos of the bridges at night"), ["bridge", "night"]);
+  const near = await run("POST", "script/photos", { find: "lion glass" }).done;
+  assert.deepEqual([near.close, near.photos.map(p => p.id)], [true, [A, C]]);
+  assert.deepEqual(await run("POST", "script/photos", { find: "submarine" }).done, { ok: true, photos: [], close: false });
 });
 test("more photos can be looked up in the user's words", async () => {
   const out = await run("POST", "script/photos", { text: "", visual: "lily pads pond", taken: [A] }).done;

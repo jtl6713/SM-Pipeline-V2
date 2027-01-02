@@ -61,7 +61,7 @@ import { metaReviewRecoverySummary } from "./meta-review-recovery-attention.mjs"
 import { facebookPreapprovalRecoveryReason, facebookPreapprovalRecoveryFields, FACEBOOK_PREAPPROVAL_FORMULA } from "./facebook-preapproval-recovery.mjs";
 import { verifyFacebookStoryByMediaId } from "./facebook-story-remote-verification.mjs";
 import { persistVerifiedRecoveryInAirtable } from "./qa-recovery-ledger.mjs";
-import { studioIdeaTitleKey, studioFindRecentDuplicateTitle, studioRequiresUniqueIdeaTitleForCreate } from "./idea-title-uniqueness.mjs";
+import { studioIdeaTitleKey, studioTitleUsedRecently, studioRequiresUniqueIdeaTitleForCreate } from "./idea-title-uniqueness.mjs";
 import { item4EffectivePlanStatus, item4DestinationParity } from "./item4-plan-integrity.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
 import { isQueuedForPlatformDispatch } from "./overview-dispatch-counts.mjs";
@@ -4541,16 +4541,9 @@ export async function createIdea(request, env, authorization, ctx = null) {
   }
   // A Vibe Cut records a new uploaded source, not a proposed new editorial
   // subject. Reusing an existing title (including retries of the same video)
-  // must never block source upload. Keep the 365-day guard for all other Ideas.
-  if (studioRequiresUniqueIdeaTitleForCreate(payload?.input_kind)) {
-    const duplicateTitle = await studioFindRecentDuplicateTitle(input.title, (kind, formula, field) => {
-      const table = kind === "idea" ? env.AIRTABLE_IDEA_TABLE_ID : env.AIRTABLE_CONTENT_TABLE_ID;
-      if (!table) throw new HttpError(503, "Title history unavailable: creation blocked");
-      return listRecords(env, table, { filterFormula: formula, fields: [field], limit: 1001 });
-    });
-    if (duplicateTitle) throw new HttpError(409,
-      `This title is already used within 365 days (${duplicateTitle.source}). Choose a genuinely different subject.`);
-  }
+  // is never flagged. Any other repeated title is saved and flagged, never refused.
+  const titleUsedRecently = studioRequiresUniqueIdeaTitleForCreate(payload?.input_kind) && await studioTitleUsedRecently(input.title, (kind, formula, field) =>
+    listRecords(env, kind === "idea" ? env.AIRTABLE_IDEA_TABLE_ID : env.AIRTABLE_CONTENT_TABLE_ID, { filterFormula: formula, fields: [field], limit: 1001 }));
   const fields = {
     Candidate_Title: input.title,
     Candidate_Status: "Generated",
@@ -4645,6 +4638,7 @@ export async function createIdea(request, env, authorization, ctx = null) {
     created: true,
     record: mapIdea(created),
     production_mode_verified: modeVerified,
+    title_used_recently: titleUsedRecently,
     ...(vibeIdentity ? { dedicated_vibe_idea_verified: true } : {}),
     ...(atomicEzIntakeFields ? { automatic_ez_intake_saved: f(created,"Studio_Production_Mode")==="automatic" && f(created,"Studio_Production_Source")==="idea" && f(created,"Candidate_Status")==="Generated" && f(created,"Studio_Photo_Wait_Status")==="Not Needed" && automaticEzIdeaKind(created)===payload.input_kind } : {}),
     ...(atomicPhotoWaitFields ? { automatic_photo_wait_saved: f(created,"Studio_Production_Mode")==="automatic" && f(created,"Studio_Production_Source")==="idea" && f(created,"Candidate_Status")==="Approved" && f(created,"Studio_Photo_Wait_Status")==="Waiting" } : {}),
@@ -4864,15 +4858,8 @@ export async function updateIdea(request, env, url, authorization) {
   const wantsStoryFirstUpdate = Object.prototype.hasOwnProperty.call(payload || {}, "storyboard");
   const savedStoryFirst = parseStoryFirstNotes(f(record, "Production_Config_Notes"));
   if (wantsStoryFirstUpdate && !savedStoryFirst) throw new HttpError(409, "This Idea does not have a story-first storyboard");
-  if (studioIdeaTitleKey(input.title) !== studioIdeaTitleKey(f(record, "Candidate_Title"))) {
-    const duplicateTitle = await studioFindRecentDuplicateTitle(input.title, (kind, formula, field) => {
-      const table = kind === "idea" ? env.AIRTABLE_IDEA_TABLE_ID : env.AIRTABLE_CONTENT_TABLE_ID;
-      if (!table) throw new HttpError(503, "Title history unavailable: edit blocked");
-      return listRecords(env, table, { filterFormula: formula, fields: [field], limit: 1001 });
-    }, { excludeIdeaId: recordId });
-    if (duplicateTitle) throw new HttpError(409,
-      `This title is already used within 365 days (${duplicateTitle.source}).`);
-  }
+  const titleUsedRecently = studioIdeaTitleKey(input.title) !== studioIdeaTitleKey(f(record, "Candidate_Title")) && await studioTitleUsedRecently(input.title, (kind, formula, field) =>
+    listRecords(env, kind === "idea" ? env.AIRTABLE_IDEA_TABLE_ID : env.AIRTABLE_CONTENT_TABLE_ID, { filterFormula: formula, fields: [field], limit: 1001 }), { excludeIdeaId: recordId });
   // #5272: while a revision-bound selected-photo intent (queued or blocked)
   // owns the saved selection, a settings save is not a media operation. It
   // must not resend/replace the photos or re-arm the acquisition wait, which
@@ -4989,6 +4976,7 @@ export async function updateIdea(request, env, url, authorization) {
   return respond(request, env, {
     ok: true,
     updated: true,
+    title_used_recently: titleUsedRecently,
     record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(updated)]))[0],
   });
 }

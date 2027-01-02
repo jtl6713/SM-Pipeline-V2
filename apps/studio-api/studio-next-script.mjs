@@ -17,7 +17,7 @@ export const NEXT_PHOTOS_ROUTE = "/api/next/script/photos";
 /** Spoken lines asked for at each length. */
 export const SCRIPT_LENGTHS = { 15: 3, 30: 6, 45: 8, 60: 10 };
 export const LINES_MAX = 12, LINE_MAX = 600, SECONDS_MAX = 180, PASTE_MAX = 20000;
-const PICKS = 8;
+const PICKS = 24;
 /** Reading time at a natural pace. The page shows the same number; the recorded voice sets the real length. */
 export const lineSeconds = text => Math.max(1.6, String(text || "").split(/\s+/).filter(Boolean).length / 2.5 + 0.4);
 
@@ -142,6 +142,22 @@ export function matchPhotos(lines, library, { subject = "", theme = "", market =
   });
 }
 
+const LINKS = new Set(["a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with", "photo", "photos", "picture", "pictures"]);
+/** The words to look for. The brand's own city is on nearly every photo, so it only counts when it is all there is. */
+export function searchWords(value, market = "") {
+  const all = [...new Set(String(value || "").toLowerCase().replace(/[\u2019']s\b/g, "").split(/[^a-z0-9]+/).filter(word => word.length > 1 && !LINKS.has(word)))].slice(0, 8);
+  const city = new Set(String(market).toLowerCase().split(/[^a-z0-9]+/)), rest = all.filter(word => !city.has(word));
+  return (rest.length ? rest : all).map(word => word.length > 4 ? word.replace(/ies$/, "").replace(/(?<!s)s$/, "") : word);
+}
+/** Every photo found, best first: the exact words in its name or place, then the rest, newest first. */
+export function orderFound(records, value, words) {
+  const phrase = flat(value).toLowerCase();
+  return records.map((record, at) => {
+    const f = record.fields || {}, strong = [f["Asset Name"], f.Location].join(" ").toLowerCase();
+    return { id: record.id, name: String(f["Asset Name"] || "Photo"), at, rank: (strong.includes(phrase) ? 100 : 0) + words.filter(word => strong.includes(word)).length };
+  }).sort((a, b) => b.rank - a.rank || a.at - b.at).map(({ id, name }) => ({ id, name }));
+}
+
 /** Lines sent by the page, checked. */
 export function cleanLines(value, HttpError) {
   if (!Array.isArray(value) || value.length < 2) throw new HttpError(400, "A script needs at least two lines");
@@ -190,25 +206,39 @@ const toLines = story => story.scenes.map(scene => ({ text: scene.voiceover, vis
 const count = n => `${n} line${n === 1 ? "" : "s"}`;
 
 export async function handleNextScript(request, env, url, authorization, ctx, { scope, profileId, body, forward, deps }) {
-  const { HttpError, requirePermission, respond, createIdea, updateIdea, loadIdea, listPhotos, writeScript, approveScript } = deps;
+  const { HttpError, requirePermission, respond, createIdea, updateIdea, loadIdea, listPhotos, photoProblem, writeScript, approveScript } = deps;
   const profile = scope.__contentProfilesCache[0], market = [profile.fields.Market_Name].flat()[0] || "";
-  const library = async () => {
+  // The whole library, or everything that has the words. Nothing that the approval would refuse later.
+  const library = async (everyWord = []) => {
     const rows = [];
-    for (let offset = null, page = 0; page < 3; page++) {
-      const found = await listPhotos(scope, { limit: 500, kind: "photo", profileId, automaticOriginalPhotos: true, offset });
-      rows.push(...found.records);
+    for (let offset = null, page = 0; page < 40; page++) {
+      const found = await listPhotos(scope, { limit: 500, kind: "photo", profileId, usableOriginals: true, everyWord, offset });
+      rows.push(...found.records.filter(row => !photoProblem(row)));
       if (!(offset = found.offset)) break;
     }
     return rows;
   };
   // Photos only help while writing. A slow library must never lose a script.
   const matched = async (lines, subject, theme) => {
-    try { return matchPhotos(lines, await library(), { subject, theme, market }); }
+    try { return matchPhotos(lines, (await library()).filter(row => !/wrong subject/i.test([field(row, "Exclusion_Reasons")].flat().map(x => x?.name || x).join())), { subject, theme, market }); }
     catch (error) { console.warn("New Studio script photos unavailable", String(error?.message || error).slice(0, 160)); return lines.map(line => ({ ...line, photo: line.photo || null, photos: [] })); }
   };
 
   if (url.pathname === NEXT_PHOTOS_ROUTE) {
     requirePermission(authorization, "ideas_create");
+    const find = flat(body.find).slice(0, 120);
+    if (find) {
+      const words = searchWords(find, market);
+      if (!words.length) throw new HttpError(400, "Type what the photo should show");
+      let found = await library(words), close = false;
+      // Nothing has every word: show what has any of them, and say so.
+      if (!found.length && words.length > 1) {
+        const any = new Map();
+        for (const word of words) for (const row of await library([word])) any.set(row.id, row);
+        found = [...any.values()]; close = found.length > 0;
+      }
+      return respond(request, env, { ok: true, photos: orderFound(found, find, words), close });
+    }
     const line = { text: flat(body.text).slice(0, LINE_MAX), visual: flat(body.visual).slice(0, 300) };
     if (!line.text && !line.visual) throw new HttpError(400, "Say what the photo should show");
     const taken = new Set((Array.isArray(body.taken) ? body.taken : []).filter(id => RECORD.test(id)).slice(0, LINES_MAX));
@@ -246,11 +276,9 @@ export async function handleNextScript(request, env, url, authorization, ctx, { 
   }
 
   const [, ideaId, approve] = NEXT_SCRIPT_ROUTE.exec(url.pathname);
-  // The shared title rule's own wording is about history records.
-  const named = async run => { try { return await run; } catch (error) { throw /already used within/.test(error?.message) ? new HttpError(409, "You've used that name in the last year. Give this script a different name") : error; } };
   const update = (title, lines, story) => {
     const [next, target] = forward("PATCH", "/api/ideas/" + ideaId, { title, summary: narration(lines), storyboard: story });
-    return named(updateIdea(next, scope, target, authorization));
+    return updateIdea(next, scope, target, authorization);
   };
   if (approve) {
     requirePermission(authorization, "ideas_promote");
@@ -280,14 +308,14 @@ export async function handleNextScript(request, env, url, authorization, ctx, { 
   if (ideaId) {
     requirePermission(authorization, "ideas_edit");
     waitingScript(await loadIdea(scope, ideaId, authorization), profileId, HttpError);
-    await update(title, lines, story);
-    return respond(request, env, { ok: true, id: ideaId });
+    const changed = await (await update(title, lines, story)).json();
+    return respond(request, env, { ok: true, id: ideaId, title_used_recently: changed?.title_used_recently === true });
   }
   requirePermission(authorization, "ideas_create");
   if (taken.length) requirePermission(authorization, "ideas_edit");
   // The shared create never accepts photo choices. They are checked and added right after.
   const [next] = forward("POST", "/api/ideas", { title, summary: narration(lines), content_profile_id: profileId, input_kind: "story-first", storyboard: withoutPhotos(story) });
-  const made = await (await named(createIdea(next, scope, authorization, ctx))).json(), id = made?.record?.id;
+  const made = await (await createIdea(next, scope, authorization, ctx)).json(), id = made?.record?.id;
   if (!RECORD.test(id || "")) throw new HttpError(502, "The script couldn't be confirmed. Update before you save it again");
   let photos = true;
   if (taken.length) {
@@ -295,7 +323,7 @@ export async function handleNextScript(request, env, url, authorization, ctx, { 
     try { await updateIdea(change, scope, target, authorization); }
     catch (error) { photos = false; console.warn("New Studio script photos not saved", id, String(error?.message || error).slice(0, 200)); }
   }
-  return respond(request, env, { ok: true, id, photos }, 201);
+  return respond(request, env, { ok: true, id, photos, title_used_recently: made.title_used_recently === true }, 201);
 }
 
 /** One saved script, opened for editing. */

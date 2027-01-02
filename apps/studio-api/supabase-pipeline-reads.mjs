@@ -41,7 +41,7 @@ import { assertCandidateSelectionWrite } from "./idea-photo-wait.mjs";
  * - production_requests.publish_status → request link bag for Factory
  */
 
-import { IDEA_TITLE_UNIQUENESS_DAYS, studioIdeaTitleYearFormula } from "./idea-title-uniqueness.mjs";
+import { IDEA_TITLE_FLAG_DAYS, IDEA_TITLE_UNIQUENESS_DAYS, studioIdeaTitleYearFormula } from "./idea-title-uniqueness.mjs";
 import { ideaProductionModeSelect, splitIdeaProductionCapture, projectIdeaProductionMode } from "./production-mode-capture.mjs";
 import { vibeIdeaIntakeMatches } from "./vibe-idea-idempotency.mjs";
 import { assertManualListSchemaReady, productionModeRoutingEnabled, manualProductionListQuery, manualProductionRowVerified } from "./manual-production-list.mjs";
@@ -1414,6 +1414,8 @@ export async function listSupabaseAssetLibraryRecords(env, {
   classificationPending = false,
   includeActiveHeld = false,
   automaticOriginalPhotos = false,
+  usableOriginals = false,
+  everyWord = [],
   kind = "",
   needsProfile = false,
   profileId = "",
@@ -1469,6 +1471,14 @@ export async function listSupabaseAssetLibraryRecords(env, {
   if (automaticOriginalPhotos) filters.push("media_class=eq.Image","asset_role=eq.Raw%20Photo","asset_status=eq.Available","active=eq.true","do_not_use=not.is.true",
     "metadata->>classification_status=eq.Classified","metadata->>raw_source_eligibility=eq.Eligible","google_drive_file_id=not.is.null",
     "or=(metadata->>rights_status.ilike.Owned,metadata->>rights_status.ilike.Licensed,metadata->>rights_status.ilike.Public%20Domain,metadata->>rights_status.ilike.Cleared)");
+  // Every original photo a person may choose. Photos added before eligibility was
+  // recorded have no value there and are fine; only "Ineligible" is not.
+  if (usableOriginals) {
+    if (!/^rec[A-Za-z0-9]{14}$/.test(String(profileId || ""))) throw new Error("Original photos require an exact profile");
+    filters.push("media_class=eq.Image", "asset_role=eq.Raw%20Photo", "asset_status=eq.Available", "active=eq.true", "do_not_use=not.is.true", "google_drive_file_id=not.is.null",
+      "or=(metadata->>raw_source_eligibility.is.null,metadata->>raw_source_eligibility.neq.Ineligible)");
+  }
+  for (const word of everyWord) { const match = libraryAssetSearchOrFilter("", [word]); if (match) filters.push(match); }
   if (classificationPending) {
     filters.push("active=eq.true", "do_not_use=not.is.true",
       "asset_status=eq.Available",
@@ -1514,7 +1524,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
   const skipRaw = String(offset || "").trim();
   const skip = /^\d+$/.test(skipRaw) ? Number(skipRaw) : 0;
   const fetchLimit = capped + 1;
-  if (Array.isArray(searchTokens)) order += ",airtable_record_id.asc";
+  if (Array.isArray(searchTokens) || usableOriginals) order += ",airtable_record_id.asc";
   const path = `media_assets?${filters.join("&")}&select=${MEDIA_LIBRARY_SELECT}`
     + `&order=${order}&limit=${fetchLimit}&offset=${skip}`;
   const rows = await supabaseRest(withSupabaseEgressLane(env, "media_library_search"), path);
@@ -11607,13 +11617,14 @@ async function readReviewLedger(env, tableId, { id="", formula="", limit=30, off
   return rows.map(reviewLedgerRow);
 }
 
-// The manual and autonomous Idea writers share the same 365-day title guard.
+// Found ideas use the 365-day title guard; typed titles are checked over two weeks, only to flag them.
  // Translate ONLY its exact generated formula; all other unsupported formulas stay fail-closed.
 async function readRecentTitleHistoryPage(env, kind, formula, params) {
   const field = kind === "idea" ? "Candidate_Title" : kind === "content" ? "Content_Title" : null;
   if (!field) return null;
   const prefix = formula.match(/"\^([a-z0-9]{1,8})"\)\)$/)?.[1];
-  if (!prefix || formula !== studioIdeaTitleYearFormula(prefix, field)) return null;
+  const days = prefix && [IDEA_TITLE_UNIQUENESS_DAYS, IDEA_TITLE_FLAG_DAYS].find(window => formula === studioIdeaTitleYearFormula(prefix, field, window));
+  if (!days) return null;
   const limit = Math.max(1, Math.min(100, Number(params.get("pageSize") || 100)));
   const offset = Number(params.get("offset") || 0);
   if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0 || offset > 1000)
@@ -11625,7 +11636,7 @@ async function readRecentTitleHistoryPage(env, kind, formula, params) {
   const pattern = "^[^a-z0-9]*" + prefix.split("").join("[^a-z0-9]*");
   const cutoff = new Date();
   cutoff.setUTCHours(0, 0, 0, 0);
-  cutoff.setUTCDate(cutoff.getUTCDate() - IDEA_TITLE_UNIQUENESS_DAYS);
+  cutoff.setUTCDate(cutoff.getUTCDate() - days);
   const query = new URLSearchParams({
     select: "airtable_record_id," + column,
     created_at: "gt." + cutoff.toISOString(),
