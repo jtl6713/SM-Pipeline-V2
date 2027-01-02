@@ -5,15 +5,12 @@
   "required_cycles": 1,
   "expected_worker_version": "c79f3239-e854-4279-90d5-dad383c25cea",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "53238677041",
-  "source_release_sha": "537ac788ee93505a2c4fae64b0e19bdee4e1d879",
-  "source_artifact_id": "18442020325",
-  "source_artifact_digest": "sha256:f9fc238b15c9d0d9dedbb6a779fde8d7ad11977e764b698d0663e671c5e07b43",
-  "source_min_observed_at": "2027-01-02T02:56:34Z",
-  "previous_idea_slot": 29980381,
-  "verify_lifecycle_receipts_only": true,
-  "wait_for_handoff_entry_seconds": 0,
-  "tracked_publication_cohort": [],
-  "tracked_customer_recovery_cases": false,
-  "track_daily_acceptance_evidence": false
+  "source_release_run": "53241197057",
+  "source_release_sha": "b299d977cefa8b5e0c5331882e6a1458b0ba4bcc",
+  "source_artifact_id": "18443195752",
+  "source_artifact_digest": "sha256:ede30cf656679eda190a7b9226c7e6513f0742f8e04af27c411e5a03ebd38d08",
+  "source_min_observed_at": "2027-01-02T03:20:17Z",
+  "previous_idea_slot": 29980999,
+  "verify_ap1c_exact_cursors_only": true,
+  "wait_for_handoff_entry_seconds": 0
 }

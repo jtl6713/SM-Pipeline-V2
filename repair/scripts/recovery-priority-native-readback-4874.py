@@ -1548,6 +1548,50 @@ def ap1c_cursor_snapshot(cursor,now):
     return {"status":"bounded_distinct_decisions","lastObservation":last,"distinctOutputCount":len(kept),"reasonCounts":counts,
             "rearmedUnique":sum(r["outcome"]=="rearmed" for r in kept),"rearmedWithExternalHeadR2Match":sum(r.get("externalHeadR2MatchCount",0)>0 for r in kept),"providerPublicationProof":False,"recent":kept,"provenanceRestorations":provenance,**position}
 
+def exact_ap1c_cursor_snapshot(cursor,now,min_at):
+    """Observe only the two exact natural repair cursors, never publication."""
+    base={"status":"not_observed_or_invalid","providerPublicationProof":False,
+          "canonicalOutputRead":False,"supabaseReads":0,"r2Writes":0,"targets":[]}
+    if not isinstance(cursor,dict) or cursor.get("schema")!=1 or not integer(cursor.get("last")):
+        return base
+    flags=("attempted","manifest_restored","readback_attempted")
+    raw_alias=cursor.get("exact_alias_10006")
+    raw_count=cursor.get("exact_count_8059")
+    version_flag=cursor.get("exact_alias_10006_evidence_v2")
+    if (raw_alias is not None and raw_alias not in flags or raw_count is not None and raw_count not in flags or
+        version_flag is not None and version_flag is not True):
+        return base
+    checked=ap1c_cursor_snapshot(cursor,now)
+    base["status"]=checked.get("status","not_observed_or_invalid")
+    base["aliasEvidenceV2Cursor"]=version_flag is True
+    base["lastOutputNumber"]=cursor["last"]
+    recent=checked.get("recent",[])
+    restored=checked.get("provenanceRestorations",{}).get("receipts",[])
+    def post_release(row):
+        try:return min_at<=datetime.fromisoformat(row["at"].replace("Z","+00:00")).timestamp()*1000<=now
+        except (ValueError,KeyError,TypeError,OverflowError):return False
+    for number,flag,count in ((10006,raw_alias,3),(8059,raw_count,4)):
+        r=next((x for x in recent if x["outputNumber"]==number),None)
+        p=next((x for x in restored if x["outputNumber"]==number),None)
+        after=bool(r and post_release(r))
+        exact_restore=bool(p and p["slideCount"]==count and post_release(p))
+        current={"outputNumber":number,"exactCursor":flag or "not_observed",
+                 "expectedSlides":count,"postReleaseDecisionObserved":after,
+                 "postReleaseExactSlideMetadataRestorationObserved":exact_restore,
+                 "postReleaseRearmObserved":bool(after and r["outcome"]=="rearmed"),
+                 "providerPublicationVerified":False}
+        if r:current["recentDecision"]=r
+        if p:current["metadataRestoration"]=p
+        # A claim alone does not prove completion. A settled post-release
+        # decision must follow the evidence-v2 fence for #10006. A metadata-only
+        # restoration still needs a separate public-asset verification pass.
+        current["settledReadbackObserved"]=bool(after and flag in ("attempted","readback_attempted") and
+            r["reason"]!="legacy_manifest_metadata_restored" and (number!=10006 or version_flag is True))
+        base["targets"].append(current)
+    base["bothExactDecisionsSettled"]=all(r["settledReadbackObserved"] for r in base["targets"])
+    return base
+
+
 def aged_monitor_snapshot(value,now):
     if not isinstance(value,dict) or value.get("schema")!=1 or not isinstance(value.get("entries"),list) or len(value["entries"])>4:
         return {"status":"not_observed_or_invalid"}
@@ -1626,6 +1670,36 @@ class CompactRecoveryEvidenceTests(unittest.TestCase):
         e={"at":row["at"],"output_number":10151,"outcome":"rearmed","reason":"future_scheduled_asset_prep_verified","external_head_r2_match_count":4}
         ex=ap1c_cursor_snapshot({**c,"last_observation":e,"recent":[e],"external_priority_last":10151},now)
         self.assertEqual((ex["externalPriorityLast"],ex["rearmedWithExternalHeadR2Match"],ex["recent"][0]["externalHeadR2MatchCount"]),(10151,1,4))
+    def test_exact_ap1c_cursor_flags_and_natural_post_release_proof(self):
+        now=1798443600000;minimum=now-5000
+        fresh=datetime.fromtimestamp((now-1000)/1000,timezone.utc).isoformat()
+        stale=datetime.fromtimestamp((now-6000)/1000,timezone.utc).isoformat()
+        alias={"at":fresh,"output_number":10006,"outcome":"rearmed","reason":"future_scheduled_asset_prep_verified"}
+        count={"at":fresh,"output_number":8059,"outcome":"deferred","reason":"legacy_manifest_metadata_restored"}
+        other={"at":fresh,"output_number":12000,"outcome":"deferred","reason":"no_matching_output"}
+        raw={"schema":1,"last":12000,"last_observation":other,"recent":[alias,count,other],
+             "exact_alias_10006":"readback_attempted","exact_alias_10006_evidence_v2":True,"exact_count_8059":"manifest_restored",
+             "provenance_restorations":[{"output_number":10006,"slide_count":3,"at":fresh},{"output_number":8059,"slide_count":4,"at":fresh}]}
+        result=exact_ap1c_cursor_snapshot(raw,now,minimum)
+        self.assertTrue(result["aliasEvidenceV2Cursor"])
+        self.assertEqual([x["outputNumber"] for x in result["targets"]],[10006,8059])
+        self.assertTrue(result["targets"][0]["settledReadbackObserved"])
+        self.assertTrue(result["targets"][0]["postReleaseRearmObserved"])
+        self.assertTrue(result["targets"][1]["postReleaseExactSlideMetadataRestorationObserved"])
+        self.assertFalse(result["targets"][1]["settledReadbackObserved"])
+        self.assertFalse(result["bothExactDecisionsSettled"])
+        self.assertFalse(result["providerPublicationProof"])
+        self.assertNotIn("12000",json.dumps(result["targets"]))
+        raw["recent"][1]={**count,"reason":"public_source_head_unverified"};raw["exact_count_8059"]="readback_attempted"
+        self.assertTrue(exact_ap1c_cursor_snapshot(raw,now,minimum)["bothExactDecisionsSettled"])
+        old={**alias,"at":stale};raw["recent"][0]=old
+        self.assertFalse(exact_ap1c_cursor_snapshot(raw,now,minimum)["targets"][0]["postReleaseDecisionObserved"])
+        raw["recent"][0]=alias;raw.pop("exact_alias_10006_evidence_v2")
+        self.assertFalse(exact_ap1c_cursor_snapshot(raw,now,minimum)["targets"][0]["settledReadbackObserved"])
+        raw["provenance_restorations"][1]["slide_count"]=5
+        self.assertFalse(exact_ap1c_cursor_snapshot(raw,now,minimum)["targets"][1]["postReleaseExactSlideMetadataRestorationObserved"])
+        raw["recent"].append(alias)
+        self.assertFalse(exact_ap1c_cursor_snapshot(raw,now,minimum)["targets"][0]["postReleaseDecisionObserved"])
     def test_historical_receipt_prefix_exact_identity_and_not_current_proof(self):
         now=1798443600000;checked=now-1000
         item={"id":"recAAAAAAAAAAAAAA","number":400,"profileId":"recBBBBBBBBBBBBBB","platform":"YouTube"}
@@ -2474,6 +2548,26 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_ap1c_exact_cursors_only") is True:
+        if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_ap1c_exact_cursors_only" and v is True for k,v in m.items()):
+            raise ValueError("invalid_exact_ap1c_cursor_marker")
+        key,cap=ACTIVITY_KEYS["ap1c_cursor"]
+        # At most five GETs of one exact private cursor, no bucket listing or
+        # attempt invocation. Wait only for the naturally progressing lanes.
+        for attempt in range(5):
+            try: raw_cursor=get(prefix+quote(key,safe=""),cap)
+            except (ValueError,KeyError,TypeError): raw_cursor=None
+            observed=now_ms()
+            snapshot=exact_ap1c_cursor_snapshot(raw_cursor,observed,min_at)
+            if snapshot.get("bothExactDecisionsSettled") is True or attempt==4:break
+            time.sleep(30)
+        pins()
+        report={"schema":1,"operation":"exact_ap1c_cursors_only","sourceVersion":expected_source,
+                "targetVersion":expected_target,"observedAt":observed,"minObservedAt":min_at,
+                "r2GetCalls":attempt+1,**snapshot}
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:json.dump(report,out,indent=2)
+        print("EXACT_AP1C_CURSORS_5787="+json.dumps(report,separators=(",",":")),flush=True)
+        return
     if m.get("verify_lifecycle_receipts_only") is True:
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_lifecycle_receipts_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_lifecycle_receipt_marker")
