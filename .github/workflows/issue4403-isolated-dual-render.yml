@@ -1,0 +1,32 @@
+name: Issue 4403 isolated real dual-render benchmark
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue4403-isolated-dual-render.yml'
+      - '.github/scripts/issue4403-isolated-dual-render.cjs'
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check fixture syntax and media tools
+        run: |
+          node --check .github/scripts/issue4403-isolated-dual-render.cjs
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y ffmpeg
+          fi
+          command -v ffmpeg
+          command -v ffprobe
+          ffmpeg -version
+          ffprobe -version
+      - run: npm ci --no-audit --no-fund
+        working-directory: services/remotion-renderer
+      - name: Real keyed single and dual renderer runs (loopback only)
+        run: node .github/scripts/issue4403-isolated-dual-render.cjs

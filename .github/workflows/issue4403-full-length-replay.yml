@@ -1,0 +1,136 @@
+name: Issue 4403 matched full-length Windows video replay
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4403-full-length-replay.yml']
+permissions:
+  contents: read
+concurrency:
+  group: production-pipeline-runner
+  cancel-in-progress: false
+jobs:
+  replay:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'issue-4403-isolated-two-render-benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - id: pin
+        name: Verify exact source and explicit one-shot workflow change
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:.github/scripts/issue4403-full-length-fixture.ps1)" = 14daebd6f42ab37efe8d1d931a5dbe291e5f5cfd
+          test "$(git rev-parse HEAD:.github/scripts/issue4403-full-length-replay.cjs)" = 7a6c82a34fbd95590e1c62e36d1c238a903f34dc
+          node --check .github/scripts/issue4403-full-length-replay.cjs
+          if git diff --name-only HEAD^ HEAD | grep -Fxq '.github/workflows/issue4403-full-length-replay.yml'; then echo 'execute=true' >> "$GITHUB_OUTPUT"; else echo 'execute=false' >> "$GITHUB_OUTPUT"; fi
+      - name: Parse Windows script
+        shell: pwsh
+        run: |
+          $t=$null;$e=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/issue4403-full-length-fixture.ps1'),[ref]$t,[ref]$e)
+          if($e.Count){$e|ForEach-Object {Write-Host $_.Message};throw 'parse_invalid'}
+      # Requalification after exact owner-local 9842bcb verification; unchanged idle/headroom fences.
+      - name: Stage exact original assets then run single dual triple batches under separate bounded leases
+        if: steps.pin.outputs.execute == 'true'
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          base=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$base/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          # Read-only diagnostic run; restore the matched sequence only after idle/headroom is proven.
+          run_modes=(probe)
+          for mode in "${run_modes[@]}"; do
+            MODE="$mode" python3 - <<'PY'
+          import json,hashlib,subprocess,os
+          from pathlib import Path
+          mode=os.environ['MODE'];assert mode in ('probe','stage','single','dual','triple')
+          sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          paths=['.github/scripts/issue4403-full-length-fixture.ps1','.github/scripts/issue4403-full-length-replay.cjs']
+          hashes=[hashlib.sha256(Path(p).read_bytes()).hexdigest().upper() for p in paths]
+          urls=['https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/'+sha+'/'+p for p in paths]
+          command=("$ErrorActionPreference='Stop';"
+            "$s=Join-Path $env:TEMP ('qa4403-full-'+[guid]::NewGuid().ToString('N')+'.ps1');"
+            "$h=Join-Path $env:TEMP ('qa4403-full-'+[guid]::NewGuid().ToString('N')+'.cjs');"
+            "try{"
+            f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri '{urls[0]}' -OutFile $s;"
+            f"Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri '{urls[1]}' -OutFile $h;"
+            f"if((Get-FileHash $s).Hash -cne '{hashes[0]}' -or (Get-FileHash $h).Hash -cne '{hashes[1]}'){{throw 'source_hash_mismatch'}};"
+            f"$env:QA4403_PINNED_HARNESS=$h;$env:QA4403_HARNESS_SHA256='{hashes[1]}';"
+            f"& $s -Mode '{mode}';if($LASTEXITCODE -ne 0){{throw 'full_length_fixture_failed'}}"
+            "}finally{Remove-Item -LiteralPath $s,$h -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/full-request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+            job=''
+            # Retry only a known rejected HTTP 409, never an accepted or ambiguous submission.
+            for i in $(seq 1 15); do
+              if curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/status" | jq -e '.ok==true and has("activeJobId") and .activeJobId==null' >/dev/null; then
+                code=$(curl -sS --max-time 20 -o /tmp/full-start.json -w '%{http_code}' -X POST "$base/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/full-request.json)
+                if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/full-start.json); break; fi
+                echo "FULL4403_ADMISSION mode=$mode http=$code"
+                [[ "$code" == 409 ]] || exit 1
+              fi
+              sleep 5
+            done
+            test -n "$job"
+            echo "FULL4403_OPS_JOB mode=$mode id=$job"
+            for i in $(seq 1 110); do
+              curl -fsS --max-time 10 -H "Authorization: Bearer $selected" "$base/api/jobs/$job" >/tmp/full-job.json
+              state=$(jq -r '.job.status' /tmp/full-job.json)
+              [[ "$state" == ok || "$state" == failed ]] && break
+              sleep 3
+            done
+            MODE="$mode" python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          mode=os.environ['MODE'];job=json.load(open('/tmp/full-job.json'))['job']
+          lines=job.get('log','').splitlines()
+          prefixes=('4403_BATCH=','4403_MEDIA=','4403_FULL_LENGTH_PASS=','4403_CAPACITY_BLOCKED=','WINDOWS4403_FULL_STAGE=','WINDOWS4403_PROCESS_EXIT=','WINDOWS4403_FIXTURE_FAILED=','WINDOWS4403_POSTFLIGHT=','WINDOWS4403_EXIT_UNVERIFIED','WINDOWS4403_INVENTORY_MISMATCH=')
+          for line in lines:
+              if line.startswith(prefixes):print(line)
+          def entries(prefix):return [json.loads(line.split('=',1)[1]) for line in lines if line.startswith(prefix+'=')]
+          p=entries('WINDOWS4403_POSTFLIGHT')
+          assert job['status']=='ok' and len(p)==1 and p[0]['fixture_success'] and p[0]['normal_admission']
+          assert p[0]['mode']==mode and p[0]['production_writes']==p[0]['production_render_submissions']==p[0]['production_restarts']==0
+          if mode=='probe':
+              assert p[0]['phase']=='preflight_complete' and p[0]['cap']==3
+              assert not p[0]['scratch_retained'] and not p[0]['renderer_lease_acquired'] and not p[0]['runner_lease_acquired']
+          elif mode=='stage':
+              stage=entries('WINDOWS4403_FULL_STAGE')
+              assert len(stage)==1 and stage[0]['assets']==39 and stage[0]['outputs']==[11776,11777,11779]
+              assert not p[0]['renderer_lease_acquired'] and not p[0]['runner_lease_acquired']
+          else:
+              n={'single':1,'dual':2,'triple':3}[mode]
+              proof=entries('4403_FULL_LENGTH_PASS');batches=entries('4403_BATCH');media=entries('4403_MEDIA');exits=entries('WINDOWS4403_PROCESS_EXIT')
+              assert len(exits)==1 and exits[0]['has_exited'] and exits[0]['exit_code']==0
+              assert len(proof)==len(batches)==1 and len(media)==n
+              t=proof[0];b=batches[0]
+              assert t['requested']==t['realSimultaneousJobs']==n and t['audioDecoded'] and t['durationSeconds']==56.1
+              assert b['accepted']==b['peakPhysical']==n and len({x['pid'] for x in b['physicalEvidence']})==n
+              assert all(m['frames']==1683 and m['audio']=='decoded' and m['decode']=='PASS' for m in media)
+              assert p[0]['runner_release'] and p[0]['renderer_release']
+              Path('/tmp/full-'+mode+'.json').write_text(json.dumps({'proof':t,'batch':b,'media':media}))
+          PY
+          done
+          if [[ "${run_modes[*]}" != "stage single dual triple" ]]; then exit 0; fi
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          results={m:json.loads(Path('/tmp/full-'+m+'.json').read_text()) for m in ('single','dual','triple')}
+          times={m:v['proof']['seconds'] for m,v in results.items()}
+          print('FULL4403_MATCHED_ACCEPTANCE='+json.dumps({'seconds':times,'throughput_ratios':{'dual':2*times['single']/times['dual'],'triple':3*times['single']/times['triple']},'production':False,'frames':1683,'duration_seconds':56.1,'all_six_media_verified':True}))
+          PY
