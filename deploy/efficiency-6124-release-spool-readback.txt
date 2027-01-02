@@ -16,3 +16,4 @@ Jan 1 bounded explicit protected index activation and exact 21 superseded eviden
 Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart.
 Jan 2 bounded verified direct or session index admission and exact 21 superseded survivor evidence only; no deletion or restart.
 Jan 2 Windows native handle identity correction; exact 21 superseded-only evidence, no index replay, release, deletion or restart.
+Jan 2 exact 21 selected-photo reservation evidence only; one indexed projection, no old rehash, index replay, release, deletion or restart.
