@@ -51,6 +51,7 @@ import {runPreDueClockRebook,preDueCommittedIds} from "./predue-rebook.mjs";
 import {runPreDueWeedRepair,preDueWeedCommittedIds} from "./predue-weed.mjs";
 import {runPreDueStampHygiene,preDueHygieneCommittedIds} from "./predue-hygiene.mjs";
 import {runPreDueStoryAuthRepair} from "./predue-instagram-story-auth-repair.mjs";
+import {recordStoryAuthSweep} from "./predue-story-auth-observer.mjs";
 import {runPreDueCrossingClassify} from "./predue-crossing-classify.mjs";
 import {recordPastDueZeroStreak} from "./past-due-zero-streak.mjs";
 import {recordAgentHourly} from "./home-agent-hourly.mjs";
@@ -6036,8 +6037,9 @@ export default {
           // #5787 definite old Story create auth denial, future original slot only.
           // Bounded read-only provider authentication; no provider create/publish.
           if(Math.floor(scheduledAt/60000)%5===0){
+            let repairedStoryAuth={status:"story_auth_inventory_or_execution_unavailable",repaired:[],blocked:[]};
             try{
-              const repairedStoryAuth=await runPreDueStoryAuthRepair(env,{healthy:capacityHealthy,
+              repairedStoryAuth=await runPreDueStoryAuthRepair(env,{healthy:capacityHealthy,
                 readSettings:(names,profile)=>studioActivePipelineSettings(env,names,profile,{requireSupabase:true})});
               const dirtyStoryAuth=repairedStoryAuth.repaired.map(item=>item.output_record_id);
               if(dirtyStoryAuth.length)await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{
@@ -6046,6 +6048,8 @@ export default {
               if(dirtyStoryAuth.length||repairedStoryAuth.blocked.length)
                 console.info("5787 predue Story auth recovery",JSON.stringify(repairedStoryAuth));
             }catch{console.warn("5787 predue Story auth recovery deferred");}
+            // Durable exact gate verdict using existing scan result only.
+            await recordStoryAuthSweep(env.STUDIO_MEDIA,repairedStoryAuth).catch(()=>false);
           }
           // #4038: clock-only 2h risks sync/rebook (schedule-only); other risks desk-ticket.
           // Still forbids provider dispatch / fresh-video publish / outage MAE from this lease.
@@ -6080,7 +6084,9 @@ export default {
             }
           }catch{crossingClassify={status:"unavailable",reason:"crossing_classify_failed"};}
           return {...readiness,crossing,crossingClassify,qualification,weed,hygiene,rebook};
-        },{healthy:capacityHealthy}).then(result=>{
+        },{healthy:capacityHealthy}).then(async result=>{
+          if(Math.floor(scheduledAt/60000)%5===0&&result?.status!=="returned")
+            await recordStoryAuthSweep(env.STUDIO_MEDIA,{status:result?.status||"predue_maintenance_unavailable"}).catch(()=>false);
           const {items: _items, ...loggable} = result || {};
           console.info("3159_PREDUE_READINESS",JSON.stringify({
             ...loggable,
@@ -6090,7 +6096,13 @@ export default {
             crossingClassify: result?.crossingClassify || null,
           }));
         })
-          .catch(()=>console.warn("3159_PREDUE_READINESS unavailable")));
+          .catch(async()=>{
+            if(Math.floor(scheduledAt/60000)%5===0)
+              await recordStoryAuthSweep(env.STUDIO_MEDIA,{status:"predue_maintenance_failed"}).catch(()=>false);
+            console.warn("3159_PREDUE_READINESS unavailable");
+          }));
+      }else if(env.STUDIO_MEDIA&&collectorCron==="* * * * *"&&Math.floor(scheduledAt/60000)%5===0){
+        ctx.waitUntil(recordStoryAuthSweep(env.STUDIO_MEDIA,{status:"predue_slot_not_admitted"}).catch(()=>false));
       }
       const qualityLanes = normalCapacityQualityPlan({
         cron: collectorCron, scheduledMs: scheduledAt, active: windowsOutageState().active,
