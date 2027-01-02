@@ -111,7 +111,7 @@ const tokens = text => [...new Set(String(text || "").toLowerCase().replace(/[\u
 const places = text => (String(text || "").match(/\b[A-Z][a-z]+(?:\s+(?:of\s+|the\s+)?[A-Z][a-z]+)+/g) || []).map(name => name.toLowerCase().replace(/^(?:the|a|an|in|at|on|from|take|visit|see)\s+/, "")).filter(name => name.includes(" "));
 
 /** Ranks this profile's usable photos for each line. A weak match is offered, never chosen. */
-export function matchPhotos(lines, library, { subject = "", market = "" } = {}) {
+export function matchPhotos(lines, library, { subject = "", theme = "", market = "" } = {}) {
   const skip = new Set(tokens(market)), rows = (library || []).map(record => {
     const f = record.fields || {}, strong = [f["Asset Name"], f.Location].join(" "), mid = [f.Visible_Subjects, f.Subtopic, f.Topic].join(" "), weak = [f.Asset_Description, f.Search_Keywords, f.AI_Tags].join(" ");
     const weight = new Map();
@@ -121,7 +121,7 @@ export function matchPhotos(lines, library, { subject = "", market = "" } = {}) 
   const seen = new Map();
   for (const row of rows) for (const token of row.weight.keys()) seen.set(token, (seen.get(token) || 0) + 1);
   const rare = token => Math.log(1 + rows.length / (seen.get(token) || rows.length));
-  const topic = places(subject), used = new Set(lines.map(line => line.photo).filter(Boolean));
+  const topic = places(subject), themes = tokens(theme || subject).filter(token => !skip.has(token)), used = new Set(lines.map(line => line.photo).filter(Boolean));
   return lines.map(line => {
     const words = tokens(line.visual || line.text), extra = line.visual ? tokens(line.text) : [], named = places(line.visual || line.text), about = named.length ? named : topic;
     const ranked = rows.map(row => {
@@ -130,7 +130,9 @@ export function matchPhotos(lines, library, { subject = "", market = "" } = {}) 
       for (const token of extra) if (row.weight.has(token)) score += 0.3 * row.weight.get(token) * rare(token);
       const place = about.some(name => row.text.includes(name));
       // The line, or the script, names a place: a photo of somewhere else is not that place.
-      const sure = place ? hits > 0 || score > 0 : !about.length && hits >= 2;
+      // Otherwise it must also show what the script is about: a brick wall and a sign do not make a pizza photo.
+      const related = !themes.length || themes.some(token => row.weight.has(token));
+      const sure = place ? hits > 0 || score > 0 : !about.length && hits >= 2 && related;
       return { id: row.id, name: row.name, score: score + (place ? 12 : 0), sure };
     }).filter(row => row.score > 0).sort((a, b) => b.score - a.score);
     const pick = line.photo ? null : ranked.find(row => row.sure && !used.has(row.id));
@@ -200,8 +202,8 @@ export async function handleNextScript(request, env, url, authorization, ctx, { 
     return rows;
   };
   // Photos only help while writing. A slow library must never lose a script.
-  const matched = async (lines, subject) => {
-    try { return matchPhotos(lines, await library(), { subject, market }); }
+  const matched = async (lines, subject, theme) => {
+    try { return matchPhotos(lines, await library(), { subject, theme, market }); }
     catch (error) { console.warn("New Studio script photos unavailable", String(error?.message || error).slice(0, 160)); return lines.map(line => ({ ...line, photo: line.photo || null, photos: [] })); }
   };
 
@@ -240,7 +242,7 @@ export async function handleNextScript(request, env, url, authorization, ctx, { 
     const short = flat(text);
     title ||= !text.includes("\n") && short.length <= 80 ? short.replace(/[.\s]+$/, "")
       : scriptedShortPublishableTitle(text, { segments: lines.map(line => ({ voiceover_text: line.text, suggested_visual: line.visual })) }, market);
-    return respond(request, env, { ok: true, title, lines: await matched(lines, `${title}. ${text.slice(0, 600)}`) });
+    return respond(request, env, { ok: true, title, lines: await matched(lines, `${title}. ${text.slice(0, 600)}`, title) });
   }
 
   const [, ideaId, approve] = NEXT_SCRIPT_ROUTE.exec(url.pathname);

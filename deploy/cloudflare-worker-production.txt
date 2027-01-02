@@ -444,3 +444,5 @@
 2027-01-01 CT — 0.10.1620-judy-two-carousel-repairs-5787: deploy reviewed #6256 exact #10006 changed-evidence retry and #8059 approved four-slide precreation metadata restoration; no provider writes, no renderer restart.
 
 2027-01-01 CT — 0.10.1621-studio-next-script-6221: New Studio can write, paste, edit, save and approve a scripted short. Saved scripts wait for the tick, then use the existing storyboard approval path. No change for the current Studio.
+
+2027-01-01 CT — 0.10.1622-studio-next-script-subject-6221: Script a short chooses a photo only when it shows the named place or what the script is about. Others are offered, not chosen.

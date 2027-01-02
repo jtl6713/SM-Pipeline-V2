@@ -63,6 +63,12 @@ test("a photo of another place is never chosen for a named place", () => {
   assert.equal(line.photo, null);
   assert.ok(line.photos.some(p => p.id === C)); // offered, so the user decides
 });
+test("a photo that only shares the setting is offered, not chosen", () => {
+  const sign = photo(A, "Woodstock Illinois 4", { Visible_Subjects: "brick building, sign, sidewalk" }), pizza = photo(B, "Deep Dish Pizza 8", { Visible_Subjects: "pizza, brick oven, sign" });
+  const line = [{ text: "It's a ritual.", visual: "Brick restaurant building with a neon sign" }];
+  assert.equal(matchPhotos(line, [sign, LIBRARY[2]], { theme: "What deep dish pizza is really like" })[0].photo, null);
+  assert.equal(matchPhotos(line, [sign, pizza, LIBRARY[2]], { theme: "What deep dish pizza is really like" })[0].photo, B);
+});
 test("each photo is chosen once, and the user's own choice stays", () => {
   const visual = "Lily pads on the pond at Alfred Caldwell Lily Pool";
   const lines = matchPhotos([{ text: "One.", visual }, { text: "Two.", visual }, { text: "Three.", visual: "x", photo: A }], LIBRARY, { market: "Chicago" });
