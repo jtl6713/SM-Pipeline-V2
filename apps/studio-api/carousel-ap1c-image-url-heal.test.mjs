@@ -478,3 +478,13 @@ test('#8059 exact zero-dispatch rejection can only rearm existing four approved 
  assert.equal(carouselAp1cMediaDecision({...future,do_not_publish:true},final,now).ok,false);
  assert.equal(carouselAp1cMediaDecision({...future,selected_assets:null,render_clip_list:null},final,now).reason,'native_gallery_selected_render_manifest_missing_or_inconsistent');
 });
+
+test('exact #10006 changed evidence retries pre-write failure once, then exact #8059 bounded priority proceeds',async()=>{
+ const observed=Date.parse('2027-01-02T03:06:00Z')+60000,key='studio/state/recovery-4874/ap1c-image-url-cursor-v2.json';
+ let cursor={schema:1,last:9000,exact_alias_10006:'attempted',legacy_origin_complete:true,external_priority_complete:true,recent:[{at:new Date(observed-60000).toISOString(),output_number:10006,outcome:'deferred',reason:'legacy_catalog_unverified'}]};
+ const reads=[],env={STUDIO_WRITE_SOURCE:'supabase',SUPABASE_URL:'https://fixture.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture',STUDIO_MEDIA:{get:async()=>({text:async()=>JSON.stringify(cursor)}),put:async(k,v)=>{assert.equal(k,key);cursor=JSON.parse(v);return {etag:'stored'}}},QA_RENDER_PREVIEWS:{head:async()=>assert.fail('no candidate, no object reads')}};
+ const opts={nowMs:observed,exactAliasPriority:true,exactCountPriority:true,lock:async(_,fn)=>fn(),read:async p=>{reads.push(p);return []},verifyPublic:async()=>assert.fail('no candidate, no public check'),write:async()=>assert.fail('no candidate, no update')};
+ await studioHealIgCarouselAp1cImageUrl(env,opts);assert.match(reads[0],/output_number=in\.\(10006\)/);assert.equal(cursor.exact_alias_10006_evidence_v2,true);
+ await studioHealIgCarouselAp1cImageUrl(env,opts);assert.match(reads[1],/output_number=in\.\(8059\)&airtable_record_id=eq\.rec2vayWtSoOmPps3/);assert.match(reads[1],/AP1C%20slide-set%20mismatch/);assert.equal(cursor.exact_count_8059,'attempted');
+ await studioHealIgCarouselAp1cImageUrl(env,opts);assert.match(reads[2],/output_number=gt\.9000/);
+});
