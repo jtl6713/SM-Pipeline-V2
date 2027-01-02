@@ -448,3 +448,5 @@
 2027-01-01 CT — 0.10.1622-studio-next-script-subject-6221: Script a short chooses a photo only when it shows the named place or what the script is about. Others are offered, not chosen.
 
 2027-01-01 CT — 0.10.1623-titles-and-photo-search-6221: a typed title is never refused, only flagged when used in the last 14 days. Script a short searches every usable original photo and returns all matches.
+
+2027-01-01 CT — 0.10.1624-small-photo-previews-6221: light photo previews on request (?size=small or medium). Existing previews are unchanged.
