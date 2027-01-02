@@ -5,12 +5,12 @@
   "required_cycles": 1,
   "expected_worker_version": "c79f3239-e854-4279-90d5-dad383c25cea",
   "expected_source_version": "pinned_release_artifact",
-  "source_release_run": "53241197057",
-  "source_release_sha": "b299d977cefa8b5e0c5331882e6a1458b0ba4bcc",
-  "source_artifact_id": "18443195752",
-  "source_artifact_digest": "sha256:ede30cf656679eda190a7b9226c7e6513f0742f8e04af27c411e5a03ebd38d08",
-  "source_min_observed_at": "2027-01-02T03:20:17Z",
+  "source_release_run": "53243375502",
+  "source_release_sha": "b90082dcff629281266b128f216061f52d2ad902",
+  "source_artifact_id": "18444085834",
+  "source_artifact_digest": "sha256:59485f34f8087a7a697ed485cbfa0be6f88624ff4063d0fb9fa80f7c96a416fc",
+  "source_min_observed_at": "2027-01-02T03:41:19Z",
   "previous_idea_slot": 29980999,
   "wait_for_handoff_entry_seconds": 0,
-  "verify_story_reservation_exact_lanes_only": true
+  "verify_story_auth_sweep_only": true
 }
