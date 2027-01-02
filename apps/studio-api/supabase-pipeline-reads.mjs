@@ -1985,6 +1985,9 @@ export function airtableShapedProductionRequestFromSupabase(row) {
       Studio_Master_Media_Assets: Array.isArray(bag.Studio_Master_Media_Assets)
         ? bag.Studio_Master_Media_Assets
         : [],
+      // Supabase never kept this choice. A Vibe Cut always has a thumbnail, and its
+      // upload is refused without it, so every saved Vibe Cut could never get its video.
+      Thumbnail_Mode: bag.Thumbnail_Mode || (/\bez-input=vibe-cut\b/.test(row.production_notes || "") ? "Yes" : null),
       Background_Music_Mode: bag.Background_Music_Mode || null,
       Voiceover_Mode: bag.Voiceover_Mode || null,
       Voice_ID: bag.Voice_ID ?? null,

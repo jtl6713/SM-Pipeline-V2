@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { askFor, each, getHome, groupIdeas, isOutdated, jarView, needed, outcome, promise, searchResult, send } from "./app.js";
 import { STOPS, doingWords, fixFor, inOrder, span } from "./home.js";
+import { refusal, safeName, sendVideo } from "./upload.js";
 import { lengthNote, lineSeconds, looksPasted, savedNote } from "./script.js";
 
 const profile = (count, target = 400) => ({ count, target, in_production: 0, ready_for_approval: 0, scheduled: count });
@@ -53,7 +54,7 @@ test("the version shown matches the files the page loads", () => {
 test("the writer page loads the same release and saves only through the new Studio", () => {
   const html = readFileSync(new URL("./index.html", import.meta.url), "utf8"), version = /Studio version (\d+\.\d+\.\d+)</.exec(html)[1];
   const app = readFileSync(new URL("./app.js", import.meta.url), "utf8"), script = readFileSync(new URL("./script.js", import.meta.url), "utf8");
-  for (const file of ["script", "home"]) assert.ok(app.includes(`"./${file}.js?v=${version}"`));
+  for (const file of ["script", "home", "upload"]) assert.ok(app.includes(`"./${file}.js?v=${version}"`));
   assert.deepEqual([...new Set(script.match(/\/api\/[a-z-]+(?:\/[a-z]+)?/g))].sort(), ["/api/media-assets", "/api/next/scripts"]);
   assert.doesNotMatch(script, /setInterval|innerHTML|fetch\(/);
   assert.equal(script.match(/localStorage/g).length, script.match(/try \{[^}]*localStorage/g).length);
@@ -111,7 +112,7 @@ test("an open page notices a newer release, and never reloads on doubt", async (
 test("the release copies the whole folder, so a new file can't be left behind", () => {
   const release = readFileSync(new URL("../../.github/workflows/deploy-cloudflare-pages-production.yml", import.meta.url), "utf8");
   assert.ok(release.includes("cp -a apps/studio-next/. /tmp/pages-deploy/next/"));
-  assert.match(release, /for path in '' app\.js script\.js home\.js /);
+  assert.match(release, /for path in '' app\.js script\.js home\.js upload\.js /);
 });
 const NOW = Date.parse("2027-01-02T12:00:00Z"), ago = minutes => new Date(NOW - minutes * 60000).toISOString();
 const ride = (extra = {}) => ({ id: "a", stage: 2, doing: null, made: 0, posts: 6, photos: 6, problem: null, started_at: ago(18), moved_at: ago(4), ...extra });
@@ -128,10 +129,40 @@ test("each step says what is happening and since when", () => {
 test("what needs the owner comes first, and every problem has somewhere to go", () => {
   const rows = [ride({ id: "late", stage: 2 }), ride({ id: "early", stage: 0 }), ride({ id: "stuck", stage: 0, problem: "photos" })];
   assert.deepEqual(inOrder(rows).map(r => r.id), ["stuck", "late", "early"]);
-  assert.deepEqual(["photos", "video", "failed", "quiet"].map(problem => fixFor(ride({ problem }))[1]), ["ideas", "ideas", "pipeline", "pipeline"]);
-  assert.equal(fixFor(ride({ problem: "quiet", posts: 0 }))[1], "production");
+  assert.deepEqual(["photos", "video", "failed", "quiet"].map(problem => fixFor(ride({ problem, request_id: "recReq" }))[1]), ["ideas", "here", "pipeline", "pipeline"]);
+  assert.equal(fixFor(ride({ problem: "quiet", posts: 0 }))[1], "ideas");
   assert.equal(fixFor(ride()), null);
   // The current Studio must know every page the new one opens.
   const current = readFileSync(new URL("../studio-web/assets/app-item4-1008.js", import.meta.url), "utf8"), menu = readFileSync(new URL("../studio-web/index.html", import.meta.url), "utf8");
   for (const [page, item] of [["factory", "factory"], ["ideas", "ideas"], ["production", "content"], ["pipeline", "outputs"]]) { assert.ok(current.includes(`${page}: "${item}"`)); assert.ok(menu.includes(`data-page="${item}"`)); }
+});
+const MB = 1024 * 1024, clip = (size, name = "IMG 1.MOV") => ({ size, name, type: "video/quicktime", slice: (a, b) => ({ size: b - a }) });
+function server({ held = null, drop = 0 } = {}) {
+  const log = [];
+  return { log, pause: async () => {}, request: "recReq", profile: "recP",
+    async call(path, options) { const body = options && JSON.parse(options.body); log.push([options?.method || "GET", path.split("?")[0].split("recReq")[1], body]);
+      return path.includes("snapshot") ? { production_request_id: "recReq", assets: held ? [held] : [], multipart_part_size: 16 * MB } : path.includes("/complete") ? {} : { asset_id: "a1", part_size: 16 * MB }; },
+    async put(path, chunk, bytes) { if (drop-- > 0) throw new Error("dropped"); bytes(chunk.size); const n = Number(/parts\/(\d+)/.exec(path)[1]); log.push(["PUT", n, chunk.size]); return { part_number: n, etag: "e" + n }; } };
+}
+test("a video goes up in parts to its own request, and a dropped part is sent again", async () => {
+  const to = server({ drop: 2 }), seen = [];
+  await sendVideo({ file: clip(40 * MB), size: { width: 1080, height: 1920 }, progress: part => seen.push(part), ...to });
+  assert.deepEqual(to.log.filter(row => row[0] === "PUT").map(row => row[2] / MB), [16, 16, 8]);
+  assert.deepEqual(to.log[1], ["POST", "/assets/upload-session", { filename: "IMG-1.MOV", size_bytes: 40 * MB, mime_type: "video/quicktime", origin_kind: "vibe-cut" }]);
+  assert.deepEqual(to.log.at(-1)[2].parts.map(part => part.etag), ["e1", "e2", "e3"]);
+  assert.equal(seen.at(-1), 1);
+});
+test("an interrupted upload is finished, never doubled or swapped", async () => {
+  const held = { id: "a9", name: "IMG-1.MOV", size_bytes: 20 * MB, upload_status: "multipart_pending" }, to = server({ held });
+  await sendVideo({ file: clip(20 * MB), ...to });
+  assert.ok(!to.log.some(row => row[1] === "/assets/upload-session"));
+  assert.equal(to.log.at(-1)[1], "/assets/upload-session/a9/complete");
+  await assert.rejects(sendVideo({ file: clip(5 * MB), ...server({ held }) }), /Choose that same video/);
+  assert.equal((await sendVideo({ file: clip(20 * MB), ...server({ held: { ...held, upload_status: "complete" } }) })).already, true);
+});
+test("only a video of a size Studio can take is sent", () => {
+  assert.equal(refusal(clip(MB)), null);
+  assert.match(refusal({ size: 5, name: "a.jpg" }), /video file/);
+  assert.match(refusal(clip(1700 * MB)), /1\.5 GB/);
+  assert.equal(safeName("my clip (1).mov"), "my-clip-1-.mov");
 });

@@ -95,3 +95,5 @@
 2027-01-02 CT — 0.6.1273-studio-next-home-6221: new Studio 2.5.0. Home shows what needs the owner, the jars and everything in the works; ideas have their own page. The current Studio opens on the page a link asks for.
 
 2027-01-02 CT — 0.6.1274-studio-next-251-6221: new Studio 2.5.1. Pictures no longer cover the approval count's words on mid-size windows.
+
+2027-01-02 CT — 0.6.1275-studio-next-252-6221: new Studio 2.5.2. Add your video uploads on the video's own page; Add photos opens that exact idea.
