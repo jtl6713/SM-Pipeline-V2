@@ -35,7 +35,8 @@ def _classification_fields(parsed: dict[str, Any], *, overrides: dict[str, Any] 
         "Media_Class": parsed.get("Media_Class"),
         "Asset_Role": parsed.get("Asset_Role"),
         "Raw_Source_Eligibility": parsed.get("Raw_Source_Eligibility"),
-        "Exclusion_Reasons": _as_list(parsed.get("Exclusion_Reasons")),
+        # Never saved, even if the model returns it (owner decision, Jan 1 2027).
+        "Exclusion_Reasons": [reason for reason in _as_list(parsed.get("Exclusion_Reasons")) if reason.casefold() != "low quality"],
         "Classification_Status": parsed.get("Classification_Status") or "Classified",
         "Topic": parsed.get("Topic"),
         "Subtopic": parsed.get("Subtopic"),

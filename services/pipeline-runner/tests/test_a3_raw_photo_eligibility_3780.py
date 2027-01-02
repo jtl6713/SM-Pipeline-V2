@@ -67,3 +67,21 @@ def test_exact_owner_overlay_receipt_preserves_other_exclusions():
     assert respect_owner_overlay_override(advisory, current)["Raw_Source_Eligibility"] == "Eligible"
     current["fields"]["File_Size_Bytes"] = 1025
     assert respect_owner_overlay_override(advisory, current) == advisory
+
+
+def test_image_quality_is_never_a_reason_to_hold_a_photo():
+    from a3.processor import _classification_fields
+    saved = _classification_fields({"Exclusion_Reasons": ["Low Quality", "Wrong Subject"]})
+    assert saved["Exclusion_Reasons"] == ["Wrong Subject"]
+    assert _classification_fields({"Exclusion_Reasons": ["Low Quality"]})["Exclusion_Reasons"] == []
+    prompt = image_prompt({"id": "recX", "fields": {"Asset Name": "a.jpg"}}, image_metadata={})
+    assert "Low Quality" not in prompt and "Never exclude, hold or flag a photo for blur" in prompt
+
+
+def test_low_quality_clips_are_usable_but_other_exclusions_still_block():
+    from r2.candidates import is_eligible_video_candidate
+    fields = {"Media_Class": "Video", "Asset_Role": "Raw Footage", "Raw_Source_Eligibility": "Eligible", "Classification_Status": "Classified",
+              "Asset_Status": "Available", "Drive_Access_Status": "Public", "Google Drive URL": "https://x", "Rights_Status": "Owned"}
+    ok = lambda reasons: is_eligible_video_candidate({"id": "rec1", "fields": {**fields, "Exclusion_Reasons": reasons}})
+    assert ok(["Low Quality"]) and ok([]) and ok(None) and ok("Low Quality")
+    assert not ok(["Low Quality", "Wrong Subject"]) and not ok(["Watermarked/Branded"])

@@ -325,9 +325,10 @@ def test_new_ideas_are_about_places_without_photos(monkeypatch):
 
 
 def test_flagged_photos_are_never_counted_as_usable(monkeypatch):
+    # Low Quality alone is not a flag any more (owner decision, Jan 1 2027).
     flagged = {**HAVANA, "airtable_record_id": "rec" + "L" * 14,
-               "metadata": {**HAVANA["metadata"], "exclusion_reasons": ["Low Quality"]}}
-    fake, _ = fake_rest_factory(media=[HAVANA, flagged, {**VIZ, "metadata": {**VIZ["metadata"], "exclusion_reasons": []}}])
+               "metadata": {**HAVANA["metadata"], "exclusion_reasons": ["Wrong Subject"]}}
+    fake, _ = fake_rest_factory(media=[HAVANA, flagged, {**VIZ, "metadata": {**VIZ["metadata"], "exclusion_reasons": ["Low Quality"]}}])
     monkeypatch.setattr(sourcing, "_rest", fake)
     context = sourcing.load_sourcing_context({"url": "mock"}, MIAMI, "balanced")
     assert sorted(a["id"] for a in context["assets"]) == sorted([HAVANA["airtable_record_id"], VIZ["airtable_record_id"]])
@@ -336,5 +337,5 @@ def test_flagged_photos_are_never_counted_as_usable(monkeypatch):
         return {"airtable_record_id": f"rec{n:014d}", "google_drive_file_id": f"d{n}", "media_class": "Image", "asset_role": "Raw Photo",
                 "active": True, "asset_status": "Available", "do_not_use": False, "profile": MIAMI, "location": "Ping Tom Memorial Park, Chicago",
                 "rights": "Owned", "classification": "Classified", "eligibility": "Eligible", "exclusions": exclusions}
-    monkeypatch.setattr(sourcing, "_rest", lambda *a: [row(1, []), row(2, None), row(3, ["Low Quality"])])
+    monkeypatch.setattr(sourcing, "_rest", lambda *a: [row(1, []), row(2, ["Low Quality"]), row(3, ["Low Quality", "Watermarked/Branded"])])
     assert [a["id"] for a in sourcing._existing_photo_pool({}, MIAMI)] == [f"rec{1:014d}", f"rec{2:014d}"]

@@ -15,8 +15,13 @@ test("Conflicting classification flags are surfaced rather than silently overrid
   for (const reasons of [["Wrong Subject","Low Quality"],["Wrong Subject","Burned-in Text/Captions"]]) {
     const result = describeRestrictedIdeaAsset({Raw_Source_Eligibility:"Eligible",Exclusion_Reasons:reasons,Potential_Match_Notes:"QA-ASSET-THIRD-PARTY-OVERLAY: CLEAN"});
     assert.ok(result.includes("Classification flags conflict; review required"));
-    for (const reason of reasons) assert.ok(result.includes(reason));
+    // The owner removed the Low Quality label, so it is never shown as a restriction.
+    for (const reason of reasons) assert.equal(result.includes(reason), reason !== "Low Quality");
   }
+});
+test("Low Quality alone is not a restriction", () => {
+  const result = describeRestrictedIdeaAsset({Raw_Source_Eligibility:"Eligible",Exclusion_Reasons:["Low Quality"]});
+  assert.deepEqual(result, ["Not eligible under current library selection rules"]);
 });
 test("Restricted candidate results are isolated from selection and automatic suggestions", () => {
   const worker = readFileSync(new URL("./worker-functions-01.mjs", import.meta.url), "utf8");

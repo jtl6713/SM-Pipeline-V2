@@ -155,7 +155,7 @@ def reconcile_raw_photo_eligibility(fields: dict[str, Any]) -> dict[str, Any]:
     """Never persist Eligible with a hard photo exclusion. Preserve the evidence.
 
     This does not adjudicate visual evidence or clear any reason/hold; conflicting
-    provider outputs need review. Low Quality alone remains a manual choice.
+    provider outputs need review. Low Quality never blocks a photo.
     """
     result = dict(fields)
     if str(result.get("Asset_Role") or "").strip().casefold() != "raw photo":

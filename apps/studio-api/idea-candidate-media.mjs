@@ -24,6 +24,9 @@ const EDITABLE = new Set(["Generated", "Sent for Review", "Tune Requested", "On 
 const fail = (status, message) => Object.assign(new Error(message), {status});
 const arr = value => Array.isArray(value) ? value : [];
 const str = value => String(value ?? "").trim();
+// "Low Quality" never blocks a photo (owner decision, Jan 1 2027).
+const blockingExclusions = value => (Array.isArray(value) ? value : [value]).flatMap(v => str(v?.name ?? v).split(","))
+  .map(v => v.trim().toLowerCase()).filter(v => v && v !== "low quality");
 const ids = value => [...new Set(arr(value).map(str).filter(id => ID.test(id)))];
 
 export function candidateMediaEligible(fields = {}) {
@@ -63,7 +66,7 @@ export function candidateUploadEligible(fields, asset, profileId) {
   const a=asset?.fields || {};
   const intake=Date.parse(a.Intake_Date || "");
   const created=Date.parse(fields.Create_Date || "");
-  const exclusions=arr(a.Exclusion_Reasons).length || (!Array.isArray(a.Exclusion_Reasons) && str(a.Exclusion_Reasons));
+  const exclusions=blockingExclusions(a.Exclusion_Reasons).length>0;
   return Boolean(asset?.id && arr(a.Content_Profile).length===1 && arr(a.Content_Profile)[0]===profileId && a.Media_Class==="Image" && str(a["Google Drive File ID"]) && a.Active!==false && !a.Do_Not_Use && USABLE_PHOTO_RIGHTS.has(a.Rights_Status) && a.Asset_Status==="Available" && a.Raw_Source_Eligibility!=="Ineligible" && !exclusions && !/__\\d+x\\d+__|fill-crop-v\\d+/i.test(str(a["Asset Name"])) && /^LIB-[A-Za-z0-9]+$/.test(str(a.Studio_Transfer_ID)) && ["","Created"].includes(str(a.Intake_Status)) && Number.isFinite(intake) && Number.isFinite(created) && intake>created);
 }
 
@@ -343,7 +346,7 @@ export function candidateAutoAssignmentPatch(fields, matches, profileId) {
   if (prior.length >= cap) return {};
   const eligible = arr(matches).filter(m => {
     const a = m?.record?.fields || {};
-    const excluded = arr(a.Exclusion_Reasons).length || (!Array.isArray(a.Exclusion_Reasons) && str(a.Exclusion_Reasons));
+    const excluded = blockingExclusions(a.Exclusion_Reasons).length > 0;
     return m?.confidence === "high" && ID.test(m.id || "") && m.id === m.record?.id &&
       arr(a.Content_Profile).length === 1 && a.Content_Profile[0] === profileId &&
       a.Media_Class === "Image" && a.Asset_Role === "Raw Photo" && a.Asset_Status === "Available" &&
