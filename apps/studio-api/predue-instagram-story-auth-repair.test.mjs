@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {pastDueGuardedCreateLane} from "./past-due-guarded-finish.mjs";
-import {storyAuthRepairGate,verifyStoryRecoveryAccount,buildStoryAuthRepair,runPreDueStoryAuthRepair,STORY_AUTH_REPAIR} from "./predue-instagram-story-auth-repair.mjs";
+import {storyAuthRepairGate,verifyStoryRecoveryAccount,buildStoryAuthRepair,runPreDueStoryAuthRepair,STORY_AUTH_REPAIR,storyReservationGate} from "./predue-instagram-story-auth-repair.mjs";
 const now=Date.parse("2027-01-01T20:00:00Z"), id="rec5X6C2s3CQy3SsV", profile="recpNlNn6U6eq0M9r", account="178414000000001", due="2027-01-13T10:40:00Z";
 const url="https://media.chicagoshining.com/studio/previews/recW8uiQUm2aHkruv/jobs/job-20261117014444-3139b3b7.mp4";
 const error="Error validating access token: The session has been invalidated because the user changed their password or Facebook has changed the session for security reasons.";
@@ -52,4 +52,37 @@ test("native sweep requires reservation, owner and full canonical readback",asyn
  assert.equal((await runPreDueStoryAuthRepair(env,{...args,verifyAccount:async()=>({ok:false})})).repaired.length,0);assert.equal(writes,0);
  assert.equal((await runPreDueStoryAuthRepair(env,args)).repaired.length,1);assert.equal(writes,1);assert.ok(reads>=4);
  assert.equal((await runPreDueStoryAuthRepair(env,args)).repaired.length,0);assert.equal(writes,1);
+});
+
+test("live native reservation gate distinguishes lock owner, quarantine, missing and mismatch; no bypass",()=>{
+ const e=entry();
+ assert.equal(storyReservationGate(e,lane()).ok,true);
+ assert.equal(storyReservationGate(e,{...lane(),quarantine:{reason:"unknown"}}).reason,"story_schedule_lane_quarantined");
+ assert.equal(storyReservationGate(e,{...lane(),lock:{owner_operation_id:"private",lease_expired:false}}).reason,"story_schedule_active_owner");
+ assert.equal(storyReservationGate(e,{...lane(),lock:{owner_operation_id:"private",lease_expired:true,state:"Verifying"}}).reason,"story_schedule_expired_owner_commit_ambiguous");
+ assert.equal(storyReservationGate(e,{...lane(),lock:{owner_operation_id:"private",lease_expired:true,state:"Acquired"}}).reason,"story_schedule_expired_owner_pending_native_release");
+ assert.equal(storyReservationGate(e,{...lane(),lock:{owner_operation_id:null,lease_expired:true}}).ok,true);
+ assert.equal(storyReservationGate(e,{...lane(),recent_reservations:[]}).reason,"story_schedule_target_missing_recent_index");
+ assert.equal(storyReservationGate(e,{...lane(),recent_reservations:[{...lane().recent_reservations[0],output_type:"Story"}]}).reason,"story_schedule_exact_commit_mismatch");
+});
+// Bound to the two exact projected canonical observations (not a fresh DB
+// read). The live bag/ownership and published/hold guards remain authoritative.
+test("NYC and LA observed native receipt shapes pass the canonical gate",()=>{
+ const nyc=entry();
+ Object.assign(nyc,{profileId:"recgtK8Z7eNADNtVy",record:{id,fields:{Content_Profile:["recgtK8Z7eNADNtVy"]}}});
+ const la=entry();
+ Object.assign(la,{profileId:"recF7UAn0LkMZZrWZ",profileUuid:"aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+   record:{id:"recg9YjRRmuFEPzdk",fields:{Content_Profile:["recF7UAn0LkMZZrWZ"]}}});
+ const laUrl="https://media.chicagoshining.com/studio/previews/recweyTNW2yr5T5xa/jobs/job-20261117051358-75b0521c.mp4";
+ const laError="You cannot access the app till you log in to www.facebook.com and follow the instructions given.";
+ Object.assign(la.row,{id:"2050a2fc-bb49-4435-acf3-cc456839b59d",airtable_record_id:la.record.id,
+  content_profile_id:la.profileUuid,content_item_airtable_id:"recDnNqXfHS7kLUjw",scheduled_post_date:"2027-01-13T13:40:00Z",
+  updated_at:"2026-11-18T21:31:14.532Z",publish_asset_url:laUrl,studio_preview_url:laUrl,publish_next_retry_at:"2026-11-18T06:55:48.253Z"});
+ Object.assign(la.row.error_messages,{Review_Decision_At:"2026-11-17T05:55:53.144Z",
+  IG_Story_Error_Message:"IG Story container create failed. HTTP status: 400. Response: "+laError,
+  IG_Story_Response_JSON:"IG Story container create failed\\nStatus: 400\\nResponse: "+laError+"\\nAttempted URL: "+laUrl+"?v=20261118002544",
+  IG_Story_Last_Attempt_At:"2026-11-18T06:25:45Z",IG_Story_Locked_At:"2026-11-18T06:25:45Z",
+  Last_Publish_Attempt_At:"2026-11-18T06:25:43Z",Studio_Publish_Dispatch_At:"2026-11-18T06:25:48.253Z"});
+ assert.equal(storyAuthRepairGate(nyc,now).ok,true);
+ assert.equal(storyAuthRepairGate(la,now).ok,true);
 });
