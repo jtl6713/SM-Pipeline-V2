@@ -50,6 +50,7 @@ import {makeDashboardRowCache} from "./home-dashboard-delta-scan.mjs";
 import {runPreDueClockRebook,preDueCommittedIds} from "./predue-rebook.mjs";
 import {runPreDueWeedRepair,preDueWeedCommittedIds} from "./predue-weed.mjs";
 import {runPreDueStampHygiene,preDueHygieneCommittedIds} from "./predue-hygiene.mjs";
+import {runPreDueStoryAuthRepair} from "./predue-instagram-story-auth-repair.mjs";
 import {runPreDueCrossingClassify} from "./predue-crossing-classify.mjs";
 import {recordPastDueZeroStreak} from "./past-due-zero-streak.mjs";
 import {recordAgentHourly} from "./home-agent-hourly.mjs";
@@ -6032,6 +6033,20 @@ export default {
               }));
             }
           }catch{hygiene={status:"unavailable",reason:"predue_hygiene_failed"};}
+          // #5787 definite old Story create auth denial, future original slot only.
+          // Bounded read-only provider authentication; no provider create/publish.
+          if(Math.floor(scheduledAt/60000)%5===0){
+            try{
+              const repairedStoryAuth=await runPreDueStoryAuthRepair(env,{healthy:capacityHealthy,
+                readSettings:(names,profile)=>studioActivePipelineSettings(env,names,profile,{requireSupabase:true})});
+              const dirtyStoryAuth=repairedStoryAuth.repaired.map(item=>item.output_record_id);
+              if(dirtyStoryAuth.length)await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{
+                records:dirtyStoryAuth.map(id=>({id})),
+              });
+              if(dirtyStoryAuth.length||repairedStoryAuth.blocked.length)
+                console.info("5787 predue Story auth recovery",JSON.stringify(repairedStoryAuth));
+            }catch{console.warn("5787 predue Story auth recovery deferred");}
+          }
           // #4038: clock-only 2h risks sync/rebook (schedule-only); other risks desk-ticket.
           // Still forbids provider dispatch / fresh-video publish / outage MAE from this lease.
           let rebook={status:"skipped"};
