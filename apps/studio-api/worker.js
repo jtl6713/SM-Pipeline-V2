@@ -26,6 +26,7 @@ import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseP
 import { commitNextApproval, readNextHome, saveNextOption } from "./studio-next-home.mjs";
 import { handleNextFindStatus, handleNextScriptRead, handleNextWrite, isNextWrite } from "./studio-next-ideas.mjs";
 import { listSupabaseAssetLibraryRecords as nextListPhotos } from "./supabase-pipeline-reads.mjs";
+import { ideaLibraryRejectReason as nextPhotoProblem } from "./worker-functions-01.mjs";
 import { pulseIdeaTimedScriptWriter as nextWriteScript } from "./worker-functions-02.mjs";
 import { readyProductionRead as nextReadProductionJob } from "./ready-production-queue.mjs";
 import { studioIdeaCreateBatch as nextCreateBatch, studioIdeaUpdateBatch as nextUpdateBatch } from "./worker-functions-04.mjs";
@@ -1675,7 +1676,8 @@ export default {
           // Previous release: 0.10.1617-tick-before-photos-6221
           // Previous release: 0.10.1620-judy-two-carousel-repairs-5787
           // Previous release: 0.10.1621-studio-next-script-6221
-          version: "0.10.1622-studio-next-script-subject-6221",
+          // Previous release: 0.10.1622-studio-next-script-subject-6221
+          version: "0.10.1623-titles-and-photo-search-6221",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -2617,7 +2619,7 @@ export default {
           createBatch: nextCreateBatch, updateBatch: nextUpdateBatch,
           loadIdea: loadAuthorizedIdea, commitApproval: commitNextApproval,
           readJob: (scope, id) => nextReadProductionJob(scope.STUDIO_MEDIA, id),
-          listPhotos: nextListPhotos, writeScript: nextWriteScript,
+          listPhotos: nextListPhotos, photoProblem: row => nextPhotoProblem(row, { approvedStoryboard: true }), writeScript: nextWriteScript,
           approveScript: (next, scope, target, who, id) => withOutputApprovalLock(env.STUDIO_MEDIA, id, () => approveStoryFirstAutomaticHandoff(next, scope, target, who)),
         });
       }

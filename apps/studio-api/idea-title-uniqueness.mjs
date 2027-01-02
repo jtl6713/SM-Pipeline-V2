@@ -3,6 +3,10 @@
  * Airtable is authoritative. This is a guard, not an atomic unique index.
  */
 export const IDEA_TITLE_UNIQUENESS_DAYS = 365;
+/** A title a person typed is never refused (owner decision, Jan 1 2027). A
+ * repeat within two weeks is only flagged. The year applies to ideas Studio
+ * finds by itself, so it keeps bringing new subjects. */
+export const IDEA_TITLE_FLAG_DAYS = 14;
 
 /** Vibe Cut is a source-video ingest, not a new editorial idea.
  * Repeated subjects, re-edits and even retries of the same MOV must be
@@ -57,17 +61,18 @@ export function studioIdeaTitlesEquivalent(left,right) {
  * compare candidates locally. Prefixing avoids scanning unrelated yearly rows
  * on every manual/autonomous creation. A truncated query MUST fail closed.
  */
-export function studioIdeaTitleYearFormula(title,titleField) {
+export function studioIdeaTitleYearFormula(title,titleField,days=IDEA_TITLE_UNIQUENESS_DAYS) {
+  if(![IDEA_TITLE_UNIQUENESS_DAYS,IDEA_TITLE_FLAG_DAYS].includes(days)) throw new Error("Invalid title history window");
   if(!["Candidate_Title","Content_Title"].includes(titleField)) throw new Error("Invalid title field");
   const key=studioIdeaTitleKey(title);
   if(!key) throw new Error("A nonempty idea title is required");
   const prefix=key.slice(0,Math.min(8,key.length));
   const candidateOnly = titleField === "Candidate_Title" ? "{Test_Run_ID}=BLANK()," : "";
-  return `AND(${candidateOnly}IS_AFTER(CREATED_TIME(),DATEADD(TODAY(),-${IDEA_TITLE_UNIQUENESS_DAYS},"days")),REGEX_MATCH(REGEX_REPLACE(LOWER({${titleField}}&""),"[^a-z0-9]",""),"^${prefix}"))`;
+  return `AND(${candidateOnly}IS_AFTER(CREATED_TIME(),DATEADD(TODAY(),-${days},"days")),REGEX_MATCH(REGEX_REPLACE(LOWER({${titleField}}&""),"[^a-z0-9]",""),"^${prefix}"))`;
 }
-export async function studioFindRecentDuplicateTitle(title,query,{excludeIdeaId="",excludeContentId=""}={}) {
+export async function studioFindRecentDuplicateTitle(title,query,{excludeIdeaId="",excludeContentId="",days=IDEA_TITLE_UNIQUENESS_DAYS}={}) {
   for(const [kind,field,excluded] of [["idea","Candidate_Title",excludeIdeaId],["content","Content_Title",excludeContentId]]) {
-    const rows=await query(kind,studioIdeaTitleYearFormula(title,field),field);
+    const rows=await query(kind,studioIdeaTitleYearFormula(title,field,days),field);
     if(!Array.isArray(rows)) throw new Error("Incomplete title history");
     if(rows.length>=1001) throw new Error("Title history query reached safety cap; refusing ambiguous create");
     const duplicate=rows.find(row=>row?.id && row.id!==excluded &&
@@ -75,4 +80,9 @@ export async function studioFindRecentDuplicateTitle(title,query,{excludeIdeaId=
     if(duplicate) return {source:kind,record_id:duplicate.id};
   }
   return null;
+}
+/** For titles a person typed. Never throws: an unreadable history is not a reason to refuse or to flag. */
+export async function studioTitleUsedRecently(title,query,options={}) {
+  try { return Boolean(await studioFindRecentDuplicateTitle(title,query,{...options,days:IDEA_TITLE_FLAG_DAYS})); }
+  catch(error) { console.warn("Recent title check unavailable",String(error?.message||error).slice(0,160)); return false; }
 }

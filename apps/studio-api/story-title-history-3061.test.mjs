@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { studioSideTableRead, IDEA_CANDIDATES_TABLE_ID, CONTENT_ITEMS_TABLE_ID } from "./supabase-pipeline-reads.mjs";
-import { studioFindRecentDuplicateTitle, studioIdeaTitleYearFormula } from "./idea-title-uniqueness.mjs";
+import { studioFindRecentDuplicateTitle, studioTitleUsedRecently, studioIdeaTitleYearFormula } from "./idea-title-uniqueness.mjs";
 const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "test-key", STUDIO_WRITE_SOURCE: "supabase" };
 const params = (formula, pageSize = 100, offset = "") => "?" + new URLSearchParams({filterByFormula:formula,pageSize:String(pageSize), ...(offset ? {offset}: {})});
 test("canonical title guard supports both Idea and Content history on first storyboard save", async () => {
@@ -47,5 +47,18 @@ test("malformed canonical response and unavailable database fail closed", async 
     globalThis.fetch = async () => Response.json({message:"unavailable"},{status:503});
     await assert.rejects(()=>studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,path),/failed 503/);
     await assert.rejects(()=>studioSideTableRead(env,IDEA_CANDIDATES_TABLE_ID,params(studioIdeaTitleYearFormula("Zoo Miami","Candidate_Title"),100,"-1")),/pagination invalid/);
+  } finally { globalThis.fetch = original; }
+});
+
+test("a typed title is flagged only for a repeat within two weeks, and never refused", async () => {
+  const original = globalThis.fetch, seen = [];
+  const query = async (kind, formula) => (await studioSideTableRead(env, kind === "idea" ? IDEA_CANDIDATES_TABLE_ID : CONTENT_ITEMS_TABLE_ID, params(formula))).records;
+  try {
+    globalThis.fetch = async url => { seen.push(new URL(url).searchParams.get("created_at").slice(3)); return Response.json([{ airtable_record_id: "recAAAAAAAAAAAAAA", candidate_title: "Zoo Miami", content_title: "Zoo Miami" }]); };
+    assert.equal(await studioTitleUsedRecently("Zoo Miami", query), true);
+    assert.equal(Math.floor((Date.now() - Date.parse(seen[0])) / 86400000), 14);
+    assert.equal(await studioTitleUsedRecently("Something else entirely", async () => []), false);
+    assert.equal(await studioTitleUsedRecently("Zoo Miami", async () => { throw new Error("down"); }), false);
+    assert.throws(() => studioIdeaTitleYearFormula("Zoo Miami", "Candidate_Title", 30), /Invalid title history window/);
   } finally { globalThis.fetch = original; }
 });
