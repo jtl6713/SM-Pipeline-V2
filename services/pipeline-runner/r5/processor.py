@@ -732,7 +732,6 @@ def _process_one_output(
                 return {"processed": False, "reason": "stale_render_completion", "error": stale_error, **preview}
             try:
                 proof = json.loads(media_receipt[RECEIPT_FIELD])
-                import hashlib
                 if (proof.get("job_id") != job_id or proof.get("sha256") != hashlib.sha256(mp4_bytes).hexdigest()
                         or proof.get("size_bytes") != len(mp4_bytes)):
                     raise RuntimeError("selected-photo media proof mismatch")
@@ -880,18 +879,21 @@ def _process_one_output(
         # The existing native spool verifies canonical/Drive identity afresh;
         # this intent contains no release proof and authorizes no deletion.
         native_precommit_enrolled = False
+        native_preview_transition = None
         if payload.get("artifactLifecycle") == 1 and not field_str(output, "Test_Run_ID"):
             from quality_agent.artifact_release import enabled, stage_enrollment
             if enabled():
                 try:
-                    stage_enrollment({
+                    native_preview_transition = stage_enrollment({
                         "job_id": job_id, "filename": payload.get("filename"),
                         "output_id": output["id"], "drive_file_id": file_id,
                         "preview_key": preview_key, "final_url": drive_link,
                         "sha256": hashlib.sha256(mp4_bytes).hexdigest(),
                         "drive_md5": hashlib.md5(mp4_bytes, usedforsecurity=False).hexdigest(),
                         "size_bytes": len(mp4_bytes),
-                    })
+                    }, preview_receipt=(preview_proof or {}).get("native_preview_receipt"),
+                        previous_preview_key=field_str(current, "Studio_Preview_R2_Key"),
+                        previous_preview_url=field_str(current, "Studio_Preview_URL"))
                     native_precommit_enrolled = True
                 except Exception:
                     # Final media may already be staged under an exact reservation.
@@ -908,6 +910,10 @@ def _process_one_output(
                 proof["r2_preview_proof"] = preview_proof
             if terminal_proof is not None:
                 proof["renderer_terminal_proof"] = terminal_proof
+            if native_preview_transition is not None:
+                # First producer observation, committed with existing final
+                # media proof; not publication or release authority.
+                proof["native_preview_transition"] = native_preview_transition
             media_receipt[RECEIPT_FIELD] = json.dumps(proof, separators=(",", ":"))
         if expected_selected_identity is not None:
             from studio_produce.selected_photo_finalization import commit_selected_photo_finalization
