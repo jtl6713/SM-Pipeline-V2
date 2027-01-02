@@ -24,7 +24,9 @@ import {guardedReadyDispatchOptions} from "./ready-production-dispatch-budget.mj
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { commitNextApproval, readNextHome, saveNextOption } from "./studio-next-home.mjs";
-import { handleNextFindStatus, handleNextWrite, isNextWrite } from "./studio-next-ideas.mjs";
+import { handleNextFindStatus, handleNextScriptRead, handleNextWrite, isNextWrite } from "./studio-next-ideas.mjs";
+import { listSupabaseAssetLibraryRecords as nextListPhotos } from "./supabase-pipeline-reads.mjs";
+import { pulseIdeaTimedScriptWriter as nextWriteScript } from "./worker-functions-02.mjs";
 import { readyProductionRead as nextReadProductionJob } from "./ready-production-queue.mjs";
 import { studioIdeaCreateBatch as nextCreateBatch, studioIdeaUpdateBatch as nextUpdateBatch } from "./worker-functions-04.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
@@ -1671,7 +1673,8 @@ export default {
           // Previous release: 0.10.1614-studio-next-find-6221
           // Previous release: 0.10.1616-existing-refill-only-6242
           // Previous release: 0.10.1617-tick-before-photos-6221
-          version: "0.10.1620-judy-two-carousel-repairs-5787",
+          // Previous release: 0.10.1620-judy-two-carousel-repairs-5787
+          version: "0.10.1621-studio-next-script-6221",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -2613,11 +2616,15 @@ export default {
           createBatch: nextCreateBatch, updateBatch: nextUpdateBatch,
           loadIdea: loadAuthorizedIdea, commitApproval: commitNextApproval,
           readJob: (scope, id) => nextReadProductionJob(scope.STUDIO_MEDIA, id),
+          listPhotos: nextListPhotos, writeScript: nextWriteScript,
+          approveScript: (next, scope, target, who, id) => withOutputApprovalLock(env.STUDIO_MEDIA, id, () => approveStoryFirstAutomaticHandoff(next, scope, target, who)),
         });
       }
 
       if (url.pathname === "/api/next/find" && request.method === "GET")
         return await handleNextFindStatus(request, env, url, authorization, { HttpError, respond, readProfile: recoveryReadProfile4615 });
+      if (/^\/api\/next\/scripts\/rec[A-Za-z0-9]{14}$/.test(url.pathname) && request.method === "GET")
+        return await handleNextScriptRead(request, env, url, authorization, { HttpError, respond, readProfile: recoveryReadProfile4615, loadIdea: loadAuthorizedIdea });
 
       // New Studio home (#6221): one aggregated read, no writes.
       if (url.pathname === "/api/next/home") {

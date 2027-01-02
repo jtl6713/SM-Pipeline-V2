@@ -442,3 +442,5 @@
 2027-01-01 CT — 0.10.1619-judy-exact-carousel-5787: Deploy merged #6244 for exact approved carousel #10006. Recover checksum-verified owned catalog alias under existing lease and CAS, then independently verify current public package in ordinary AP0C owner. No provider dispatch, approval, schedule changes, new inventory queries or renderer restart. Verify actual production case resolution separately.
 
 2027-01-01 CT — 0.10.1620-judy-two-carousel-repairs-5787: deploy reviewed #6256 exact #10006 changed-evidence retry and #8059 approved four-slide precreation metadata restoration; no provider writes, no renderer restart.
+
+2027-01-01 CT — 0.10.1621-studio-next-script-6221: New Studio can write, paste, edit, save and approve a scripted short. Saved scripts wait for the tick, then use the existing storyboard approval path. No change for the current Studio.
