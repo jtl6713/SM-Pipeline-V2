@@ -1968,6 +1968,33 @@ export async function item4HealPendingVibeMasterTransfer(env) {
     return { attempted: true, request_id: id,
       authority_status: reconciled.status || null, reason: "verified-drive-receipt-reconciled" };
   }
+  // The original is saved to Drive while it is being compressed. When compression
+  // ends last, the runner marks the source Ready, so the pass above skips it and its
+  // Drive link is never attached. Find those by the missing link itself.
+  const unlinked = await selectedVoRest(env, "production_requests?" + new URLSearchParams({
+    select: "airtable_record_id",
+    request_status: "in.(Draft,Ready)",
+    production_notes: "ilike.*ez-input=vibe-cut*",
+    "master_assets->0->>upload_status": "eq.complete",
+    "master_assets->0->>compression_status": "in.(ready,skipped)",
+    "master_assets->0->>google_drive_file_id": "is.null",
+    order: "created_at.desc",
+    limit: "5",
+  }));
+  for (const { airtable_record_id: id } of Array.isArray(unlinked) ? unlinked : []) {
+    const request = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, id).catch(() => null);
+    if (!request || !studioIsVibeCut(request) || productionRequestRevisionOpen(request)) continue;
+    const assets = item4AssetManifest(request);
+    if (assets.length !== 1) continue;
+    const saved = (await item4MasterQueueRows(env, id)).some((row) =>
+      String(f(row, "Transfer_ID") || "") === `ITEM4-MASTER-${id}-${assets[0].id}`
+      && item4QueueStatus(row) === "Ready"
+      && String(f(row, "Drive_File_ID") || "") && String(f(row, "Media_Asset_Record_ID") || ""));
+    if (!saved) continue;
+    const reconciled = await item4ReconcileMasterAuthority(env, id, request);
+    return { attempted: true, request_id: id,
+      authority_status: reconciled.status || null, reason: "compressed-source-linked-to-drive" };
+  }
   // A runner deployment can terminate the daemon thread after SMV1 claimed
   // a large original. Pending-only scans would abandon that durable Processing
   // row permanently. Respect the same 45-minute master lease as SMV1 and only

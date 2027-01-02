@@ -38,3 +38,22 @@ test("orphan Vibe Processing transfers are reclaimed only after the 45-minute ma
   assert.match(body, /expired-vibe-master-processing-claim-requeued/);
   assert.doesNotMatch(body, /publish.*true/i);
 });
+
+test("a Vibe source whose compression ended after its Drive save still gets its Drive link", async () => {
+  const workerModule = readFileSync(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
+  const start = workerModule.indexOf("async function item4HealPendingVibeMasterTransfer");
+  const body = workerModule.slice(start, workerModule.indexOf("/*__STUDIO_WORKER_END:item4HealPendingVibeMasterTransfer__*/", start));
+  const run = async (queue) => {
+    const linked = [], request = { id: "recReq1", fields: { Request_Status: "Draft", Studio_Master_Asset_Status: "Ready" } };
+    const deps = { studioWriteSource: () => "supabase", studioPhase6WriteSource: () => "supabase", listRecords: async () => [], ITEM4_VARIANT_QUEUE_TABLE: "q", PRODUCTION_REQUEST_TABLE: "r",
+      f: (row, key) => row.fields[key], selectedVoRest: async () => [{ airtable_record_id: "recReq1" }], airtableFetch: async () => request,
+      studioIsVibeCut: () => true, productionRequestRevisionOpen: () => false, item4AssetManifest: () => [{ id: "a1" }], item4MasterQueueRows: async () => [{ fields: queue }],
+      item4QueueStatus: (row) => row.fields.Transfer_Status, item4ReconcileMasterAuthority: async (_env, id) => { linked.push(id); return { status: "Ready" }; } };
+    await new Function(...Object.keys(deps), `return ${body}`)(...Object.values(deps))({});
+    return linked;
+  };
+  const saved = { Transfer_ID: "ITEM4-MASTER-recReq1-a1", Transfer_Status: "Ready", Drive_File_ID: "d1", Media_Asset_Record_ID: "recM" };
+  assert.deepEqual(await run(saved), ["recReq1"]);
+  assert.deepEqual(await run({ ...saved, Drive_File_ID: "" }), []);
+  assert.deepEqual(await run({ ...saved, Transfer_ID: "ITEM4-MASTER-recReq1-other" }), []);
+});
