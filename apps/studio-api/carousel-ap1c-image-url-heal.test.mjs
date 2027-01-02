@@ -465,3 +465,16 @@ test("5787 exact alias priority is bounded to one exact candidate and one separa
   assert.equal(cursor.exact_alias_10006,initial?"readback_attempted":"attempted");
  }
 });
+
+test('#8059 exact zero-dispatch rejection can only rearm existing four approved photos for scheduled AP0C',()=>{
+ const {row,slides}=fixture(),id='rec2vayWtSoOmPps3',at='2026-11-16T10:02:38Z';
+ const clips=[1,2,3,4].map(i=>({order:i,url:`https://media.chicagoshining.com/studio/previews/${i===1?'watermarked':'lettered'}/${id}/${i-1}.jpg`,google_drive_file_id:'sourceMediaFile'+String(i).repeat(5),media_asset_record_id:'rec'+String(i).repeat(14)}));
+ const final=clips.map((c,i)=>({current_order:i+1,deleted_from_carousel:false,fields:{'Slide Number':i+1,'Platform Output':[id],PO_Output_ID:[8059],'Final Image URL':c.url,Asset_4x5_Public_URL:c.url,Asset_4x5_Public_Status:'Ready',Shared_Asset_Approved:true,'Review Status':'Final Approved','Google Drive File ID':c.google_drive_file_id,Asset_Family_Key:c.media_asset_record_id}}));
+ const future={...row,output_number:8059,airtable_record_id:id,ig_carousel_status:'Ready for Asset Prep',publish_status:'Ready to Schedule',scheduled_post_date:'2027-02-20T16:30:00Z',studio_scheduled_at:'2027-02-20T16:30:00Z',image_count:4,selected_clip_count:4,selected_assets:{selected_clips:clips},render_clip_list:clips,error_messages:{IG_Carousel_Error_Message:'AP1C slide-set mismatch: final view 4, public-ready 0, expected 5; not creating an incomplete carousel.',IG_Carousel_Error_Stage:'AP1C Child Creation',IG_Carousel_Retry_Count:1,Publish_Locked_At:at,Publish_Started_At:at,Last_Publish_Attempt_At:at,Studio_Publish_Dispatch_Count:0,Publish_Attempt_Count:0}};
+ const d=carouselAp1cMediaDecision(future,final,now);assert.equal(d.ok,true);assert.equal(d.stage,'Ready for Asset Prep');assert.equal(d.assetPrepOnly,true);assert.equal(d.urls.length,4);assert.ok(d.orphanedLock);
+ const patch=carouselAp1cImageUrlHealPatch(future,now,{assetPrepOnly:true,orphanedLock:d.orphanedLock});assert.equal(patch.body.ig_carousel_status,'Ready for Asset Prep');assert.equal(patch.body.error_messages.IG_Carousel_Error_Message,'');assert.equal(patch.body.error_messages.Publish_Locked_At,null);assert.equal('scheduled_post_date' in patch.body,false);assert.equal('publish_retry_eligible' in patch.body,false);
+ for(const bag of [{Studio_Publish_Dispatch_Count:1},{Publish_Attempt_Count:null},{IG_Carousel_Parent_ID:'123456'},{IG_Carousel_Children_JSON:'{}'},{Platform_Media_ID:'123456'}])assert.equal(carouselAp1cMediaDecision({...future,error_messages:{...future.error_messages,...bag}},final,now).ok,false);
+ const child=structuredClone(final);child[0].fields.IG_Child_Container_Attempt_Count=1;assert.equal(carouselAp1cMediaDecision(future,child,now).ok,false);
+ assert.equal(carouselAp1cMediaDecision({...future,do_not_publish:true},final,now).ok,false);
+ assert.equal(carouselAp1cMediaDecision({...future,selected_assets:null,render_clip_list:null},final,now).reason,'native_gallery_selected_render_manifest_missing_or_inconsistent');
+});
