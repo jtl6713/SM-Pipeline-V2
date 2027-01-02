@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { askFor, each, getHome, groupIdeas, isOutdated, jarView, needed, outcome, promise, searchResult, send } from "./app.js";
+import { STOPS, doingWords, fixFor, inOrder, span } from "./home.js";
 import { lengthNote, lineSeconds, looksPasted, savedNote } from "./script.js";
 
 const profile = (count, target = 400) => ({ count, target, in_production: 0, ready_for_approval: 0, scheduled: count });
@@ -37,11 +38,11 @@ test("writes go only to the new Studio's own routes, as JSON", async () => {
   await send("POST", "ideas", { text: "x" }, async (path, options) => { call = [path, options.method, options.headers["Content-Type"], options.body]; return { ok: true, json: async () => ({ ok: true }) }; });
   assert.deepEqual(call, ["/api/next/ideas", "POST", "application/json", '{"text":"x"}']);
   const source = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  assert.deepEqual([...new Set(source.match(/"\/api\/[^"]*"/g))].sort(), ['"/api/next/"', '"/api/next/find?profile_id="', '"/api/next/home"']);
+  assert.deepEqual([...new Set(source.match(/"\/api\/[^"]*"/g))].sort(), ['"/api/next/"', '"/api/next/find?profile_id="', '"/api/next/home"', '"/api/next/works"']);
   assert.doesNotMatch(source, /setInterval|innerHTML/);
-  // Storage holds the plan preview only, and every use survives being refused.
-  assert.equal(source.match(/localStorage/g).length, 2);
-  assert.equal(source.match(/try \{[^}]*localStorage/g).length, 2);
+  // Storage holds the plan preview and the profile the current Studio opens on. Every use survives being refused.
+  assert.equal(source.match(/localStorage/g).length, 3);
+  assert.equal(source.match(/try \{[^}]*localStorage/g).length, 3);
 });
 test("the version shown matches the files the page loads", () => {
   const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
@@ -52,7 +53,7 @@ test("the version shown matches the files the page loads", () => {
 test("the writer page loads the same release and saves only through the new Studio", () => {
   const html = readFileSync(new URL("./index.html", import.meta.url), "utf8"), version = /Studio version (\d+\.\d+\.\d+)</.exec(html)[1];
   const app = readFileSync(new URL("./app.js", import.meta.url), "utf8"), script = readFileSync(new URL("./script.js", import.meta.url), "utf8");
-  assert.ok(app.includes(`"./script.js?v=${version}"`));
+  for (const file of ["script", "home"]) assert.ok(app.includes(`"./${file}.js?v=${version}"`));
   assert.deepEqual([...new Set(script.match(/\/api\/[a-z-]+(?:\/[a-z]+)?/g))].sort(), ["/api/media-assets", "/api/next/scripts"]);
   assert.doesNotMatch(script, /setInterval|innerHTML|fetch\(/);
   assert.equal(script.match(/localStorage/g).length, script.match(/try \{[^}]*localStorage/g).length);
@@ -110,5 +111,27 @@ test("an open page notices a newer release, and never reloads on doubt", async (
 test("the release copies the whole folder, so a new file can't be left behind", () => {
   const release = readFileSync(new URL("../../.github/workflows/deploy-cloudflare-pages-production.yml", import.meta.url), "utf8");
   assert.ok(release.includes("cp -a apps/studio-next/. /tmp/pages-deploy/next/"));
-  assert.match(release, /for path in '' app\.js script\.js /);
+  assert.match(release, /for path in '' app\.js script\.js home\.js /);
+});
+const NOW = Date.parse("2027-01-02T12:00:00Z"), ago = minutes => new Date(NOW - minutes * 60000).toISOString();
+const ride = (extra = {}) => ({ id: "a", stage: 2, doing: null, made: 0, posts: 6, photos: 6, problem: null, started_at: ago(18), moved_at: ago(4), ...extra });
+test("each step says what is happening and since when", () => {
+  assert.equal(STOPS.length, 4);
+  assert.deepEqual([0, 5, 59, 60, 1439, 1440 * 11].map(m => span(ago(m), NOW)), ["less than a minute", "5 minutes", "59 minutes", "1 hour", "23 hours", "11 days"]);
+  assert.equal(span("?", NOW), null);
+  assert.equal(doingWords(ride(), NOW), "Making the video, started 18 minutes ago");
+  assert.equal(doingWords(ride({ made: 2 }), NOW), "Making the video, 2 of 6 done, started 18 minutes ago");
+  assert.equal(doingWords(ride({ stage: 1 }), NOW), "Recording the voice, started 18 minutes ago");
+  assert.equal(doingWords(ride({ stage: 0, doing: "finding", started_at: null }), NOW), "Looking for photos");
+  assert.equal(doingWords(ride({ problem: "quiet", moved_at: ago(600) }), NOW), "No progress for 10 hours");
+});
+test("what needs the owner comes first, and every problem has somewhere to go", () => {
+  const rows = [ride({ id: "late", stage: 2 }), ride({ id: "early", stage: 0 }), ride({ id: "stuck", stage: 0, problem: "photos" })];
+  assert.deepEqual(inOrder(rows).map(r => r.id), ["stuck", "late", "early"]);
+  assert.deepEqual(["photos", "video", "failed", "quiet"].map(problem => fixFor(ride({ problem }))[1]), ["ideas", "ideas", "pipeline", "pipeline"]);
+  assert.equal(fixFor(ride({ problem: "quiet", posts: 0 }))[1], "production");
+  assert.equal(fixFor(ride()), null);
+  // The current Studio must know every page the new one opens.
+  const current = readFileSync(new URL("../studio-web/assets/app-item4-1008.js", import.meta.url), "utf8"), menu = readFileSync(new URL("../studio-web/index.html", import.meta.url), "utf8");
+  for (const [page, item] of [["factory", "factory"], ["ideas", "ideas"], ["production", "content"], ["pipeline", "outputs"]]) { assert.ok(current.includes(`${page}: "${item}"`)); assert.ok(menu.includes(`data-page="${item}"`)); }
 });

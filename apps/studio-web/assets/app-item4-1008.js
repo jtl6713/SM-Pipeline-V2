@@ -359,7 +359,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1272-no-low-quality-6221";
+  const BUILD_ID = "item4-0.6.1273-no-low-quality-6221";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -33527,6 +33527,12 @@ function timedScriptAssetLabel(asset, index) {
   // Start profiles before health/session or dashboard work. Neither gates navigation.
   const profilesOnBoot = loadStudioProfiles({ quiet: true }).catch(() => {});
   Promise.allSettled([profilesOnBoot, checkHealth()]).then(() => { if (homePageActive() && selectedProfileId) loadDashboard(); });
+  // The new Studio links here with ?open=, and keeps the chosen profile in the same place this page reads it.
+  const askedPage = { factory: "factory", ideas: "ideas", production: "content", pipeline: "outputs" }[new URLSearchParams(location.search).get("open")];
+  if (askedPage) {
+    history.replaceState(null, "", location.pathname + location.hash);
+    document.querySelector(`.nav-item[data-page="${askedPage}"]`)?.click();
+  }
   $("studioProfileSelect")?.addEventListener("change", (event) => {
     const profile = studioProfiles.find((item) => item.id === event.target.value);
     if (profile && profile.id !== selectedProfileId && creativeEditorDirty

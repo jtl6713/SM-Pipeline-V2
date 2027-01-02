@@ -91,3 +91,5 @@
 2027-01-01 CT — 0.6.1271-studio-next-240-6221: new Studio 2.4.0. Photo search shows every match, and a repeated name is flagged, not refused.
 
 2027-01-01 CT — 0.6.1272-studio-next-241-6221: new Studio 2.4.1. Photo grids load light pictures.
+
+2027-01-02 CT — 0.6.1273-studio-next-home-6221: new Studio 2.5.0. Home shows what needs the owner, the jars and everything in the works; ideas have their own page. The current Studio opens on the page a link asks for.
