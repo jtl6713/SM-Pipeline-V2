@@ -7,6 +7,19 @@ def fixture():
     return {"job_id":"job-fixture","filename":"managed-v1-job-fixture-"+"a"*32+".mp4","output_id":"output","drive_file_id":"fixture-drive-file","preview_key":"studio/previews/fixture/jobs/new.mp4","final_url":"https://drive.google.com/file/d/fixture-drive-file/view","sha256":"b"*64,"drive_md5":"c"*32,"size_bytes":7,"canonical_readback":True,"drive_readback":True}
 
 class TestReleaseSpool(unittest.TestCase):
+    def test_r5_hashlib_is_module_bound(self):
+        # A branch-local import binds the name for the entire function, leaving
+        # ordinary (non-selected-photo) cleanup enrollment unbound at runtime.
+        # Check the compiler's actual name resolution without R5 network setup.
+        import symtable
+        source_path = Path(__file__).resolve().parents[1] / "r5" / "processor.py"
+        table = symtable.symtable(source_path.read_text(encoding="utf-8"), str(source_path), "exec")
+        self.assertTrue(table.lookup("hashlib").is_imported())
+        fn = next(child for child in table.get_children() if child.get_name() == "_process_one_output")
+        symbol = fn.lookup("hashlib")
+        self.assertTrue(symbol.is_global())
+        self.assertFalse(symbol.is_local())
+
     def test_idempotent_and_conflict(self):
         with tempfile.TemporaryDirectory() as root:
             db=Path(root)/"spool.db";p=fixture()
