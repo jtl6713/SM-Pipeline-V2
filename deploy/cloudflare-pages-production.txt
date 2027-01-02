@@ -97,3 +97,5 @@
 2027-01-02 CT — 0.6.1274-studio-next-251-6221: new Studio 2.5.1. Pictures no longer cover the approval count's words on mid-size windows.
 
 2027-01-02 CT — 0.6.1275-studio-next-252-6221: new Studio 2.5.2. Add your video uploads on the video's own page; Add photos opens that exact idea.
+
+2027-01-02 CT — 0.6.1276-studio-next-253-6221: new Studio 2.5.3. Each finished post can be watched on the video's own page while the rest are made.

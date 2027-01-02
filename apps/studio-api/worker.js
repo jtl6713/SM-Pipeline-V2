@@ -24,7 +24,7 @@ import {guardedReadyDispatchOptions} from "./ready-production-dispatch-budget.mj
 import {openIdeasAgentWatchWindow} from "./recovery-priority-admission.mjs";
 import { readSupabaseContentProfile as recoveryReadProfile4615, resolveSupabaseProfileId as recoveryResolveProfile4615, listSupabaseOpenProductionRequestsForIdea as recoveryOpenRequests4615 } from "./supabase-pipeline-reads.mjs";
 import { commitNextApproval, readNextHome, saveNextOption } from "./studio-next-home.mjs";
-import { NEXT_WORKS_ROUTE, readNextWorks } from "./studio-next-works.mjs";
+import { NEXT_WORKS_ROUTE, nextPostsId, readNextPosts, readNextWorks } from "./studio-next-works.mjs";
 import { handleNextFindStatus, handleNextScriptRead, handleNextWrite, isNextWrite } from "./studio-next-ideas.mjs";
 import { listSupabaseAssetLibraryRecords as nextListPhotos } from "./supabase-pipeline-reads.mjs";
 import { ideaLibraryRejectReason as nextPhotoProblem } from "./worker-functions-01.mjs";
@@ -1682,7 +1682,8 @@ export default {
           // Previous release: 0.10.1624-small-photo-previews-6221
           // Previous release: 0.10.1625-studio-next-works-6221
           // Previous release: 0.10.1626-vibe-video-upload-6221
-          version: "0.10.1627-vibe-drive-link-6221",
+          // Previous release: 0.10.1627-vibe-drive-link-6221
+          version: "0.10.1628-studio-next-watch-6221",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
@@ -2634,6 +2635,12 @@ export default {
       if (/^\/api\/next\/scripts\/rec[A-Za-z0-9]{14}$/.test(url.pathname) && request.method === "GET")
         return await handleNextScriptRead(request, env, url, authorization, { HttpError, respond, readProfile: recoveryReadProfile4615, loadIdea: loadAuthorizedIdea });
 
+      if (nextPostsId(url.pathname)) {
+        if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+        const posts = await readNextPosts(env, authorization, nextPostsId(url.pathname));
+        if (!posts) throw new HttpError(404, "This video isn't in the works");
+        return respond(request, env, posts);
+      }
       if (url.pathname === NEXT_WORKS_ROUTE) {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
         try { return respond(request, env, await readNextWorks(env, authorization)); }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { problemOf, readNextWorks, shapeNextWorks } from "./studio-next-works.mjs";
+import { nextPostsId, problemOf, readNextPosts, readNextWorks, shapeNextPosts, shapeNextWorks } from "./studio-next-works.mjs";
 
 const NOW = "2027-01-02T12:00:00Z", at = hours => new Date(Date.parse(NOW) - hours * 3600_000).toISOString();
 const row = (extra = {}) => ({ id: "recA", profile_id: "recP", title: "Snack Dash", stage: 2, doing: null, photos: 6, made: 2, posts: 6, started_at: at(1), moved_at: at(1), photo: "recPhoto1", failed: false, number: 2899, ...extra });
@@ -42,4 +42,18 @@ test("one RPC for the signed-in organization, behind authorization, read only", 
 test("a video on its way names the request it belongs to", () => {
   const [one, odd] = shapeNextWorks(raw([row({ doing: "video_needed", request_id: "recReq1" }), row({ doing: "video_setup", request_id: "../x" })])).works;
   assert.deepEqual([one.request_id, one.problem, odd.request_id, odd.doing, odd.problem], ["recReq1", "video", null, "video_setup", null]);
+});
+const post = (name, extra = {}) => ({ airtable_record_id: "rec" + name.replace(/ /g, ""), platform_output_type: name, render_status: "Rendered", studio_preview_url: "https://m/x.mp4", ...extra });
+test("posts say which can be watched, Reel first, and never claim one without a file", () => {
+  const out = shapeNextPosts([post("Facebook Story", { render_status: "Waiting in Render Queue", studio_preview_url: null }), post("YouTube Short", { studio_preview_url: null }), post("TikTok Video", { render_status: "Rendering" }), post("Instagram Reel"), post("Instagram Carousel", { studio_preview_url: "https://m/x.jpg" })]);
+  assert.deepEqual(out.map(row => [row.name, row.state, row.video]), [["Instagram Reel", "made", true], ["TikTok Video", "making", false], ["YouTube Short", "waiting", false], ["Facebook Story", "waiting", false], ["Instagram Carousel", "made", false]]);
+});
+test("posts are read only for a video in the signed-in organization's list", async () => {
+  const env = { SUPABASE_URL: "https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "k" }, who = { organization: { record_id: "recOrg" } }, paths = [], id = "recAAAAAAAAAAAAAA";
+  const rest = async (_e, path) => { paths.push(path); return path.startsWith("rpc/") ? raw([row({ id })]) : [post("Instagram Reel")]; };
+  assert.equal((await readNextPosts(env, who, id, { rest })).posts.length, 1);
+  assert.match(decodeURIComponent(paths[1]), /content_items\.airtable_record_id=eq\.recAAAAAAAAAAAAAA/);
+  assert.equal(await readNextPosts(env, who, "recBBBBBBBBBBBBBB", { rest }), null);
+  assert.equal(paths.length, 3);
+  assert.deepEqual([nextPostsId(`/api/next/works/${id}/posts`), nextPostsId("/api/next/works/rec1/posts"), nextPostsId("/api/next/works")], [id, null, null]);
 });

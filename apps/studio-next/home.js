@@ -84,11 +84,33 @@ export function homeViews({ el, svg, jarView }) {
       el("button", { type: "button", class: "solid", ...(busy ? { disabled: "" } : {}), on: () => input.click() }, mine ? "Choose the video again" : "Choose your video"),
       el("span", {}, busy ? "Another video is being sent. This one can go next." : "Pick one video. Studio cuts it, adds music and brings it back for your approval."));
   }
+  // Finished posts can be watched as soon as each is made. The player is kept between redraws so it never restarts.
+  const SAYS = { making: "Being made now", waiting: "Waiting its turn", failed: "Something went wrong" };
+  function screen(row, state) {
+    const posts = state.posts?.id === row.id ? state.posts.rows : [], on = posts.find(post => post.id === state.watch && post.video) || posts.find(post => post.video);
+    if (!on) return [face(row, "medium"), null];
+    if (state.player?.dataset.post !== on.id) {
+      state.player = el("video", { controls: "", playsinline: "", preload: "metadata", src: `/api/outputs/${on.id}/preview`, "data-post": on.id, "aria-label": `${row.title}, ${on.name}` });
+      const shown = state.player;
+      // A slow connection says so, with how much has arrived, instead of looking broken.
+      const wait = () => { const line = shown.parentNode?.querySelector(".slow"); if (!line || shown.paused || shown.error || shown.readyState > 2) { line?.setAttribute("hidden", ""); return; }
+        const end = shown.buffered.length ? shown.buffered.end(shown.buffered.length - 1) : 0; line.textContent = `Loading your video${shown.duration && end ? `, ${Math.floor(end / shown.duration * 100)}% here` : ""}`; line.removeAttribute("hidden"); };
+      for (const type of ["play", "waiting", "progress", "playing", "pause", "canplay", "error"]) shown.addEventListener(type, wait);
+      shown.addEventListener("error", () => shown.parentNode?.querySelector(".nope")?.removeAttribute("hidden"));
+    }
+    return [el("div", { class: "face watch" }, state.player, el("p", { class: "slow", hidden: "", role: "status" }), el("p", { class: "nope", hidden: "", role: "alert" }, "This one won't play here. Check your connection, then tap it again in the list.")), on];
+  }
+  function postList(row, state, act, on) {
+    if (state.posts?.id !== row.id || !state.posts.rows.length) return null;
+    return el("section", { class: "posts", "aria-label": "Posts" }, el("h2", {}, "Watch what's finished"), el("ul", {}, ...state.posts.rows.map(post => el("li", {}, post.video
+      ? el("button", { type: "button", "aria-pressed": String(post === on), on: () => act.watch(post.id) }, el("strong", {}, post.name), el("span", {}, post === on ? "Showing now" : "Watch"))
+      : el("div", {}, el("strong", {}, post.name), el("span", {}, post.state === "made" ? "Made" : SAYS[post.state]))))));
+  }
   function video(state, act) {
     const id = state.at, done = state.works?.ready.find(row => row.id === id), row = state.works?.works.find(item => item.id === id) || (done && { ...done, stage: 3 });
     if (!row) return [back(act), el("p", { class: "card" }, state.works ? "This one has moved on. It may be approved already." : "Progress can't be loaded right now.")];
-    const fix = fixFor(row), words = i => i < row.stage || row.stage === 3 ? (i === 0 && row.photos ? `${plural(row.photos, "photo")} chosen` : i === 2 && row.posts ? `Made for ${plural(row.posts, "post")}` : DONE[i]) : i === row.stage ? doingWords(row) : "Not started";
-    return [back(act), el("section", { class: "one" }, face(row, "medium"), el("div", {}, el("p", {}, [nameOf(state, row), row.number ? `number ${row.number}` : ""].filter(Boolean).join(", ")), el("h1", {}, row.title),
+    const fix = fixFor(row), words = i => i < row.stage || row.stage === 3 ? (i === 0 && row.photos ? `${plural(row.photos, "photo")} chosen` : i === 2 && row.posts ? `Made for ${plural(row.posts, "post")}` : DONE[i]) : i === row.stage ? doingWords(row) : "Not started", [frame, on] = screen(row, state);
+    return [back(act), el("section", { class: "one" }, frame, el("div", {}, el("p", {}, [nameOf(state, row), row.number ? `number ${row.number}` : ""].filter(Boolean).join(", ")), el("h1", {}, row.title), on ? postList(row, state, act, on) : null,
       el("ol", { class: "steps" }, ...STOPS.map((stop, i) => { const ok = i < row.stage || row.stage === 3, now = i === row.stage && !ok;
         return el("li", { class: ok ? "ok" : now ? (row.problem ? "stuck" : "now") : "" }, el("i", {}, ok ? icon(ICONS[3]) : now ? icon(row.problem ? BANG : ICONS[i]) : null), el("div", {}, el("strong", {}, i === 0 && ["video_needed", "video_setup"].includes(row.doing) ? "Your video" : stop), el("span", {}, words(i)),
           now && fix?.[1] === "here" ? adder(row, state, act) : now && fix ? el("button", { type: "button", class: "solid", on: () => act.current(fix[1], row.profile_id, fix[1] === "ideas" ? row.id : "") }, fix[0]) : null,

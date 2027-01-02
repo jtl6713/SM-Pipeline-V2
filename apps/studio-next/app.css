@@ -171,6 +171,7 @@ main>.link{align-self:flex-start}.note .link{margin-left:12px}
 .shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:18px;margin-top:14px}.shelf button{display:flex;flex-direction:column;gap:4px;padding:0;border:0;background:none;text-align:left}.shelf .face{width:100%;aspect-ratio:9/16;border-radius:14px;margin-bottom:6px}.shelf span{color:var(--soft)}
 .settings{grid-column:1/-1;display:flex;flex-direction:column;gap:10px}
 @media (prefers-reduced-motion:reduce){.line .now::after{animation:none}}
+.watch{position:relative;overflow:hidden;background:#05090B}.watch video{display:block;width:100%;height:100%;object-fit:contain}.watch .nope{position:absolute;inset:auto 0 0;padding:14px;background:#F3B8AE;color:#05090B;font-size:16px}.watch .slow{position:absolute;inset:0 0 auto;margin:0;padding:12px 14px;background:#05090B;color:#fff;font-size:16px}.posts{margin:22px 0 30px;max-width:520px}.posts h2{font-size:20px;margin:0 0 6px}.posts ul{list-style:none;margin:0;padding:0}.posts li>*{display:flex;justify-content:space-between;align-items:center;gap:16px;width:100%;min-height:52px;padding:8px 0;border:0;border-bottom:1px solid #B9CAD1;background:none;text-align:left;font-size:17px}.posts span{color:var(--soft)}.posts button span{color:var(--ink);text-decoration:underline;font-weight:700}.posts [aria-pressed=true] span{text-decoration:none;color:#1F6B5A}
 .send{margin-top:14px;max-width:520px;display:flex;flex-direction:column;align-items:flex-start;gap:12px}.steps .send .solid{margin:0}.send [id=sent]{font-size:20px;color:var(--ink);font-weight:700}.meter{width:100%;height:14px;border-radius:7px;background:#D5E0E5;overflow:hidden}.meter u{display:block;height:100%;background:#1F6B5A;transition:width .3s}.send .bad{padding:12px 16px;border-radius:8px;background:#F3B8AE}
 /* Script a short: a dark stage, so the pictures carry the color. */
 .on-stage{background:var(--ink)}.on-stage main{max-width:none;padding:0;gap:0}.on-stage .foot{color:#A9BEC7;padding-top:20px}.on-stage .bar{background:#0A1A22}
@@ -277,7 +278,7 @@ main>.link{align-self:flex-start}.note .link{margin-left:12px}
   .needs b{font-size:88px}.needs .other b{font-size:58px}.needs strong{font-size:18px}.fan{right:16px;top:20px;bottom:20px}.fan i{width:72px;margin-left:-38px}
   .small-jars{grid-template-columns:1fr 1fr;gap:10px}.small-jars.lone{grid-template-columns:1fr}.small-jar{grid-template-columns:32px minmax(0,1fr);gap:0 12px;padding:12px 8px 12px 12px}.cup .glass{height:66px}.about strong{font-size:15px;letter-spacing:-.01em}.about span{font-size:14px}.about b{margin-right:4px;font-size:36px}
   .works{padding:4px 16px 8px}.stops{display:none}.ride{grid-template-columns:minmax(0,1fr);gap:8px;padding:16px 0 14px}.say{grid-column:1}.line{margin-inline:-6%}.ride.held{width:calc(100% + 32px);margin-inline:-16px;padding-inline:16px}
-  .one{grid-template-columns:minmax(0,1fr)}.one>.face{width:150px;border-width:6px;border-radius:18px}.shelf{grid-template-columns:1fr 1fr}
+  .one{grid-template-columns:minmax(0,1fr)}.one>.face{width:150px;border-width:6px;border-radius:18px}.one>.watch{width:min(100%,290px)}.shelf{grid-template-columns:1fr 1fr}
 }
 @media (min-width:861px) and (max-width:1060px){.small-jars{grid-template-columns:1fr 1fr}}
 @media (min-width:861px) and (max-width:1300px){.needs .first strong{max-width:10.5em}}
