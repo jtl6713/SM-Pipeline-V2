@@ -458,3 +458,5 @@
 2027-01-02 CT — 0.10.1627-vibe-drive-link-6221: a Vibe Cut whose compression ends after its Drive save gets its Drive link attached automatically, so the cut can start.
 
 2027-01-02 CT — 0.10.1628-studio-next-watch-6221: GET /api/next/works/{id}/posts, which posts of a video can be watched already. Read only.
+
+2027-01-02 CT — 0.10.1629-judy-story-auth-egress-5787: Deploy merged #6282 fixed internal egress label for existing bounded pre-due Story auth recovery; production-default hermetic GET/CAS regression. No new recurring query, provider publication, schedule-date move, renderer/Runner restart, or altered authorization/revision guards. Require natural exact gate receipt and independent canonical/Factory proof; deployment alone is not resolution.
