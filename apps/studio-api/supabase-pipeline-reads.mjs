@@ -979,7 +979,7 @@ function fenceScannedReceiptEvidence(scannedBag, expectedPresent, expectedAbsent
     "IG_Carousel_Children_JSON","IG_Carousel_Retry_Count","IG_Carousel_Next_Retry_At","Manual_Fallback_Required","Studio_Render_Review_Hold_Active",
     "Studio_Render_Review_Hold_ID","Studio_Review_Hold_ID","Studio_Render_Review_Hold_Owner","Studio_Render_Review_Session_ID","Studio_Review_Hold_Owner",
     "SM_Creative_QA_Hold","SM_Creative_QA_Hold_2593","IG_Carousel_Child_Container_ID","IG_Carousel_Child_Container_IDs",
-    "IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count"]);
+    "IG_Carousel_Parent_Poll_Attempt_Count","IG_Carousel_Publish_Attempt_Count","Studio_Publish_Dispatch_At","IG_Carousel_Parent_ID"]);
   if(!Array.isArray(guardReceiptKeys)||guardReceiptKeys.length>approvedExtra.size||
       !guardReceiptKeys.every(key=>approvedExtra.has(key)))throw Error("lean receipt write rejected additional guard key");
   const bag = receiptObject(scannedBag);
