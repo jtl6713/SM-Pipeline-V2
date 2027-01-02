@@ -732,7 +732,6 @@ def _process_one_output(
                 return {"processed": False, "reason": "stale_render_completion", "error": stale_error, **preview}
             try:
                 proof = json.loads(media_receipt[RECEIPT_FIELD])
-                import hashlib
                 if (proof.get("job_id") != job_id or proof.get("sha256") != hashlib.sha256(mp4_bytes).hexdigest()
                         or proof.get("size_bytes") != len(mp4_bytes)):
                     raise RuntimeError("selected-photo media proof mismatch")
