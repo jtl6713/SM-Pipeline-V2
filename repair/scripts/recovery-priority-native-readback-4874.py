@@ -1548,6 +1548,23 @@ def ap1c_cursor_snapshot(cursor,now):
     return {"status":"bounded_distinct_decisions","lastObservation":last,"distinctOutputCount":len(kept),"reasonCounts":counts,
             "rearmedUnique":sum(r["outcome"]=="rearmed" for r in kept),"rearmedWithExternalHeadR2Match":sum(r.get("externalHeadR2MatchCount",0)>0 for r in kept),"providerPublicationProof":False,"recent":kept,"provenanceRestorations":provenance,**position}
 
+def story_auth_sweep_snapshot(raw,now,min_at):
+    """Redact and verify only durable two-case verdict after exact deployed release."""
+    base={"status":"not_observed_or_invalid","providerCalls":0,"supabaseReads":0,"r2Writes":0,"cases":[]}
+    if not isinstance(raw,dict) or raw.get("schema")!="story-auth-observation.1" or raw.get("kind")!="scheduled_sweep" or raw.get("provider_publish_calls")!=0:return base
+    try:observed=int(datetime.fromisoformat(raw["observed_at"].replace("Z","+00:00")).timestamp()*1000)
+    except (ValueError,KeyError,TypeError,AttributeError,OverflowError):return base
+    rows=raw.get("cases");status=raw.get("status")
+    if observed<min_at or observed>now or not isinstance(rows,list) or len(rows)!=2 or not isinstance(status,str) or not re.fullmatch("[a-z0-9_]{1,100}",status):return base
+    cases=[]
+    for number in (10619,10728):
+        matches=[r for r in rows if isinstance(r,dict) and r.get("output_number")==number]
+        if len(matches)!=1:return base
+        outcome=matches[0].get("outcome")
+        if not isinstance(outcome,str) or not re.fullmatch("[a-z0-9_]{1,100}",outcome):return base
+        cases.append({"outputNumber":number,"gateOutcome":outcome})
+    return {**base,"status":"observed_post_release","observedAt":raw["observed_at"],"sweepStatus":status,"cases":cases}
+
 STORY_RESERVATION_LANE_TARGETS=(
     (10619,"recgtK8Z7eNADNtVy","rec5X6C2s3CQy3SsV","rec7Af3AJzhDPUxok","2027-01-13T10:40:00Z"),
     (10728,"recF7UAn0LkMZZrWZ","recg9YjRRmuFEPzdk","recDnNqXfHS7kLUjw","2027-01-13T13:40:00Z"),
@@ -1714,6 +1731,20 @@ class CompactRecoveryEvidenceTests(unittest.TestCase):
         e={"at":row["at"],"output_number":10151,"outcome":"rearmed","reason":"future_scheduled_asset_prep_verified","external_head_r2_match_count":4}
         ex=ap1c_cursor_snapshot({**c,"last_observation":e,"recent":[e],"external_priority_last":10151},now)
         self.assertEqual((ex["externalPriorityLast"],ex["rearmedWithExternalHeadR2Match"],ex["recent"][0]["externalHeadR2MatchCount"]),(10151,1,4))
+    def test_story_auth_sweep_snapshot_exact_recent_verdict_only(self):
+        now=int(datetime.fromisoformat("2027-01-02T03:31:00+00:00").timestamp()*1000)
+        raw={"schema":"story-auth-observation.1","kind":"scheduled_sweep","observed_at":"2027-01-02T03:30:00Z",
+             "status":"no_verified_repair","provider_publish_calls":0,
+             "cases":[{"output_number":10619,"outcome":"story_schedule_target_missing_recent_index","secret":"private-token"},
+                      {"output_number":10728,"outcome":"story_schedule_expired_owner_pending_native_release"}]}
+        result=story_auth_sweep_snapshot(raw,now,now-120000)
+        self.assertEqual(result["status"],"observed_post_release")
+        self.assertEqual([x["gateOutcome"] for x in result["cases"]],["story_schedule_target_missing_recent_index","story_schedule_expired_owner_pending_native_release"])
+        self.assertNotIn("private-token",json.dumps(result))
+        self.assertEqual(story_auth_sweep_snapshot(raw,now,now-1000)["status"],"not_observed_or_invalid")
+        self.assertEqual(story_auth_sweep_snapshot({**raw,"provider_publish_calls":1},now,0)["status"],"not_observed_or_invalid")
+        self.assertEqual(story_auth_sweep_snapshot({**raw,"cases":[raw["cases"][0],raw["cases"][0]]},now,0)["status"],"not_observed_or_invalid")
+
     def test_exact_story_reservation_snapshot_redacted_and_truncation(self):
         target=STORY_RESERVATION_LANE_TARGETS[0]
         number,profile,record,content,scheduled=target
@@ -2609,6 +2640,23 @@ def main():
     if len(bs)!=1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}",bs[0].get("bucket_name","")):
         raise ValueError("media_binding_mismatch")
     prefix="/r2/buckets/"+bs[0]["bucket_name"]+"/objects/"
+    if m.get("verify_story_auth_sweep_only") is True:
+        if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_story_auth_sweep_only" and v is True for k,v in m.items()):
+            raise ValueError("invalid_story_auth_sweep_marker")
+        # One fixed sanitized R2 object, no inventory scan, provider call,
+        # synthetic scheduled invocation or writes.
+        key="studio/state/quality/predue-story-auth-sweep-5787-v1.json"
+        try: raw_sweep=get(prefix+quote(key,safe=""),8192)
+        except (ValueError,KeyError,TypeError): raw_sweep=None
+        observed=now_ms()
+        checked=story_auth_sweep_snapshot(raw_sweep,observed,min_at)
+        pins()
+        report={"schema":1,"operation":"story_auth_sweep_only","sourceVersion":expected_source,
+                "targetVersion":expected_target,"readbackObservedAt":observed,"minObservedAt":min_at,
+                "r2GetCalls":1,**checked}
+        with open("recovery-priority-native-readback-4874.json","w",encoding="utf-8") as out:json.dump(report,out,indent=2)
+        print("EXACT_STORY_AUTH_SWEEP_5787="+json.dumps(report,separators=(",",":")),flush=True)
+        return
     if m.get("verify_story_reservation_exact_lanes_only") is True:
         if phase!="both_active" or m["required_cycles"]!=1 or any(k.startswith("verify_") and k!="verify_story_reservation_exact_lanes_only" and v is True for k,v in m.items()):
             raise ValueError("invalid_story_reservation_exact_lane_marker")
