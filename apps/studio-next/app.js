@@ -1,6 +1,7 @@
 // New Studio home (#6221). One read per open, update or finished action; no polling.
 // A profile can be changed only when the server says so (can_edit). It refuses every other one.
-import { scriptStudio } from "./script.js?v=2.4.1";
+import { homeViews } from "./home.js?v=2.5.0";
+import { scriptStudio } from "./script.js?v=2.5.0";
 export const TYPES = [
   ["refresh", "Refresh pipeline", "Photos are ready", "studio"],
   ["new", "New ideas", "Will likely need new assets", "studio"],
@@ -66,11 +67,11 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const arrow = () => svg("0 0 24 24", "M6 9l6 6 6-6", { width: 24, height: 24, fill: "none", stroke: "currentColor", "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round" });
 
 function group({ type, name, hint, rows }, state, act) {
-  const names = state.shown.length > 1, pickable = rows.filter(row => state.can.has(row.profile_id)).map(row => row.id);
+  const names = state.shown.length > 1, pickable = rows.filter(row => state.can.has(row.profile_id) && !row.on_hold).map(row => row.id);
   const list = el("ul", { class: "ideas", id: "ideas-" + type, ...(state.open[type] ? {} : { hidden: "" }) }, ...rows.map(idea => {
     const words = [el("b", {}, idea.title), idea.sentence && idea.sentence.replace(/\.$/, "") !== idea.title ? el("span", {}, idea.sentence) : null];
-    const foot = [names ? state.shown.find(p => p.id === idea.profile_id)?.name : "", idea.on_hold ? "On hold" : ""].filter(Boolean).join(", ");
-    if (!state.can.has(idea.profile_id)) return el("li", { class: "idea" }, ...words, foot ? el("small", {}, foot) : null);
+    const foot = [names ? state.shown.find(p => p.id === idea.profile_id)?.name : "", idea.on_hold ? "On hold. Release it in the current Studio" : ""].filter(Boolean).join(", ");
+    if (!state.can.has(idea.profile_id) || idea.on_hold) return el("li", { class: "idea" }, ...words, foot ? el("small", {}, foot) : null);
     const box = el("input", { type: "checkbox", ...(state.ticked.has(idea.id) ? { checked: "" } : {}) });
     box.addEventListener("change", () => act.tick([idea.id], box.checked));
     return el("li", { class: "idea pick" }, el("label", { class: "tick" }, box, el("span", {}, ...words, foot ? el("small", {}, foot) : null)),
@@ -79,7 +80,9 @@ function group({ type, name, hint, rows }, state, act) {
   const flip = el("button", { type: "button", class: "flip", "aria-expanded": String(!list.hidden), "aria-controls": list.id, on: () => {
     list.hidden = !list.hidden; state.open[type] = !list.hidden; flip.setAttribute("aria-expanded", String(!list.hidden)); } },
     el("span", { class: "num " + type }, String(rows.length)), el("span", { class: "what" }, el("b", {}, name), el("small", {}, hint)), arrow());
-  const auto = type === "refresh" ? autoApprove(state.shown.find(p => p.can_edit && p.can_refresh), state, act) : null;
+  // With several profiles, each has its own switch on its own page.
+  const own = state.shown.filter(p => p.can_edit && p.can_refresh);
+  const auto = type === "refresh" && (own.length < 2 || !state.pro) ? autoApprove(own[0], state, act) : null;
   const pitch = auto && state.offer && !state.pro ? offer("Wake up to finished videos", "Pro approves your refresh ideas and makes them overnight. In the morning, they're waiting for your final approval.", act) : null;
   if (!pickable.length) return el("div", { class: "group" }, auto ? el("div", { class: "row" }, flip, auto) : flip, pitch, list);
   const all = el("input", { type: "checkbox", "aria-label": "Select all " + name });
@@ -173,22 +176,39 @@ function writer(state, act) {
   return [form];
 }
 
+const views = homeViews({ el, svg, jarView });
+
 function show(state, act) {
   if (state.draft) return writer(state, act);
   if (state.find) return finder(state, act);
-  const { data, shown, practice } = state, open = shown.filter(p => p.can_edit), hunts = open.filter(p => state.searches[p.id]?.searching), closed = shown.length - open.length, at = new Date(data.generated_at), groups = groupIdeas(state.ideas).filter(g => g.rows.length);
-  const more = data.ideas_total - data.ideas.length;
+  if (state.page === "video") return views.video(state, act);
+  if (state.page === "ready") return views.ready(state, act);
+  const { data, shown, practice } = state, open = shown.filter(p => p.can_edit), at = new Date(data.generated_at);
   const tab = (name, on) => el("button", { type: "button", ...(on === practice ? { "aria-current": "page" } : {}), on: () => act.view(on) }, name);
+  const swap = data.profiles.some(p => p.practice) ? el("nav", { class: "swap", "aria-label": "Which pipeline" }, tab("My profiles", false), tab("Test brand", true), practice ? el("span", { class: "tag" }, "Practice") : null) : null;
+  const update = el("span", { class: "fresh" }, Number.isNaN(+at) ? null : "As of " + at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+    el("button", { type: "button", class: "link", on: act.reload, ...(state.busy ? { disabled: "" } : {}) }, state.loading ? "Updating\u2026" : "Update"));
+  const said = state.note ? el("p", { class: "note" + (state.note.bad ? " bad" : ""), role: state.note.bad ? "alert" : "status" }, state.note.text, state.note.home ? el("button", { type: "button", class: "link", on: () => act.go("home") }, "See it on Home") : null) : null;
+  if (state.page === "ideas") return ideasPage(state, act, { swap, update, said });
+  if (state.page === "profile") {
+    const p = shown.find(row => row.id === state.at);
+    if (p) return [views.back(act), said, el("section", { "aria-label": p.name }, el("div", { class: "jars single" }, jar(p, p.can_edit ? el("div", { class: "settings" }, goal(p, state, act), state.pro && p.can_refresh ? autoApprove(p, state, act) : null) : open.length ? el("p", { class: "goal-set" }, "View only for now") : null)))].filter(Boolean);
+  }
   return [
-    data.profiles.some(p => p.practice) ? el("nav", { class: "swap", "aria-label": "Which pipeline" }, tab("My profiles", false), tab("Test brand", true), practice ? el("span", { class: "tag" }, "Practice") : null) : null,
-    el("section", { "aria-labelledby": "pipeline" },
-      el("div", { class: "head" }, el("h1", { id: "pipeline" }, "Your pipeline"),
-        el("span", { class: "fresh" }, Number.isNaN(+at) ? null : "As of " + at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
-          el("button", { type: "button", class: "link", on: act.reload, ...(state.busy ? { disabled: "" } : {}) }, state.loading ? "Updating\u2026" : "Update"))),
-      shown.length ? el("div", { class: "jars" + (shown.length === 1 ? " single" : "") }, ...shown.map(p => jar(p, p.can_edit ? goal(p, state, act) : open.length ? el("p", { class: "goal-set" }, "View only for now") : null)))
-        : el("p", { class: "card" }, "No active profiles yet.")),
-    el("section", { "aria-labelledby": "approve" }, el("h1", { id: "approve" }, "Ideas to approve"),
-      state.note ? el("p", { class: "note" + (state.note.bad ? " bad" : ""), role: state.note.bad ? "alert" : "status" }, state.note.text) : null,
+    views.needs(state, act), swap, said,
+    el("section", { "aria-labelledby": "pipeline" }, el("div", { class: "head" }, el("h1", { id: "pipeline" }, "Your pipeline"), update),
+      shown.length ? el("div", { class: "small-jars" + (shown.length === 1 ? " lone" : "") }, ...shown.map(p => views.smallJar(p, act))) : el("p", { class: "card" }, "No active profiles yet.")),
+    views.works(state, act),
+  ].filter(Boolean);
+}
+
+function ideasPage(state, act, { swap, update, said }) {
+  const { data, shown } = state, open = shown.filter(p => p.can_edit), hunts = open.filter(p => state.searches[p.id]?.searching), closed = shown.length - open.length, groups = groupIdeas(state.ideas).filter(g => g.rows.length);
+  const more = data.ideas_total - data.ideas.length;
+  return [
+    views.back(act), swap,
+    el("section", { "aria-labelledby": "approve" }, el("div", { class: "head" }, el("h1", { id: "approve" }, "Ideas to approve"), update),
+      said,
       ...hunts.map(p => { const s = state.searches[p.id]; return el("div", { class: "card hunt", role: "status" }, el("b", {}, `Studio is finding ${plural(s.requested, "idea")}${shown.length > 1 ? " for " + p.name : ""}`),
         el("progress", { max: s.requested, value: s.found, "aria-label": "Ideas found" }), el("span", {}, `${s.found} so far. You can leave this page.`)); }),
       ...(groups.length ? [["studio", "Studio generated"], ["you", "Your own"]].flatMap(([by, name]) => {
@@ -225,6 +245,7 @@ async function call(path, options = {}, fetcher = fetch, ms = 45000) {
   if (!response.ok || data?.ok !== true) throw new Error(typeof data?.error === "string" ? data.error : "That didn't work. Try again");
   return data;
 }
+export const getWorks = fetcher => call("/api/next/works", {}, fetcher);
 export const getHome = fetcher => call("/api/next/home", {}, fetcher);
 export const send = (method, path, body, fetcher, ms) => call("/api/next/" + path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, fetcher, ms);
 
@@ -261,7 +282,7 @@ if (typeof document !== "undefined") {
   const main = document.getElementById("main"), plan = document.getElementById("plan");
   const bar = el("div", { class: "bar-pick", hidden: "" });
   main.after(bar);
-  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, script: null, offer: false, find: null, searches: {}, can: new Set(), shown: [], pick: "" };
+  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, script: null, offer: false, find: null, searches: {}, page: "home", at: "", works: null, can: new Set(), shown: [], pick: "" };
   // A preview of each plan on this device only. Private windows can refuse storage.
   try { state.pro = localStorage.getItem("studio-plan") === "pro"; } catch {}
   const frame = () => {
@@ -275,6 +296,7 @@ if (typeof document !== "undefined") {
     state.ticked = new Set(state.ideas.filter(idea => state.can.has(idea.profile_id) && state.ticked.has(idea.id)).map(idea => idea.id));
     frame();
     document.body.classList.toggle("on-stage", Boolean(state.script));
+    document.body.classList.toggle("on-home", state.page === "home" && !state.script && !state.draft && !state.find);
     if (state.script) { bar.hidden = true; if (!main.contains(state.script.root)) { main.replaceChildren(state.script.root); state.script.open(); } return main.setAttribute("aria-busy", "false"); }
     // Redrawing must not lose a keyboard user's place.
     const named = node => node?.getAttribute?.("aria-label") || node?.closest?.("label")?.textContent || node?.textContent || "";
@@ -282,7 +304,7 @@ if (typeof document !== "undefined") {
     main.replaceChildren(...show(state, act));
     if (state.kept) [...main.querySelectorAll("button,input,select,textarea")].find(node => named(node) === state.kept)?.focus({ preventScroll: true });
     if (!state.busy) state.kept = "";
-    bar.hidden = !state.ticked.size || Boolean(state.draft || state.find);
+    bar.hidden = !state.ticked.size || Boolean(state.draft || state.find) || state.page !== "ideas";
     bar.replaceChildren(...(bar.hidden ? [] : pickBar(state, act)));
     main.setAttribute("aria-busy", String(state.busy));
   };
@@ -292,7 +314,9 @@ if (typeof document !== "undefined") {
       el("button", { type: "button", class: "link", on: () => error.signIn ? location.reload() : load() }, error.signIn ? "Sign in again" : "Try again")));
     main.setAttribute("aria-busy", "false");
   };
-  const load = async () => { try { state.data = await getHome(); draw(); return true; } catch (error) { fail(error); return false; } };
+  // Progress is a separate small read. If it fails, the rest of the page still works.
+  const readWorks = async () => { const seen = await getWorks().catch(() => null); state.works = seen || (state.works && Date.now() - Date.parse(state.works.generated_at) < 300000 ? state.works : null); };
+  const load = async () => { try { [state.data] = await Promise.all([getHome(), readWorks()]); draw(); return true; } catch (error) { fail(error); return false; } };
   const work = async run => {
     if (state.busy) return;
     state.busy = true; draw();
@@ -300,7 +324,7 @@ if (typeof document !== "undefined") {
     state.busy = false; state.loading = false;
     draw();
   };
-  const fresh = async () => { state.data = await getHome(); };
+  const fresh = async () => { [state.data] = await Promise.all([getHome(), readWorks()]); };
   const open = () => state.shown.filter(p => p.can_edit);
   // The chosen profile, or the emptiest open one.
   const picked = () => open().find(p => p.id === state.pick) || open().sort((a, b) => a.count / a.target - b.count / b.target)[0];
@@ -308,7 +332,7 @@ if (typeof document !== "undefined") {
     const chosen = state.ideas.filter(idea => state.ticked.has(idea.id));
     const failed = await each(chosen, run);
     state.ticked = new Set(failed.map(f => f.item.id)); state.asking = false;
-    state.note = outcome(verb, chosen.length, failed);
+    state.note = { ...outcome(verb, chosen.length, failed), home: verb === "Approved" && failed.length < chosen.length };
     await fresh();
   });
   // Progress is read only while a search is running and this page is on screen.
@@ -326,10 +350,30 @@ if (typeof document !== "undefined") {
         if (before?.searching && !seen.searching) state.note = searchResult(seen);
       }));
       if (moved) await fresh().catch(() => {});
-      if (!state.draft && !state.find && !state.script && !state.busy && live) draw();
+      if (!state.draft && !state.find && !state.script && !state.busy && live && state.page === "ideas") draw();
     }
     if (running().length) watching = setTimeout(() => watch(false), 6000);
   };
+  // While something is moving and this page is on screen, ask for progress again.
+  let following = 0;
+  const follow = () => {
+    clearTimeout(following);
+    following = setTimeout(async () => {
+      const seen = ["home", "video", "ready"].includes(state.page) && !document.hidden && !state.script && !state.draft && !state.find && !state.busy;
+      if (seen && state.works?.works.some(row => !row.problem)) { await readWorks(); if (!state.busy && !state.script && !state.draft && !state.find) draw(); }
+      follow();
+    }, 30000);
+  };
+  // The address holds the page, so Back works and a page can be kept or shared.
+  const readPage = () => { const [, page, at] = /^#(ideas|ready|video|profile)(?:-(rec[A-Za-z0-9]+))?$/.exec(location.hash) || []; state.page = page || "home"; state.at = at || ""; };
+  readPage();
+  addEventListener("hashchange", () => {
+    readPage();
+    if (!state.data) return;
+    state.script?.close(); state.script = null; state.draft = null; state.find = null; state.asking = false; if (state.moving) state.moving = false; else state.note = null;
+    draw(); scrollTo(0, 0);
+  });
+  addEventListener("popstate", () => { if (state.script) { state.script.close(); state.script = null; draw(); } });
   // A page left open, or kept by the iPhone home screen, would miss new releases.
   // It reloads when the user comes back, but never over something in progress.
   const mine = new URL(import.meta.url).searchParams.get("v");
@@ -338,12 +382,18 @@ if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden || !state.data) return;
     if (running().length) watch(false);
+    if (idle() && state.works && Date.now() - Date.parse(state.works.generated_at) > 30000) readWorks().then(() => { if (idle()) draw(); });
     if (Date.now() - checked < 60000 || !idle()) return;
     checked = Date.now();
     if (await isOutdated(mine) && idle()) location.reload();
   });
+  // Shows a page. Moving there never loses what was just said, such as "Script saved".
+  const go = (page, at = "") => { const hash = page === "home" ? "" : `#${page}${at ? "-" + at : ""}`; if (location.hash === hash) { draw(); scrollTo(0, 0); return; } state.moving = Boolean(state.note); if (hash) location.hash = hash; else { history.pushState(null, "", location.pathname + location.search); dispatchEvent(new Event("hashchange")); } };
   const act = {
     picked,
+    go(page, at) { state.note = null; go(page, at); },
+    /** Opens the current Studio on the right page and profile. */
+    current(page, profile) { try { if (profile) localStorage.setItem("studio.content_profile_id", profile); } catch {} location.href = "/?open=" + page; },
     pick(id) { state.pick = id; if (state.find && !picked().can_refresh) state.find.mode = "new"; draw(); },
     open(profile) { state.pick = profile?.id || ""; state.find = { mode: profile ? "refresh" : "new", fresh: 10, refresh: profile ? needed(profile) : 20 }; state.offer = false; state.note = null; draw(); scrollTo(0, 0); main.querySelector("input").focus({ preventScroll: true }); },
     find(change) { Object.assign(state.find, change); state.note = null; draw(); },
@@ -352,14 +402,16 @@ if (typeof document !== "undefined") {
       state.find = null; state.open.new = state.open.refresh = true; state.searches[to.id] = { searching: true, requested: sent.requested, found: 0 };
       if (sent.requested < sent.asked) state.note = { bad: true, text: `Only ${sent.requested} of ${sent.asked} ideas could be started.` };
       watching = setTimeout(() => watch(false), 4000);
-    }); if (!state.find) document.getElementById("approve")?.scrollIntoView(); },
+    }); if (!state.find) go("ideas"); },
     plan(pro) { state.pro = pro; state.offer = false; try { localStorage.setItem("studio-plan", pro ? "pro" : "basic"); } catch {} if (state.script) { frame(); state.script.setPro(pro); } else draw(); plan.querySelector("[aria-pressed=true]").focus({ preventScroll: true }); },
     /** Opens the script writer, new or for a saved script. It draws itself until it is left. */
     script(idea) {
       state.pick = idea?.profile_id || state.pick; state.note = null; state.offer = false;
-      const leave = note => { state.script?.close(); state.script = null; state.note = note || null; draw(); document.getElementById("approve")?.scrollIntoView(); };
+      const leave = note => { state.script?.close(); state.script = null; state.note = note || null; go("ideas"); };
       state.script = scriptStudio({ el, svg, send, get: path => call(path), profiles: open, picked, pick: id => { state.pick = id; }, pro: state.pro, saved: idea, plan: on => act.plan(on), leave: () => leave(),
         done: async note => { leave(note); state.open.script = true; await fresh().catch(() => {}); draw(); } });
+      // Back leaves the writer before it leaves the page. An unsaved new script is kept on this device.
+      history.pushState(null, "", location.href);
       draw(); scrollTo(0, 0);
     },
     offer() { state.offer = !state.offer; draw(); },
@@ -368,7 +420,7 @@ if (typeof document !== "undefined") {
     tick(ids, on) { for (const id of ids) on ? state.ticked.add(id) : state.ticked.delete(id); state.asking = false; state.note = null; draw(); },
     ask(on) { state.asking = on; draw(); },
     write(idea) { state.pick = idea?.profile_id || ""; state.draft = { id: idea?.id || null, text: idea?.text || "" }; state.note = null; draw(); scrollTo(0, 0); main.querySelector("textarea").focus(); },
-    home() { state.draft = null; state.find = null; state.note = null; draw(); },
+    home() { state.draft = null; state.find = null; state.note = null; draw(); scrollTo(0, 0); },
     save: () => work(async () => {
       const { id, text } = state.draft;
       if (!text.trim()) throw new Error("Type your idea first");
@@ -382,5 +434,5 @@ if (typeof document !== "undefined") {
     target: (id, target) => work(async () => { state.note = null; await send("PUT", "target", { profile_id: id, target }); await fresh(); }),
     auto: profile => work(async () => { state.note = null; await send("PUT", "auto-approve", { profile_id: profile.id, on: !profile.auto_approve }); await fresh(); }),
   };
-  load().then(ok => ok && watch(true));
+  load().then(ok => { if (ok) { watch(true); follow(); } });
 }
