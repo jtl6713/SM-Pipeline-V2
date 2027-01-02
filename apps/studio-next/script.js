@@ -15,10 +15,11 @@ export function lengthNote(lines, target) {
   if (!target) return { n, over: n > 180, text: n > 180 ? `About ${n} seconds. The most is 180` : `About ${n} seconds` };
   return n > target + 3 ? { n, over: true, text: `About ${n} seconds, ${n - target} over` } : { n, over: false, text: `About ${n} of ${target} seconds` };
 }
-export function savedNote({ photos, lines }) {
-  if (photos === false) return { bad: true, text: "Script saved, but its photos weren't. Open it to choose them again." };
+export function savedNote({ photos, lines, repeat = false }) {
+  const again = repeat ? " You also used this name in the last two weeks." : "";
+  if (photos === false) return { bad: true, text: "Script saved, but its photos weren't. Open it to choose them again." + again };
   const none = lines.filter(line => !line.photo).length;
-  return { text: none ? `Script saved. ${none} line${none === 1 ? " needs" : "s need"} a photo before you can approve it.` : "Script saved. Tick it when you're ready to make it." };
+  return { text: none ? `Script saved. ${none} line${none === 1 ? " needs" : "s need"} a photo before you can approve it.${again}` : "Script saved. Tick it when you're ready to make it." + again };
 }
 
 const PLAY = "M7 3.5v17l14-8.5z", PAUSE = "M6 4h4.5v16H6zM13.5 4H18v16h-4.5z";
@@ -81,11 +82,13 @@ export function scriptStudio({ el, svg, send, get, profiles, picked, pick, done,
   /** Asks for photos that fit one line, or the user's own search words. */
   async function look(line, words = "") {
     if (!words && !line.text.trim()) return;
+    if (!words) line.found = null;
     const mine = ++looks; line.finding = mine; line.trouble = ""; line.words = words; settle();
     try {
-      const found = await send("POST", "script/photos", { profile_id: picked().id, text: words || line.text, visual: words || line.visual, subject: words ? "" : s.title, taken: s.lines.filter(row => row !== line).map(row => row.photo).filter(Boolean) });
+      const found = await send("POST", "script/photos", words ? { profile_id: picked().id, find: words } : { profile_id: picked().id, text: line.text, visual: line.visual, subject: s.title, taken: s.lines.filter(row => row !== line).map(row => row.photo).filter(Boolean) });
       if (line.finding !== mine) return;
-      line.photos = found.photos; line.looked = true;
+      if (words) line.found = { words, photos: found.photos, close: found.close };
+      else { line.photos = found.photos; line.looked = true; }
       if (!line.photo && !words && found.photo) line.photo = found.photo;
     } catch (error) { if (line.finding === mine) line.trouble = error.message; }
     if (line.finding === mine) { line.finding = 0; keep(); settle(); }
@@ -124,7 +127,7 @@ export function scriptStudio({ el, svg, send, get, profiles, picked, pick, done,
     try {
       const body = { profile_id: picked().id, title: s.title, lines: s.lines.map(({ text, visual, overlay, photo }) => ({ text, visual, overlay, photo })) };
       const result = await send(s.id ? "PATCH" : "POST", s.id ? "scripts/" + s.id : "scripts", body, undefined, 90000);
-      forget(); s.busy = ""; done(savedNote({ photos: result.photos, lines: s.lines }));
+      forget(); s.busy = ""; done(savedNote({ photos: result.photos, lines: s.lines, repeat: result.title_used_recently }));
     } catch (error) { s.busy = ""; s.error = error.message.replace(/\.?$/, "."); draw(); }
   }
 
@@ -162,8 +165,18 @@ export function scriptStudio({ el, svg, send, get, profiles, picked, pick, done,
     const words = el("input", { value: line.words || "", type: "search", id: "photo-words", placeholder: "For example: river at night", "aria-label": "Look for another photo", maxlength: 120 });
     const form = el("form", { class: "seek" }, words, el("button", { type: "submit", class: "ghost" }, "Find"));
     form.addEventListener("submit", event => { event.preventDefault(); if (words.value.trim()) look(line, words.value.trim()); });
-    return el("div", { class: "picks" }, el("p", { role: "status" }, line.finding ? "Looking through your photos\u2026" : line.trouble ? line.trouble.replace(/\.?$/, ".") : line.photos?.length ? "Choose a photo for this line" : "None of your photos fit. Try other words, or add a photo later."),
-      el("div", { class: "shots" }, ...(line.photos || []).map(photo => button("", () => { change(); line.photo = photo.id; s.picking = false; keep(); settle(); }, { class: "shot", "aria-label": photo.name, title: photo.name, "aria-pressed": String(photo.id === line.photo), css: { backgroundImage: picture({ photo: photo.id }) } }))), form);
+    const list = line.found ? line.found.photos : line.photos || [], n = list.length, many = `${n.toLocaleString("en-US")} photo${n === 1 ? "" : "s"}`;
+    const say = line.finding ? "Looking through your photos\u2026" : line.trouble ? line.trouble.replace(/\.?$/, ".")
+      : line.found ? (!n ? `No photos for \u201c${line.found.words}\u201d. Try other words.` : line.found.close ? `Nothing has all of \u201c${line.found.words}\u201d. Here ${n === 1 ? "is" : "are"} ${many} with some of it.` : `${many} for \u201c${line.found.words}\u201d`)
+      : n ? "Best matches for this line. Search to see everything you have." : "None of your photos fit this line. Search, or add a photo later.";
+    const used = new Map(s.lines.map((row, i) => [row.photo, i + 1]));
+    const shots = el("div", { class: "shots", role: "group", "aria-label": "Photos" }, ...list.map(photo => {
+      const mine = photo.id === line.photo, other = !mine && used.get(photo.id);
+      // Only photos scrolled into view are fetched, so a long list stays quick.
+      return button("", () => { change(); line.photo = photo.id; s.picking = false; keep(); settle(); }, { class: "shot", "aria-label": photo.name + (other ? `, used on line ${other}` : ""), title: photo.name, "aria-pressed": String(mine), ...off(other) });
+    }));
+    shots.childNodes.forEach((node, i) => node.append(...[el("img", { src: `/api/media-assets/${list[i].id}/preview`, alt: "", loading: "lazy", decoding: "async" }), node.disabled ? el("span", {}, "Used on line " + used.get(list[i].id)) : null].filter(Boolean)));
+    return el("div", { class: "picks" }, form, el("p", { role: "status" }, say), n ? shots : null, line.found ? button("Back to best matches", () => { line.found = null; line.words = ""; settle(); }, { class: "link" }) : null);
   }
   /** Everything about the active line, without touching the words being typed. */
   function settle() {

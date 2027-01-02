@@ -87,3 +87,5 @@
 2027-01-01 CT — 0.6.1269-studio-next-files-6221: release every new Studio file. 2.3.0 went out without script.js and stopped at the loading message.
 
 2027-01-01 CT — 0.6.1270-studio-next-231-6221: new Studio 2.3.1. New file addresses, so no one keeps the cached 2.3.0 reply for the missing script.js.
+
+2027-01-01 CT — 0.6.1271-studio-next-240-6221: new Studio 2.4.0. Photo search shows every match, and a repeated name is flagged, not refused.

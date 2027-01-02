@@ -1,6 +1,6 @@
 // New Studio home (#6221). One read per open, update or finished action; no polling.
 // A profile can be changed only when the server says so (can_edit). It refuses every other one.
-import { scriptStudio } from "./script.js?v=2.3.1";
+import { scriptStudio } from "./script.js?v=2.4.0";
 export const TYPES = [
   ["refresh", "Refresh pipeline", "Photos are ready", "studio"],
   ["new", "New ideas", "Will likely need new assets", "studio"],
@@ -372,9 +372,9 @@ if (typeof document !== "undefined") {
     save: () => work(async () => {
       const { id, text } = state.draft;
       if (!text.trim()) throw new Error("Type your idea first");
-      await send(id ? "PATCH" : "POST", id ? "ideas/" + id : "ideas", { profile_id: picked().id, text });
+      const saved = await send(id ? "PATCH" : "POST", id ? "ideas/" + id : "ideas", { profile_id: picked().id, text });
       state.draft = null; state.open.own = true;
-      state.note = { text: id ? "Changes saved." : "Idea saved. Tick it when you're ready to make it." };
+      state.note = { text: (id ? "Changes saved." : "Idea saved. Tick it when you're ready to make it.") + (saved.title_used_recently ? " You also used this name in the last two weeks." : "") };
       await fresh();
     }),
     approve: () => batch("Approved", idea => send("POST", `${idea.type === "script" ? "scripts" : "ideas"}/${idea.id}/approve`, { profile_id: idea.profile_id, text: idea.text }, undefined, 120000)),

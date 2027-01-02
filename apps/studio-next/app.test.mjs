@@ -74,6 +74,7 @@ test("saving says what still stands between the script and its tick", () => {
   const ok = { photo: "a" }, none = { photo: null };
   assert.equal(savedNote({ photos: true, lines: [ok, ok] }).text, "Script saved. Tick it when you're ready to make it.");
   assert.match(savedNote({ photos: true, lines: [ok, none] }).text, /1 line needs a photo/);
+  assert.match(savedNote({ photos: true, lines: [ok], repeat: true }).text, /used this name in the last two weeks\.$/);
   assert.equal(savedNote({ photos: false, lines: [ok] }).bad, true);
 });
 test("a blend keeps its two numbers apart; single choices ask for only their own", () => {
