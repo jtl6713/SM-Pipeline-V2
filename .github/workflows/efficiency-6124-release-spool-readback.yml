@@ -82,7 +82,7 @@ jobs:
           url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
           mode=" --protected-preflight" if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1]=="Jan 1 exact 21 protected owner diagnostic; one indexed canonical projection; no release or retry." else ""
           command=f"$ErrorActionPreference='Stop';$proof=Join-Path $env:TEMP ('eff6124-'+[guid]::NewGuid()+'.py');Write-Output 'EFF6124_STAGE=download';Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $proof -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};Write-Output 'EFF6124_STAGE=source_verified';$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){{throw 'runner_venv_missing'}};try{{Write-Output 'EFF6124_STAGE=python_start';& $runnerPython -B -u $proof{mode};if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue}}"
-          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart."):
+          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart.","Jan 2 bounded verified direct or session index admission and exact 21 superseded survivor evidence only; no deletion or restart."):
               files=[("activate","repair/scripts/efficiency-6124-activation-evidence.py",".py"),("helper","repair/scripts/efficiency-6124-release-spool-readback.py",".py"),("sql","repair/sql/efficiency-6124-legacy-job-index.sql",".sql")]
               command="$ErrorActionPreference='Stop';$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){throw 'runner_venv_missing'};"
               for name,path,suffix in files:
@@ -144,7 +144,7 @@ jobs:
           import json
           from pathlib import Path
           log=json.loads(Path('/tmp/status.json').read_text())['job'].get('log') or ''
-          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart."):
+          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart.","Jan 2 bounded verified direct or session index admission and exact 21 superseded survivor evidence only; no deletion or restart."):
               import collections,re,hashlib,ast
               source=Path("repair/scripts/efficiency-6124-release-spool-readback.py").read_text()
               expected=sorted(ast.literal_eval(re.search(r"(?m)^PROTECTED_SCOPE = frozenset\((\[.*\])\)$",source).group(1)))
@@ -154,21 +154,22 @@ jobs:
               for chunk in log.split("EFFICIENCY6124_ACTIVATION=")[1:]:
                   try:
                       r,_=json.JSONDecoder().raw_decode(chunk.lstrip())
-                      if set(r)-{"schema","index","superseded","error_class"} or r.get("schema")!=1:continue
+                      if set(r)-{"schema","index","superseded","error_class","governor_admitted"} or r.get("schema")!=1:continue
                       ix=r["index"];s=r["superseded"]
                       if not token(ix.get("status")) or set(ix)-{"status","direct_credentials","psql_available","catalog_calls","ddl_attempts","plan_calls","index_verified","table_bytes"}:continue
                       if "error_class" in r and not token(r["error_class"]):continue
+                      if type(r.get("governor_admitted")) is not bool:continue
                       if any(k in ix and not bounded(ix[k],lim) for k,lim in (("ddl_attempts",1),("catalog_calls",2),("plan_calls",1),("table_bytes",268435456))):continue
                       if any(k in ix and type(ix[k]) is not bool for k in ("direct_credentials","psql_available","index_verified")):continue
                       if s is not None and s!={"status":"deferred_index_reconciliation"}:
-                          allowed={"scope_count","scope_sha256","supabase_calls","canonical_rows","projected_bytes","drive_metadata_calls","local_bytes_read","old_drive_verified","old_final_identity_verified","drive_auth_attempts","retirement_authority","mutations","status","reason_counts","cases"}
+                          allowed={"scope_count","scope_sha256","supabase_calls","canonical_rows","projected_bytes","reservation_rows","reservation_bytes","drive_metadata_calls","local_bytes_read","old_drive_verified","old_local_verified","old_final_identity_verified","drive_auth_attempts","replacement_provider_verified","r2_metadata_calls","retirement_authority","mutations","status","reason_counts","cases"}
                           if set(s)!=allowed or s["scope_count"]!=21 or s["scope_sha256"]!=hashlib.sha256(json.dumps(expected,separators=(",",":")).encode()).hexdigest():continue
                           if not token(s["status"]) or s["retirement_authority"] is not False or s["mutations"]!=0:continue
-                          if any(not bounded(s[k],lim) for k,lim in (("supabase_calls",1),("canonical_rows",21),("drive_metadata_calls",21),("local_bytes_read",1074790400),("old_drive_verified",21),("old_final_identity_verified",21),("drive_auth_attempts",1))):continue
-                          if s["projected_bytes"] is not None and not bounded(s["projected_bytes"],65535):continue
-                          if not (s["old_final_identity_verified"]<=s["old_drive_verified"]<=s["drive_metadata_calls"]):continue
+                          if any(not bounded(s[k],lim) for k,lim in (("supabase_calls",2),("canonical_rows",21),("reservation_rows",21),("drive_metadata_calls",42),("r2_metadata_calls",21),("local_bytes_read",1074790400),("old_drive_verified",21),("old_local_verified",21),("old_final_identity_verified",21),("replacement_provider_verified",21),("drive_auth_attempts",1))):continue
+                          if any(s[k] is not None and not bounded(s[k],65535) for k in ("projected_bytes","reservation_bytes")):continue
+                          if not (s["replacement_provider_verified"]<=s["old_final_identity_verified"]<=min(s["old_drive_verified"],s["old_local_verified"]) and s["old_drive_verified"]<=s["drive_metadata_calls"] and s["replacement_provider_verified"]<=s["r2_metadata_calls"]):continue
                           cases=s["cases"];ids=[c["job_sha256"] for c in cases];reasons=[c["reason"] for c in cases]
-                          if ids!=expected or not all(set(c)=={"job_sha256","reason"} and token(c["reason"]) for c in cases) or s["reason_counts"]!=dict(collections.Counter(reasons)):continue
+                          if ids!=expected or not all(set(c)=={"job_sha256","reason","replacement","old","survivor"} and all(token(c[k]) for k in ("reason","replacement","old","survivor")) for c in cases) or s["reason_counts"]!=dict(collections.Counter(reasons)):continue
                       found[json.dumps(r,sort_keys=True)]=r
                   except (ValueError,TypeError,AttributeError,KeyError):pass
               assert len(found)==1
