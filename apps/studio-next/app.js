@@ -1,6 +1,6 @@
 // New Studio home (#6221). One read per open, update or finished action; no polling.
 // A profile can be changed only when the server says so (can_edit). It refuses every other one.
-import { scriptStudio } from "./script.js?v=2.4.0";
+import { scriptStudio } from "./script.js?v=2.4.1";
 export const TYPES = [
   ["refresh", "Refresh pipeline", "Photos are ready", "studio"],
   ["new", "New ideas", "Will likely need new assets", "studio"],

@@ -23,7 +23,7 @@ export function savedNote({ photos, lines, repeat = false }) {
 }
 
 const PLAY = "M7 3.5v17l14-8.5z", PAUSE = "M6 4h4.5v16H6zM13.5 4H18v16h-4.5z";
-const picture = line => line.demo ? `url("demo-${line.demo}.svg")` : line.photo ? `url("/api/media-assets/${line.photo}/preview")` : "none";
+const picture = line => line.demo ? `url("demo-${line.demo}.svg")` : line.photo ? `url("/api/media-assets/${line.photo}/preview?size=medium")` : "none";
 
 export function scriptStudio({ el, svg, send, get, profiles, picked, pick, done, leave, plan, saved = null, pro }) {
   const root = el("div", { class: "stage" });
@@ -175,7 +175,7 @@ export function scriptStudio({ el, svg, send, get, profiles, picked, pick, done,
       // Only photos scrolled into view are fetched, so a long list stays quick.
       return button("", () => { change(); line.photo = photo.id; s.picking = false; keep(); settle(); }, { class: "shot", "aria-label": photo.name + (other ? `, used on line ${other}` : ""), title: photo.name, "aria-pressed": String(mine), ...off(other) });
     }));
-    shots.childNodes.forEach((node, i) => node.append(...[el("img", { src: `/api/media-assets/${list[i].id}/preview`, alt: "", loading: "lazy", decoding: "async" }), node.disabled ? el("span", {}, "Used on line " + used.get(list[i].id)) : null].filter(Boolean)));
+    shots.childNodes.forEach((node, i) => node.append(...[el("img", { src: `/api/media-assets/${list[i].id}/preview?size=small`, alt: "", loading: "lazy", decoding: "async" }), node.disabled ? el("span", {}, "Used on line " + used.get(list[i].id)) : null].filter(Boolean)));
     return el("div", { class: "picks" }, form, el("p", { role: "status" }, say), n ? shots : null, line.found ? button("Back to best matches", () => { line.found = null; line.words = ""; settle(); }, { class: "link" }) : null);
   }
   /** Everything about the active line, without touching the words being typed. */
