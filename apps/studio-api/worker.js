@@ -1683,7 +1683,8 @@ export default {
           // Previous release: 0.10.1625-studio-next-works-6221
           // Previous release: 0.10.1626-vibe-video-upload-6221
           // Previous release: 0.10.1627-vibe-drive-link-6221
-          version: "0.10.1628-studio-next-watch-6221",
+          // Previous release: 0.10.1628-studio-next-watch-6221
+          version: "0.10.1629-judy-story-auth-egress-5787",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
