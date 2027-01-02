@@ -442,6 +442,122 @@ def superseded(root,h,helper,valid,read,drive_read,allow,r2_read=lambda k:False)
             if exc.stop:break
         except Exception:survivor[k]="replacement_provider_or_owner_unverified"
     summarize();return report("evidence_only")
+
+# #6254 established old local/Drive byte identity for the exact 21 owners.
+# This finite diagnostic seeks NEW replacement evidence only; it never
+# promotes that historical observation to current release authorization.
+SELECTED_BAG="error_messages->Studio_Selected_Photo_R5_Artifact_Reservation"
+SELECTED_SCALARS={
+    "reservation_schema":"schema","reservation_output":"output_id","reservation_job":"job_id",
+    "reservation_status":"status_url","reservation_drive":"drive_id","reservation_filename":"filename",
+    "reservation_sha256":"sha256","reservation_size":"size_bytes"}
+SELECTED_COLUMNS="id,"+",".join((
+    "airtable_record_id","remotion_job_id","final_file_url","final_file_storage_status","studio_preview_url",
+    "drive_id:error_messages->Final_File_ID","preview_key:error_messages->Studio_Preview_R2_Key",
+    "current_status_url:error_messages->>Remotion_Status_URL",
+    *(alias+":"+SELECTED_BAG+("->" if key=="size_bytes" else "->>")+key for alias,key in SELECTED_SCALARS.items())))
+def selected_job_form(value,helper):
+    if value is None:return "replacement_job_null"
+    if not isinstance(value,str):return "replacement_job_nontext"
+    if not value.strip():return "replacement_job_empty"
+    if helper.JOB.fullmatch(value):return "replacement_job_managed"
+    if re.fullmatch(r"job-[A-Za-z0-9_-]{1,180}",value):return "replacement_job_legacy_shape"
+    return "replacement_job_other_shape"
+def selected_reservation_reason(row,old,helper):
+    reason=current_reason(row,old,helper)
+    if reason=="replacement_job_identity_unverified":return selected_job_form(row.get("remotion_job_id"),helper)
+    if reason:return reason
+    if all(row.get(k) is None for k in SELECTED_SCALARS):return "selected_reservation_missing"
+    j=row["remotion_job_id"];d=row["drive_id"];k=row["preview_key"]
+    if row.get("reservation_schema")!="studio.selected-photo-r5-artifact.1":return "selected_schema_unverified"
+    if row.get("reservation_output")!=row["id"] or row.get("reservation_job")!=j or row.get("reservation_drive")!=d:return "selected_binding_mismatch"
+    urls=("https://render.chicagoshining.com/status/"+j,"http://127.0.0.1:3333/status/"+j)
+    if row.get("reservation_status") not in urls or row.get("current_status_url")!=row["reservation_status"]:return "selected_status_identity_unverified"
+    if not isinstance(row.get("reservation_filename"),str) or not re.fullmatch("managed-v1-"+re.escape(j)+r"-[a-f0-9]{32}\.mp4",row["reservation_filename"]):return "selected_filename_identity_unverified"
+    if not isinstance(row.get("reservation_sha256"),str) or not re.fullmatch(r"[a-f0-9]{64}",row["reservation_sha256"]) or type(row.get("reservation_size")) is not int or not 0<row["reservation_size"]<=2147483648:return "selected_byte_identity_unverified"
+    if not re.fullmatch(r"studio/previews/[A-Za-z0-9_-]+/(?:jobs/[A-Za-z0-9_.-]+|current)\.mp4",k) or k.split("/")[2] not in (row["id"],row["airtable_record_id"]) or ".." in k:return "selected_preview_owner_unverified"
+    return None
+def selected_photo_evidence(root,h,helper,valid,read,drive_read,allow,r2_read):
+    scope=helper.PROTECTED_SCOPE
+    reasons={k:"not_checked" for k in scope};replacement=dict(reasons);survivor=dict(reasons);old=dict(reasons)
+    result={"scope_count":len(scope),"scope_sha256":hashlib.sha256(json.dumps(sorted(scope),separators=(",",":")).encode()).hexdigest(),
+            "supabase_calls":0,"canonical_rows":0,"projected_bytes":0,"reservation_rows":0,"reservation_bytes":0,
+            "drive_metadata_calls":0,"local_bytes_read":0,"old_drive_verified":0,"old_local_verified":0,
+            "old_final_identity_verified":0,"replacement_provider_verified":0,"r2_metadata_calls":0,
+            "drive_auth_attempts":0,"retirement_authority":False,"mutations":0}
+    def report(status):
+        result["drive_auth_attempts"]=getattr(drive_read,"auth_attempts",0)
+        result["drive_metadata_calls"]=getattr(drive_read,"metadata_calls",result["drive_metadata_calls"])
+        result["r2_metadata_calls"]=getattr(r2_read,"calls",result["r2_metadata_calls"])
+        return dict(result,status=status,reason_counts=dict(collections.Counter(reasons.values())),
+                    cases=[{"job_sha256":k,"reason":reasons[k],"replacement":replacement[k],"old":old[k],"survivor":survivor[k]} for k in sorted(scope)])
+    if not allow():return report("deferred_pressure")
+    candidates,base_reasons=helper.protected_candidates(root,h,scope,valid)
+    reasons.update(base_reasons)
+    counts=collections.Counter(p["output_id"] for p in candidates.values())
+    unique={k:p for k,p in candidates.items() if counts[p["output_id"]]==1}
+    for k in set(candidates)-set(unique):reasons[k]="ambiguous_output_identity"
+    if not unique:return report("no_unique_candidates")
+    before={}
+    for k,p in sorted(unique.items()):
+        if not allow():return report("deferred_pressure")
+        try:
+            snap=owner_snapshot(root,p,helper)
+            if snap is None or not still_protected(root,p,helper):reasons[k]="owner_or_spool_changed";continue
+            final=snapshot_file(root/"Remotion_Renderer/out"/p["filename"],helper)
+            before[k]=(snap,final);old[k]="prior_receipt_not_rehashed"
+        except Exception:reasons[k]="owner_or_final_unverified"
+    if not before:return report("no_current_exact_owners")
+    if not allow():return report("deferred_pressure")
+    requested={unique[k]["output_id"] for k in before}
+    q="platform_outputs?"+urlencode({"airtable_record_id":"in.("+",".join(sorted(requested))+")","select":SELECTED_COLUMNS,"limit":"25"})
+    result["supabase_calls"]=1;result["projected_bytes"]=None
+    try:
+        rows=read(q);n=len(json.dumps(rows,separators=(",",":")).encode())
+        fields={v.split(":",1)[0] for v in SELECTED_COLUMNS.split(",")}
+        if not isinstance(rows,list) or len(rows)>len(requested) or n>=65536:raise ValueError("projection_scope")
+        idx={}
+        for row in rows:
+            if (not isinstance(row,dict) or set(row)!=fields or row["airtable_record_id"] not in requested or row["airtable_record_id"] in idx
+                or not isinstance(row["id"],str) or not UUID.fullmatch(row["id"])):raise ValueError("projection_identity")
+            idx[row["airtable_record_id"]]=row
+        if len({r["id"] for r in idx.values()})!=len(idx):raise ValueError("projection_duplicate")
+        result.update(canonical_rows=len(rows),projected_bytes=n)
+    except Exception:return report("protected_projection_unavailable")
+    eligible={}
+    for k in sorted(before):
+        row=idx.get(unique[k]["output_id"])
+        why=selected_reservation_reason(row,unique[k],helper)
+        replacement[k]=why or "selected_reservation_exact"
+        reasons[k]=why or "selected_provider_pending"
+        if not why:eligible[k]=row
+    deadline=time.monotonic()+MAX_LOCAL_SECONDS
+    for k,row in sorted(eligible.items()):
+        p=unique[k]
+        if not allow() or time.monotonic()>deadline:reasons[k]="deferred_pressure_or_time";break
+        try:
+            if (owner_snapshot(root,p,helper),snapshot_file(root/"Remotion_Renderer/out"/p["filename"],helper))!=before[k] or not still_protected(root,p,helper):
+                reasons[k]="owner_or_spool_changed";continue
+            result["drive_metadata_calls"]+=1
+            d=drive_read(row["drive_id"])
+            if not (isinstance(d,dict) and d.get("id")==row["drive_id"] and d.get("trashed") is False
+                    and str(d.get("size"))==str(row["reservation_size"]) and d.get("sha256Checksum")==row["reservation_sha256"]
+                    and isinstance(d.get("md5Checksum"),str) and re.fullmatch(r"[a-f0-9]{32}",d["md5Checksum"])):
+                reasons[k]=survivor[k]="selected_drive_identity_unverified";continue
+            if not allow() or time.monotonic()>deadline:reasons[k]="selected_r2_deferred";break
+            result["r2_metadata_calls"]+=1
+            if not r2_read(row["preview_key"]):reasons[k]=survivor[k]="selected_r2_metadata_unverified";continue
+            if (owner_snapshot(root,p,helper),snapshot_file(root/"Remotion_Renderer/out"/p["filename"],helper))!=before[k] or not still_protected(root,p,helper):
+                reasons[k]="owner_or_spool_changed";continue
+            result["replacement_provider_verified"]+=1
+            survivor[k]="selected_drive_and_r2_metadata_verified"
+            reasons[k]="selected_evidence_verified_dependency_cas_required"
+        except DriveReadError as exc:
+            reasons[k]=survivor[k]="selected_provider_"+exc.reason
+            if exc.stop:break
+        except Exception:reasons[k]=survivor[k]="selected_provider_or_owner_unverified"
+    return report("selected_evidence_only")
+
 def main():
     helper=load_helper(sys.argv[1]);sql=Path(sys.argv[2]).read_text()
     if len(sys.argv)==4 and sys.argv[3]=="--self-test":
@@ -520,6 +636,44 @@ def main():
                 assert result["old_final_identity_verified"]==1 and result["old_local_verified"]==1
                 assert result["replacement_provider_verified"]==1 and result["drive_metadata_calls"]==2 and result["supabase_calls"]==2
                 assert result["r2_metadata_calls"]==1 and not result["retirement_authority"] and result["mutations"]==0
+
+                # New alternate diagnostic: one projected GET, no old hash or
+                # old provider read, no ordinary reservation table replay.
+                preview="studio/previews/"+rec+"/jobs/new.mp4"
+                selected={**row,"preview_key":preview,"studio_preview_url":"https://media.chicagoshining.com/"+preview,
+                          "current_status_url":rr["status_url"],"reservation_schema":"studio.selected-photo-r5-artifact.1",
+                          "reservation_output":row["id"],"reservation_job":current,"reservation_status":rr["status_url"],
+                          "reservation_drive":row["drive_id"],"reservation_filename":rr["filename"],
+                          "reservation_sha256":rr["sha256"],"reservation_size":rr["size_bytes"]}
+                reads=[];providers=[];r2s=[]
+                def sr(q):
+                    from urllib.parse import parse_qs
+                    query=parse_qs(q.split("?",1)[1])
+                    assert q.startswith("platform_outputs?") and query["airtable_record_id"]==["in.("+rec+")"]
+                    assert query["limit"]==["25"] and query["select"]==[SELECTED_COLUMNS]
+                    assert "error_messages," not in query["select"][0] and "*" not in query["select"][0]
+                    reads.append(q);return [selected]
+                def sp(fid):
+                    assert fid==row["drive_id"];providers.append(fid);return replacement_meta
+                def rp(k):
+                    assert k==preview;r2s.append(k);return True
+                result=selected_photo_evidence(root,{},helper,lambda x:True,sr,sp,lambda:True,rp)
+                assert len(reads)==len(providers)==len(r2s)==1 and result["replacement_provider_verified"]==1
+                assert result["local_bytes_read"]==result["old_final_identity_verified"]==result["reservation_rows"]==result["reservation_bytes"]==0
+                assert result["supabase_calls"]==1 and result["retirement_authority"] is False and result["mutations"]==0
+                missing={**selected,**{k:None for k in SELECTED_SCALARS}}
+                for change,reason in ((missing,"selected_reservation_missing"),({**selected,"reservation_job":job},"selected_binding_mismatch"),
+                                      ({**selected,"remotion_job_id":"job-legacy"},"replacement_job_legacy_shape"),
+                                      ({**selected,"current_status_url":"wrong"},"selected_status_identity_unverified"),
+                                      ({**selected,"reservation_size":True},"selected_byte_identity_unverified")):
+                    result=selected_photo_evidence(root,{},helper,lambda x:True,lambda q:[change],sp,lambda:True,rp)
+                    assert result["reason_counts"]=={reason:1} and result["replacement_provider_verified"]==0
+                assert len(providers)==len(r2s)==1
+                result=selected_photo_evidence(root,{},helper,lambda x:True,sr,sp,lambda:False,rp)
+                assert result["supabase_calls"]==0 and len(reads)==1
+                result=selected_photo_evidence(root,{},helper,lambda x:True,lambda q:[selected,selected],sp,lambda:True,rp)
+                assert result["status"]=="protected_projection_unavailable" and len(providers)==1
+
                 result=superseded(root,{},helper,lambda x:True,lambda q:[{**row,"remotion_job_id":job}],provider,lambda:True)
                 assert result["old_final_identity_verified"]==1 and result["replacement_provider_verified"]==0 and result["supabase_calls"]==1
                 result=superseded(root,{},helper,lambda x:True,read,lambda i:{**d,"trashed":True},lambda:True)
@@ -557,7 +711,7 @@ def main():
             else:raise AssertionError("failed auth accepted")
         assert session.auth==1 and session.gets==0
         print("6124 protected index and superseded evidence fixtures passed");return
-    if os.name!="nt" or len(sys.argv)<3 or sys.argv[3:] not in ([],["--superseded-only"]):raise RuntimeError("windows_host_scope")
+    if os.name!="nt" or len(sys.argv)<3 or sys.argv[3:] not in ([],["--superseded-only"],["--selected-photo-only"]):raise RuntimeError("windows_host_scope")
     root=Path.cwd()/"Services";run=root/"pipeline-runner/service"
     sys.path.insert(0,str(run))
     receipt={"schema":1,"index":{"status":"bootstrap_unavailable"},"superseded":None,"governor_admitted":False}
@@ -589,7 +743,7 @@ def main():
                     if r.status!=200 or len(raw)>4*1024*1024:raise RuntimeError("renderer_health")
                 h=json.loads(raw)
                 if h.get("ok") is not True or h.get("service")!="SM Pipeline V2 Remotion Render Server":raise RuntimeError("renderer_health")
-                if sys.argv[3:]==["--superseded-only"]:
+                if sys.argv[3:] in (["--superseded-only"],["--selected-photo-only"]):
                     receipt["index"]={"status":"previous_direct_route_blocked_no_replay","ddl_attempts":0,"catalog_calls":0,"plan_calls":0,"index_verified":False}
                 else:receipt["index"]=index_phase(allow,sql,os.environ)
                 # Never repeat the index attempt in this evidence-only continuation.
@@ -599,7 +753,8 @@ def main():
                     with requests.Session() as session,requests.Session() as r2session:
                         session.trust_env=False;r2session.trust_env=False
                         cfg=dotenv_values(run/".env");drive=ScopedDriveMetadata(session,cfg);r2=ScopedR2Metadata(r2session,cfg)
-                        receipt["superseded"]=superseded(root,h,helper,valid,lambda q:_rest(settings,q,"GET"),drive,allow,r2)
+                        proof=selected_photo_evidence if sys.argv[3:]==["--selected-photo-only"] else superseded
+                        receipt["superseded"]=proof(root,h,helper,valid,lambda q:_rest(settings,q,"GET"),drive,allow,r2)
     except Exception as e:
         receipt["error_class"]=type(e).__name__
         if type(e).__name__=="AdmissionDeferred":receipt["index"]["status"]="deferred_slot_no_phases"
