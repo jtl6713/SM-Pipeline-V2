@@ -890,7 +890,9 @@ def _process_one_output(
                         "sha256": hashlib.sha256(mp4_bytes).hexdigest(),
                         "drive_md5": hashlib.md5(mp4_bytes, usedforsecurity=False).hexdigest(),
                         "size_bytes": len(mp4_bytes),
-                    }, preview_receipt=(preview_proof or {}).get("native_preview_receipt"))
+                    }, preview_receipt=(preview_proof or {}).get("native_preview_receipt"),
+                        previous_preview_key=field_str(current, "Studio_Preview_R2_Key"),
+                        previous_preview_url=field_str(current, "Studio_Preview_URL"))
                     native_precommit_enrolled = True
                 except Exception:
                     # Final media may already be staged under an exact reservation.

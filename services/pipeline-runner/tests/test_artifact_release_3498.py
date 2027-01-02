@@ -271,3 +271,68 @@ class TestReleaseSpool(unittest.TestCase):
             stage_enrollment(candidate,db,now=2,preview_receipt=receipt)
             with closing(sqlite3.connect(db)) as c:
                 self.assertEqual(c.execute("SELECT count(*) FROM release_preview_origin").fetchone()[0],0)
+
+    def _preview_transition_fixture(self,job,sha="b"):
+        p={**fixture(),"job_id":job,"filename":"managed-v1-"+job+"-"+"a"*32+".mp4",
+           "preview_key":"studio/previews/output/jobs/"+job+".mp4","sha256":sha*64}
+        candidate={k:v for k,v in p.items() if k not in ("canonical_readback","drive_readback")}
+        receipt={"schema":"studio.r2-native-preview.1","key":p["preview_key"],"version":"v-"+job,
+                 "sha256":p["sha256"],"size_bytes":p["size_bytes"]}
+        return p,candidate,receipt
+
+    def test_preview_transition_uses_first_native_origin_and_confirms_only_on_scheduled_ack(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            old,old_candidate,old_receipt=self._preview_transition_fixture("job-old")
+            new,new_candidate,new_receipt=self._preview_transition_fixture("job-new")
+            stage_enrollment(old_candidate,db,preview_receipt=old_receipt)
+            self.assertEqual(reconcile_once(lambda p:True,lambda p:True,db,scheduled_consumer=True),"recorded")
+            def read():
+                with closing(sqlite3.connect(db)) as c:
+                    return c.execute("SELECT event,event_sha256,created,confirmed_at FROM release_preview_transition WHERE job=?",(new["job_id"],)).fetchone()
+            stage_enrollment(new_candidate,db,preview_receipt=new_receipt,previous_preview_key=old["preview_key"],
+                             previous_preview_url="https://media.chicagoshining.com/"+old["preview_key"])
+            staged=read()
+            e=json.loads(staged[0])
+            self.assertEqual(e["reason"],"awaiting_publication_dependency_proof")
+            self.assertEqual(e["previous_origin"],old_receipt)
+            self.assertEqual(e["replacement_origin"],new_receipt)
+            self.assertFalse(e["deletion_authority"])
+            self.assertIsNone(staged[3])
+            self.assertEqual(staged[1],hashlib.sha256(staged[0].encode()).hexdigest())
+            self.assertEqual(reconcile_once(lambda p:"pending_commit",lambda p:self.fail("not committed"),db,scheduled_consumer=True),"pending")
+            self.assertEqual(read(),staged)
+            with closing(sqlite3.connect(db)) as c,c:
+                c.execute("UPDATE releases SET next_at=0")
+            self.assertEqual(reconcile_once(lambda p:True,lambda p:True,db,scheduled_consumer=True),"recorded")
+            confirmed=read()
+            self.assertEqual(confirmed[:3],staged[:3]);self.assertIsNotNone(confirmed[3])
+            stage_enrollment(new_candidate,db,preview_receipt=new_receipt,
+                             previous_preview_key=new["preview_key"],previous_preview_url="https://media.chicagoshining.com/"+new["preview_key"])
+            self.assertEqual(read(),confirmed)
+
+    def test_preview_transition_protects_unverified_and_nonidentical_old_revision(self):
+        for old_native,sha,reason in ((False,"b","previous_native_lineage_missing"),(True,"c","previous_preview_bytes_differ")):
+            with self.subTest(old_native=old_native,sha=sha), tempfile.TemporaryDirectory() as root:
+                db=Path(root)/"spool.db"
+                old,candidate,receipt=self._preview_transition_fixture("job-old",sha)
+                new,new_candidate,new_receipt=self._preview_transition_fixture("job-new")
+                stage_enrollment(candidate,db,preview_receipt=receipt if old_native else None)
+                self.assertEqual(reconcile_once(lambda p:True,lambda p:True,db,scheduled_consumer=True),"recorded")
+                stage_enrollment(new_candidate,db,preview_receipt=new_receipt,previous_preview_key=old["preview_key"],
+                                 previous_preview_url="https://media.chicagoshining.com/"+old["preview_key"])
+                with closing(sqlite3.connect(db)) as c:
+                    event=json.loads(c.execute("SELECT event FROM release_preview_transition").fetchone()[0])
+                    self.assertEqual(event["reason"],reason)
+                    self.assertFalse(event["deletion_authority"])
+
+    def test_preview_transition_never_backfills_or_accepts_unrelated_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            db=Path(root)/"spool.db"
+            new,candidate,receipt=self._preview_transition_fixture("job-new")
+            stage_enrollment(candidate,db,preview_receipt=receipt,previous_preview_key="studio/previews/item4/jobs/job-old.mp4",
+                             previous_preview_url="https://media.chicagoshining.com/studio/previews/item4/jobs/job-old.mp4")
+            stage_enrollment(candidate,db,preview_receipt=receipt,previous_preview_key="studio/previews/output/jobs/job-old.mp4",
+                             previous_preview_url="https://media.chicagoshining.com/studio/previews/output/jobs/job-old.mp4")
+            with closing(sqlite3.connect(db)) as c:
+                self.assertEqual(c.execute("SELECT count(*) FROM release_preview_transition").fetchone()[0],0)
