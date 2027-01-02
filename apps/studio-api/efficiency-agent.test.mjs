@@ -318,3 +318,30 @@ test("Drive reader rejects missing explicit trash evidence or a contradictory fl
  metadata.explicitlyTrashed=true;
  await assert.rejects(read({provider:"google_drive",providerId:a.providerId}),/identity_unverified/);
 });
+
+test("cloud batch protects any candidate also named as a retained survivor before authority access",async()=>{
+ const a={...cloud,kind:"intake_duplicate",artifact:{...cloud.artifact,provider:"google_drive",providerId:"drive_old_fixture",providerRevision:"1",role:"disposable_working_copy"},
+  survivor:{...cloud.survivor,provider:"google_drive",providerId:"drive_keep_fixture",providerRevision:"2",role:"retained_final"}};
+ const b={...a,eventId:"cloud2",artifact:{...a.survivor,role:"disposable_working_copy"},survivor:{...a.survivor,id:"other-final",providerId:"drive_other_fixture"}};
+ assert.equal(classifyEfficiencyCandidate(a),"candidate");
+ assert.equal(classifyEfficiencyCandidate(b),"candidate");
+ for(const events of [[a,b],[b,a]]){
+  let calls=0;
+  const out=await runEfficiencyAgentEvents({events,authority:{readExactClaim:async()=>{calls++;},claimAndRelease:async()=>{calls++;}},now:()=>t});
+  assert.equal(out.status,"conflicting_batch_identity");assert.equal(out.blocked,2);assert.equal(out.released,0);assert.equal(calls,0);
+ }
+});
+test("cloud batch rejects contradictory event or provider aliases without first-entry mutation",async()=>{
+ const conflicts=[
+  {...cloud,producerReceiptSha256:"e".repeat(64)},
+  {...cloud,eventId:"cloud2",artifact:{...cloud.artifact,providerRevision:"different"}},
+  {...cloud,eventId:"cloud2",artifact:{...cloud.artifact,original:true}},
+  {...cloud,eventId:"cloud2",survivor:{...cloud.survivor,providerRevision:"different"}},
+  {...event,eventId:cloud.eventId}
+ ];
+ for(const conflict of conflicts){
+  let calls=0;
+  const out=await runEfficiencyAgentEvents({events:[cloud,conflict],authority:{readExactClaim:async()=>{calls++;},claimAndRelease:async()=>{calls++;}},now:()=>t});
+  assert.equal(out.status,"conflicting_batch_identity");assert.equal(out.blocked,2);assert.equal(out.released,0);assert.equal(calls,0);
+ }
+});

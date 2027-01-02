@@ -131,11 +131,42 @@ function cloudExecutionMatches(event,claim,receipt,now){
  * claim. The authority must recheck the fence atomically before new intent;
  * never call a provider on ambiguous/replayed acceptance. Judy independently
  * verifies physical absence/trash and survival after the executor receipt. */
+// Validate the whole bounded event batch before admitting any cloud mutation.
+// A producer alias cannot turn an object retained by another event into a
+// disposal candidate. Likewise, contradictory event/provider identities
+// must not be resolved by whichever entry happens to be processed first.
+// This is only an in-batch guard, not a substitute for the durable fence.
+function cloudBatchConflict(events){
+  const byEvent=new Map(),byProvider=new Map(),candidates=new Set(),survivors=new Set();
+  const exact=a=>a?[a.id,a.provider,a.providerId,a.providerRevision,a.role,a.sha256,a.bytes,a.original,a.irreplaceable]:null;
+  const key=a=>a.provider+":"+a.providerId;
+  for(const e of events){
+    const cloud=CLOUD_KINDS.has(e?.kind);
+    const signature=cloud?JSON.stringify([e.schema,e.kind,e.ownerId,e.producerReceiptSha256,e.publicationVerified,exact(e.artifact),exact(e.survivor)]):null;
+    if(id(e?.eventId)){
+      if(byEvent.has(e.eventId)&&byEvent.get(e.eventId)!==signature)return true;
+      byEvent.set(e.eventId,signature);
+    }
+    if(!cloud)continue;
+    if(providerIdentity(e.survivor))survivors.add(key(e.survivor));
+    if(!providerIdentity(e.artifact))continue;
+    const k=key(e.artifact);
+    if(byProvider.has(k)&&byProvider.get(k)!==signature)return true;
+    byProvider.set(k,signature);
+    if(classifyEfficiencyCandidate(e)==="candidate")candidates.add(k);
+  }
+  return [...candidates].some(k=>survivors.has(k));
+}
+
 export async function runEfficiencyAgentEvents({events=[], authority, logger=()=>{}, now=Date.now}={}) {
   const result={owner:EFFICIENCY_AGENT, examined:0, released:0, deferred:0,
     blocked:0, bytes_reconciled:0, status:"idle", independent_verification:"Judy"};
   if(!Array.isArray(events)||events.length>EFFICIENCY_BATCH_LIMIT) {
     result.status="invalid_batch"; logger(result); return result;
+  }
+  if(cloudBatchConflict(events)){
+    result.examined=events.length;result.blocked=events.length;
+    result.status="conflicting_batch_identity";logger(result);return result;
   }
   const seen=new Set(), cloudSeen=new Set();
   for(const event of events) {
