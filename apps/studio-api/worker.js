@@ -1669,7 +1669,7 @@ export default {
           // Previous release: 0.10.1614-studio-next-find-6221
           // Previous release: 0.10.1616-existing-refill-only-6242
           // Previous release: 0.10.1617-tick-before-photos-6221
-          version: "0.10.1619-judy-exact-carousel-5787",
+          version: "0.10.1620-judy-two-carousel-repairs-5787",
           studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
