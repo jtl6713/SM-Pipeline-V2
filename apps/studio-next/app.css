@@ -171,6 +171,7 @@ main>.link{align-self:flex-start}.note .link{margin-left:12px}
 .shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:18px;margin-top:14px}.shelf button{display:flex;flex-direction:column;gap:4px;padding:0;border:0;background:none;text-align:left}.shelf .face{width:100%;aspect-ratio:9/16;border-radius:14px;margin-bottom:6px}.shelf span{color:var(--soft)}
 .settings{grid-column:1/-1;display:flex;flex-direction:column;gap:10px}
 @media (prefers-reduced-motion:reduce){.line .now::after{animation:none}}
+.send{margin-top:14px;max-width:520px;display:flex;flex-direction:column;align-items:flex-start;gap:12px}.steps .send .solid{margin:0}.send [id=sent]{font-size:20px;color:var(--ink);font-weight:700}.meter{width:100%;height:14px;border-radius:7px;background:#D5E0E5;overflow:hidden}.meter u{display:block;height:100%;background:#1F6B5A;transition:width .3s}.send .bad{padding:12px 16px;border-radius:8px;background:#F3B8AE}
 /* Script a short: a dark stage, so the pictures carry the color. */
 .on-stage{background:var(--ink)}.on-stage main{max-width:none;padding:0;gap:0}.on-stage .foot{color:#A9BEC7;padding-top:20px}.on-stage .bar{background:#0A1A22}
 .stage{--mist:#A9BEC7;--lift:#1D3743;--deep:#0A1A22;color:#fff;min-height:calc(100vh - 140px);display:flex;flex-direction:column;--side:max(16px,calc((100vw - 1240px)/2 + 16px))}

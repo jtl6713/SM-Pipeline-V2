@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {canonicalVibeDraftNotes,verifiedVibeDraftInput,verifiedVibeDraftReceipt,vibeRequestOperationAllowed,dedicatedVibeIntakeEnabled} from "./vibe-dedicated-intake.mjs";
+import {airtableShapedProductionRequestFromSupabase} from "./supabase-pipeline-reads.mjs";
 import {dedicatedProductionRoute,dedicatedRouteEnabled,verifyDedicatedProductionAccess} from "./dedicated-production-routes.mjs";
 const ideaId="recIdea0000000001",profileId="recProfile0000001",requestId="recRequest0000001",orgId="recOrg00000000001",brandId="recBrand000000001";
 const profile={id:"11111111-1111-1111-1111-111111111111",airtable_record_id:profileId};
@@ -108,4 +109,16 @@ test("shared handler fences are applied before staging and AZ publishing continu
  assert.match(finish,/await preserveDedicatedVibeSource\(assets\)/);
  assert.ok(finish.indexOf("await preserveDedicatedVibeSource(nextAssets)")<finish.lastIndexOf("return respond("));
  assert.match(finish,/Studio_Master_Asset_Status: dedicatedVibe \|\| needsCompress \? "Uploading" : "Ready"/);
+});
+
+test("a Vibe Cut read back from the database can still receive its video",async()=>{
+ const body=payload(),notes=body.production_notes+"\n\nIdea creative direction (human-authored; never an asset authorization):\nWalk with me";
+ // The saved row as Supabase really holds it: no thumbnail choice.
+ const row=canonical({fields:{Request_Status:"Draft",Production_Notes:notes}},{master_assets:[],master_asset_status:"None",publish_status:{Active:true,Idea_Candidate:[ideaId],idea_candidate_airtable_id:ideaId,
+  Organization:[orgId],Brand:[brandId],Voiceover_Mode:"No",Background_Music_Mode:"Yes",Master_Content_Type:body.content_type,Target_Platforms:body.platforms,Video_Duration_Seconds:15,Studio_Master_Asset_Count:0}});
+ const saved=airtableShapedProductionRequestFromSupabase(row);
+ assert.equal(saved.fields.Thumbnail_Mode,"Yes");
+ for(const [suffix,method] of [["/item4","GET"],["/assets/upload-session","POST"]])
+  assert.equal(await verifyDedicatedProductionAccess({route:dedicatedProductionRoute(requestPath+suffix,method),body:startBody,scope,read:async()=>[row],loadIdea:async()=>idea,loadRequest:async()=>saved}),true,suffix);
+ assert.equal(airtableShapedProductionRequestFromSupabase({...row,production_notes:"ordinary"}).fields.Thumbnail_Mode,null);
 });

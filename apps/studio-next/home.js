@@ -14,6 +14,7 @@ export function span(from, now = Date.now()) {
 export function doingWords(row, now) {
   if (row.problem === "photos") return "Needs photos";
   if (row.problem === "video") return "Needs your video";
+  if (row.doing === "video_setup" && !row.problem) return "Getting your video ready";
   if (row.problem === "failed") return "Something went wrong here";
   if (row.problem === "quiet") return `No progress for ${span(row.moved_at, now)}`;
   const what = row.doing === "changes" ? "Making your changes" : row.stage === 1 ? "Recording the voice" : row.stage === 2 ? "Making the video" + (row.made && row.posts ? `, ${row.made} of ${row.posts} done` : "")
@@ -21,11 +22,12 @@ export function doingWords(row, now) {
   const since = span(row.started_at, now);
   return what + (since ? `, started ${since} ago` : "");
 }
+export const sentWords = ({ part }) => part >= 1 ? "All sent. Checking it arrived" : `${Math.floor(part * 100)}% sent`;
 /** Anything that needs the owner comes first, then what is closest to done. */
 export const inOrder = rows => [...rows].sort((a, b) => Boolean(b.problem) - Boolean(a.problem) || b.stage - a.stage || Date.parse(a.started_at) - Date.parse(b.started_at));
-/** Where each problem is solved today. These open in the current Studio until their pages move here. */
+/** Where each problem is solved. A video is added right here; the rest open the exact item in the current Studio until their pages move. */
 export function fixFor(row) {
-  return row.problem === "photos" ? ["Add photos", "ideas"] : row.problem === "video" ? ["Add your video", "ideas"] : row.problem ? ["Open in the current Studio", row.posts ? "pipeline" : "production"] : null;
+  return row.problem === "video" && row.request_id ? ["Add your video", "here"] : row.problem === "photos" ? ["Add photos", "ideas"] : row.problem ? ["Open in the current Studio", row.posts ? "pipeline" : "ideas"] : null;
 }
 
 const ICONS = ["M3 5h18v14H3zM5.5 16.5h13l-4.2-6-3.3 4.3-2-2.3z", "M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.5 11h2a4.5 4.5 0 0 0 9 0h2a6.5 6.5 0 0 1-5.5 6.4V21h-2v-3.6A6.5 6.5 0 0 1 5.5 11z", "M7 4v16l13-8z", "M9.5 18.5l-6-6 2-2 4 4 9-9 2 2z"], BANG = "M10.5 4h3v10h-3zM10.5 16.5h3v3h-3z";
@@ -43,11 +45,12 @@ export function homeViews({ el, svg, jarView }) {
       el("span", { class: "about" }, el("strong", {}, p.name), el("span", { class: "of" }, el("b", {}, String(p.count)), `of ${p.target}`), el("span", {}, p.days ? `About ${p.days} days` : view.state)));
   }
   function ride(row, state, act) {
+    const sending = state.upload?.id === row.id && !state.upload.error;
     const line = el("span", { class: "line", "aria-hidden": "true" }, el("u", { css: { width: row.stage * 25 + "%" } }),
       ...STOPS.map((_, i) => i === row.stage ? el("i", { class: row.problem ? "now stuck" : "now" }, icon(row.problem ? BANG : ICONS[i])) : el("i", { class: i < row.stage ? "ok" : "" })));
     return el("li", {}, el("button", { type: "button", class: "ride" + (row.problem ? " held" : ""), on: () => act.go("video", row.id) },
       el("span", { class: "who" }, face(row), el("span", {}, el("strong", {}, row.title), state.shown.length > 1 ? el("span", {}, nameOf(state, row)) : null)), line,
-      el("span", { class: "say" }, doingWords(row) + (row.problem ? ". Tap to see what to do." : ""))));
+      el("span", { class: "say" }, sending ? `Sending your video, ${sentWords(state.upload)}` : doingWords(row) + (row.problem ? ". Tap to see what to do." : ""))));
   }
   const count = (n, kind, what, go, on) => el("button", { type: "button", class: kind + (n ? "" : " zero"), on }, el("b", {}, n.toLocaleString("en-US")), el("strong", {}, what), n ? el("small", {}, go) : null);
 
@@ -71,16 +74,26 @@ export function homeViews({ el, svg, jarView }) {
   }
   const back = (act, to = "home") => el("button", { type: "button", class: "link", on: () => act.go(to) }, to === "ideas" ? "Back to ideas" : "Back to home");
 
+  // The upload redraws only its own numbers, so a refresh of the page never interrupts it.
+  function adder(row, state, act) {
+    const up = state.upload, mine = up?.id === row.id ? up : null, busy = up && !up.error;
+    if (mine && busy) return el("div", { class: "send", role: "status" }, el("strong", {}, "Sending your video"), el("span", { id: "sent" }, sentWords(up)), el("div", { class: "meter" }, el("u", { id: "meter", css: { width: up.part * 100 + "%" } })), el("span", {}, "Keep this page open until it's done."));
+    const input = el("input", { type: "file", accept: "video/*,.mp4,.mov,.m4v,.webm", hidden: "" });
+    input.addEventListener("change", () => input.files[0] && act.upload(row, input.files[0]));
+    return el("div", { class: "send" }, mine ? el("p", { class: "bad", role: "alert" }, mine.error) : null, input,
+      el("button", { type: "button", class: "solid", ...(busy ? { disabled: "" } : {}), on: () => input.click() }, mine ? "Choose the video again" : "Choose your video"),
+      el("span", {}, busy ? "Another video is being sent. This one can go next." : "Pick one video. Studio cuts it, adds music and brings it back for your approval."));
+  }
   function video(state, act) {
     const id = state.at, done = state.works?.ready.find(row => row.id === id), row = state.works?.works.find(item => item.id === id) || (done && { ...done, stage: 3 });
     if (!row) return [back(act), el("p", { class: "card" }, state.works ? "This one has moved on. It may be approved already." : "Progress can't be loaded right now.")];
     const fix = fixFor(row), words = i => i < row.stage || row.stage === 3 ? (i === 0 && row.photos ? `${plural(row.photos, "photo")} chosen` : i === 2 && row.posts ? `Made for ${plural(row.posts, "post")}` : DONE[i]) : i === row.stage ? doingWords(row) : "Not started";
     return [back(act), el("section", { class: "one" }, face(row, "medium"), el("div", {}, el("p", {}, [nameOf(state, row), row.number ? `number ${row.number}` : ""].filter(Boolean).join(", ")), el("h1", {}, row.title),
       el("ol", { class: "steps" }, ...STOPS.map((stop, i) => { const ok = i < row.stage || row.stage === 3, now = i === row.stage && !ok;
-        return el("li", { class: ok ? "ok" : now ? (row.problem ? "stuck" : "now") : "" }, el("i", {}, ok ? icon(ICONS[3]) : now ? icon(row.problem ? BANG : ICONS[i]) : null), el("div", {}, el("strong", {}, i === 0 && row.doing === "video_needed" ? "Your video" : stop), el("span", {}, words(i)),
-          now && fix ? el("button", { type: "button", class: "solid", on: () => act.current(fix[1], row.profile_id) }, fix[0]) : null,
+        return el("li", { class: ok ? "ok" : now ? (row.problem ? "stuck" : "now") : "" }, el("i", {}, ok ? icon(ICONS[3]) : now ? icon(row.problem ? BANG : ICONS[i]) : null), el("div", {}, el("strong", {}, i === 0 && ["video_needed", "video_setup"].includes(row.doing) ? "Your video" : stop), el("span", {}, words(i)),
+          now && fix?.[1] === "here" ? adder(row, state, act) : now && fix ? el("button", { type: "button", class: "solid", on: () => act.current(fix[1], row.profile_id, fix[1] === "ideas" ? row.id : "") }, fix[0]) : null,
           i === 3 && row.stage === 3 ? el("button", { type: "button", class: "solid", on: () => act.current("factory", row.profile_id) }, "Watch and approve") : null)); })),
-      fix ? el("p", { class: "aside" }, "This opens in the current Studio for now.") : null))];
+      fix && fix[1] !== "here" ? el("p", { class: "aside" }, "This opens in the current Studio for now.") : null))];
   }
   function ready(state, act) {
     const rows = state.works ? mine(state, state.works.ready) : [];

@@ -1,7 +1,8 @@
 // New Studio home (#6221). One read per open, update or finished action; no polling.
 // A profile can be changed only when the server says so (can_edit). It refuses every other one.
-import { homeViews } from "./home.js?v=2.5.1";
-import { scriptStudio } from "./script.js?v=2.5.1";
+import { homeViews, sentWords } from "./home.js?v=2.5.2";
+import { measure, putPart, sendVideo } from "./upload.js?v=2.5.2";
+import { scriptStudio } from "./script.js?v=2.5.2";
 export const TYPES = [
   ["refresh", "Refresh pipeline", "Photos are ready", "studio"],
   ["new", "New ideas", "Will likely need new assets", "studio"],
@@ -181,7 +182,6 @@ const views = homeViews({ el, svg, jarView });
 function show(state, act) {
   if (state.draft) return writer(state, act);
   if (state.find) return finder(state, act);
-  if (state.page === "video") return views.video(state, act);
   if (state.page === "ready") return views.ready(state, act);
   const { data, shown, practice } = state, open = shown.filter(p => p.can_edit), at = new Date(data.generated_at);
   const tab = (name, on) => el("button", { type: "button", ...(on === practice ? { "aria-current": "page" } : {}), on: () => act.view(on) }, name);
@@ -189,6 +189,7 @@ function show(state, act) {
   const update = el("span", { class: "fresh" }, Number.isNaN(+at) ? null : "As of " + at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
     el("button", { type: "button", class: "link", on: act.reload, ...(state.busy ? { disabled: "" } : {}) }, state.loading ? "Updating\u2026" : "Update"));
   const said = state.note ? el("p", { class: "note" + (state.note.bad ? " bad" : ""), role: state.note.bad ? "alert" : "status" }, state.note.text, state.note.home ? el("button", { type: "button", class: "link", on: () => act.go("home") }, "See it on Home") : null) : null;
+  if (state.page === "video") { const [back, ...rest] = views.video(state, act); return [back, said, ...rest].filter(Boolean); }
   if (state.page === "ideas") return ideasPage(state, act, { swap, update, said });
   if (state.page === "profile") {
     const p = shown.find(row => row.id === state.at);
@@ -282,7 +283,7 @@ if (typeof document !== "undefined") {
   const main = document.getElementById("main"), plan = document.getElementById("plan");
   const bar = el("div", { class: "bar-pick", hidden: "" });
   main.after(bar);
-  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, script: null, offer: false, find: null, searches: {}, page: "home", at: "", works: null, can: new Set(), shown: [], pick: "" };
+  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, script: null, offer: false, find: null, searches: {}, page: "home", at: "", works: null, upload: null, can: new Set(), shown: [], pick: "" };
   // A preview of each plan on this device only. Private windows can refuse storage.
   try { state.pro = localStorage.getItem("studio-plan") === "pro"; } catch {}
   const frame = () => {
@@ -378,11 +379,11 @@ if (typeof document !== "undefined") {
   // It reloads when the user comes back, but never over something in progress.
   const mine = new URL(import.meta.url).searchParams.get("v");
   let checked = Date.now();
-  const idle = () => !state.draft && !state.script && !state.find && !state.ticked.size && !state.busy;
+  const idle = () => !(state.upload && !state.upload.error) && !state.draft && !state.script && !state.find && !state.ticked.size && !state.busy;
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden || !state.data) return;
     if (running().length) watch(false);
-    if (idle() && state.works && Date.now() - Date.parse(state.works.generated_at) > 30000) readWorks().then(() => { if (idle()) draw(); });
+    if (!state.draft && !state.script && !state.find && !state.busy && state.works && Date.now() - Date.parse(state.works.generated_at) > 30000) readWorks().then(() => { if (idle()) draw(); });
     if (Date.now() - checked < 60000 || !idle()) return;
     checked = Date.now();
     if (await isOutdated(mine) && idle()) location.reload();
@@ -393,7 +394,22 @@ if (typeof document !== "undefined") {
     picked,
     go(page, at) { state.note = null; go(page, at); },
     /** Opens the current Studio on the right page and profile. */
-    current(page, profile) { try { if (profile) localStorage.setItem("studio.content_profile_id", profile); } catch {} location.href = "/?open=" + page; },
+    current(page, profile, idea = "") { try { if (profile) localStorage.setItem("studio.content_profile_id", profile); } catch {} location.href = "/?open=" + page + (idea ? "&idea=" + idea : ""); },
+    /** Sends the owner's video to the piece waiting for it. It carries on while other pages here are open. */
+    async upload(row, file) {
+      if (state.upload && !state.upload.error) return;
+      const up = state.upload = { id: row.id, part: 0, error: "" }, leaving = event => event.preventDefault();
+      state.note = null; draw(); addEventListener("beforeunload", leaving);
+      const awake = await navigator.wakeLock?.request("screen").catch(() => null);
+      try {
+        await sendVideo({ file, request: row.request_id, profile: row.profile_id, size: await measure(file), call: (path, options, ms) => call(path, options, fetch, ms), put: putPart,
+          progress(part) { up.part = part; const meter = document.getElementById("meter"), sent = document.getElementById("sent"); if (meter) { meter.style.width = part * 100 + "%"; sent.textContent = sentWords(up); } } });
+        state.upload = null; await readWorks();
+        state.note = { text: `Got your video for ${row.title}. Studio is getting it ready now.` };
+      } catch (error) { up.error = error.message.replace(/\.?$/, "."); }
+      removeEventListener("beforeunload", leaving); awake?.release().catch(() => {});
+      if (!state.draft && !state.find && !state.script) draw();
+    },
     pick(id) { state.pick = id; if (state.find && !picked().can_refresh) state.find.mode = "new"; draw(); },
     open(profile) { state.pick = profile?.id || ""; state.find = { mode: profile ? "refresh" : "new", fresh: 10, refresh: profile ? needed(profile) : 20 }; state.offer = false; state.note = null; draw(); scrollTo(0, 0); main.querySelector("input").focus({ preventScroll: true }); },
     find(change) { Object.assign(state.find, change); state.note = null; draw(); },
