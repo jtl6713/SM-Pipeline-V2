@@ -1,5 +1,6 @@
 // New Studio home (#6221). One read per open, update or finished action; no polling.
 // A profile can be changed only when the server says so (can_edit). It refuses every other one.
+import { scriptStudio } from "./script.js?v=2.3.0";
 export const TYPES = [
   ["refresh", "Refresh pipeline", "Photos are ready", "studio"],
   ["new", "New ideas", "Will likely need new assets", "studio"],
@@ -73,7 +74,7 @@ function group({ type, name, hint, rows }, state, act) {
     const box = el("input", { type: "checkbox", ...(state.ticked.has(idea.id) ? { checked: "" } : {}) });
     box.addEventListener("change", () => act.tick([idea.id], box.checked));
     return el("li", { class: "idea pick" }, el("label", { class: "tick" }, box, el("span", {}, ...words, foot ? el("small", {}, foot) : null)),
-      type === "own" ? el("button", { type: "button", class: "link", "aria-label": "Edit " + idea.title, on: () => act.write(idea) }, "Edit") : null);
+      type === "own" || type === "script" ? el("button", { type: "button", class: "link", "aria-label": "Edit " + idea.title, on: () => type === "own" ? act.write(idea) : act.script(idea) }, "Edit") : null);
   }));
   const flip = el("button", { type: "button", class: "flip", "aria-expanded": String(!list.hidden), "aria-controls": list.id, on: () => {
     list.hidden = !list.hidden; state.open[type] = !list.hidden; flip.setAttribute("aria-expanded", String(!list.hidden)); } },
@@ -146,14 +147,6 @@ function chooser(state, act) {
   return el("p", { class: "for" }, el("label", { for: "for-profile" }, "For"), list);
 }
 
-function script(state, act) {
-  const lines = ["Most people score bread too gently.", "Hold the blade almost flat.", "Cut fast, in one go.", "Watch how it opens in the oven.", "Which cut would you try?"];
-  return [el("section", { class: "script" }, el("h1", {}, "Say it your way"),
-    el("p", {}, "Type an idea and Studio writes a script, line by line. Change any line before it's made."),
-    el("ol", { "aria-label": "Example script" }, ...lines.map(line => el("li", {}, line))),
-    state.pro ? el("p", {}, el("strong", {}, "Coming next to Pro.")) : el("button", { type: "button", class: "gold", on: () => act.plan(true) }, "See it in Pro"))];
-}
-
 // A spark for Studio, a person for the user: shape as well as color tells them apart.
 const maker = by => svg("0 0 24 24", by === "studio" ? "M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z" : "M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM2 22a10 9 0 0 1 20 0z", { width: 20, height: 20, fill: "currentColor" });
 
@@ -181,7 +174,6 @@ function writer(state, act) {
 }
 
 function show(state, act) {
-  if (state.section === "script") return script(state, act);
   if (state.draft) return writer(state, act);
   if (state.find) return finder(state, act);
   const { data, shown, practice } = state, open = shown.filter(p => p.can_edit), hunts = open.filter(p => state.searches[p.id]?.searching), closed = shown.length - open.length, at = new Date(data.generated_at), groups = groupIdeas(state.ideas).filter(g => g.rows.length);
@@ -209,7 +201,10 @@ function show(state, act) {
         ? el("button", { type: "button", class: "soon ai go", on: () => act.open(null), ...(hunts.length === open.length ? { disabled: "" } : {}) }, el("b", {}, "Let Studio find ideas"), el("span", {}, hunts.length === open.length ? "Finding ideas now." : "Choose how many. Studio does the work."))
         : el("div", { class: "soon ai" }, el("b", {}, "Let Studio find ideas"), el("span", {}, "These profiles are view only for now.")),
         open.length ? el("button", { type: "button", class: "soon me go", on: () => act.write(null) }, el("b", {}, "Use my own idea"), el("span", {}, "Type it in and save it."))
-          : el("div", { class: "soon me" }, el("b", {}, "Use my own idea"), el("span", {}, "These profiles are view only for now."))),
+          : el("div", { class: "soon me" }, el("b", {}, "Use my own idea"), el("span", {}, "These profiles are view only for now.")),
+        el("button", { type: "button", class: "soon sc go", ...(open.length ? {} : { disabled: "" }), on: () => act.script(null) },
+          el("span", { class: "film", "aria-hidden": "true" }, ...["train", "canyon", "gold", "night"].map(name => el("i", { css: { backgroundImage: `url("demo-${name}.svg")` } }))),
+          el("b", {}, "Script a short"), el("span", {}, "Write it line by line, or paste your own."), state.pro ? null : lock(18), badge())),
       open.length && closed ? el("p", { class: "aside" }, `Works for ${open.map(p => p.name).join(" and ")} so far. The others are view only.`) : null),
   ].filter(Boolean);
 }
@@ -222,8 +217,8 @@ function pickBar(state, act) {
     : [el("span", { role: "status" }, `${n} selected`), button("Delete", () => act.ask(true)), button(state.busy ? "Approving\u2026" : `Approve ${plural(n, "idea")}`, act.approve, true)];
 }
 
-async function call(path, options = {}, fetcher = fetch) {
-  const response = await fetcher(path, { credentials: "same-origin", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(45000), ...options });
+async function call(path, options = {}, fetcher = fetch, ms = 45000) {
+  const response = await fetcher(path, { credentials: "same-origin", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(ms), ...options }).catch(error => { throw error?.name === "TimeoutError" ? new Error("This is taking longer than usual. Update in a minute to check on it") : error; });
   // The sign-in service answers an expired session with a redirect.
   if (response.type === "opaqueredirect" || response.status === 401) throw Object.assign(new Error("Your sign-in has expired. Reload this page to sign in"), { signIn: true });
   const data = await response.json().catch(() => null);
@@ -231,7 +226,7 @@ async function call(path, options = {}, fetcher = fetch) {
   return data;
 }
 export const getHome = fetcher => call("/api/next/home", {}, fetcher);
-export const send = (method, path, body, fetcher) => call("/api/next/" + path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, fetcher);
+export const send = (method, path, body, fetcher, ms) => call("/api/next/" + path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, fetcher, ms);
 
 /** True when a newer page has been released than the one that is open. Any doubt means no. */
 export async function isOutdated(mine, fetcher = fetch) {
@@ -263,17 +258,14 @@ export function searchResult({ requested, found, unfinished, auto = 0 }) {
 }
 
 if (typeof document !== "undefined") {
-  const main = document.getElementById("main"), plan = document.getElementById("plan"), tabs = document.getElementById("tabs");
+  const main = document.getElementById("main"), plan = document.getElementById("plan");
   const bar = el("div", { class: "bar-pick", hidden: "" });
   main.after(bar);
-  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, section: "ideas", offer: false, find: null, searches: {}, can: new Set(), shown: [], pick: "" };
+  const state = { data: null, practice: false, ticked: new Set(), open: {}, draft: null, note: null, asking: false, busy: false, loading: false, pro: false, script: null, offer: false, find: null, searches: {}, can: new Set(), shown: [], pick: "" };
   // A preview of each plan on this device only. Private windows can refuse storage.
   try { state.pro = localStorage.getItem("studio-plan") === "pro"; } catch {}
   const frame = () => {
     plan.replaceChildren(...[["Basic", false], ["Pro", true]].map(([name, on]) => el("button", { type: "button", class: on ? "pro" : "basic", "aria-pressed": String(state.pro === on), on: () => act.plan(on) }, name)));
-    tabs.hidden = false;
-    tabs.replaceChildren(...[["ideas", "Ideas"], ["script", "Script a short"]].map(([id, name]) => el("button", { type: "button", ...(state.section === id ? { "aria-current": "page" } : {}), on: () => act.section(id) },
-      name, ...(id === "script" && !state.pro ? [lock(), badge()] : []))));
   };
   const draw = () => {
     state.shown = state.data.profiles.filter(p => Boolean(p.practice) === state.practice);
@@ -282,13 +274,15 @@ if (typeof document !== "undefined") {
     state.can = new Set(state.shown.filter(p => p.can_edit).map(p => p.id));
     state.ticked = new Set(state.ideas.filter(idea => state.can.has(idea.profile_id) && state.ticked.has(idea.id)).map(idea => idea.id));
     frame();
+    document.body.classList.toggle("on-stage", Boolean(state.script));
+    if (state.script) { bar.hidden = true; if (!main.contains(state.script.root)) { main.replaceChildren(state.script.root); state.script.open(); } return main.setAttribute("aria-busy", "false"); }
     // Redrawing must not lose a keyboard user's place.
     const named = node => node?.getAttribute?.("aria-label") || node?.closest?.("label")?.textContent || node?.textContent || "";
     if (main.contains(document.activeElement)) state.kept = named(document.activeElement);
     main.replaceChildren(...show(state, act));
     if (state.kept) [...main.querySelectorAll("button,input,select,textarea")].find(node => named(node) === state.kept)?.focus({ preventScroll: true });
     if (!state.busy) state.kept = "";
-    bar.hidden = !state.ticked.size || Boolean(state.draft || state.find) || state.section !== "ideas";
+    bar.hidden = !state.ticked.size || Boolean(state.draft || state.find);
     bar.replaceChildren(...(bar.hidden ? [] : pickBar(state, act)));
     main.setAttribute("aria-busy", String(state.busy));
   };
@@ -332,7 +326,7 @@ if (typeof document !== "undefined") {
         if (before?.searching && !seen.searching) state.note = searchResult(seen);
       }));
       if (moved) await fresh().catch(() => {});
-      if (!state.draft && !state.find && state.section === "ideas" && !state.busy && live) draw();
+      if (!state.draft && !state.find && !state.script && !state.busy && live) draw();
     }
     if (running().length) watching = setTimeout(() => watch(false), 6000);
   };
@@ -340,7 +334,7 @@ if (typeof document !== "undefined") {
   // It reloads when the user comes back, but never over something in progress.
   const mine = new URL(import.meta.url).searchParams.get("v");
   let checked = Date.now();
-  const idle = () => !state.draft && !state.find && !state.ticked.size && !state.busy;
+  const idle = () => !state.draft && !state.script && !state.find && !state.ticked.size && !state.busy;
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden || !state.data) return;
     if (running().length) watch(false);
@@ -359,8 +353,15 @@ if (typeof document !== "undefined") {
       if (sent.requested < sent.asked) state.note = { bad: true, text: `Only ${sent.requested} of ${sent.asked} ideas could be started.` };
       watching = setTimeout(() => watch(false), 4000);
     }); if (!state.find) document.getElementById("approve")?.scrollIntoView(); },
-    plan(pro) { state.pro = pro; state.offer = false; try { localStorage.setItem("studio-plan", pro ? "pro" : "basic"); } catch {} draw(); plan.querySelector("[aria-pressed=true]").focus({ preventScroll: true }); },
-    section(id) { state.section = id; state.find = null; state.note = null; draw(); scrollTo(0, 0); tabs.querySelector("[aria-current]").focus({ preventScroll: true }); },
+    plan(pro) { state.pro = pro; state.offer = false; try { localStorage.setItem("studio-plan", pro ? "pro" : "basic"); } catch {} if (state.script) { frame(); state.script.setPro(pro); } else draw(); plan.querySelector("[aria-pressed=true]").focus({ preventScroll: true }); },
+    /** Opens the script writer, new or for a saved script. It draws itself until it is left. */
+    script(idea) {
+      state.pick = idea?.profile_id || state.pick; state.note = null; state.offer = false;
+      const leave = note => { state.script?.close(); state.script = null; state.note = note || null; draw(); document.getElementById("approve")?.scrollIntoView(); };
+      state.script = scriptStudio({ el, svg, send, get: path => call(path), profiles: open, picked, pick: id => { state.pick = id; }, pro: state.pro, saved: idea, plan: on => act.plan(on), leave: () => leave(),
+        done: async note => { leave(note); state.open.script = true; await fresh().catch(() => {}); draw(); } });
+      draw(); scrollTo(0, 0);
+    },
     offer() { state.offer = !state.offer; draw(); },
     view(practice) { state.practice = practice; state.find = null; state.ticked.clear(); state.note = null; state.asking = false; draw(); },
     reload: () => work(async () => { state.loading = true; state.note = null; draw(); if (await isOutdated(mine)) return location.reload(); await fresh(); }),
@@ -376,7 +377,7 @@ if (typeof document !== "undefined") {
       state.note = { text: id ? "Changes saved." : "Idea saved. Tick it when you're ready to make it." };
       await fresh();
     }),
-    approve: () => batch("Approved", idea => send("POST", `ideas/${idea.id}/approve`, { profile_id: idea.profile_id, text: idea.text })),
+    approve: () => batch("Approved", idea => send("POST", `${idea.type === "script" ? "scripts" : "ideas"}/${idea.id}/approve`, { profile_id: idea.profile_id, text: idea.text }, undefined, 120000)),
     remove: () => batch("Deleted", idea => send("DELETE", "ideas/" + idea.id, { profile_id: idea.profile_id })),
     target: (id, target) => work(async () => { state.note = null; await send("PUT", "target", { profile_id: id, target }); await fresh(); }),
     auto: profile => work(async () => { state.note = null; await send("PUT", "auto-approve", { profile_id: profile.id, on: !profile.auto_approve }); await fresh(); }),
