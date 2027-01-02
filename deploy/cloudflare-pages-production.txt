@@ -89,3 +89,5 @@
 2027-01-01 CT — 0.6.1270-studio-next-231-6221: new Studio 2.3.1. New file addresses, so no one keeps the cached 2.3.0 reply for the missing script.js.
 
 2027-01-01 CT — 0.6.1271-studio-next-240-6221: new Studio 2.4.0. Photo search shows every match, and a repeated name is flagged, not refused.
+
+2027-01-01 CT — 0.6.1272-studio-next-241-6221: new Studio 2.4.1. Photo grids load light pictures.
