@@ -169,3 +169,43 @@ test("Judy rejects Drive absence in place of recoverable trash and never counts 
  const failure=await verifyEfficiencyCloudOutcome({...f,eventId:e.eventId,readProvider:async()=>{throw Error("transport");}});
  assert.equal(failure.status,"independent_readback_unavailable");assert.equal(failure.verified,0);assert.equal(f.counts().records,0);
 });
+
+import {createEfficiencyCloudJudyReceiptStore} from "./efficiency-agent.mjs";
+function storedJudyProof(){
+ const f=judyFixture();let captured;
+ f.authority.recordIndependentReceipt=async p=>{captured=p;return "new";};
+ return {f,async proof(){await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId});return captured;}};
+}
+test("Judy durable receipt CAS deduplicates across event aliases and revisions",async()=>{
+ const p=await storedJudyProof().proof(),bucket=fakeEfficiencyBucket();
+ const store=createEfficiencyCloudJudyReceiptStore({bucket});
+ assert.equal(await store.recordIndependentReceipt(p),"new");
+ assert.equal(await store.recordIndependentReceipt({...p,observedAt:p.observedAt+10}),"already_verified");
+ assert.equal(await store.recordIndependentReceipt({...p,eventId:"alias"}),"receipt_identity_conflict");
+ assert.equal(await store.recordIndependentReceipt({...p,artifact:{...p.artifact,providerRevision:"new-revision"}}),"receipt_identity_conflict");
+ assert.equal(bucket.objects.size,1);
+});
+test("Judy durable receipt concurrent writers count one only; no retry on ambiguous put",async()=>{
+ const p=await storedJudyProof().proof(),bucket=fakeEfficiencyBucket();
+ const a=createEfficiencyCloudJudyReceiptStore({bucket}),b=createEfficiencyCloudJudyReceiptStore({bucket});
+ assert.deepEqual((await Promise.all([a.recordIndependentReceipt(p),b.recordIndependentReceipt(p)])).sort(),["already_verified","new"]);
+ const other=fakeEfficiencyBucket(),put=other.put.bind(other);let writes=0;
+ other.put=async(...args)=>{writes++;await put(...args);throw Error("lost response");};
+ const store=createEfficiencyCloudJudyReceiptStore({bucket:other});
+ assert.equal(await store.recordIndependentReceipt(p),"receipt_acceptance_ambiguous");
+ assert.equal(writes,1);
+ assert.equal(await store.recordIndependentReceipt(p),"already_verified");
+ assert.equal(writes,1);
+});
+test("Judy real receipt store binds to existing verifier and never writes failed provider proof",async()=>{
+ const f=judyFixture(),bucket=fakeEfficiencyBucket();
+ Object.assign(f.authority,createEfficiencyCloudJudyReceiptStore({bucket}));
+ f.provider.set(cloud.survivor.providerId,null);
+ assert.equal((await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId})).status,"survivor_unverified");
+ assert.equal(bucket.objects.size,0);
+ f.provider.set(cloud.survivor.providerId,{...cloud.survivor,state:"retained"});
+ assert.equal((await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId})).status,"verified");
+ const replay=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId});
+ assert.equal(replay.status,"already_verified");assert.equal(replay.bytes,0);
+ assert.equal(bucket.objects.size,1);
+});

@@ -145,6 +145,63 @@ export async function runEfficiencyAgentEvents({events=[], authority, logger=()=
   result.status=result.examined===0?"idle":result.deferred?"pending_authority_or_receipt":result.blocked?"protected_cases":"completed";
   logger(result);return result;
 }
+/** Existing STUDIO_MEDIA receipt storage: Judy owns immutable per-provider
+ * outcomes, not a second queue or scheduler. The key deliberately excludes
+ * event ID and revision: an alias or recreated object must never be counted
+ * as another retirement. Every access is exact; no list or Supabase call.
+ * This adapter is not an executor or evidence of writer coverage. */
+const JUDY_CLOUD_PREFIX="studio/state/efficiency-agent-6091/cloud-independent/";
+function independentIdentity(p){
+  if(p?.schema!==2||p.owner!=="Judy"||!id(p.eventId)||!id(p.ownerId)||
+     !hash(p.manifestDigest)||!id(p.fenceId)||!Number.isSafeInteger(p.fenceEpoch)||p.fenceEpoch<1||
+     !hash(p.attemptDigest)||!hash(p.executorReceiptSha256)||!providerIdentity(p.artifact)||
+     !providerIdentity(p.survivor)||sameProvider(p.artifact,p.survivor)||
+     p.artifact.sha256!==p.survivor.sha256||p.artifact.bytes!==p.survivor.bytes||
+     p.bytes!==p.artifact.bytes||!Number.isSafeInteger(p.observedAt)||p.observedAt<=0||
+     p.providerOutcome!==(p.artifact.provider==="r2"?"absent":"recoverably_trashed"))return null;
+  if(p.retainedDriveFinal!=null&&(!providerIdentity(p.retainedDriveFinal)||
+     p.retainedDriveFinal.provider!=="google_drive"||p.retainedDriveFinal.role!=="retained_final"||
+     p.retainedDriveFinal.sha256!==p.artifact.sha256||p.retainedDriveFinal.bytes!==p.artifact.bytes))return null;
+  // Fixed field order; no arbitrary metadata, secrets, or oversized payload.
+  const exact=a=>[a.id,a.provider,a.providerId,a.providerRevision,a.role,a.sha256,a.bytes];
+  return [p.schema,p.owner,p.eventId,p.ownerId,p.manifestDigest,p.fenceId,p.fenceEpoch,
+    p.attemptDigest,p.executorReceiptSha256,exact(p.artifact),exact(p.survivor),
+    p.providerOutcome,p.bytes,p.retainedDriveFinal?exact(p.retainedDriveFinal):null];
+}
+async function independentKey(artifact){
+  const input=new TextEncoder().encode(JSON.stringify([artifact.provider,artifact.providerId]));
+  const digest=await crypto.subtle.digest("SHA-256",input);
+  return JUDY_CLOUD_PREFIX+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")+".json";
+}
+export function createEfficiencyCloudJudyReceiptStore({bucket}={}){
+  if(typeof bucket?.get!=="function"||typeof bucket?.put!=="function")throw Error("judy_receipt_store_unavailable");
+  return {async recordIndependentReceipt(proof){
+    const identity=independentIdentity(proof);
+    if(!identity)return "invalid_independent_receipt";
+    const key=await independentKey(proof.artifact);
+    const equal=p=>JSON.stringify(independentIdentity(p))===JSON.stringify(identity);
+    const prior=await readSmallReceipt(bucket,key);
+    if(prior.object)return equal(prior.value)?"already_verified":"receipt_identity_conflict";
+    const raw=JSON.stringify(proof);
+    if(new TextEncoder().encode(raw).length>4096)return "invalid_independent_receipt";
+    let saved;
+    try{
+      saved=await bucket.put(key,raw,{onlyIf:new Headers({"If-None-Match":"*"}),
+        httpMetadata:{contentType:"application/json"}});
+    }catch{
+      // A timeout could have committed. Never retry a conditional mutation
+      // here or report new bytes from an uncertain acknowledgement.
+      return "receipt_acceptance_ambiguous";
+    }
+    const actual=await readSmallReceipt(bucket,key);
+    if(!actual.object||!equal(actual.value))return "receipt_identity_conflict";
+    if(!saved)return "already_verified";
+    if(typeof saved.etag!=="string"||saved.etag!==actual.object.etag||
+       actual.value.observedAt!==proof.observedAt)return "receipt_acceptance_ambiguous";
+    return "new";
+  }};
+}
+
 /** Judy's exact per-event verification, to be bound to the existing
  * protected committed-receipt reader and independent provider readers.
  * The inputs are durable event IDs, never a provider list or arbitrary URL.
