@@ -217,3 +217,45 @@ test("Judy durable store projects only exact receipt fields",async()=>{
  assert.equal(saved.extra,undefined);assert.equal(saved.artifact.extra,undefined);
  assert.equal(saved.artifact.providerId,p.artifact.providerId);
 });
+
+import {createEfficiencyCloudProviderReader} from "./efficiency-agent.mjs";
+test("Judy exact R2 provider reader uses native SHA and version, not ETag or custom metadata",async()=>{
+ const calls=[];
+ const actual={key:cloud.survivor.providerId,version:"native-version-1",etag:"not-the-version",size:25,
+   checksums:{sha256:new Uint8Array(32).fill(0xaa).buffer}};
+ const read=createEfficiencyCloudProviderReader({bucket:{head:async key=>{calls.push(key);return key===cloud.artifact.providerId?null:actual;}}});
+ assert.equal(await read({provider:"r2",providerId:cloud.artifact.providerId}),null);
+ assert.deepEqual(await read({provider:"r2",providerId:cloud.survivor.providerId}),
+  {provider:"r2",providerId:cloud.survivor.providerId,providerRevision:"native-version-1",sha256:"a".repeat(64),bytes:25,state:"retained"});
+ actual.checksums={md5:new Uint8Array(16).buffer};actual.customMetadata={sha256:"a".repeat(64)};
+ await assert.rejects(read({provider:"r2",providerId:cloud.survivor.providerId}),/native_sha256_missing/);
+ await assert.rejects(read({provider:"r2",providerId:"studio/previews/item4/jobs/anything.mp4"}),/reader_unavailable/);
+ assert.equal(calls.length,3);
+ const unavailable=createEfficiencyCloudProviderReader({bucket:{head:async()=>undefined}});
+ await assert.rejects(unavailable({provider:"r2",providerId:cloud.artifact.providerId}),/identity_unverified/);
+});
+test("Judy Drive exact metadata requires native SHA, MD5, size, version and explicit recoverable trash",async()=>{
+ const a=claimFor().retainedDriveFinal;
+ const metadata={id:a.providerId,version:"3",size:"25",sha256Checksum:a.sha256,md5Checksum:"b".repeat(32),trashed:false,mimeType:"video/mp4"};
+ let count=0;
+ const read=createEfficiencyCloudProviderReader({readDriveMetadata:async(id,fields)=>{count++;assert.equal(id,a.providerId);assert.equal(fields,"id,version,size,sha256Checksum,md5Checksum,trashed,mimeType");return metadata;}});
+ assert.equal((await read({provider:"google_drive",providerId:a.providerId})).state,"retained");
+ metadata.trashed=true;
+ assert.equal((await read({provider:"google_drive",providerId:a.providerId})).state,"recoverably_trashed");
+ delete metadata.sha256Checksum;
+ await assert.rejects(read({provider:"google_drive",providerId:a.providerId}),/identity_unverified/);
+ assert.equal(count,3);
+ const missing=createEfficiencyCloudProviderReader({readDriveMetadata:async()=>null});
+ await assert.rejects(missing({provider:"google_drive",providerId:a.providerId}),/identity_unverified/);
+});
+test("Judy provider adapter integrates with exact outcome and immutable receipt store",async()=>{
+ const f=judyFixture(),bucket=fakeEfficiencyBucket();
+ Object.assign(f.authority,createEfficiencyCloudJudyReceiptStore({bucket}));
+ const r2={head:async key=>key===cloud.artifact.providerId?null:{key,version:cloud.survivor.providerRevision,size:25,checksums:{sha256:new Uint8Array(32).fill(0xaa).buffer}}};
+ const final=claimFor().retainedDriveFinal;
+ const readProvider=createEfficiencyCloudProviderReader({bucket:r2,readDriveMetadata:async id=>({id,version:final.providerRevision,size:"25",sha256Checksum:final.sha256,md5Checksum:"b".repeat(32),trashed:false,mimeType:"video/mp4"})});
+ const proof=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId,readProvider});
+ assert.equal(proof.status,"verified");assert.equal(proof.providerCalls,3);assert.equal(bucket.objects.size,1);
+ const replay=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId,readProvider});
+ assert.equal(replay.verified,0);assert.equal(replay.bytes,0);
+});

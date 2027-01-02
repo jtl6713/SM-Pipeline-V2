@@ -209,6 +209,40 @@ export function createEfficiencyCloudJudyReceiptStore({bucket}={}){
   }};
 }
 
+/** Exact native provider metadata readback for Judy. Use the origin binding,
+ * never a public cache or arbitrary URL. A missing native SHA protects the
+ * artifact; ETag and user-supplied metadata are not checksums. No downloads,
+ * list, retry, mutation or Supabase read. */
+export function createEfficiencyCloudProviderReader({bucket,readDriveMetadata}={}){
+  return async function readProvider({provider,providerId}={}){
+    if(provider==="r2"){
+      if(typeof providerId!=="string"||providerId.length>512||providerId.includes("..")||
+         !(PREVIEW_CURRENT.test(providerId)||DELIVERY.test(providerId))||
+         typeof bucket?.head!=="function")throw Error("exact_r2_reader_unavailable");
+      const m=await bucket.head(providerId);
+      if(m===null)return null;
+      if(!m||m.key!==providerId||!revision(m.version)||!bytes(m.size))
+        throw Error("r2_identity_unverified");
+      const native=m.checksums?.sha256;
+      if(!(native instanceof ArrayBuffer)||native.byteLength!==32)
+        throw Error("r2_native_sha256_missing");
+      const sha256=Array.from(new Uint8Array(native),b=>b.toString(16).padStart(2,"0")).join("");
+      return {provider,providerId,providerRevision:m.version,sha256,bytes:m.size,state:"retained"};
+    }
+    if(provider!=="google_drive"||!id(providerId)||typeof readDriveMetadata!=="function")
+      throw Error("exact_drive_reader_unavailable");
+    const m=await readDriveMetadata(providerId,"id,version,size,sha256Checksum,md5Checksum,trashed,mimeType");
+    if(!m||m.id!==providerId||typeof m.version!=="string"||!revision(m.version)||
+       typeof m.size!=="string"||!/^[1-9][0-9]*$/.test(m.size)||!bytes(Number(m.size))||
+       !hash(m.sha256Checksum)||typeof m.md5Checksum!=="string"||!/^[a-f0-9]{32}$/.test(m.md5Checksum)||
+       typeof m.trashed!=="boolean"||typeof m.mimeType!=="string"||!m.mimeType||
+       m.mimeType.startsWith("application/vnd.google-apps."))
+      throw Error("drive_identity_unverified");
+    return {provider,providerId,providerRevision:m.version,sha256:m.sha256Checksum,
+      bytes:Number(m.size),state:m.trashed?"recoverably_trashed":"retained"};
+  };
+}
+
 /** Judy's exact per-event verification, to be bound to the existing
  * protected committed-receipt reader and independent provider readers.
  * The inputs are durable event IDs, never a provider list or arbitrary URL.
