@@ -290,9 +290,11 @@ class TestReleaseSpool(unittest.TestCase):
             def read():
                 with closing(sqlite3.connect(db)) as c:
                     return c.execute("SELECT event,event_sha256,created,confirmed_at FROM release_preview_transition WHERE job=?",(new["job_id"],)).fetchone()
-            stage_enrollment(new_candidate,db,preview_receipt=new_receipt,previous_preview_key=old["preview_key"],
+            handoff=stage_enrollment(new_candidate,db,preview_receipt=new_receipt,previous_preview_key=old["preview_key"],
                              previous_preview_url="https://media.chicagoshining.com/"+old["preview_key"])
             staged=read()
+            self.assertEqual(handoff,{"schema":"studio.preview-transition-handoff.1","event_json":staged[0],
+                                      "event_sha256":staged[1],"deletion_authority":False})
             e=json.loads(staged[0])
             self.assertEqual(e["reason"],"awaiting_publication_dependency_proof")
             self.assertEqual(e["previous_origin"],old_receipt)
@@ -307,9 +309,14 @@ class TestReleaseSpool(unittest.TestCase):
             self.assertEqual(reconcile_once(lambda p:True,lambda p:True,db,scheduled_consumer=True),"recorded")
             confirmed=read()
             self.assertEqual(confirmed[:3],staged[:3]);self.assertIsNotNone(confirmed[3])
-            stage_enrollment(new_candidate,db,preview_receipt=new_receipt,
+            replay=stage_enrollment(new_candidate,db,preview_receipt=new_receipt,
                              previous_preview_key=new["preview_key"],previous_preview_url="https://media.chicagoshining.com/"+new["preview_key"])
             self.assertEqual(read(),confirmed)
+            self.assertEqual(replay,handoff)
+            with closing(sqlite3.connect(db)) as conn,conn:
+                conn.execute("UPDATE release_preview_transition SET event_sha256=? WHERE job=?",("0"*64,new["job_id"]))
+            with self.assertRaisesRegex(RuntimeError,"invalid_preview_transition_digest"):
+                stage_enrollment(new_candidate,db,preview_receipt=new_receipt)
 
     def test_preview_transition_protects_unverified_and_nonidentical_old_revision(self):
         for old_native,sha,reason in ((False,"b","previous_native_lineage_missing"),(True,"c","previous_preview_bytes_differ")):

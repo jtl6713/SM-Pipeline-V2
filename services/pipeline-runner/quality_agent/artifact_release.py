@@ -125,7 +125,7 @@ def stage_enrollment(p,path=DB,now=None,*,preview_receipt=None,previous_preview_
     """Durably enroll exact candidate before finalization, without proof flags."""
     if "precommit" in p or "canonical_readback" in p or "drive_readback" in p:
         raise ValueError("unexpected_enrollment_proof")
-    enqueue({**p,"precommit":True,"canonical_readback":False,"drive_readback":False},
+    return enqueue({**p,"precommit":True,"canonical_readback":False,"drive_readback":False},
             path,now,preview_receipt=preview_receipt,previous_preview_key=previous_preview_key,
             previous_preview_url=previous_preview_url)
 
@@ -191,6 +191,31 @@ def enqueue(p,path=DB,now=None,*,preview_receipt=None,previous_preview_key=None,
             # a recorded row or accept a different artifact identity.
             if not valid(old) or confirmed_payload(old)!=confirmed_payload(p):
                 raise RuntimeError("conflicting_release_identity")
+        if native_origin is not None and prior_native is not None:
+            # Export the immutable first observation in the existing R5
+            # canonical media receipt, never infer a new event on replay.
+            transition=db.execute("SELECT event,event_sha256 FROM release_preview_transition WHERE job=?",
+                                  (p["job_id"],)).fetchone()
+            if transition is not None:
+                event_raw=transition["event"]
+                if (len(event_raw.encode("utf-8"))>4096
+                        or hashlib.sha256(event_raw.encode("utf-8")).hexdigest()!=transition["event_sha256"]):
+                    raise RuntimeError("invalid_preview_transition_digest")
+                event=json.loads(event_raw)
+                if (event.get("schema")!="studio.preview-transition.1"
+                        or event.get("owner_id")!=p["output_id"]
+                        or event.get("replacement_job_id")!=p["job_id"]
+                        or event.get("replacement_origin")!=json.loads(native_origin)
+                        or event.get("retained_drive_file_id")!=p["drive_file_id"]
+                        or event.get("retained_drive_sha256")!=p["sha256"]
+                        or event.get("retained_drive_md5")!=p["drive_md5"]
+                        or event.get("retained_drive_size_bytes")!=p["size_bytes"]
+                        or event.get("deletion_authority") is not False):
+                    raise RuntimeError("invalid_preview_transition_identity")
+                return {"schema":"studio.preview-transition-handoff.1",
+                        "event_json":event_raw,"event_sha256":transition["event_sha256"],
+                        "deletion_authority":False}
+        return None
 
 def claim(path=DB,now=None,eligible_jobs=None):
     now=time.time() if now is None else now
