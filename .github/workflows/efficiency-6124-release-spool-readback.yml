@@ -19,6 +19,14 @@ jobs:
       - run: python3 repair/scripts/efficiency-6124-activation-evidence.py repair/scripts/efficiency-6124-release-spool-readback.py repair/sql/efficiency-6124-legacy-job-index.sql --self-test
       - run: grep -Fx 'read-only exact renderer release spool; no mutation' deploy/efficiency-6124-release-spool-readback.txt
       - run: grep -Fx 'missing-spool phase 1; exact indexed job_id; 25 maximum; no release' deploy/efficiency-6124-release-spool-readback.txt
+  windows-identity-fixture:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Native Windows handle, hard-link and superseded evidence fixtures
+        shell: pwsh
+        run: python repair/scripts/efficiency-6124-activation-evidence.py repair/scripts/efficiency-6124-release-spool-readback.py repair/sql/efficiency-6124-legacy-job-index.sql --self-test
   legacy-index-fixture:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -45,7 +53,7 @@ jobs:
         run: psql -X -h 127.0.0.1 -p 5432 -U postgres -d fixture -v ON_ERROR_STOP=1 -f repair/sql/efficiency-6124-legacy-job-index.test.sql
   readback:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
-    needs: check
+    needs: [check, windows-identity-fixture]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
@@ -82,7 +90,7 @@ jobs:
           url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
           mode=" --protected-preflight" if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1]=="Jan 1 exact 21 protected owner diagnostic; one indexed canonical projection; no release or retry." else ""
           command=f"$ErrorActionPreference='Stop';$proof=Join-Path $env:TEMP ('eff6124-'+[guid]::NewGuid()+'.py');Write-Output 'EFF6124_STAGE=download';Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $proof -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};Write-Output 'EFF6124_STAGE=source_verified';$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){{throw 'runner_venv_missing'}};try{{Write-Output 'EFF6124_STAGE=python_start';& $runnerPython -B -u $proof{mode};if($LASTEXITCODE -ne 0){{throw 'readback_failed'}}}}finally{{Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue}}"
-          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart.","Jan 2 bounded verified direct or session index admission and exact 21 superseded survivor evidence only; no deletion or restart."):
+          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart.","Jan 2 bounded verified direct or session index admission and exact 21 superseded survivor evidence only; no deletion or restart.","Jan 2 Windows native handle identity correction; exact 21 superseded-only evidence, no index replay, release, deletion or restart."):
               files=[("activate","repair/scripts/efficiency-6124-activation-evidence.py",".py"),("helper","repair/scripts/efficiency-6124-release-spool-readback.py",".py"),("sql","repair/sql/efficiency-6124-legacy-job-index.sql",".sql")]
               command="$ErrorActionPreference='Stop';$runnerPython=Join-Path (Get-Location) 'Services/pipeline-runner/service/.venv/Scripts/python.exe';if(-not (Test-Path -LiteralPath $runnerPython -PathType Leaf)){throw 'runner_venv_missing'};"
               for name,path,suffix in files:
@@ -92,7 +100,7 @@ jobs:
                   digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
                   url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
                   command+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile ${name} -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath ${name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};"
-              mode=" --superseded-only" if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1]=="Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart." else ""
+              mode=" --superseded-only" if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart.","Jan 2 Windows native handle identity correction; exact 21 superseded-only evidence, no index replay, release, deletion or restart.") else ""
               command+="Write-Output 'EFF6124_STAGE=source_verified';Write-Output 'EFF6124_STAGE=python_start';& $runnerPython -B -u $activate $helper $sql"+mode+";if($LASTEXITCODE -ne 0){throw 'readback_failed'}}finally{Remove-Item -LiteralPath $activate,$helper,$sql -Force -ErrorAction SilentlyContinue}"
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
@@ -144,7 +152,7 @@ jobs:
           import json
           from pathlib import Path
           log=json.loads(Path('/tmp/status.json').read_text())['job'].get('log') or ''
-          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart.","Jan 2 bounded verified direct or session index admission and exact 21 superseded survivor evidence only; no deletion or restart."):
+          if Path("deploy/efficiency-6124-release-spool-readback.txt").read_text().splitlines()[-1] in ("Jan 1 bounded explicit protected index activation and exact 21 superseded evidence; no app mutations, release, deletion or restart.","Jan 1 exact 21 superseded evidence corrected provider route only; no index replay, release, deletion or restart.","Jan 2 bounded verified direct or session index admission and exact 21 superseded survivor evidence only; no deletion or restart.","Jan 2 Windows native handle identity correction; exact 21 superseded-only evidence, no index replay, release, deletion or restart."):
               import collections,re,hashlib,ast
               source=Path("repair/scripts/efficiency-6124-release-spool-readback.py").read_text()
               expected=sorted(ast.literal_eval(re.search(r"(?m)^PROTECTED_SCOPE = frozenset\((\[.*\])\)$",source).group(1)))

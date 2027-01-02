@@ -144,20 +144,65 @@ def index_phase(allow,sql_text,env,run=psql,exe=None,now=time.time):
     result["index_verified"]=verified
     result["status"]="production_index_verified" if verified else "protected_plan_unverified"
     return result
+def handle_identity(f,p,helper):
+    # Windows os.stat(path) and os.fstat(fd) need not expose the same file ID.
+    # Use one native handle API for every comparison; no identity inference from names.
+    helper.safe(p)
+    if os.name!="nt":
+        s=os.fstat(f.fileno());t=p.lstat()
+        def ident(v):
+            if not stat.S_ISREG(v.st_mode) or v.st_nlink!=1:raise ValueError("unsafe_final")
+            return (v.st_dev,v.st_ino,v.st_size,v.st_mtime_ns,v.st_ctime_ns)
+        actual=ident(s)
+        if actual!=ident(t):raise ValueError("unsafe_path_identity")
+        return actual
+    import ctypes,msvcrt
+    from ctypes import wintypes
+    class FileIdInfo(ctypes.Structure):
+        _fields_=[("volume",ctypes.c_uint64),("file_id",ctypes.c_ubyte*16)]
+    class FileBasicInfo(ctypes.Structure):
+        _fields_=[("created",ctypes.c_int64),("accessed",ctypes.c_int64),
+                  ("written",ctypes.c_int64),("changed",ctypes.c_int64),("attributes",wintypes.DWORD)]
+    class FileStandardInfo(ctypes.Structure):
+        _fields_=[("allocation",ctypes.c_int64),("size",ctypes.c_int64),("links",wintypes.DWORD),
+                  ("delete_pending",ctypes.c_ubyte),("directory",ctypes.c_ubyte)]
+    kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+    get=kernel.GetFileInformationByHandleEx
+    get.argtypes=[wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD];get.restype=wintypes.BOOL
+    handle=msvcrt.get_osfhandle(f.fileno())
+    def info(cls,kind):
+        v=cls()
+        if not get(handle,kind,ctypes.byref(v),ctypes.sizeof(v)):raise ctypes.WinError(ctypes.get_last_error())
+        return v
+    # FILE_INFO_BY_HANDLE_CLASS: Basic=0, Standard=1, Id=18.
+    ident=info(FileIdInfo,18);basic=info(FileBasicInfo,0);standard=info(FileStandardInfo,1)
+    if not ident.volume or not any(ident.file_id) or standard.links!=1 or standard.delete_pending or standard.directory or basic.attributes&0x410:
+        raise ValueError("unsafe_final")
+    final=kernel.GetFinalPathNameByHandleW
+    final.argtypes=[wintypes.HANDLE,wintypes.LPWSTR,wintypes.DWORD,wintypes.DWORD];final.restype=wintypes.DWORD
+    buf=ctypes.create_unicode_buffer(32768)
+    length=final(handle,buf,len(buf),0)
+    if not length or length>=len(buf):raise ValueError("unsafe_path_identity")
+    actual_path=buf.value
+    prefix=chr(92)*2+"?"+chr(92)
+    if not actual_path.startswith(prefix) or not re.match(r"^[A-Za-z]:",actual_path[len(prefix):]):raise ValueError("unsafe_path_identity")
+    if os.path.normcase(os.path.normpath(actual_path[len(prefix):]))!=os.path.normcase(os.path.abspath(p)):
+        raise ValueError("unsafe_path_identity")
+    helper.safe(p)
+    # Access time deliberately excluded: reading the file can update it.
+    return (ident.volume,bytes(ident.file_id),standard.size,basic.written,basic.changed,basic.created,basic.attributes)
 def snapshot_file(p,helper):
-    helper.safe(p);s=p.lstat()
-    if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1:raise ValueError("unsafe_final")
-    return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+    helper.safe(p)
+    with p.open("rb") as f:return handle_identity(f,p,helper)
 def hash_final(p,expected,helper,allow,remaining,deadline):
     count=0
     try:
         before=snapshot_file(p,helper)
         if before[2]!=expected["size_bytes"]:return "local_size_mismatch",0
         if before[2]>remaining:return "deferred_local_budget",0
-        sha=hashlib.sha256();md5=hashlib.md5(usedforsecurity=False);count=0
+        sha=hashlib.sha256();md5=hashlib.md5(usedforsecurity=False)
         with p.open("rb") as f:
-            s=os.fstat(f.fileno())
-            if (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)!=before:return "local_changed",0
+            if handle_identity(f,p,helper)!=before:return "local_changed",0
             while True:
                 if time.monotonic()>deadline or (count%(64*1024**2)==0 and not allow()):
                     return "deferred_local_budget_or_pressure",count
@@ -166,9 +211,10 @@ def hash_final(p,expected,helper,allow,remaining,deadline):
                 count+=len(b)
                 if count>before[2]:return "local_changed",count
                 sha.update(b);md5.update(b)
+            if handle_identity(f,p,helper)!=before:return "local_changed",count
         if snapshot_file(p,helper)!=before or count!=before[2]:return "local_changed",count
         return ("local_identity_verified" if sha.hexdigest()==expected["sha256"] and md5.hexdigest()==expected["drive_md5"] else "local_checksum_mismatch"),count
-    except FileNotFoundError:return "local_final_missing",0
+    except FileNotFoundError:return "local_final_missing",count
     except (OSError,ValueError,RuntimeError):return "local_final_unverified",count
 def current_reason(row,old,helper):
     if not row:return "current_owner_missing"
@@ -419,6 +465,14 @@ def main():
         import tempfile
         with tempfile.TemporaryDirectory() as t:
             f=Path(t)/"old.mp4";b=b"fixture old final";f.write_bytes(b);p={"size_bytes":len(b),"sha256":hashlib.sha256(b).hexdigest(),"drive_md5":hashlib.md5(b,usedforsecurity=False).hexdigest()}
+            twin=Path(t)/"twin.mp4";twin.write_bytes(b)
+            assert snapshot_file(f,helper)!=snapshot_file(twin,helper)
+            with f.open("rb") as one,f.open("rb") as two:
+                assert handle_identity(one,f,helper)==handle_identity(two,f,helper)==snapshot_file(f,helper)
+            link=Path(t)/"hardlink.mp4";os.link(f,link)
+            try:
+                assert hash_final(f,p,helper,lambda:True,100,time.monotonic()+1)==("local_final_unverified",0)
+            finally:link.unlink()
             assert hash_final(f,p,helper,lambda:True,100,time.monotonic()+1)==("local_identity_verified",len(b))
             assert hash_final(f,p,helper,lambda:True,1,time.monotonic()+1)==("deferred_local_budget",0)
             assert hash_final(f,{**p,"sha256":"0"*64},helper,lambda:True,100,time.monotonic()+1)[0]=="local_checksum_mismatch"
@@ -541,3 +595,4 @@ def main():
         if type(e).__name__=="AdmissionDeferred":receipt["index"]["status"]="deferred_slot_no_phases"
     print("EFFICIENCY6124_ACTIVATION="+json.dumps(receipt,separators=(",",":")),flush=True)
 if __name__=="__main__":main()
+
