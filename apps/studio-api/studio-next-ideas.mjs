@@ -8,6 +8,7 @@
  * holds only that row, so no other profile can be reached from here.
  */
 import { NEXT_FIND_ROUTE, readSearch, startSearch } from "./studio-next-find.mjs";
+import { handleNextScript, isScriptWrite, readNextScript } from "./studio-next-script.mjs";
 import { transitionIdeaMode } from "./idea-mode-transition.mjs";
 
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
@@ -19,6 +20,7 @@ export const NEXT_IDEA_MAX = 2000;
 export function isNextWrite(path, method) {
   if (path === NEXT_TARGET_ROUTE || path === NEXT_AUTO_ROUTE) return method === "PUT";
   if (path === NEXT_FIND_ROUTE) return method === "POST";
+  if (isScriptWrite(path, method)) return true;
   const match = NEXT_IDEAS_ROUTE.exec(path);
   if (!match) return false;
   return !match[1] ? method === "POST" : match[2] ? method === "POST" : method === "PATCH" || method === "DELETE";
@@ -107,6 +109,8 @@ export async function handleNextWrite(request, env, url, authorization, ctx, dep
     return respond(request, env, { ok: true, auto_approve: body.on });
   }
 
+  if (isScriptWrite(url.pathname, request.method)) return handleNextScript(request, env, url, authorization, ctx, { scope, profileId, body, forward, deps });
+
   if (url.pathname === NEXT_FIND_ROUTE) {
     requirePermission(authorization, "ideas_create");
     if (body.auto_approve === true) {
@@ -149,4 +153,12 @@ export async function handleNextFindStatus(request, env, url, authorization, { H
   const profileId = String(url.searchParams.get("profile_id") || "");
   if (!openScope(env, RECORD.test(profileId) ? await readProfile(env, profileId) : null, authorization)) throw new HttpError(403, "This profile can't be searched from the new Studio yet");
   return respond(request, env, await readSearch(env, profileId));
+}
+
+/** One saved script, for editing. Same profile check as every change. */
+export async function handleNextScriptRead(request, env, url, authorization, { HttpError, readProfile, loadIdea, respond }) {
+  const profileId = String(url.searchParams.get("profile_id") || "");
+  const scope = openScope(env, RECORD.test(profileId) ? await readProfile(env, profileId) : null, authorization);
+  if (!scope) throw new HttpError(403, "This profile is view only in the new Studio for now");
+  return readNextScript(request, env, url, authorization, { HttpError, scope, profileId, loadIdea, respond });
 }
