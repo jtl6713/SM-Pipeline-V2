@@ -11,7 +11,7 @@
  */
 import { patchOutputReceipts, supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 import { proposeCarouselProvenanceRepair, repairCarouselSlideProvenance } from "./carousel-provenance-repair.mjs";
-import { EXACT_ALIAS, exactAliasDriveProof } from "./carousel-exact-source-alias-5787.mjs";
+import { EXACT_ALIAS, exactAliasDriveObservation, exactAliasExternalObservationFresh } from "./carousel-exact-source-alias-5787.mjs";
 import { restoreLegacyCarouselManifest,legacyPrecreationCountMismatch,LEGACY_COUNT_REPAIR } from "./carousel-legacy-manifest-repair.mjs";
 import { LEGACY_ORIGIN_ROSTER, LEGACY_ORIGIN_PUBLIC_HEADS, legacyOriginPriorities, legacyOriginAdvance, legacyOriginSettlement, legacyOriginHead } from "./carousel-legacy-origin-4874.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
@@ -115,7 +115,8 @@ function cursorActivity(cursor,result,candidate,nowMs,last){
     ...(Number.isSafeInteger(cursor?.legacy_origin_pending)?{legacy_origin_pending:cursor.legacy_origin_pending}:{}),
     ...(cursor?.legacy_origin_complete===true?{legacy_origin_complete:true}:{}),
     ...(["attempted","manifest_restored","readback_attempted"].includes(cursor?.exact_alias_10006)?{exact_alias_10006:cursor.exact_alias_10006}:{}),
-    ...(["attempted","manifest_restored","readback_attempted"].includes(cursor?.exact_count_8059)?{exact_count_8059:cursor.exact_count_8059}:{})};
+    ...(["attempted","manifest_restored","readback_attempted"].includes(cursor?.exact_count_8059)?{exact_count_8059:cursor.exact_count_8059}:{}),
+    ...(cursor?.exact_alias_10006_evidence_v2===true?{exact_alias_10006_evidence_v2:true}:{})};
 }
 
 // Preserve every authorization condition, but retain the actual predicate
@@ -311,8 +312,13 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
     const cursor=stored?JSON.parse(await stored.text()):{schema:1,last:0};
     if(cursor?.schema!==1||!Number.isSafeInteger(cursor.last)||cursor.last<0)return {healed:[],skipped:"invalid_cursor"};
     const legacyPriority=originBucket?.head&&(!options.verifyPublic||options.legacyOriginPriority===true)?legacyOriginPriorities(cursor):[];
-    const aliasMode=Boolean(originBucket?.head&&(!options.verifyPublic||options.exactAliasPriority===true)&&(!cursor.exact_alias_10006||cursor.exact_alias_10006==="manifest_restored"));
-    const aliasAdvanced={...cursor,exact_alias_10006:cursor.exact_alias_10006==="manifest_restored"?"readback_attempted":"attempted"};
+    // One changed-evidence retry only: the prior exact owner attempt failed
+    // before any write because catalog/Drive proof was unavailable. No retry
+    // of an unknown or partial write and no general replay of historical rows.
+    const aliasRetry=cursor.exact_alias_10006==="attempted"&&cursor.exact_alias_10006_evidence_v2!==true&&exactAliasExternalObservationFresh(nowMs)&&
+      Array.isArray(cursor.recent)&&cursor.recent.some(r=>r.output_number===EXACT_ALIAS.number&&r.outcome==="deferred"&&r.reason==="legacy_catalog_unverified");
+    const aliasMode=Boolean(originBucket?.head&&(!options.verifyPublic||options.exactAliasPriority===true)&&(!cursor.exact_alias_10006||cursor.exact_alias_10006==="manifest_restored"||aliasRetry));
+    const aliasAdvanced={...cursor,exact_alias_10006:cursor.exact_alias_10006==="manifest_restored"?"readback_attempted":"attempted",...(aliasRetry?{exact_alias_10006_evidence_v2:true}:{})};
     const countMode=Boolean(!aliasMode&&originBucket?.head&&(!options.verifyPublic||options.exactCountPriority===true)&&(!cursor.exact_count_8059||cursor.exact_count_8059==="manifest_restored"));
     const countAdvanced={...cursor,exact_count_8059:cursor.exact_count_8059==="manifest_restored"?"readback_attempted":"attempted"};
     const legacyMode=!aliasMode&&!countMode&&legacyPriority.length>0;
@@ -365,7 +371,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
           row.selected_assets===null&&row.render_clip_list===null&&originBucket?.head){
         const restored=await restoreLegacyCarouselManifest({row,slides,read,readSlides,patch:patchSlides,
           head:key=>legacyPrecreationCountMismatch(row)&&key===`studio/previews/watermarked/${LEGACY_COUNT_REPAIR.id}/0.jpg`?originBucket.head(key):legacyOriginHead(originBucket,row,key),verifyDecision:(target,linked)=>carouselAp1cMediaDecision(target,linked,nowMs),
-          verifyAlias:()=>exactAliasDriveProof(env),at:new Date(nowMs).toISOString()});
+          verifyAlias:()=>exactAliasDriveObservation(env),at:new Date(nowMs).toISOString()});
         if(!restored.ok)return deferred(restored.reason);
         provenanceRepaired=restored.restored;
         // No retry clearance on this metadata-only pass. The original next
