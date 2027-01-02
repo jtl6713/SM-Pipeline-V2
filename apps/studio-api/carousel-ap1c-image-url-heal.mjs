@@ -16,7 +16,7 @@ import { restoreLegacyCarouselManifest,legacyPrecreationCountMismatch,LEGACY_COU
 import { LEGACY_ORIGIN_ROSTER, LEGACY_ORIGIN_PUBLIC_HEADS, legacyOriginPriorities, legacyOriginAdvance, legacyOriginSettlement, legacyOriginHead } from "./carousel-legacy-origin-4874.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
-import { AP1C_PUBLIC_HEAD_OBSERVATIONS, AP1C_PUBLIC_HEAD_PRIORITY } from "./carousel-ap1c-external-head-5787.mjs";
+import { AP1C_PUBLIC_HEAD_OBSERVATIONS, AP1C_PUBLIC_HEAD_PRIORITY, AP1C_EXACT_CASE_PUBLIC_HEADS } from "./carousel-ap1c-external-head-5787.mjs";
 import { renderingReviewHoldPresent, RENDER_REVIEW_HOLD_FIELDS } from "./rendering-review-publication-hold.mjs";
 
 export const AP1C_IMAGE_URL_HEAL_RECEIPT = "Studio_Carousel_Ap1c_Image_Url_Heal_v1";
@@ -247,9 +247,10 @@ export function externalPriorityCandidates(cursor,nowMs,observations=AP1C_PUBLIC
 }
 export async function exactExternalHeadR2Proof(bucket,row,url,nowMs,observations=AP1C_PUBLIC_HEAD_OBSERVATIONS){
   const key=trustedPreview(url),number=row?.output_number,recordId=row?.airtable_record_id;
-  if(!bucket?.head||!key||!REC.test(recordId||"")||!key.startsWith("studio/previews/lettered/"+recordId+"/"))return false;
+  const exactCover=number===LEGACY_COUNT_REPAIR.number&&recordId===LEGACY_COUNT_REPAIR.id&&key===`studio/previews/watermarked/${LEGACY_COUNT_REPAIR.id}/0.jpg`;
+  if(!bucket?.head||!key||!REC.test(recordId||"")||!exactCover&&!key.startsWith("studio/previews/lettered/"+recordId+"/"))return false;
   const proof=observations.find(p=>p.number===number&&p.url===url);
-  if(!freshExternalProof(proof,nowMs)||key!=="studio/previews/lettered/"+recordId+"/"+(proof.order-1)+".jpg")return false;
+  if(!freshExternalProof(proof,nowMs)||key!=="studio/previews/"+(exactCover?"watermarked":"lettered")+"/"+recordId+"/"+(proof.order-1)+".jpg")return false;
   try{
     const head=await bucket.head(key);
     return !!head&&head.key===key&&String(head.etag||"").replace(/^"|"$/g,"")===proof.etag&&head.size===proof.size&&
@@ -393,7 +394,7 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       }
       if(!decision.ok)return deferred(decision.reason);
       const publicProof=await verifyPublicSources(decision.urls,verifyPublic,{bucket:originBucket,row,nowMs,
-        observations:[...AP1C_PUBLIC_HEAD_OBSERVATIONS,...LEGACY_ORIGIN_PUBLIC_HEADS]});
+        observations:[...AP1C_EXACT_CASE_PUBLIC_HEADS,...AP1C_PUBLIC_HEAD_OBSERVATIONS,...LEGACY_ORIGIN_PUBLIC_HEADS]});
       if(!publicProof.ok)return deferred(provenanceRepaired?"provenance_repaired_"+publicProof.reason:publicProof.reason);
       const patch=carouselAp1cImageUrlHealPatch(row,nowMs,{assetPrepOnly:decision.assetPrepOnly===true,orphanedLock:decision.orphanedLock??null});
       if(!patch)return deferred("retry_not_authorized");
