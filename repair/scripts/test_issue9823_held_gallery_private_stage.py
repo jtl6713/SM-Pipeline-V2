@@ -14,10 +14,13 @@ class Safety(unittest.TestCase):
                           "airtable_record_id":str(i),"google_drive_file_id":str(i)} for i in range(1,9)]}
         sources=[]
         for i in range(1,9):
-            b=io.BytesIO();Image.new("RGB",(800,1000),(i*25,180,10)).save(b,format="JPEG");sources.append(b.getvalue())
+            b=io.BytesIO();Image.new("RGB",(387,516) if i==3 else (800,1000),(i*25,180,10)).save(b,format="JPEG");sources.append(b.getvalue())
         logo=Image.new("RGBA",(1024,1536),(255,255,255,140))
         bundle, receipt=m.make_bundle(plan,sources,logo,"a"*64)
         self.assertEqual(len(receipt["assets"]),8)
+        self.assertEqual([a["order"] for a in receipt["assets"] if a["low_resolution_retained"]],[3])
+        with self.assertRaises(m.Blocked):
+            m.make_bundle(plan,[sources[2]]+sources[1:],logo,"a"*64)
         self.assertEqual(m.digest(bundle),m.digest(m.make_bundle(plan,sources,logo,"a"*64)[0]))
         m.verify_bundle(bundle,receipt,sources,logo)
         with self.assertRaises(m.Blocked):
