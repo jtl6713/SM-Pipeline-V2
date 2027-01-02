@@ -125,7 +125,7 @@ def compose(data, mark):
         need(image.format in {"JPEG","PNG","WEBP","HEIF","HEIC"} and getattr(image,"n_frames",1)==1,
              "source_still_format_invalid")
         oriented = ImageOps.exif_transpose(image)
-        need(min(oriented.size) >= 640 and oriented.width * oriented.height <= 60_000_000,
+        need(min(oriented.size) >= 300 and oriented.width * oriented.height <= 60_000_000,
              "source_resolution_invalid")
         photo = ImageOps.contain(oriented.convert("RGB"), GEOMETRY, Image.Resampling.LANCZOS)
     canvas = Image.new("RGBA", GEOMETRY, (0,0,0,255))
@@ -156,13 +156,17 @@ def make_bundle(plan, source_bytes, mark, snapshot_sha):
              "output_writes":0,"provider_writes":0,"source_writes":0,"assets":[]}
     artifacts={}
     for i,(source, data) in enumerate(zip(plan["sources"],source_bytes,strict=True),1):
+        with Image.open(io.BytesIO(data)) as img:
+            original_geometry=ImageOps.exif_transpose(img).size
+        need(source["action"] != "replace" or min(original_geometry)>=640,"replacement_source_resolution_invalid")
         jpeg = compose(data,mark)
         sha = digest(jpeg)
         name = f"slide-{i:02d}-{sha}.jpg"
         receipt["assets"].append({"order":i,"action":source["action"],"media_asset_id":source["airtable_record_id"],
             "drive_id":source["google_drive_file_id"],"source_sha256":digest(data),"name":name,
             "sha256":sha,"byte_count":len(jpeg),"geometry":"1080x1920","mime_type":"image/jpeg",
-            "watermarked":True,"lettered":False})
+            "watermarked":True,"lettered":False,"original_geometry":list(original_geometry),
+            "low_resolution_retained":min(original_geometry)<640})
         artifacts[name]=jpeg
     need(len(artifacts)==8 and len({a["sha256"] for a in receipt["assets"]})==8
          and len({a["source_sha256"] for a in receipt["assets"]})==8,"duplicate_stage_bytes")
@@ -250,7 +254,7 @@ def stage(drive, read_snapshot):
     verify_bundle(returned,receipt,source_bytes,mark)
     need(read_snapshot(p)==snapshot,"canonical_state_changed_during_stage")
     return {"version":SCHEMA,"output":OUTPUT,"private_stage_verified":True,"assets":8,
-            "replaced_slots":[1,2,7],"bundle_sha256":sha,"bundle_bytes":len(bundle),
+            "replaced_slots":[1,2,7],"low_resolution_retained_slots":[a["order"] for a in receipt["assets"] if a["low_resolution_retained"]],"bundle_sha256":sha,"bundle_bytes":len(bundle),
             "canonical_state_unchanged":True,"owner_hold_active":True,"fresh_approval_required":True,
             "output_writes":0,"provider_writes":0,"source_writes":0,"publication_authorized":False,
             "stage_visibility":"owner_only","independent_drive_byte_readback":True}
