@@ -18,21 +18,38 @@ const driveId=url=>{
   catch{return null;}
 };
 
+// A pre-creation count rejection cannot have created a provider object. Admit
+// only the exact durable four-slide legacy case and verify its unchanged
+// approved count, schedule, and explicit zero dispatch/attempt evidence.
+export const LEGACY_COUNT_REPAIR={number:8059,id:'rec2vayWtSoOmPps3'};
+export function legacyPrecreationCountMismatch(row){
+  const b=row?.error_messages||{},n=row?.selected_clip_count;
+  const m=/^AP1C slide-set mismatch: final view (\d+), public-ready 0, expected (\d+); not creating an incomplete carousel\.$/.exec(b.IG_Carousel_Error_Message||'');
+  return row?.output_number===LEGACY_COUNT_REPAIR.number&&row.airtable_record_id===LEGACY_COUNT_REPAIR.id&&
+    row.platform==='Instagram'&&row.platform_output_type==='Instagram Carousel'&&row.publish_status==='Ready to Schedule'&&
+    row.ig_carousel_status==='Ready for Asset Prep'&&n===4&&row.image_count===n&&m&&Number(m[1])===n&&Number(m[2])>n&&Number(m[2])<=10&&
+    Number.isFinite(Date.parse(row.studio_scheduled_at))&&Date.parse(row.studio_scheduled_at)===Date.parse(row.scheduled_post_date)&&
+    b.Studio_Publish_Dispatch_Count===0&&b.Publish_Attempt_Count===0&&empty(b.Studio_Publish_Dispatch_At)&&
+    empty(b.IG_Carousel_Parent_ID)&&empty(b.IG_Carousel_Parent_Container_ID)&&empty(b.IG_Carousel_Children_JSON)&&
+    empty(b.IG_Carousel_Child_Container_ID)&&empty(b.IG_Carousel_Child_Container_IDs)&&Number(b.IG_Carousel_Children_Ready_Count||0)===0;
+}
+
 export function legacyApprovedSlideSources(row,slides){
   const n=row?.selected_clip_count;
   if(row?.selected_assets!==null||row?.render_clip_list!==null||row?.platform!=='Instagram'||row?.platform_output_type!=='Instagram Carousel'||
      !REC.test(row?.airtable_record_id||'')||!UUID.test(row?.content_profile_id||'')||!revision(row?.updated_at)||
      !Number.isSafeInteger(row?.output_number)||!Number.isInteger(n)||n<2||n>10||!Array.isArray(slides)||slides.length!==n)
     return fail('legacy_manifest_absence_or_scope_unverified');
-  const sources=[];
+  const sources=[],countRepair=legacyPrecreationCountMismatch(row);
   for(let i=0;i<n;i++){
     const s=slides[i],f=s?.fields||{},order=i+1,id=driveId(f.Asset_4x5_File_URL);
-    const key=`studio/previews/lettered/${row.airtable_record_id}/${i}.jpg`,url=`https://media.chicagoshining.com/${key}`;
+    const key=`studio/previews/${countRepair&&i===0?'watermarked':'lettered'}/${row.airtable_record_id}/${i}.jpg`,url=`https://media.chicagoshining.com/${key}`;
     if(!UUID.test(s?.id||'')||!revision(s?.updated_at)||s.deleted_from_carousel!==false||s.current_order!==order||
        Number(f['Slide Number'])!==order||!same(f['Platform Output'],[row.airtable_record_id])||!same(f.PO_Output_ID,[row.output_number])||
        f.Shared_Asset_Approved!==true||!(f['Approved For Final']===true||f['Review Status']==='Final Approved')||
-       f.Asset_4x5_Public_Status!=='Ready'||f.IG_Public_Asset_Status!=='Ready'||f['Final Image URL']!==url||
-       [f['Current Image URL'],f['Watermarked Image URL'],f.Asset_4x5_Public_URL,f.IG_Public_Asset_URL].some(v=>v!==url)||
+       f.Asset_4x5_Public_Status!=='Ready'||f['Final Image URL']!==url||
+       [f['Current Image URL'],f['Watermarked Image URL'],f.Asset_4x5_Public_URL].some(v=>v!==url)||
+       !(f.IG_Public_Asset_Status==='Ready'&&f.IG_Public_Asset_URL===url||countRepair&&empty(f.IG_Public_Asset_Status)&&empty(f.IG_Public_Asset_URL))||
        !id||(!empty(f['Google Drive File ID'])&&f['Google Drive File ID']!==id)||
        !empty(s.ig_child_container_id)||!empty(f.IG_Child_Container_ID)) return fail('legacy_approved_slide_identity_unverified');
     sources.push({order,drive:id,key,url});

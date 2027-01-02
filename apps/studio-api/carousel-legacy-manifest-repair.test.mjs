@@ -52,3 +52,24 @@ test('legacy metadata-only repair also fences an existing future AP0C state exac
  assert.deepEqual(r,{ok:true,restored:2});assert.match(writes.at(-1).path,/ig_carousel_status=eq.Ready%20for%20Asset%20Prep/);
  assert.deepEqual(Object.keys(writes.at(-1).body).sort(),['render_clip_list','selected_assets','updated_at']);
 });
+
+function mismatchFixture(){
+ const f=fixture(),id='rec2vayWtSoOmPps3';
+ Object.assign(f.row,{airtable_record_id:id,output_number:8059,selected_clip_count:4,image_count:4,ig_carousel_status:'Ready for Asset Prep',publish_status:'Ready to Schedule',studio_scheduled_at:'2027-02-20T16:30:00Z',scheduled_post_date:'2027-02-20T16:30:00Z',error_messages:{IG_Carousel_Error_Message:'AP1C slide-set mismatch: final view 4, public-ready 0, expected 5; not creating an incomplete carousel.',Studio_Publish_Dispatch_Count:0,Publish_Attempt_Count:0}});
+ f.slides=[];f.assets=[];f.heads=[];
+ for(let i=0;i<4;i++){
+  const key=`studio/previews/${i===0?'watermarked':'lettered'}/${id}/${i}.jpg`,url=`https://media.chicagoshining.com/${key}`,drive=`driveFile123456789${i}`;
+  f.slides.push({id:uuid(i+1),current_order:i+1,updated_at:at,deleted_from_carousel:false,ig_child_container_id:null,fields:{'Slide Number':i+1,'Platform Output':[id],PO_Output_ID:[8059],Shared_Asset_Approved:true,'Review Status':'Final Approved','Final Image URL':url,'Current Image URL':url,'Watermarked Image URL':url,Asset_4x5_File_URL:`https://drive.google.com/file/d/${drive}/view?usp=drivesdk`,Asset_4x5_Public_URL:url,Asset_4x5_Public_Status:'Ready'}});
+  f.assets.push({airtable_record_id:'rec'+String(i).repeat(14),google_drive_file_id:drive,active:true,do_not_use:false,asset_status:'Available',rights:'Owned',profile});
+  f.heads.push({key,etag:String(i).repeat(32),size:12345,httpMetadata:{contentType:'image/jpeg'}});
+ }
+ return f;
+}
+test('#8059 reconstructs four exact approved owned stills, leaving public IG staging untouched',()=>{
+ const f=mismatchFixture(),p=propose(f);assert.equal(p.ok,true);assert.equal(inspectNativeGalleryPublicationPackage(p.target,p.slides).eligible,true);
+ assert.equal(p.target.selected_assets.selected_clips.length,4);assert.equal(p.slides[0].fields.IG_Public_Asset_Status,undefined);
+ assert.equal(p.target.scheduled_post_date,f.row.scheduled_post_date);assert.deepEqual(p.target.error_messages,f.row.error_messages);
+});
+for(const [label,mutate] of [
+ ['different output',f=>f.row.output_number=8060],['wrong source count',f=>f.row.image_count=5],['possible dispatch',f=>f.row.error_messages.Studio_Publish_Dispatch_Count=1],['unknown attempts',f=>delete f.row.error_messages.Publish_Attempt_Count],['parent identity',f=>f.row.error_messages.IG_Carousel_Parent_ID='123'],['different schedule',f=>f.row.studio_scheduled_at='2027-02-21T16:30:00Z'],['missing approval',f=>f.slides[1].fields.Shared_Asset_Approved=false],['duplicate object',f=>f.heads[2].etag=f.heads[1].etag],['wrong photo',f=>f.slides[0].fields['Final Image URL']=f.slides[1].fields['Final Image URL']],['missing catalog',f=>f.assets.pop()]
+])test('#8059 mismatch rejects '+label,()=>{const f=mismatchFixture();mutate(f);assert.equal(propose(f).ok,false);});

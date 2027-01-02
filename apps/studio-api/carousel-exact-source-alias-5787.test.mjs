@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {EXACT_ALIAS as a,EXACT_ALIAS_RECEIPT,exactAliasDriveProof,resolveExactLegacyAlias} from './carousel-exact-source-alias-5787.mjs';
+import {EXACT_ALIAS as a,EXACT_ALIAS_RECEIPT,exactAliasDriveProof,exactAliasDriveObservation,exactAliasExternalObservationFresh,EXACT_ALIAS_EXTERNAL_EVIDENCE_EPOCH,resolveExactLegacyAlias} from './carousel-exact-source-alias-5787.mjs';
 import {restoreLegacyCarouselManifest} from './carousel-legacy-manifest-repair.mjs';
 const at='2027-01-01T12:00:00Z';
 function fixture(){
@@ -39,4 +39,47 @@ test('runtime proof uses one token and two exact metadata requests, never media 
 });
 for(const [field,value] of [['sha256Checksum','changed'],['md5Checksum','changed'],['trashed',true],['size','1'],['mimeType','image/png'],['id','other']])test('runtime alias fails changed '+field,async()=>{
  const result=await exactAliasDriveProof(env,async url=>{if(url.includes('oauth2'))return response({access_token:'test'});const id=url.split('/').at(-1).split('?')[0];return response({...driveProof(id),...(id===a.replacement?{[field]:value}:{})});});assert.equal(result,false);
+});
+
+
+test('exact fresh private-owner metadata observation restores lineage only when live provider evidence is unavailable and catalog revision is identical',async()=>{
+ const f=fixture();f.at=EXACT_ALIAS_EXTERNAL_EVIDENCE_EPOCH;
+ f.alias.updated_at='2026-11-12T06:04:24.499233+00:00';
+ f.verify=async()=>({status:'unavailable'});
+ const p=await resolveExactLegacyAlias(f);assert.ok(p);
+ const receipt=p.slides[1].fields[EXACT_ALIAS_RECEIPT];
+ assert.equal(receipt.proof,'independent_owner_connector_metadata_matches_pinned_source');
+ assert.equal(receipt.observed_at,EXACT_ALIAS_EXTERNAL_EVIDENCE_EPOCH);
+ assert.equal(receipt.catalog_revision,f.alias.updated_at);
+ assert.equal(receipt.sha256,a.sha256);
+ assert.equal(receipt.md5,a.md5);
+ assert.equal(receipt.provider_access,'owner_only_private');
+ assert.equal(receipt.runtime_provider_evidence,'unavailable');
+});
+for(const [name,change] of [
+ ['expired',f=>f.at=new Date(Date.parse(EXACT_ALIAS_EXTERNAL_EVIDENCE_EPOCH)+3600000).toISOString()],
+ ['future evidence',f=>f.at=new Date(Date.parse(EXACT_ALIAS_EXTERNAL_EVIDENCE_EPOCH)-1).toISOString()],
+ ['catalog revision drift',f=>f.alias.updated_at='2026-11-12T06:04:24.499234+00:00'],
+ ['missing revision',f=>delete f.alias.updated_at],
+ ['provider contradiction',f=>f.verify=async()=>({status:'contradicted'})],
+ ['untyped false',f=>f.verify=async()=>false],
+ ['ownership drift',f=>f.alias.rights='Unknown']
+])test('external fallback rejects '+name,async()=>{
+ const f=fixture();f.at=EXACT_ALIAS_EXTERNAL_EVIDENCE_EPOCH;f.alias.updated_at='2026-11-12T06:04:24.499233+00:00';f.verify=async()=>({status:'unavailable'});
+ change(f);assert.equal(await resolveExactLegacyAlias(f),null);
+});
+test('external observation is strictly bounded to one hour after actual observed time',()=>{
+ const t=Date.parse(EXACT_ALIAS_EXTERNAL_EVIDENCE_EPOCH);
+ assert.equal(exactAliasExternalObservationFresh(t-1),false);assert.equal(exactAliasExternalObservationFresh(t),true);
+ assert.equal(exactAliasExternalObservationFresh(t+3599999),true);assert.equal(exactAliasExternalObservationFresh(t+3600000),false);
+});
+test('typed live provider metadata distinguishes access denial from a successful contradictory checksum response',async()=>{
+ const get=(changed)=>async url=>{
+  if(url.includes('oauth2'))return response({access_token:'test'});
+  const id=url.split('/').at(-1).split('?')[0];
+  if(id===a.original)return response({},false);
+  return response({...driveProof(id),...(changed?{sha256Checksum:'wrong'}:{})});
+ };
+ assert.equal((await exactAliasDriveObservation(env,get(false))).status,'unavailable');
+ assert.equal((await exactAliasDriveObservation(env,get(true))).status,'contradicted');
 });

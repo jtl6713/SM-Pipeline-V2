@@ -8,7 +8,7 @@ import {
   carouselAp1cMediaDecision, carouselAp1cApprovalReason, studioHealIgCarouselAp1cImageUrl,publicJpegAvailable,verifyPublicSources,exactExternalHeadR2Proof,externalPriorityCandidates,AP1C_PUBLIC_HEAD_TTL_MS,
 } from "./carousel-ap1c-image-url-heal.mjs";
 import { deskHealOutputFilter } from "./supabase-pipeline-reads.mjs";
-import { AP1C_PUBLIC_HEAD_OBSERVATIONS,AP1C_PUBLIC_HEAD_PRIORITY } from "./carousel-ap1c-external-head-5787.mjs";
+import { AP1C_PUBLIC_HEAD_OBSERVATIONS,AP1C_PUBLIC_HEAD_PRIORITY,AP1C_EXACT_CASE_PUBLIC_HEADS } from "./carousel-ap1c-external-head-5787.mjs";
 import { LEGACY_ORIGIN_ROSTER, LEGACY_ORIGIN_PUBLIC_HEADS, legacyOriginPriorities, legacyOriginAdvance, legacyOriginSettlement, legacyOriginHead } from "./carousel-legacy-origin-4874.mjs";
 
 const sticky = {
@@ -463,5 +463,38 @@ test("5787 exact alias priority is bounded to one exact candidate and one separa
   await studioHealIgCarouselAp1cImageUrl(env,opts);
   assert.equal(reads.length,2);assert.match(reads[1],/output_number=gt\.9000/);
   assert.equal(cursor.exact_alias_10006,initial?"readback_attempted":"attempted");
+ }
+});
+
+test('#8059 exact zero-dispatch rejection can only rearm existing four approved photos for scheduled AP0C',()=>{
+ const {row,slides}=fixture(),id='rec2vayWtSoOmPps3',at='2026-11-16T10:02:38Z';
+ const clips=[1,2,3,4].map(i=>({order:i,url:`https://media.chicagoshining.com/studio/previews/${i===1?'watermarked':'lettered'}/${id}/${i-1}.jpg`,google_drive_file_id:'sourceMediaFile'+String(i).repeat(5),media_asset_record_id:'rec'+String(i).repeat(14)}));
+ const final=clips.map((c,i)=>({current_order:i+1,deleted_from_carousel:false,fields:{'Slide Number':i+1,'Platform Output':[id],PO_Output_ID:[8059],'Final Image URL':c.url,Asset_4x5_Public_URL:c.url,Asset_4x5_Public_Status:'Ready',Shared_Asset_Approved:true,'Review Status':'Final Approved','Google Drive File ID':c.google_drive_file_id,Asset_Family_Key:c.media_asset_record_id}}));
+ const future={...row,output_number:8059,airtable_record_id:id,ig_carousel_status:'Ready for Asset Prep',publish_status:'Ready to Schedule',scheduled_post_date:'2027-02-20T16:30:00Z',studio_scheduled_at:'2027-02-20T16:30:00Z',image_count:4,selected_clip_count:4,selected_assets:{selected_clips:clips},render_clip_list:clips,error_messages:{IG_Carousel_Error_Message:'AP1C slide-set mismatch: final view 4, public-ready 0, expected 5; not creating an incomplete carousel.',IG_Carousel_Error_Stage:'AP1C Child Creation',IG_Carousel_Retry_Count:1,Publish_Locked_At:at,Publish_Started_At:at,Last_Publish_Attempt_At:at,Studio_Publish_Dispatch_Count:0,Publish_Attempt_Count:0}};
+ const d=carouselAp1cMediaDecision(future,final,now);assert.equal(d.ok,true);assert.equal(d.stage,'Ready for Asset Prep');assert.equal(d.assetPrepOnly,true);assert.equal(d.urls.length,4);assert.ok(d.orphanedLock);
+ const patch=carouselAp1cImageUrlHealPatch(future,now,{assetPrepOnly:true,orphanedLock:d.orphanedLock});assert.equal(patch.body.ig_carousel_status,'Ready for Asset Prep');assert.equal(patch.body.error_messages.IG_Carousel_Error_Message,'');assert.equal(patch.body.error_messages.Publish_Locked_At,null);assert.equal('scheduled_post_date' in patch.body,false);assert.equal('publish_retry_eligible' in patch.body,false);
+ for(const bag of [{Studio_Publish_Dispatch_Count:1},{Publish_Attempt_Count:null},{IG_Carousel_Parent_ID:'123456'},{IG_Carousel_Children_JSON:'{}'},{Platform_Media_ID:'123456'}])assert.equal(carouselAp1cMediaDecision({...future,error_messages:{...future.error_messages,...bag}},final,now).ok,false);
+ const child=structuredClone(final);child[0].fields.IG_Child_Container_Attempt_Count=1;assert.equal(carouselAp1cMediaDecision(future,child,now).ok,false);
+ assert.equal(carouselAp1cMediaDecision({...future,do_not_publish:true},final,now).ok,false);
+ assert.equal(carouselAp1cMediaDecision({...future,selected_assets:null,render_clip_list:null},final,now).reason,'native_gallery_selected_render_manifest_missing_or_inconsistent');
+});
+
+test('exact #10006 changed evidence retries pre-write failure once, then exact #8059 bounded priority proceeds',async()=>{
+ const observed=Date.parse('2027-01-02T03:06:00Z')+60000,key='studio/state/recovery-4874/ap1c-image-url-cursor-v2.json';
+ let cursor={schema:1,last:9000,exact_alias_10006:'attempted',legacy_origin_complete:true,external_priority_complete:true,recent:[{at:new Date(observed-60000).toISOString(),output_number:10006,outcome:'deferred',reason:'legacy_catalog_unverified'}]};
+ const reads=[],env={STUDIO_WRITE_SOURCE:'supabase',SUPABASE_URL:'https://fixture.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture',STUDIO_MEDIA:{get:async()=>({text:async()=>JSON.stringify(cursor)}),put:async(k,v)=>{assert.equal(k,key);cursor=JSON.parse(v);return {etag:'stored'}}},QA_RENDER_PREVIEWS:{head:async()=>assert.fail('no candidate, no object reads')}};
+ const opts={nowMs:observed,exactAliasPriority:true,exactCountPriority:true,lock:async(_,fn)=>fn(),read:async p=>{reads.push(p);return []},verifyPublic:async()=>assert.fail('no candidate, no public check'),write:async()=>assert.fail('no candidate, no update')};
+ await studioHealIgCarouselAp1cImageUrl(env,opts);assert.match(reads[0],/output_number=in\.\(10006\)/);assert.equal(cursor.exact_alias_10006_evidence_v2,true);
+ await studioHealIgCarouselAp1cImageUrl(env,opts);assert.match(reads[1],/output_number=in\.\(8059\)&airtable_record_id=eq\.rec2vayWtSoOmPps3/);assert.match(reads[1],/AP1C%20slide-set%20mismatch/);assert.equal(cursor.exact_count_8059,'attempted');
+ await studioHealIgCarouselAp1cImageUrl(env,opts);assert.match(reads[2],/output_number=gt\.9000/);
+});
+
+test('exact current independent public HEAD proof covers seven distinct approved source objects; only #8059 exact first watermarked cover is allowed',async()=>{
+ assert.equal(AP1C_EXACT_CASE_PUBLIC_HEADS.length,7);assert.equal(new Set(AP1C_EXACT_CASE_PUBLIC_HEADS.map(p=>p.etag)).size,7);
+ const at=Math.max(...AP1C_EXACT_CASE_PUBLIC_HEADS.map(p=>p.checkedAt))+1000;
+ for(const p of AP1C_EXACT_CASE_PUBLIC_HEADS){const id=p.number===8059?'rec2vayWtSoOmPps3':'recSbBoXbYtlYSZ1w',key=new URL(p.url).pathname.slice(1),bucket={head:async()=>({key,etag:p.etag,size:p.size,httpMetadata:{contentType:'image/jpeg'}})};
+  assert.equal(await exactExternalHeadR2Proof(bucket,{output_number:p.number,airtable_record_id:id},p.url,at,AP1C_EXACT_CASE_PUBLIC_HEADS),true);
+  assert.equal(await exactExternalHeadR2Proof(bucket,{output_number:8060,airtable_record_id:id},p.url,at,AP1C_EXACT_CASE_PUBLIC_HEADS),false);
+  assert.equal(await exactExternalHeadR2Proof(bucket,{output_number:p.number,airtable_record_id:id},p.url,at+AP1C_PUBLIC_HEAD_TTL_MS,AP1C_EXACT_CASE_PUBLIC_HEADS),false);
  }
 });

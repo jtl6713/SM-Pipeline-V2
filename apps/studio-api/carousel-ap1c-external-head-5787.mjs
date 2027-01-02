@@ -493,3 +493,64 @@ export const AP1C_PUBLIC_HEAD_OBSERVATIONS=Object.freeze([
   }
 ].map(Object.freeze));
 export const AP1C_PUBLIC_HEAD_PRIORITY=Object.freeze([10151,10158,10166,10258,10260,10263,10275,10333,10349,10458,10486,10502,10505]);
+
+// Independently observed 2027-01-02 UTC: seven exact public JPEG HEADs only.
+// No image bodies or provider calls; one-hour freshness and identical current R2 metadata remain mandatory.
+export const AP1C_EXACT_CASE_PUBLIC_HEADS=Object.freeze([
+  {
+    "number": 10006,
+    "order": 1,
+    "url": "https://media.chicagoshining.com/studio/previews/lettered/recSbBoXbYtlYSZ1w/0.jpg",
+    "etag": "61684c363ec0bf2b42bdbf436caa6924",
+    "size": 452177,
+    "checkedAt": 1798859386000
+  },
+  {
+    "number": 10006,
+    "order": 2,
+    "url": "https://media.chicagoshining.com/studio/previews/lettered/recSbBoXbYtlYSZ1w/1.jpg",
+    "etag": "c75ff24486185dbe3185319e24ed0312",
+    "size": 357775,
+    "checkedAt": 1798859386000
+  },
+  {
+    "number": 10006,
+    "order": 3,
+    "url": "https://media.chicagoshining.com/studio/previews/lettered/recSbBoXbYtlYSZ1w/2.jpg",
+    "etag": "847ee50e01cda05218a357afe13a3bf9",
+    "size": 270679,
+    "checkedAt": 1798859388000
+  },
+  {
+    "number": 8059,
+    "order": 1,
+    "url": "https://media.chicagoshining.com/studio/previews/watermarked/rec2vayWtSoOmPps3/0.jpg",
+    "etag": "cce404f5679e42351c96f04531ea87a0",
+    "size": 645943,
+    "checkedAt": 1798859388000
+  },
+  {
+    "number": 8059,
+    "order": 2,
+    "url": "https://media.chicagoshining.com/studio/previews/lettered/rec2vayWtSoOmPps3/1.jpg",
+    "etag": "2a93aa91bad1fff61a52ef387c2408f7",
+    "size": 524054,
+    "checkedAt": 1798859391000
+  },
+  {
+    "number": 8059,
+    "order": 3,
+    "url": "https://media.chicagoshining.com/studio/previews/lettered/rec2vayWtSoOmPps3/2.jpg",
+    "etag": "94d49ca20034be425f8df1ed5e1aefc7",
+    "size": 503760,
+    "checkedAt": 1798859391000
+  },
+  {
+    "number": 8059,
+    "order": 4,
+    "url": "https://media.chicagoshining.com/studio/previews/lettered/rec2vayWtSoOmPps3/3.jpg",
+    "etag": "97ed66d31a581f96e29e73a9cf5010c6",
+    "size": 439045,
+    "checkedAt": 1798859394000
+  }
+].map(Object.freeze));
