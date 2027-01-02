@@ -45,6 +45,12 @@ def _tokens(value: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", str(value or "").lower())
 
 
+def blocking_exclusions(value) -> list[str]:
+    """Production refuses these. "Low Quality" never blocks (owner decision, Jan 1 2027)."""
+    return [reason for reason in (str(v).strip() for v in (value if isinstance(value, list) else [value] if value else []))
+            if reason and reason.casefold() != "low quality"]
+
+
 def topic_key(value: str) -> str:
     """Use distinctive place words; never let generic city labels mask diversity."""
     words = _tokens(str(value or "").split(",")[0])
@@ -128,9 +134,9 @@ def _existing_photo_pool(settings: dict, profile_id: str) -> list[dict]:
                 or row.get("asset_role") != "Raw Photo" or row.get("media_class") != "Image"
                 or row.get("do_not_use") is not False or row.get("asset_status") != "Available"
                 or row.get("classification") != "Classified" or row.get("eligibility") != "Eligible"
-                # Production refuses flagged photos, such as Low Quality. Counting them
-                # promised ideas enough photos that they could never use (#6221).
-                or row.get("exclusions")
+                # Production refuses flagged photos. Counting them promised ideas
+                # enough photos that they could never use (#6221).
+                or blocking_exclusions(row.get("exclusions"))
                 or str(row.get("rights") or "").lower() not in {"owned", "licensed", "public domain", "cleared"}
                 or not topic_key(location) or len(location) > 140 or _place(location) in GENERIC_PLACES):
             continue
@@ -175,7 +181,7 @@ def _read_source_media(settings: dict, profile_id: str) -> list[dict]:
                 rid = str(row.get("airtable_record_id") or "")
                 location = str(row.get("location") or "").strip()[:140]
                 key = place_key(location)
-                if rid in seen or not key or row.get("exclusions") or not re.fullmatch(r"rec[A-Za-z0-9]{14}", rid):
+                if rid in seen or not key or blocking_exclusions(row.get("exclusions")) or not re.fullmatch(r"rec[A-Za-z0-9]{14}", rid):
                     continue
                 seen.add(rid)
                 verified.append({"id": rid, "location": location, "key": key})

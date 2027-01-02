@@ -22,6 +22,13 @@ def _field(row: dict[str, Any], name: str) -> str:
     return str(row.get("fields", {}).get(name) or "").strip()
 
 
+def _blocked(row: dict[str, Any]) -> bool:
+    """Any exclusion except Low Quality, which never blocks (owner decision, Jan 1 2027)."""
+    value = row.get("fields", {}).get("Exclusion_Reasons")
+    reasons = value if isinstance(value, list) else str(value or "").split(",")
+    return any(str(reason).strip() and str(reason).strip().casefold() != "low quality" for reason in reasons)
+
+
 def is_eligible_video_candidate(row: dict[str, Any]) -> bool:
     fields = row.get("fields", {})
     if not str(row.get("id") or "").startswith("rec"):
@@ -38,7 +45,7 @@ def is_eligible_video_candidate(row: dict[str, Any]) -> bool:
         return False
     if _field(row, "Drive_Access_Status") != "Public":
         return False
-    if _field(row, "Exclusion_Reasons"):
+    if _blocked(row):
         return False
     if fields.get("Active") is False:
         return False
@@ -67,7 +74,7 @@ def is_eligible_music_candidate(row: dict[str, Any]) -> bool:
         return False
     if _field(row, "Drive_Access_Status") != "Public":
         return False
-    if _field(row, "Exclusion_Reasons"):
+    if _blocked(row):
         return False
     if fields.get("Active") is False:
         return False

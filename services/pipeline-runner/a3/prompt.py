@@ -42,7 +42,7 @@ Allowed values:
 Media_Class: Video, Image, Audio, Graphic, Document, Other
 Asset_Role: Raw Footage, Raw Photo, Music, Voiceover, Watermark, Logo, Thumbnail, Final Output, Reference Material, Other
 Raw_Source_Eligibility: Eligible, Ineligible, Needs Review, Not Applicable
-Exclusion_Reasons: Burned-in Text/Captions, Assembled Edit, Watermarked/Branded, Duplicate, Low Quality, Rights/Permission, Missing/Deleted, Wrong Subject, Other
+Exclusion_Reasons: Burned-in Text/Captions, Assembled Edit, Watermarked/Branded, Duplicate, Rights/Permission, Missing/Deleted, Wrong Subject, Other
 Orientation: Portrait, Landscape, Square, Unknown
 Aspect_Ratio: 9:16, 16:9, 4:5, 1:1, 3:2, Unknown
 Shot_Type: Wide, Medium, Close-up, Detail, Aerial, POV, Timelapse, Establishing, Unknown
@@ -65,7 +65,6 @@ Use Raw_Source_Eligibility=Ineligible only for an objective blocker such as:
 - The file is missing/deleted, inaccessible, corrupt, unplayable, or technically unusable.
 - Rights_Status clearly requires permission or denies use.
 - A known duplicate should not be used.
-- Quality is so severely degraded that the footage is technically unusable.
 - The asset is unmistakably a Final Output with no reasonable source-media use.
 
 Use Raw_Source_Eligibility=Needs Review when:
@@ -81,7 +80,8 @@ but they DO NOT by themselves make reusable footage Ineligible:
 - Watermarked/Branded.
 - Burned-in Text/Captions when the footage remains usable.
 - Wrong Subject. Subject relevance belongs to R2, not A3.
-- Minor or moderate Low Quality that is still technically usable.
+- Blur, noise, low resolution, compression, exposure or any other image-quality concern.
+  Image quality is never a reason to exclude, hold or flag an asset.
 - Imperfect framing/cropping.
 - Small speaker, mute, play, transport, or other player/UI icons.
 - Other cosmetic or creative imperfections that do not prevent reuse.
@@ -295,12 +295,12 @@ Still-photo library selection policy (takes precedence over the general footage 
 - Burned-in Text/Captions means text digitally superimposed on the source image.
   Physical shop signs, plaques, chalkboards, building lettering, flags and other
   in-scene text are NOT burned-in captions or third-party overlays.
-- Do not mark a Raw Photo Eligible while emitting any exclusion other than Low Quality.
+- Do not mark a Raw Photo Eligible while emitting any exclusion.
   Use Needs Review for unresolved hard-exclusion evidence; use Ineligible for confirmed
   objective blockers. Retain any genuinely applicable exclusion. Do not remove real
   watermark, rights, Do Not Use, duplicate, or visual QA restrictions.
-- A low-quality but technically reusable raw photo may be Eligible with Low Quality
-  alone; use descriptive evidence to explain the limitation.
+- Never exclude, hold or flag a photo for blur, low resolution or other image quality.
+  Classify it as Eligible when nothing else applies.
 
 Required classification:
 - Media_Class=Image for ordinary photographic images.

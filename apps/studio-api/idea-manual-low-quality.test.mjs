@@ -47,12 +47,12 @@ function lurie(fields = {}) {
   };
 }
 
-test("Lurie 2, 5, and 6 Low Quality-only images are operator-selectable, not automation eligible", () => {
+test("Low Quality never blocks a photo, for automation or the operator (owner decision, Jan 1 2027)", () => {
   for (const name of ["Lurie Gardens 2", "Lurie Gardens 5", "Lurie Gardens 6"]) {
     const asset = lurie({ "Asset Name": name });
-    assert.equal(eligible(asset), false, "automatic matcher must continue excluding " + name);
+    assert.equal(eligible(asset), true, "automatic matcher must accept " + name);
     assert.equal(eligible(asset, { allowLowQuality: true }), true, name + " should be manually selectable");
-    assert.match(reject(asset) || "", /not a classified eligible library image/);
+    assert.equal(reject(asset), null);
     assert.equal(reject(asset, { allowLowQuality: true }), null, name + " must pass explicitly approved attach");
   }
 });
@@ -85,12 +85,12 @@ test("owner creative flags are advisory; hard exclusions remain effective", () =
     assert.equal(eligible(asset, { allowLowQuality: true }), false, JSON.stringify(fields));
     assert.notEqual(reject(asset, { allowLowQuality: true }), null, JSON.stringify(fields));
   }
-  assert.equal(eligible(lurie({ Exclusion_Reasons: [{ name: "Low Quality" }] })), false);
+  assert.equal(eligible(lurie({ Exclusion_Reasons: [{ name: "Low Quality" }] })), true);
   assert.equal(eligible(lurie({ Exclusion_Reasons: [{ name: "Low Quality" }] }), { allowLowQuality: true }), true);
   assert.equal(eligible(lurie({ Exclusion_Reasons: [] })), true, "ordinary eligible images remain eligible");
 });
 
-test("manual browse and suggestions include quality-only images but never precheck them", () => {
+test("manual browse and suggestions include quality-only images without a quality label", () => {
   const browse = workerFunctions.slice(
     workerFunctions.indexOf("export async function getMediaLibraryStills"),
     workerFunctions.indexOf("/*__STUDIO_WORKER_END:getMediaLibraryStills__*/"),
@@ -107,11 +107,10 @@ test("manual browse and suggestions include quality-only images but never preche
     workerFunctions.indexOf("/*__STUDIO_WORKER_END:mapIdeaLibraryAsset__*/"),
   );
   assert.match(mapper, /quality_warning:/);
-  assert.match(mapper, /"Low Quality"/);
   assert.match(mapper, /relevance_warning:/);
   const map = extractedFunction("mapIdeaLibraryAsset", { f, googleDriveFileId, ideaLibraryIsEligibleVideo:()=>false, ideaLibraryIntakeDate:()=>null });
   const marked = map(lurie({Exclusion_Reasons:"Low Quality, Wrong Subject"}));
-  assert.equal(marked.quality_warning,"Low Quality");
+  assert.equal(marked.quality_warning,null);
   assert.equal(marked.relevance_warning,"Wrong Subject");
   assert.match(ui, /relevance_warning === "Wrong Subject"/);
 });

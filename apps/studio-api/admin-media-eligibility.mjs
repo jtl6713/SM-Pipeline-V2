@@ -35,7 +35,7 @@ export async function handleAdminMediaEligibility({request,url,env,authorization
   const filter="&or=(metadata->>raw_source_eligibility.eq.Ineligible,metadata->>exclusion_reasons.neq.[],do_not_use.eq.true,active.eq.false,asset_status.neq.Available)";
   const result=await rest(env,scope+filter+(q?"&asset_name=ilike.*"+enc(q)+"*":"")+"&select="+fields+"&order=airtable_record_id.asc&limit=51&offset="+offset);
   if(!Array.isArray(result))return err(503,"Restricted media inventory unavailable");
-  const records=result.slice(0,50).filter(row=>row.metadata?.content_profile_airtable_id===profileId).filter(row=>row.do_not_use||row.active===false||row.asset_status!=="Available"||reasons(row).length||str(row.metadata?.raw_source_eligibility).toLowerCase()==="ineligible").map(row=>{
+  const records=result.slice(0,50).filter(row=>row.metadata?.content_profile_airtable_id===profileId).filter(row=>row.do_not_use||row.active===false||row.asset_status!=="Available"||reasons(row).some(x=>x.toLowerCase()!=="low quality")||str(row.metadata?.raw_source_eligibility).toLowerCase()==="ineligible").map(row=>{
     let d=adminMediaDecision(row,profileId,reject);
     if(d.action?.startsWith("overlay")&&!ownerMayOverride(authorization))d={action:null,block_reason:"Owner original review required"};
     return {id:row.airtable_record_id,name:row.asset_name,media_class:row.media_class,revision:row.updated_at,reasons:describeRestrictedIdeaAsset(airtableShapedLibraryAssetFromSupabase(row).fields),preview_available:!!row.google_drive_file_id&&!row.do_not_use&&row.active===true, ...d,

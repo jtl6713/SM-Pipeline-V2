@@ -247,7 +247,9 @@ test("new-media listener attaches only classified owned new exact-locality raw p
   const a=match("recA"),b=match("recB"),c=match("recC"),d=match("recD");
   const wrong=match("recWrong",{Location:"Lockport, Illinois"});
   assert.equal(candidateWatchLocationMatches(fields,wrong.record),false);
-  const bad=[wrong,match("recClip",{Media_Class:"Video",Asset_Role:"Raw Footage",MIME_Type:"video/mp4"}),match("recLow",{Exclusion_Reasons:["Low Quality"]}),match("recHold",{Do_Not_Use:true}),match("recOld",{Intake_Date:"2026-11-25T00:00:00Z"}),match("recForeign",{Content_Profile:["recMiami"]}),match("recRights",{Rights_Status:"Unknown"}),match("recDupe",{"Google Drive File ID":"recA"}),match("recReview",{Raw_Source_Eligibility:"Needs Review"})];
+  const bad=[wrong,match("recClip",{Media_Class:"Video",Asset_Role:"Raw Footage",MIME_Type:"video/mp4"}),match("recSubject",{Exclusion_Reasons:["Low Quality","Wrong Subject"]}),match("recHold",{Do_Not_Use:true}),match("recOld",{Intake_Date:"2026-11-25T00:00:00Z"}),match("recForeign",{Content_Profile:["recMiami"]}),match("recRights",{Rights_Status:"Unknown"}),match("recDupe",{"Google Drive File ID":"recA"}),match("recReview",{Raw_Source_Eligibility:"Needs Review"})];
+  const low=match("recLow",{Exclusion_Reasons:["Low Quality"]});
+  assert.deepEqual(candidateAutoAssignmentPatch(fields,[a,low],profile).Studio_Candidate_Auto_Assigned_Ids,["recA","recLow"],"Low Quality never blocks a photo");
   const first=candidateAutoAssignmentPatch(fields,[a,...bad,b],profile);
   assert.deepEqual(first.Studio_Candidate_Auto_Assigned_Ids,["recA","recB"]);
   assert.deepEqual(candidateMediaIds({...fields,...first}),["recA","recB"]);

@@ -158,7 +158,7 @@ test("real library guard admits explicit creative advisories and transport forwa
  const eligible=getter(f,r=>r.overrideValid!==false,r=>r.fields["Google Drive File ID"]);
  const row={id:ids[0],fields:{Media_Class:"Image",Classification_Status:"Classified",Asset_Status:"Available",Active:true,
    Raw_Source_Eligibility:"Eligible",Rights_Status:"Owned",Exclusion_Reasons:["Low Quality"],"Google Drive File ID":"source"}};
- assert.equal(eligible(row),false);
+ assert.equal(eligible(row),true,"Low Quality never blocks a photo");
  assert.equal(eligible(row,{allowLowQuality:true}),true);
  const creative={...row,fields:{...row.fields,Exclusion_Reasons:["Low Quality","Wrong Subject"]}};
  assert.equal(eligible(creative),false);

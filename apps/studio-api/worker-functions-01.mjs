@@ -8004,7 +8004,11 @@ export function ideaLibraryIsEligibleVideo(record) {
   if (eligibility === "ineligible") return false;
   if (status && status !== "available") return false;
   if (access && access !== "public") return false;
-  if (String(f(record, "Exclusion_Reasons") || "").trim()) return false;
+  const exclusions = f(record, "Exclusion_Reasons");
+  // "Low Quality" never blocks a clip or photo (owner decision, Jan 1 2027).
+  if ((Array.isArray(exclusions) ? exclusions : [exclusions])
+    .flatMap((value) => String((value && typeof value === "object" ? value.name : value) || "").split(","))
+    .some((value) => value.trim() && value.trim().toLowerCase() !== "low quality")) return false;
   return Boolean(googleDriveFileId(record) || String(f(record, "Google Drive URL") || "").trim());
 }
 /*__STUDIO_WORKER_END:ideaLibraryIsEligibleVideo__*/
@@ -8025,13 +8029,14 @@ export function ideaLibraryIsEligibleImage(record, { allowLowQuality = false } =
   if (f(record, "Active") === false) return false;
   if (eligibility === "ineligible") return false;
   if (status && status !== "available") return false;
-  // Automated discovery stays strict. The legacy allowLowQuality flag is
-  // an explicit owner-choice receipt for creative advisories only (not a
-  // generic override). Never bypass source, rights, branding or overlay gates.
+  // "Low Quality" never blocks a photo, automatic or not (owner decision,
+  // Jan 1 2027). Despite its name, allowLowQuality now only waives Wrong Subject:
+  // it is an explicit owner-choice receipt for creative advisories, not a
+  // generic override. Never bypass source, rights, branding or overlay gates.
   const exclusions = f(record, "Exclusion_Reasons");
   const reasons = (Array.isArray(exclusions) ? exclusions : [exclusions])
     .flatMap((value) => String((value && typeof value === "object" ? value.name : value) || "").split(","))
-    .map((value) => value.trim().toLowerCase()).filter(Boolean);
+    .map((value) => value.trim().toLowerCase()).filter((value) => value && value !== "low quality");
   if (reasons.some((reason) => !["low quality", "wrong subject"].includes(reason))) return false;
   if (reasons.length && !allowLowQuality) return false;
   if (reasons.includes("wrong subject") && !["owned", "licensed", "public domain", "cleared"].includes(
@@ -8127,8 +8132,8 @@ export function mapIdeaLibraryAsset(record, row = {}) {
     preselected: Boolean(row.preselected),
     intake_date: ideaLibraryIntakeDate(record) || null,
     intake_batch_id: row.intake_batch_id || String(f(record, "Intake_Batch_ID") || "").trim() || null,
-    // A warning for operator choice, not an automatic-quality endorsement.
-    quality_warning: creativeReasons.includes("low quality") ? "Low Quality" : null,
+    // The owner removed the Low Quality warning. The key stays for older open pages.
+    quality_warning: null,
     relevance_warning: creativeReasons.includes("wrong subject") ? "Wrong Subject" : null,
   };
 }

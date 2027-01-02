@@ -3,7 +3,7 @@
 export function describeRestrictedIdeaAsset(fields = {}) {
   const values = (value) => (Array.isArray(value) ? value : [value])
     .flatMap(v => String((v && typeof v === "object" ? v.name : v) || "").split(","))
-    .map(v => v.trim()).filter(Boolean);
+    .map(v => v.trim()).filter(v => v && v.toLowerCase() !== "low quality");
   const reasons = values(fields.Exclusion_Reasons);
   const out = [];
   const note = String(fields.Potential_Match_Notes || "");
@@ -15,7 +15,7 @@ export function describeRestrictedIdeaAsset(fields = {}) {
   if (classification && classification.toLowerCase() !== "classified") out.push(classification);
   if (String(fields.Raw_Source_Eligibility || "").trim().toLowerCase() === "ineligible") out.push("Raw source ineligible");
   if (String(fields.Raw_Source_Eligibility || "").trim().toLowerCase() === "eligible" &&
-      reasons.some(r => r.toLowerCase() !== "low quality")) out.push("Classification flags conflict; review required");
+      reasons.length) out.push("Classification flags conflict; review required");
   out.push(...reasons);
   const status = String(fields.Asset_Status || "").trim();
   if (status && status.toLowerCase() !== "available") out.push(status);
