@@ -17,6 +17,12 @@ DIRECT_PUT_MAX_BYTES = 95 * 1024 * 1024
 MPU_PART_BYTES = 16 * 1024 * 1024
 PUT_ATTEMPTS = 3
 
+# Same exact namespace as the upload Worker's create-only fence.
+_MANAGED_PREVIEW = re.compile(r"studio/previews/(?:rec[A-Za-z0-9]{14}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/jobs/job-[0-9]{14}-[a-f0-9]{8}-[a-f0-9]{32}\.mp4")
+
+def _managed_preview(key: str) -> bool:
+    return bool(_MANAGED_PREVIEW.fullmatch(key))
+
 
 class R2UploadClient:
     def __init__(
@@ -142,8 +148,8 @@ class R2UploadClient:
             raise ValueError("Render preview storage authority must be an HTTPS origin")
         return urlunsplit((origin.scheme, origin.netloc, "/internal/render-preview", "", ""))
 
-    def verify_render_preview(self, key: str, *, sha256: str, size_bytes: int) -> bool:
-        """True only for authenticated exact bytes; False only for exact absence."""
+    def verify_render_preview(self, key: str, *, sha256: str, size_bytes: int) -> bool | dict[str, Any]:
+        """Exact authenticated bytes; optional native version receipt, or False only for exact absence."""
         if (type(size_bytes) is not int or not 1 <= size_bytes <= 2147483648
                 or not isinstance(sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", sha256)):
             raise ValueError("Invalid render preview byte identity")
@@ -175,6 +181,15 @@ class R2UploadClient:
                 digest.update(chunk)
             if received != size_bytes or digest.hexdigest() != sha256:
                 raise RuntimeError("Render preview bytes conflict")
+            native_sha = response.headers.get("X-Render-Preview-Sha256")
+            native_version = response.headers.get("X-Render-Preview-Version")
+            if native_sha is not None or native_version is not None:
+                if (not _managed_preview(key) or native_sha != sha256
+                        or not isinstance(native_version, str)
+                        or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", native_version)):
+                    raise RuntimeError("Render preview native identity conflict")
+                return {"schema": "studio.r2-native-preview.1", "key": key,
+                        "version": native_version, "sha256": sha256, "size_bytes": size_bytes}
             return True
 
     def ensure_render_preview(self, key: str, content: bytes) -> dict[str, Any]:
@@ -183,17 +198,23 @@ class R2UploadClient:
         size_bytes = len(content)
         def verify():
             return self.verify_render_preview(key, sha256=sha256, size_bytes=size_bytes)
-        if not verify():
+        observed = verify()
+        if not observed:
             try:
                 self.put_object(key, content, "video/mp4")
             except (requests.RequestException, RuntimeError, OSError):
-                if not verify():
+                observed = verify()
+                if not observed:
                     raise
             else:
-                if not verify():
+                observed = verify()
+                if not observed:
                     raise RuntimeError("Render preview creation not verified")
-        return {"schema": "studio.r2-render-preview.1", "key": key,
-                "sha256": sha256, "size_bytes": size_bytes}
+        proof = {"schema": "studio.r2-render-preview.1", "key": key,
+                 "sha256": sha256, "size_bytes": size_bytes}
+        if isinstance(observed, dict):
+            proof["native_preview_receipt"] = observed
+        return proof
 
     def put_object(self, key: str, content: bytes, content_type: str) -> dict[str, Any]:
         data = content if isinstance(content, (bytes, bytearray)) else bytes(content)
@@ -220,6 +241,9 @@ class R2UploadClient:
             return self._put_multipart(key, handle, content_type, size)
 
     def _put_direct(self, key: str, content: bytes, content_type: str) -> dict[str, Any]:
+        if _managed_preview(key):
+            return self._put_managed_direct(key, content, content_type, len(content),
+                                            hashlib.sha256(content).hexdigest())
         return self._put_with_retries(
             lambda: requests.put(
                 self._upload_url(),
@@ -230,7 +254,25 @@ class R2UploadClient:
             )
         )
 
+    def _put_managed_direct(self, key: str, data, content_type: str, size: int, sha256: str) -> dict[str, Any]:
+        # No transport retry after ambiguous acceptance; exact readback owns reconciliation.
+        response = requests.put(
+            self._upload_url(), params={"key": key}, data=data,
+            headers=self._headers(content_type, extra={
+                "Content-Length": str(size), "x-render-preview-sha256": sha256,
+            }), timeout=300, allow_redirects=False)
+        payload = self._json(response)
+        if not response.ok or payload.get("ok") is False:
+            raise RuntimeError("Managed render preview upload unverified")
+        return payload
+
     def _put_stream(self, key: str, handle: BinaryIO, content_type: str, size: int) -> dict[str, Any]:
+        if _managed_preview(key):
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: handle.read(MPU_PART_BYTES), b""):
+                digest.update(chunk)
+            handle.seek(0)
+            return self._put_managed_direct(key, handle, content_type, size, digest.hexdigest())
         def attempt() -> requests.Response:
             handle.seek(0)
             return requests.put(
@@ -256,11 +298,16 @@ class R2UploadClient:
             raise RuntimeError(f"R2 multipart create failed ({created.status_code}): {created.text[:300]}")
         parts: list[dict[str, Any]] = []
         part_number = 1
+        managed = _managed_preview(key)
+        digest = hashlib.sha256() if managed else None
+        completion_attempted = False
         try:
             while True:
                 chunk = handle.read(MPU_PART_BYTES)
                 if not chunk:
                     break
+                if digest is not None:
+                    digest.update(chunk)
                 uploaded = self._put_with_retries(
                     lambda data=chunk, number=part_number: requests.put(
                         self._upload_url(),
@@ -283,11 +330,15 @@ class R2UploadClient:
                     raise RuntimeError(f"R2 multipart part {part_number} missing etag")
                 parts.append({"partNumber": part_number, "etag": etag})
                 part_number += 1
+            manifest = {"parts": parts}
+            if digest is not None:
+                manifest["sha256"] = digest.hexdigest()
+            completion_attempted = True
             completed = requests.post(
                 self._upload_url(),
                 params={"key": key, "action": "mpu-complete", "uploadId": upload_id},
                 headers=self._headers("application/json"),
-                json={"parts": parts},
+                json=manifest,
                 timeout=120,
             )
             payload = self._json(completed)
@@ -298,6 +349,9 @@ class R2UploadClient:
             payload["size"] = size
             return payload
         except Exception:
+            # Retain exact managed stage after ambiguous final acceptance.
+            if managed and completion_attempted:
+                raise
             try:
                 requests.post(
                     self._upload_url(),

@@ -326,7 +326,14 @@ async function readRenderPreview(bucket, url) {
       || object.etag !== head.etag || object.httpMetadata?.contentType !== "video/mp4") {
     return json({ok:false,error:"Render preview changed during read"},409);
   }
+  const native = managedRenderPreviewKey(key) ? nativePreviewReceipt(object,key) : null;
+  if (native && (head.version !== native.version ||
+      !/^[A-Za-z0-9_.:-]{1,200}$/.test(native.version))) {
+    await object.body.cancel().catch(()=>{});
+    return json({ok:false,error:"Render preview native version conflict"},409);
+  }
   return new Response(object.body,{headers:{
+    ...(native ? {"X-Render-Preview-Sha256":native.sha256,"X-Render-Preview-Version":native.version} : {}),
     "Content-Type":"video/mp4",
     "Content-Length":String(head.size),
     "Cache-Control":"private, no-store",
