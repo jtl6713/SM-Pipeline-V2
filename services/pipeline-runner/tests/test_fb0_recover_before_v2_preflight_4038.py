@@ -95,7 +95,7 @@ def test_fb0_recovers_zero_slides_before_v2_preflight(monkeypatch):
     monkeypatch.setattr(fb0, "manifest_location_mismatch", lambda _o: False)
     monkeypatch.setattr(
         fb0, "PipelineSettings",
-        lambda _c: type("S", (), {"get": lambda _s, k: {"FB_MAX_PHOTOS": 10, "FB_IMAGE_STAGE_MAX_RETRIES": 3}.get(k)})(),
+        lambda _c: type("S", (), {"get": lambda _s, k: {"FB_MAX_PHOTOS": 10, "FB_IMAGE_STAGE_MAX_RETRIES": 3}.get(k), "get_pair": lambda self, first, second: (self.get(first), self.get(second))})(),
     )
     monkeypatch.setattr(assets, "verify_public_4x5_image", lambda _url: True)
 
