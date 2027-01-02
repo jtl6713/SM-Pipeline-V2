@@ -9,11 +9,41 @@ const id = x => typeof x === "string" && /^[a-zA-Z0-9_-]{1,200}$/.test(x);
 const hash = x => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
 const bytes = x => Number.isSafeInteger(x) && x > 0;
 const validArtifact = a => a && id(a.id) && hash(a.sha256) && bytes(a.bytes);
+// Cloud admission is deliberately fail-closed. Provider references are
+// separate from opaque artifact IDs, and are never inferred from URLs.
+// Only immutable preview revisions and disposable working copies qualify.
+const CLOUD_KINDS=new Set(["intake_duplicate","published_output_copy","superseded_preview"]);
+const PREVIEW_REV=/^studio\/previews\/(?!item4\/)[A-Za-z0-9_-]+\/jobs\/[A-Za-z0-9_.-]+\.mp4$/;
+const PREVIEW_CURRENT=/^studio\/previews\/(?!item4\/)[A-Za-z0-9_-]+\/(?:current|jobs\/[A-Za-z0-9_.-]+)\.mp4$/;
+const DELIVERY=/^publish\/platform-output-[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.mp4$/;
+const revision=x=>typeof x==="string"&&x.length>=1&&x.length<=200&&/^[A-Za-z0-9_.:-]+$/.test(x);
+function providerIdentity(a) {
+  if(!validArtifact(a)||!revision(a.providerRevision))return false;
+  if(a.provider==="google_drive")return id(a.providerId);
+  if(a.provider!=="r2"||typeof a.providerId!=="string"||a.providerId.length>512||a.providerId.includes(".."))return false;
+  return PREVIEW_CURRENT.test(a.providerId)||DELIVERY.test(a.providerId);
+}
+const sameProvider=(a,b)=>a?.provider===b?.provider&&a?.providerId===b?.providerId;
+const sameRevision=(a,b)=>sameProvider(a,b)&&a.providerRevision===b.providerRevision&&a.id===b.id&&a.sha256===b.sha256&&a.bytes===b.bytes;
+function cloudIdentity(event){
+  const a=event.artifact,s=event.survivor;
+  if(event.schema!==2||!id(event.ownerId)||!hash(event.producerReceiptSha256)||!providerIdentity(a)||!providerIdentity(s)||sameProvider(a,s))return false;
+  if(a.role!=="disposable_working_copy"&&a.role!=="superseded_preview_revision")return false;
+  if(event.kind==="superseded_preview"){
+    if(a.provider!=="r2"||a.role!=="superseded_preview_revision"||!PREVIEW_REV.test(a.providerId)||
+       s.provider!=="r2"||!PREVIEW_CURRENT.test(s.providerId)||s.role!=="retained_current_preview"||
+       a.providerId.split("/")[2]!==s.providerId.split("/")[2])return false;
+  }else if(a.role!=="disposable_working_copy"||s.role!=="retained_final")return false;
+  // Current preview keys are never deletion candidates, even if mislabeled.
+  if(a.provider==="r2"&&!PREVIEW_REV.test(a.providerId)&&!DELIVERY.test(a.providerId))return false;
+  if(event.kind!=="superseded_preview"&&a.provider==="r2"&&!DELIVERY.test(a.providerId))return false;
+  if(event.kind==="intake_duplicate"&&a.provider!=="google_drive")return false;
+  return true;
+}
 export function classifyEfficiencyCandidate(event) {
   if (!event || !id(event.eventId) || !validArtifact(event.artifact))
     return "invalid_identity";
-  if (!["intake_duplicate", "published_output_copy", "job_private_temporary"].includes(event.kind))
-    return "protected_role";
+  if (!CLOUD_KINDS.has(event.kind)&&event.kind!=="job_private_temporary")return "protected_role";
   if (event.artifact.original !== false || event.artifact.irreplaceable !== false)
     return "original_or_unknown";
   if (event.kind !== "job_private_temporary") {
@@ -21,34 +51,69 @@ export function classifyEfficiencyCandidate(event) {
     if (!validArtifact(s) || s.id === event.artifact.id ||
         s.sha256 !== event.artifact.sha256 || s.bytes !== event.artifact.bytes)
       return "survivor_unverified";
+    if(event.kind!=="intake_duplicate"&&event.publicationVerified!==true)return "publication_unverified";
+    if(!cloudIdentity(event))return "exact_cloud_identity_unverified";
   }
-  if (event.kind === "published_output_copy" && event.publicationVerified !== true)
-    return "publication_unverified";
   return "candidate";
 }
-/** Authority must enforce the exact event/revision/provider identity, durable
- * exclusive lease and acquisition fence. It owns the protected transaction
- * and immutable result, not this orchestration layer. This module must not
- * retry an ambiguous operation or certify the physical result itself.
- */
-export async function runEfficiencyAgentEvents({events=[], authority, logger=()=>{}}={}) {
+/** Check the independently produced exact claim, not a producer's assertions.
+ * No historical cohort, general scanner, or provider mutation is performed
+ * here. The registered authority must hold the same exclusive fence through
+ * new committed intent and provider/catalog reconciliation. An empty shadow
+ * ledger or a heartbeat can never supply this proof. */
+export function validateCloudCandidateClaim(event,p,now=Date.now()){
+  if(classifyEfficiencyCandidate(event)!=="candidate"||!CLOUD_KINDS.has(event.kind))return false;
+  if(p?.schema!==2||p.owner!==EFFICIENCY_AGENT||p.eventId!==event.eventId||p.ownerId!==event.ownerId||
+     p.producerReceiptSha256!==event.producerReceiptSha256||!hash(p.manifestDigest)||
+     !sameRevision(p.artifact,event.artifact)||!sameRevision(p.survivor,event.survivor)||
+     !id(p.fenceId)||!Number.isSafeInteger(p.fenceEpoch)||p.fenceEpoch<1||
+     !Number.isSafeInteger(now)||!Number.isSafeInteger(p.observedAt)||!Number.isSafeInteger(p.expiresAt)||
+     p.observedAt>now||now-p.observedAt>60000||p.expiresAt<=now||
+     !hash(p.dependencyCoverageDigest)||p.dependencyCoverageComplete!==true||p.acquisitionFenceVerified!==true||
+     p.exclusiveFenceVerified!==true||p.canonicalCasVerified!==true||p.disposableVerified!==true||
+     p.hold!==false||p.original!==false||p.irreplaceable!==false||p.sharedItem4!==false||
+     p.currentPreview!==false||p.canonicalDelivery!==false||p.activeDependency!==false||
+     p.providerIdentityVerified!==true||p.survivorIdentityVerified!==true)return false;
+  if(event.kind!=="intake_duplicate"&&(!hash(p.publicationReceiptSha256)||p.independentPublicationVerified!==true))return false;
+  if(event.kind==="superseded_preview"&&(!hash(p.recoveryManifestSha256)||p.recoveryCopyVerified!==true||p.retainedDriveFinalVerified!==true))return false;
+  return true;
+}
+/** No mutation is authorized by the classifier. For cloud events require a
+ * separately read exact, fresh fenced claim and a receipt bound to that
+ * claim. The authority must recheck the fence atomically before new intent;
+ * never call a provider on ambiguous/replayed acceptance. Judy independently
+ * verifies physical absence/trash and survival after the executor receipt. */
+export async function runEfficiencyAgentEvents({events=[], authority, logger=()=>{}, now=Date.now}={}) {
   const result={owner:EFFICIENCY_AGENT, examined:0, released:0, deferred:0,
     blocked:0, bytes_reconciled:0, status:"idle", independent_verification:"Judy"};
   if(!Array.isArray(events)||events.length>EFFICIENCY_BATCH_LIMIT) {
     result.status="invalid_batch"; logger(result); return result;
   }
-  const seen=new Set();
+  const seen=new Set(), cloudSeen=new Set();
   for(const event of events) {
     if(seen.has(event?.eventId))continue;
     seen.add(event?.eventId); result.examined++;
     if(classifyEfficiencyCandidate(event)!=="candidate") { result.blocked++;continue; }
-    if(typeof authority?.claimAndRelease!=="function") { result.deferred++;continue; }
+    const cloud=CLOUD_KINDS.has(event.kind);
+    if(cloud){
+      const key=event.artifact.provider+":"+event.artifact.providerId;
+      if(cloudSeen.has(key)){result.blocked++;continue;}
+      cloudSeen.add(key);
+    }
+    if(typeof authority?.claimAndRelease!=="function"||(cloud&&typeof authority.readExactClaim!=="function")) { result.deferred++;continue; }
     try {
-      const receipt=await authority.claimAndRelease(event);
+      const claim=cloud?await authority.readExactClaim(event):undefined;
+      if(cloud&&!validateCloudCandidateClaim(event,claim,now())){result.deferred++;break;}
+      const receipt=cloud?await authority.claimAndRelease(event,claim):await authority.claimAndRelease(event);
       if(receipt?.eventId!==event.eventId || receipt?.artifactId!==event.artifact.id ||
          receipt?.owner!==EFFICIENCY_AGENT || receipt?.dependencyFenceVerified!==true ||
          receipt?.physicalReadbackVerified!==true || receipt?.catalogReconciliationVerified!==true ||
-         receipt?.bytes!==event.artifact.bytes || receipt?.state!=="completed"){
+         receipt?.bytes!==event.artifact.bytes || receipt?.state!=="completed"||
+         (cloud&&(receipt.manifestDigest!==claim.manifestDigest||receipt.fenceId!==claim.fenceId||
+           receipt.fenceEpoch!==claim.fenceEpoch||!hash(receipt.attemptDigest)||
+           !sameRevision(receipt.artifact,event.artifact)||!sameRevision(receipt.survivor,event.survivor)||
+           receipt.survivorVerified!==true||receipt.newIntentVerified!==true||
+           receipt.providerOutcome!==(event.artifact.provider==="r2"?"absent":"recoverably_trashed")))){
         result.deferred++; break;
       }
       result.released++;result.bytes_reconciled+=receipt.bytes;

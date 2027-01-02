@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {EFFICIENCY_AGENT, classifyEfficiencyCandidate,runEfficiencyAgentEvents,runEfficiencyAgentScheduled,releaseVerifiedR2Object} from "./efficiency-agent.mjs";
 const artifact={id:"duplicate",sha256:"a".repeat(64),bytes:25,original:false,irreplaceable:false};
-const event={eventId:"evt1",kind:"intake_duplicate",artifact,survivor:{...artifact,id:"survivor"}};
+const event={eventId:"evt1",kind:"job_private_temporary",artifact,survivor:{...artifact,id:"survivor"}};
 const receipt={eventId:"evt1",artifactId:"duplicate",owner:EFFICIENCY_AGENT,dependencyFenceVerified:true,physicalReadbackVerified:true,catalogReconciliationVerified:true,bytes:25,state:"completed"};
 test("idle has zero authority calls; unknown protected",async()=>{
  let n=0;const authority={claimAndRelease:async()=>{n++;return receipt;}};
@@ -11,7 +11,7 @@ test("idle has zero authority calls; unknown protected",async()=>{
  assert.equal(blocked.blocked,1);assert.equal(n,0);
 });
 test("requires byte-equivalent survivor and provider publication",()=>{
- assert.equal(classifyEfficiencyCandidate({...event,survivor:{...event.survivor,sha256:"b".repeat(64)}}),"survivor_unverified");
+ assert.equal(classifyEfficiencyCandidate({...event,kind:"intake_duplicate",survivor:{...event.survivor,sha256:"b".repeat(64)}}),"survivor_unverified");
  assert.equal(classifyEfficiencyCandidate({...event,kind:"published_output_copy"}),"publication_unverified");
 });
 test("exact completed durable receipt only; repeated event deduplicated",async()=>{
@@ -69,4 +69,53 @@ test("invalid native result never writes an execution receipt",async()=>{
  const bucket=fakeEfficiencyBucket();
  const r=await runGuardedEfficiencyAgent({bucket,scheduledMs:slot,now:()=>slot+100,observeNative:async()=>({...idle,physical_cleanup_verified:true})});
  assert.equal(r.status,"invalid_native_evidence");assert.equal(bucket.objects.size,0);
+});
+
+import {validateCloudCandidateClaim} from "./efficiency-agent.mjs";
+const d="d".repeat(64),t=1798810000000;
+const cloud={schema:2,eventId:"cloud1",kind:"superseded_preview",ownerId:"recFixture",producerReceiptSha256:d,publicationVerified:true,
+ artifact:{...artifact,provider:"r2",providerId:"studio/previews/recFixture/jobs/old.mp4",providerRevision:"etag-old",role:"superseded_preview_revision"},
+ survivor:{...artifact,id:"survivor",provider:"r2",providerId:"studio/previews/recFixture/current.mp4",providerRevision:"etag-current",role:"retained_current_preview"}};
+function claimFor(e=cloud){return {schema:2,eventId:e.eventId,owner:EFFICIENCY_AGENT,ownerId:e.ownerId,producerReceiptSha256:e.producerReceiptSha256,manifestDigest:d,
+ artifact:e.artifact,survivor:e.survivor,fenceId:"fence1",fenceEpoch:1,observedAt:t-100,expiresAt:t+1000,
+ dependencyCoverageDigest:d,dependencyCoverageComplete:true,acquisitionFenceVerified:true,exclusiveFenceVerified:true,canonicalCasVerified:true,disposableVerified:true,
+ hold:false,original:false,irreplaceable:false,sharedItem4:false,currentPreview:false,canonicalDelivery:false,activeDependency:false,providerIdentityVerified:true,survivorIdentityVerified:true,
+ publicationReceiptSha256:d,independentPublicationVerified:true,recoveryManifestSha256:d,recoveryCopyVerified:true,retainedDriveFinalVerified:true};}
+function receiptFor(e=cloud,c=claimFor(e)){return {...receipt,eventId:e.eventId,artifactId:e.artifact.id,manifestDigest:c.manifestDigest,fenceId:c.fenceId,fenceEpoch:c.fenceEpoch,attemptDigest:d,
+ artifact:e.artifact,survivor:e.survivor,survivorVerified:true,newIntentVerified:true,providerOutcome:e.artifact.provider==="r2"?"absent":"recoverably_trashed"};}
+test("cloud admission requires exact producer identity, retains current, excludes Item4 and cross-owner preview",()=>{
+ assert.equal(classifyEfficiencyCandidate(cloud),"candidate");
+ for(const a of [{providerId:"studio/previews/recFixture/current.mp4"},{providerId:"studio/previews/item4/jobs/old.mp4"},{providerId:"studio/previews/recFixture/jobs/../old.mp4"},{providerRevision:null},{role:"retained_final"}])
+  assert.notEqual(classifyEfficiencyCandidate({...cloud,artifact:{...cloud.artifact,...a}}),"candidate");
+ assert.notEqual(classifyEfficiencyCandidate({...cloud,survivor:{...cloud.survivor,providerId:"studio/previews/recOther/current.mp4"}}),"candidate");
+ assert.notEqual(classifyEfficiencyCandidate({...cloud,schema:1}),"candidate");
+ assert.notEqual(classifyEfficiencyCandidate({...event,kind:"intake_duplicate"}),"candidate");
+});
+test("cloud claim is candidate-specific, fresh, complete and fenced; no missing evidence defaults",()=>{
+ assert.equal(validateCloudCandidateClaim(cloud,claimFor(),t),true);
+ for(const change of [{eventId:"other"},{ownerId:"other"},{producerReceiptSha256:"e".repeat(64)},{dependencyCoverageComplete:false},{acquisitionFenceVerified:false},{exclusiveFenceVerified:false},{canonicalCasVerified:false},{hold:true},{sharedItem4:true},{currentPreview:true},{canonicalDelivery:true},{activeDependency:true},{providerIdentityVerified:false},{survivorIdentityVerified:false},{independentPublicationVerified:false},{recoveryCopyVerified:false},{retainedDriveFinalVerified:false},{observedAt:t-60001},{expiresAt:t},{artifact:{...cloud.artifact,providerRevision:"changed"}}])
+  assert.equal(validateCloudCandidateClaim(cloud,{...claimFor(),...change},t),false);
+});
+test("unregistered authority or incomplete claim cannot execute cloud release",async()=>{
+ let mutations=0;
+ const release=async()=>{mutations++;return receiptFor();};
+ assert.equal((await runEfficiencyAgentEvents({events:[cloud],authority:{claimAndRelease:release},now:()=>t})).deferred,1);
+ assert.equal((await runEfficiencyAgentEvents({events:[cloud],authority:{readExactClaim:async()=>({...claimFor(),dependencyCoverageComplete:false}),claimAndRelease:release},now:()=>t})).deferred,1);
+ assert.equal(mutations,0);
+});
+test("exact claim reaches existing executor once; alias and mismatched receipt cannot double count",async()=>{
+ let reads=0,writes=0;
+ const authority={readExactClaim:async(e)=>{reads++;return claimFor(e);},claimAndRelease:async(e,c)=>{writes++;return receiptFor(e,c);}};
+ const out=await runEfficiencyAgentEvents({events:[cloud,{...cloud,eventId:"cloud2"}],authority,now:()=>t});
+ assert.equal(out.released,1);assert.equal(out.blocked,1);assert.equal(out.bytes_reconciled,25);assert.equal(reads,1);assert.equal(writes,1);
+ const bad=await runEfficiencyAgentEvents({events:[cloud,{...cloud,eventId:"cloud3"}],authority:{...authority,claimAndRelease:async(e,c)=>({...receiptFor(e,c),newIntentVerified:false})},now:()=>t});
+ assert.equal(bad.released,0);assert.equal(bad.deferred,1);
+});
+test("Drive duplicate must have exact distinct survivor, and recoverable trash is not absence",async()=>{
+ const e={...cloud,kind:"intake_duplicate",artifact:{...cloud.artifact,provider:"google_drive",providerId:"drive_old_fixture",providerRevision:"1",role:"disposable_working_copy"},
+ survivor:{...cloud.survivor,provider:"google_drive",providerId:"drive_keep_fixture",providerRevision:"2",role:"retained_final"}};
+ assert.equal(classifyEfficiencyCandidate(e),"candidate");
+ assert.equal(validateCloudCandidateClaim(e,claimFor(e),t),true);
+ const o=await runEfficiencyAgentEvents({events:[e],authority:{readExactClaim:async()=>claimFor(e),claimAndRelease:async()=>({...receiptFor(e),providerOutcome:"absent"})},now:()=>t});
+ assert.equal(o.released,0);assert.equal(o.deferred,1);
 });
