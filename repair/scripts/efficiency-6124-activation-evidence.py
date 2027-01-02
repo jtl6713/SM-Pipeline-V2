@@ -305,7 +305,7 @@ def superseded(root,h,helper,valid,read,drive_read,allow,r2_read=lambda k:False)
         try:
             before=owner_snapshot(root,p,helper)
             if before is None or not still_protected(root,p,helper):old[k]="owner_or_spool_changed";continue
-            f=root/"Remotion_Renderer/out"/p["filename"]
+            f=root/"Remotion_Renderer/out"/p["filename"];final_before=snapshot_file(f,helper)
             # No content download; hash retained local bytes once within budget.
             reason,n=hash_final(f,p,helper,allow,MAX_LOCAL_BYTES-result["local_bytes_read"],deadline)
             result["local_bytes_read"]+=n;old[k]=reason
@@ -319,12 +319,12 @@ def superseded(root,h,helper,valid,read,drive_read,allow,r2_read=lambda k:False)
                     and d.get("sha256Checksum")==p["sha256"]):
                 old[k]="local_verified_old_drive_identity_unverified";continue
             result["old_drive_verified"]+=1
-            if owner_snapshot(root,p,helper)!=before or not still_protected(root,p,helper):
-                old[k]="owner_or_spool_changed";continue
+            if snapshot_file(f,helper)!=final_before or owner_snapshot(root,p,helper)!=before or not still_protected(root,p,helper):
+                old[k]="old_file_owner_or_spool_changed";continue
             result["old_final_identity_verified"]+=1
             old[k]="old_local_and_drive_verified"
             if replacement[k]=="distinct_replacement_pointer":
-                eligible[k]=idx[p["output_id"]];owner_before[k]=before
+                eligible[k]=idx[p["output_id"]];owner_before[k]=(before,final_before)
         except DriveReadError as exc:
             old[k]=exc.reason
             if exc.stop:
@@ -380,7 +380,7 @@ def superseded(root,h,helper,valid,read,drive_read,allow,r2_read=lambda k:False)
             if not allow() or time.monotonic()>deadline:survivor[k]="replacement_r2_deferred";break
             result["r2_metadata_calls"]+=1
             if not r2_read(r["preview_key"]):survivor[k]="replacement_r2_metadata_unverified";continue
-            if owner_snapshot(root,p,helper)!=owner_before[k] or not still_protected(root,p,helper):
+            if (owner_snapshot(root,p,helper),snapshot_file(root/"Remotion_Renderer/out"/p["filename"],helper))!=owner_before[k] or not still_protected(root,p,helper):
                 survivor[k]="owner_or_spool_changed";continue
             result["replacement_provider_verified"]+=1
             survivor[k]="replacement_drive_and_r2_metadata_verified"
@@ -462,6 +462,12 @@ def main():
                 assert result["old_local_verified"]==1 and result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==1 and result["supabase_calls"]==1
                 result=superseded(root,{},helper,lambda x:True,read,provider,lambda:True,lambda k:False)
                 assert result["replacement_provider_verified"]==0 and result["old_final_identity_verified"]==1 and result["r2_metadata_calls"]==1
+                def changing_provider(i):
+                    f.write_bytes(b"changed")
+                    return d
+                result=superseded(root,{},helper,lambda x:True,read,changing_provider,lambda:True)
+                assert result["old_final_identity_verified"]==0 and result["supabase_calls"]==1
+                f.write_bytes(b)
                 (ledger/(job+".intent.json")).write_text("{}")
                 result=superseded(root,{},helper,lambda x:True,read,provider,lambda:True)
                 assert result["old_final_identity_verified"]==0 and result["drive_metadata_calls"]==0
