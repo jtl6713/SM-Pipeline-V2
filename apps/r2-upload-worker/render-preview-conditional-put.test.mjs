@@ -13,14 +13,20 @@ function fixture(){
   calls.push({key:k,conditional:opts.onlyIf?.get("If-None-Match")??null});
   // Model the provider's commit-time atomic condition, not a Worker HEAD.
   if(opts.onlyIf?.get("If-None-Match")==="*"&&objects.has(k))return null;
+  if(opts.sha256){
+   const checksum=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(bytes));
+   if(Buffer.from(checksum).toString("hex")!==opts.sha256)throw Error("provider checksum mismatch");
+   objects.set(k,bytes);
+   return {key:k,size:bytes.length,version:"fixture-version",checksums:{sha256:checksum}};
+  }
   objects.set(k,bytes);
   return {key:k,size:bytes.length};
  }};
  return {objects,calls,env:{PUBLISH_BUCKET:bucket,R2_UPLOAD_WORKER_SECRET:"fixture-secret"}};
 }
-function put(env,k,data,auth=true){
+function put(env,k,data,auth=true,extra={}){
  return worker.fetch(new Request("https://fixture.invalid/?"+new URLSearchParams({key:k}),
-  {method:"PUT",body:data,headers:{"Content-Type":"video/mp4",...(auth?{"x-pipeline-secret":"fixture-secret"}:{})}}),env);
+  {method:"PUT",body:data,headers:{"Content-Type":"video/mp4",...extra,...(auth?{"x-pipeline-secret":"fixture-secret"}:{})}}),env);
 }
 test("managed direct PUT atomically preserves existing bytes",async()=>{
  const {env,objects,calls}=fixture();
@@ -61,4 +67,24 @@ test("unauthorized request cannot reach storage and health reports narrow capabi
  assert.equal(h.managed_render_preview_conditional_put_v1,true);
  assert.equal(h.exact_render_preview_read_v1,true);
  assert.equal(h.historical_write_fence_3498.deletion_authority,false);
+});
+
+test("managed PUT stores native provider checksum and version only for matching exact bytes",async()=>{
+ const {env,objects,calls}=fixture(),data="native video";
+ const sha=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(data))).toString("hex");
+ const headers={"x-render-preview-sha256":sha,"Content-Length":String(data.length)};
+ const malformed=await put(env,key,data,true,{...headers,"x-render-preview-sha256":"bad"});
+ assert.equal(malformed.status,400);assert.equal(calls.length,0);
+ assert.equal((await put(env,key,data,true,{...headers,"x-render-preview-sha256":"a".repeat(64)})).status,500);
+ assert.equal(objects.size,0);
+ const response=await put(env,key,data,true,headers);
+ assert.equal(response.status,200);
+ assert.deepEqual((await response.json()).native_preview_receipt,{schema:"studio.r2-native-preview.1",key,version:"fixture-version",sha256:sha,size_bytes:data.length});
+ assert.equal((await put(env,key,"changed",true,{...headers,"Content-Length":"7"})).status,412);
+ assert.equal(objects.get(key),data);
+});
+test("missing native provider return is ambiguous, not a successful receipt",async()=>{
+ const env={PUBLISH_BUCKET:{put:async()=>({key,size:1,version:"v1",customMetadata:{sha256:"a".repeat(64)}})},R2_UPLOAD_WORKER_SECRET:"fixture-secret"};
+ const res=await put(env,key,"x",true,{"Content-Length":"1","x-render-preview-sha256":"a".repeat(64)});
+ assert.equal(res.status,400);assert.equal((await res.json()).error,"Render preview native receipt unverified");
 });

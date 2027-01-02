@@ -120,6 +120,7 @@ export default {
           exact_render_preview_read_v1: true,
           managed_render_preview_conditional_put_v1: true,
           managed_render_preview_atomic_multipart_v1: true,
+          managed_render_preview_native_sha256_v1: true,
           accepted_methods: ["GET", "PUT", "POST", "DELETE"],
           multipart_actions: ["mpu-create", "mpu-part", "mpu-complete", "mpu-abort"],
           cleanup_prefixes: CLEANUP_PREFIXES,
@@ -325,7 +326,14 @@ async function readRenderPreview(bucket, url) {
       || object.etag !== head.etag || object.httpMetadata?.contentType !== "video/mp4") {
     return json({ok:false,error:"Render preview changed during read"},409);
   }
+  const native = managedRenderPreviewKey(key) ? nativePreviewReceipt(object,key) : null;
+  if (native && (head.version !== native.version ||
+      !/^[A-Za-z0-9_.:-]{1,200}$/.test(native.version))) {
+    await object.body.cancel().catch(()=>{});
+    return json({ok:false,error:"Render preview native version conflict"},409);
+  }
   return new Response(object.body,{headers:{
+    ...(native ? {"X-Render-Preview-Sha256":native.sha256,"X-Render-Preview-Version":native.version} : {}),
     "Content-Type":"video/mp4",
     "Content-Length":String(head.size),
     "Cache-Control":"private, no-store",
@@ -371,7 +379,8 @@ async function headObject(bucket, rawKey) {
   if (!prefixAllowed(key, ALLOWED_PREFIXES)) return { ok: false, error: "Key prefix not allowed" };
   const object = await bucket.head(key);
   if (!object) return { ok: false, error: "Not found", key };
-  return { ok: true, object: objectRecord(object) };
+  const native = managedRenderPreviewKey(key) ? nativePreviewReceipt(object,key) : null;
+  return { ok: true, object: {...objectRecord(object), ...(native ? {native_preview_receipt:native} : {})} };
 }
 
 async function deleteObjects(bucket, request, rawKeys, searchParams) {
@@ -471,6 +480,11 @@ async function managedMultipart(bucket, request, url, key, action) {
     return json({ok:false,error:"Method not allowed"},405);
   const input = await readJson(request);
   const parts = input.parts;
+  // Optional for compatibility during protected Runner rollout. Missing
+  // checksums cannot become housekeeping proof; malformed ones never write.
+  const expectedSha = input.sha256;
+  if (expectedSha !== undefined && !validPreviewSha(expectedSha))
+    return json({ok:false,error:"Invalid render preview SHA256"},400);
   if (!Array.isArray(parts)||!parts.length||parts.length>10000||
       parts.some((p,i)=>!p||p.partNumber!==i+1||typeof p.etag!=="string"||!p.etag||p.etag.length>256))
     return json({ok:false,error:"Invalid managed multipart manifest"},400);
@@ -501,6 +515,7 @@ async function managedMultipart(bucket, request, url, key, action) {
   try {
     committed = await bucket.put(key,stream.readable,{
       onlyIf:new Headers({"If-None-Match":"*"}),
+      ...(expectedSha !== undefined ? {sha256:expectedSha} : {}),
       httpMetadata:objectHttpMetadata(key,"video/mp4"),
       customMetadata:{uploadedBy:SERVICE,retainClass:"preview"},
     });
@@ -518,10 +533,14 @@ async function managedMultipart(bucket, request, url, key, action) {
     await piping.catch(()=>{});
     throw error;
   }
+  const native = expectedSha === undefined ? null : nativePreviewReceipt(committed,key,expectedSha,staged.size);
+  if (expectedSha !== undefined && !native)
+    return json({ok:false,error:"Render preview native receipt unverified",key},409);
   // Delete only our unique staging object after final commit. A lost cleanup
   // response cannot authorize a rewrite of the final object.
   await bucket.delete(stage.key);
-  return json({ok:true,key,uploadId:supplied,public_url:"https://media.chicagoshining.com/"+key,parts:parts.length});
+  return json({ok:true,key,uploadId:supplied,public_url:"https://media.chicagoshining.com/"+key,parts:parts.length,
+    ...(native ? {native_preview_receipt:native} : {})});
 }
 
 async function mpuCreate(bucket, request, url) {
@@ -617,6 +636,23 @@ function managedRenderPreviewKey(key) {
     && !/[\r\n]/.test(key);
 }
 
+// Only provider-validated native checksum and immutable version count.
+// ETag, caller metadata and the expected digest alone never establish proof.
+function validPreviewSha(value) {
+  return typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
+}
+function nativePreviewReceipt(object,key,expectedSha,expectedSize) {
+  const checksum=object?.checksums?.sha256;
+  if (!(checksum instanceof ArrayBuffer)||checksum.byteLength!==32||
+      object.key!==key||typeof object.version!=="string"||!object.version||
+      object.version.length>200||/[\x00-\x1f\x7f]/.test(object.version)||
+      !Number.isSafeInteger(object.size)||object.size<=0)return null;
+  const sha256=Array.from(new Uint8Array(checksum),n=>n.toString(16).padStart(2,"0")).join("");
+  if ((expectedSha!==undefined&&sha256!==expectedSha)||
+      (expectedSize!==undefined&&object.size!==expectedSize))return null;
+  return {schema:"studio.r2-native-preview.1",key,version:object.version,sha256,size_bytes:object.size};
+}
+
 async function putObject(bucket, request, url) {
   const key = normalizeKey(url.searchParams.get("key") || "");
   if (!key) return { ok: false, error: "Missing key" };
@@ -628,7 +664,11 @@ async function putObject(bucket, request, url) {
   const finalFileId = String(request.headers.get("x-final-file-id") || finalFileIdFromKey(key) || "");
   const retainClass = String(request.headers.get("x-retain-class") || (key.startsWith("studio/previews/") ? "preview" : "publish"));
   const createOnly = managedRenderPreviewKey(key);
+  const expectedSha = createOnly ? request.headers.get("x-render-preview-sha256") : null;
+  if (expectedSha !== null && (!validPreviewSha(expectedSha)||!Number.isSafeInteger(contentLength)||contentLength<=0))
+    return {ok:false,error:"Invalid render preview SHA256 or length"};
   const committed = await bucket.put(key, request.body, {
+    ...(expectedSha !== null ? {sha256:expectedSha} : {}),
     ...(createOnly ? {onlyIf: new Headers({"If-None-Match":"*"})} : {}),
     httpMetadata: {
       contentType,
@@ -643,12 +683,15 @@ async function putObject(bucket, request, url) {
     },
   });
   if (createOnly && !committed) return {ok:false,error:"Render preview already exists",key};
+  const native = expectedSha===null ? null : nativePreviewReceipt(committed,key,expectedSha,contentLength);
+  if (expectedSha!==null && !native)return {ok:false,error:"Render preview native receipt unverified",key};
   return {
     ok: true,
     key,
     public_url: `https://media.chicagoshining.com/${key}`,
     content_type: contentType,
     custom_metadata: { outputId, finalFileId, retainClass },
+    ...(native ? {native_preview_receipt:native} : {}),
   };
 }
 
@@ -679,7 +722,7 @@ function corsResponse(body, status = 200, headers = {}) {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, OPTIONS",
       "Access-Control-Allow-Headers":
-        "content-type, x-pipeline-secret, x-lifecycle-confirm, x-output-id, x-final-file-id, x-retain-class",
+        "content-type, x-pipeline-secret, x-lifecycle-confirm, x-output-id, x-final-file-id, x-retain-class, x-render-preview-sha256",
       ...headers,
     },
   });

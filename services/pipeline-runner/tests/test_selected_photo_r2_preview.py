@@ -143,3 +143,58 @@ def test_upload_preview_412_falls_back_to_ensure(monkeypatch):
     assert processor._upload_preview(None,output_id="recABCDEFGHIJKLMN",content=DATA,revision_token="rev-token")==(
         key,"https://media.example/"+key)
     ensure.assert_called_once_with(key,DATA)
+
+
+def test_native_receipt_bound_to_authenticated_stream(monkeypatch, storage):
+    headers={"Content-Type":"video/mp4","Content-Length":str(len(DATA)),
+             "X-Render-Preview-Sha256":SHA,"X-Render-Preview-Version":"native-version-1"}
+    get=Mock(return_value=response(headers=headers))
+    monkeypatch.setattr("integrations.r2_upload.requests.get",get)
+    put=Mock()
+    monkeypatch.setattr(storage,"put_object",put)
+    assert storage.ensure_render_preview(KEY,DATA) == {**PROOF,"native_preview_receipt":{
+        "schema":"studio.r2-native-preview.1","key":KEY,"version":"native-version-1",
+        "sha256":SHA,"size_bytes":len(DATA)}}
+    get.assert_called_once()
+    put.assert_not_called()
+
+
+@pytest.mark.parametrize("version,sha",[(None,SHA),("version","b"*64),("bad version",SHA)])
+def test_native_identity_conflict_never_uploads(monkeypatch,storage,version,sha):
+    headers={"Content-Type":"video/mp4","Content-Length":str(len(DATA)),
+             "X-Render-Preview-Sha256":sha}
+    if version is not None:
+        headers["X-Render-Preview-Version"]=version
+    monkeypatch.setattr("integrations.r2_upload.requests.get",Mock(return_value=response(headers=headers)))
+    put=Mock()
+    monkeypatch.setattr(storage,"put_object",put)
+    with pytest.raises(RuntimeError,match="native identity conflict"):
+        storage.ensure_render_preview(KEY,DATA)
+    put.assert_not_called()
+
+
+def test_managed_direct_digest_and_no_blind_retry(monkeypatch,storage):
+    put=Mock(side_effect=requests.Timeout("ambiguous"))
+    monkeypatch.setattr("integrations.r2_upload.requests.put",put)
+    with pytest.raises(requests.Timeout):
+        storage.put_object(KEY,DATA,"video/mp4")
+    put.assert_called_once()
+    assert put.call_args.kwargs["headers"]["x-render-preview-sha256"] == SHA
+    assert put.call_args.kwargs["allow_redirects"] is False
+
+
+def test_managed_multipart_digest_and_no_abort_after_ambiguous_commit(monkeypatch,storage):
+    import io
+    monkeypatch.setattr("integrations.r2_upload.MPU_PART_BYTES",4)
+    create=Mock(ok=True)
+    create.json.return_value={"ok":True,"uploadId":"fixture-id"}
+    post=Mock(side_effect=[create,requests.Timeout("ambiguous complete")])
+    monkeypatch.setattr("integrations.r2_upload.requests.post",post)
+    part=Mock(ok=True)
+    part.json.return_value={"ok":True,"etag":"fixture-etag"}
+    monkeypatch.setattr("integrations.r2_upload.requests.put",Mock(return_value=part))
+    with pytest.raises(requests.Timeout):
+        storage._put_multipart(KEY,io.BytesIO(DATA),"video/mp4",len(DATA))
+    assert post.call_count==2
+    assert post.call_args.kwargs["params"]["action"]=="mpu-complete"
+    assert post.call_args.kwargs["json"]["sha256"]==SHA
