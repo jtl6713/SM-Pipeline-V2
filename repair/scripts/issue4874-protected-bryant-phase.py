@@ -6,7 +6,9 @@ import sys
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.error import HTTPError
 
-PHASES = {"inspect", "reserve", "crop", "preview", "rebind"}
+PHASES = {"inspect", "reserve", "crop", "preview", "rebind", "resume"}
+REQUEST = "recaiCRhEnpQKD04a"
+ORIGINAL_JOB = "spj-db09a844d8f1"
 ALIAS = "rec4874Bryant0001"
 KEY = "ITEM4-VARIANT-fill-crop-v2-recaiCRhEnpQKD04a-394d44116a4f4e16a3-4x5-r4874-bryant-geometry-v1"
 REVISION = "r4874-bryant-geometry-v1"
@@ -54,6 +56,17 @@ def verify_active_worker(receipt, deployments):
         raise ValueError("active_worker_identity_unverified")
     return expected
 
+def validate_resume(response):
+    if (not isinstance(response,dict) or response.get("ok") is not True
+            or response.get("accepted") is not True or response.get("queued") is not True
+            or response.get("production_request_record_id") != REQUEST
+            or not isinstance(response.get("job"),dict)
+            or response["job"].get("job_id") != ORIGINAL_JOB
+            or response.get("deferred_due_to_database_circuit") is True
+            or not isinstance(response.get("already_running"),bool)):
+        raise ValueError("original_producer_admission_unverified")
+    return "already_admitted" if response["already_running"] else "original_producer_queued"
+
 def run(phase, expected_digest, root):
     from dotenv import dotenv_values
     if phase not in PHASES or len(expected_digest)!=64:
@@ -63,6 +76,20 @@ def run(phase, expected_digest, root):
     if not secret:
         raise ValueError("runner_auth_unconfigured")
     opener=build_opener(ProxyHandler({}),NoRedirect)
+    if phase == "resume":
+        # Exact independent committed inspection also verifies the original
+        # escalated job, both outputs, production fences and repair identity.
+        if run("inspect",expected_digest,root) != "committed":
+            raise ValueError("committed_repair_required")
+        req=Request("http://127.0.0.1:3350/jobs/studio-produce/resume",
+                    headers={"Accept":"application/json","Content-Type":"application/json","X-Pipeline-Secret":secret},
+                    data=json.dumps({"production_request_record_id":REQUEST}).encode(),method="POST")
+        # One existing governed admission; acceptance is not Factory arrival.
+        with opener.open(req,timeout=90) as res:
+            raw=res.read(8193)
+        if len(raw)>8192:
+            raise ValueError("producer_response_too_large")
+        return validate_resume(json.loads(raw))
     req=Request("http://127.0.0.1:3350/admin/workload/bryant-replacement-4874",
                 headers={"Accept":"application/json","Content-Type":"application/json","X-Pipeline-Secret":secret},
                 data=json.dumps({"phase":phase,"runtime_digest":expected_digest}).encode(),method="POST")

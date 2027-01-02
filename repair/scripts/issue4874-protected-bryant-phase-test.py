@@ -27,6 +27,14 @@ class Contract(unittest.TestCase):
         self.assertEqual(m.verify_active_worker(receipt,live("exact-version")),"exact-version")
         for stale in (live("rollback"),live("exact-version",90),{"success":False}):
             with self.assertRaises(ValueError):m.verify_active_worker(receipt,stale)
+    def test_original_resume(self):
+        good={"ok":True,"accepted":True,"queued":True,"production_request_record_id":m.REQUEST,
+              "job":{"job_id":m.ORIGINAL_JOB},"already_running":False}
+        self.assertEqual(m.validate_resume(good),"original_producer_queued")
+        self.assertEqual(m.validate_resume({**good,"already_running":True}),"already_admitted")
+        for changed in ({"job":{}},{"production_request_record_id":"other"},{"queued":False},
+                        {"accepted":False},{"deferred_due_to_database_circuit":True},{"already_running":None}):
+            with self.assertRaises(ValueError):m.validate_resume({**good,**changed})
     def test_wrong_identity(self):
         r=self.receipt("reserve",applied=True);r["outputs"]=["other","other"]
         with self.assertRaises(ValueError):m.validate("reserve",{"ok":True,"result":r})

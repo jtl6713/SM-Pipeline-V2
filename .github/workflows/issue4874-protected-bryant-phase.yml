@@ -50,7 +50,7 @@ jobs:
           from pathlib import Path
           m=json.loads(Path("deploy/issue4874-bryant-phase.json").read_text())
           assert set(m)=={"phase","runner_run","runner_sha","worker_run","worker_sha"}
-          phase=m["phase"];assert phase in {"inspect","reserve","crop","preview","rebind"}
+          phase=m["phase"];assert phase in {"inspect","reserve","crop","preview","rebind","resume"}
           repo=os.environ["GITHUB_REPOSITORY"];sha=os.environ["GITHUB_SHA"]
           assert re.fullmatch("[a-f0-9]{40}",sha)
           for key,name,scope in (
