@@ -35,6 +35,7 @@ import {
   validateAssetDescription,
 } from "./manual-classification.mjs";
 import { parseStoryFirstNotes, upsertStoryFirstNotes, storyFirstShotChecklist } from "./idea-first-storyboard.mjs";
+import { smallPhotoPreview } from "./studio-next-photo.mjs";
 import { productionOutputLinksFromJoinedRecords } from "./production-output-identity.mjs";
 import { storyVideoQuote, requireStoryVideoPaidApproval, submitStoryVideo, readStoryVideo, downloadStoryVideo, storyVideoJobKey, storyVideoMediaKey, STORY_VIDEO_POLL_MIN_MS, buildStoryVideoProviderSettings, availableStoryVideoModels } from "./story-first-ai-video.mjs";
 import { recoverOriginalStoryVideo } from "./story-first-video-recovery-route.mjs";
@@ -7144,6 +7145,9 @@ export async function mediaAssetImagePreview(request, env, url, authorization) {
       },
     });
   }
+
+  const small = request.method === "GET" && await smallPhotoPreview(googleDriveFileId(record), url.searchParams.get("size")).catch(() => null);
+  if (small) return small;
 
   let queueRow = await item4PreviewQueueRowForMediaAsset(env, recordId);
   let previewUrl = String(queueRow ? f(queueRow, "Preview_URL") || "" : "").trim();

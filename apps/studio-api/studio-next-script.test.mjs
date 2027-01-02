@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { handleNextScriptRead, handleNextWrite, isNextWrite } from "./studio-next-ideas.mjs";
 import { lineSeconds, matchPhotos, narrationLines, pastedScenes, pastedTitle, searchWords, toStoryboard } from "./studio-next-script.mjs";
+import { smallPhotoPreview } from "./studio-next-photo.mjs";
 import { normalizeStoryFirst, upsertStoryFirstNotes } from "./idea-first-storyboard.mjs";
 
 const P = "recT2rbKX3MF7cVFU", IDEA = "recIdea0000000001", A = "recPhotoA00000001", B = "recPhotoB00000001", C = "recPhotoC00000001";
@@ -175,4 +176,14 @@ test("a search returns every photo that has the words, however many, and none th
 test("more photos can be looked up in the user's words", async () => {
   const out = await run("POST", "script/photos", { text: "", visual: "lily pads pond", taken: [A] }).done;
   assert.deepEqual([out.photo, out.photos.map(p => p.id)], [B, [B]]);
+});
+test("grid pictures are small JPEGs, and anything odd falls back to the normal preview", async () => {
+  const row = "drive123", jpeg = type => async url => { asked = url; return new Response(new Uint8Array(500), { headers: { "Content-Type": type } }); };
+  let asked = "";
+  const small = await smallPhotoPreview(row, "small", jpeg("image/jpeg"));
+  assert.match(asked, /drive123=w240-rj$/);
+  assert.match(small.headers.get("Cache-Control"), /^private/);
+  assert.equal(await smallPhotoPreview(row, null, jpeg("image/jpeg")), null);
+  assert.equal(await smallPhotoPreview(row, "small", jpeg("text/html")), null);
+  assert.equal(await smallPhotoPreview(row, "small", async () => new Response("", { status: 404 })), null);
 });
