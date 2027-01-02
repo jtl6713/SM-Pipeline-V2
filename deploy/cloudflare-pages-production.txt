@@ -85,3 +85,5 @@
 2027-01-01 CT — 0.6.1268-studio-next-script-6221: new Studio 2.3.0. Script a short works, and lives under Add ideas instead of its own tab. No change in the current Studio.
 
 2027-01-01 CT — 0.6.1269-studio-next-files-6221: release every new Studio file. 2.3.0 went out without script.js and stopped at the loading message.
+
+2027-01-01 CT — 0.6.1270-studio-next-231-6221: new Studio 2.3.1. New file addresses, so no one keeps the cached 2.3.0 reply for the missing script.js.
