@@ -71,7 +71,7 @@ test("invalid native result never writes an execution receipt",async()=>{
  assert.equal(r.status,"invalid_native_evidence");assert.equal(bucket.objects.size,0);
 });
 
-import {validateCloudCandidateClaim} from "./efficiency-agent.mjs";
+import {validateCloudCandidateClaim,verifyEfficiencyCloudOutcome} from "./efficiency-agent.mjs";
 const d="d".repeat(64),t=1798810000000;
 const cloud={schema:2,eventId:"cloud1",kind:"superseded_preview",ownerId:"recFixture",producerReceiptSha256:d,publicationVerified:true,
  artifact:{...artifact,provider:"r2",providerId:"studio/previews/recFixture/jobs/old.mp4",providerRevision:"etag-old",role:"superseded_preview_revision"},
@@ -80,9 +80,12 @@ function claimFor(e=cloud){return {schema:2,eventId:e.eventId,owner:EFFICIENCY_A
  artifact:e.artifact,survivor:e.survivor,fenceId:"fence1",fenceEpoch:1,observedAt:t-100,expiresAt:t+1000,
  dependencyCoverageDigest:d,dependencyCoverageComplete:true,acquisitionFenceVerified:true,exclusiveFenceVerified:true,canonicalCasVerified:true,disposableVerified:true,
  hold:false,original:false,irreplaceable:false,sharedItem4:false,currentPreview:false,canonicalDelivery:false,activeDependency:false,providerIdentityVerified:true,survivorIdentityVerified:true,
- publicationReceiptSha256:d,independentPublicationVerified:true,recoveryManifestSha256:d,recoveryCopyVerified:true,retainedDriveFinalVerified:true};}
+ publicationReceiptSha256:d,independentPublicationVerified:true,recoveryManifestSha256:d,recoveryCopyVerified:true,retainedDriveFinalVerified:true,
+ retainedDriveFinal:{...artifact,id:"drive-final",provider:"google_drive",providerId:"drive_final_fixture",providerRevision:"3",role:"retained_final"},
+ providerWriteFenceVerified:true,providerWriteFenceDigest:d,inflightProviderWrites:0,recreationFenced:true,conditionalProviderVerified:true};}
 function receiptFor(e=cloud,c=claimFor(e)){return {...receipt,eventId:e.eventId,artifactId:e.artifact.id,manifestDigest:c.manifestDigest,fenceId:c.fenceId,fenceEpoch:c.fenceEpoch,attemptDigest:d,
- artifact:e.artifact,survivor:e.survivor,survivorVerified:true,newIntentVerified:true,providerOutcome:e.artifact.provider==="r2"?"absent":"recoverably_trashed"};}
+ artifact:e.artifact,survivor:e.survivor,survivorVerified:true,newIntentVerified:true,providerOutcome:e.artifact.provider==="r2"?"absent":"recoverably_trashed",
+ executorReceiptSha256:d,intentCommittedAt:t-50,finishedAt:t-1,retainedDriveFinal:c.retainedDriveFinal};}
 test("cloud admission requires exact producer identity, retains current, excludes Item4 and cross-owner preview",()=>{
  assert.equal(classifyEfficiencyCandidate(cloud),"candidate");
  for(const a of [{providerId:"studio/previews/recFixture/current.mp4"},{providerId:"studio/previews/item4/jobs/old.mp4"},{providerId:"studio/previews/recFixture/jobs/../old.mp4"},{providerRevision:null},{role:"retained_final"}])
@@ -118,4 +121,51 @@ test("Drive duplicate must have exact distinct survivor, and recoverable trash i
  assert.equal(validateCloudCandidateClaim(e,claimFor(e),t),true);
  const o=await runEfficiencyAgentEvents({events:[e],authority:{readExactClaim:async()=>claimFor(e),claimAndRelease:async()=>({...receiptFor(e),providerOutcome:"absent"})},now:()=>t});
  assert.equal(o.released,0);assert.equal(o.deferred,1);
+});
+
+test("R2 exact write exclusion and no in-flight writes are required; Drive needs conditional provider",()=>{
+ for(const change of [{providerWriteFenceVerified:false},{providerWriteFenceDigest:null},{inflightProviderWrites:1},{recreationFenced:false},{retainedDriveFinal:null}])
+   assert.equal(validateCloudCandidateClaim(cloud,{...claimFor(),...change},t),false);
+ assert.notEqual(classifyEfficiencyCandidate({...cloud,ownerId:"anotherOwner"}),"candidate");
+ const e={...cloud,kind:"intake_duplicate",artifact:{...cloud.artifact,provider:"google_drive",providerId:"drive_old_fixture",providerRevision:"1",role:"disposable_working_copy"},
+ survivor:{...cloud.survivor,provider:"google_drive",providerId:"drive_keep_fixture",providerRevision:"2",role:"retained_final"}};
+ assert.equal(validateCloudCandidateClaim(e,{...claimFor(e),conditionalProviderVerified:false},t),false);
+});
+function judyFixture(e=cloud){
+ const c=claimFor(e),r=receiptFor(e,c);
+ let reads=0,records=0;
+ const retained=a=>({...a,state:"retained"});
+ const provider=new Map([[e.artifact.providerId,e.artifact.provider==="r2"?null:{...e.artifact,providerRevision:"updated",state:"recoverably_trashed"}],
+ [e.survivor.providerId,retained(e.survivor)],[c.retainedDriveFinal.providerId,retained(c.retainedDriveFinal)]]);
+ const authority={readCommittedExecution:async(id)=>{reads++;assert.equal(id,e.eventId);return {event:e,claim:c,receipt:r};},
+ recordIndependentReceipt:async(p)=>{assert.equal(p.owner,"Judy");assert.equal(p.attemptDigest,r.attemptDigest);records++;return records===1?"new":"already_verified";}};
+ return {c,r,provider,authority,readProvider:async({providerId})=>provider.get(providerId),now:()=>t,counts:()=>({reads,records})};
+}
+test("Judy exact provider readback independently verifies R2 absence and both survivors, deduplicates",async()=>{
+ const f=judyFixture();
+ const idle=await verifyEfficiencyCloudOutcome(f);
+ assert.equal(idle.status,"idle");assert.deepEqual(f.counts(),{reads:0,records:0});
+ const first=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId});
+ assert.equal(first.status,"verified");assert.equal(first.verified,1);assert.equal(first.bytes,25);assert.equal(first.providerCalls,3);
+ const replay=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId});
+ assert.equal(replay.status,"already_verified");assert.equal(replay.verified,0);assert.equal(replay.bytes,0);
+});
+test("Judy fails closed on present candidate, missing survivor, changed final and uncommitted intent",async()=>{
+ for(const [key,value,status] of [[cloud.artifact.providerId,{...cloud.artifact,state:"retained"},"candidate_outcome_unverified"],
+ [cloud.survivor.providerId,null,"survivor_unverified"],[claimFor().retainedDriveFinal.providerId,null,"retained_final_unverified"]]){
+  const f=judyFixture();f.provider.set(key,value);
+  const result=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId});
+  assert.equal(result.status,status);assert.equal(result.verified,0);assert.equal(f.counts().records,0);
+ }
+ const f=judyFixture();f.r.newIntentVerified=false;
+ const result=await verifyEfficiencyCloudOutcome({...f,eventId:cloud.eventId});
+ assert.equal(result.status,"execution_unverified");assert.equal(result.providerCalls,0);
+});
+test("Judy rejects Drive absence in place of recoverable trash and never counts provider failure",async()=>{
+ const e={...cloud,kind:"intake_duplicate",artifact:{...cloud.artifact,provider:"google_drive",providerId:"drive_old_fixture",providerRevision:"1",role:"disposable_working_copy"},
+ survivor:{...cloud.survivor,provider:"google_drive",providerId:"drive_keep_fixture",providerRevision:"2",role:"retained_final"}};
+ const f=judyFixture(e);f.provider.set(e.artifact.providerId,null);
+ assert.equal((await verifyEfficiencyCloudOutcome({...f,eventId:e.eventId})).status,"candidate_outcome_unverified");
+ const failure=await verifyEfficiencyCloudOutcome({...f,eventId:e.eventId,readProvider:async()=>{throw Error("transport");}});
+ assert.equal(failure.status,"independent_readback_unavailable");assert.equal(failure.verified,0);assert.equal(f.counts().records,0);
 });

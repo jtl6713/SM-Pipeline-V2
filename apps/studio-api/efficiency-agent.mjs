@@ -24,7 +24,7 @@ function providerIdentity(a) {
   return PREVIEW_CURRENT.test(a.providerId)||DELIVERY.test(a.providerId);
 }
 const sameProvider=(a,b)=>a?.provider===b?.provider&&a?.providerId===b?.providerId;
-const sameRevision=(a,b)=>sameProvider(a,b)&&a.providerRevision===b.providerRevision&&a.id===b.id&&a.sha256===b.sha256&&a.bytes===b.bytes;
+const sameRevision=(a,b)=>!!a&&!!b&&sameProvider(a,b)&&a.providerRevision===b.providerRevision&&a.id===b.id&&a.sha256===b.sha256&&a.bytes===b.bytes&&a.role===b.role;
 function cloudIdentity(event){
   const a=event.artifact,s=event.survivor;
   if(event.schema!==2||!id(event.ownerId)||!hash(event.producerReceiptSha256)||!providerIdentity(a)||!providerIdentity(s)||sameProvider(a,s))return false;
@@ -32,7 +32,7 @@ function cloudIdentity(event){
   if(event.kind==="superseded_preview"){
     if(a.provider!=="r2"||a.role!=="superseded_preview_revision"||!PREVIEW_REV.test(a.providerId)||
        s.provider!=="r2"||!PREVIEW_CURRENT.test(s.providerId)||s.role!=="retained_current_preview"||
-       a.providerId.split("/")[2]!==s.providerId.split("/")[2])return false;
+       a.providerId.split("/")[2]!==event.ownerId||s.providerId.split("/")[2]!==event.ownerId)return false;
   }else if(a.role!=="disposable_working_copy"||s.role!=="retained_final")return false;
   // Current preview keys are never deletion candidates, even if mislabeled.
   if(a.provider==="r2"&&!PREVIEW_REV.test(a.providerId)&&!DELIVERY.test(a.providerId))return false;
@@ -74,10 +74,37 @@ export function validateCloudCandidateClaim(event,p,now=Date.now()){
      p.hold!==false||p.original!==false||p.irreplaceable!==false||p.sharedItem4!==false||
      p.currentPreview!==false||p.canonicalDelivery!==false||p.activeDependency!==false||
      p.providerIdentityVerified!==true||p.survivorIdentityVerified!==true)return false;
+  // R2 delete has no documented conditional ETag option. An observed HEAD
+  // is not a write fence: every writer, including in-flight multipart/PUT,
+  // must be excluded until retirement is durable, with recreation forbidden.
+  if(event.artifact.provider==="r2"&&(p.providerWriteFenceVerified!==true||
+     !hash(p.providerWriteFenceDigest)||p.inflightProviderWrites!==0||p.recreationFenced!==true))return false;
+  if(event.artifact.provider==="google_drive"&&p.conditionalProviderVerified!==true)return false;
   if(event.kind!=="intake_duplicate"&&(!hash(p.publicationReceiptSha256)||p.independentPublicationVerified!==true))return false;
-  if(event.kind==="superseded_preview"&&(!hash(p.recoveryManifestSha256)||p.recoveryCopyVerified!==true||p.retainedDriveFinalVerified!==true))return false;
+  if(event.kind==="superseded_preview"){
+    const f=p.retainedDriveFinal;
+    if(!hash(p.recoveryManifestSha256)||p.recoveryCopyVerified!==true||p.retainedDriveFinalVerified!==true||
+       !providerIdentity(f)||f.provider!=="google_drive"||f.role!=="retained_final"||
+       f.sha256!==event.artifact.sha256||f.bytes!==event.artifact.bytes)return false;
+  }
   return true;
 }
+function cloudExecutionMatches(event,claim,receipt,now){
+  return receipt?.eventId===event.eventId&&receipt.artifactId===event.artifact.id&&
+    receipt.owner===EFFICIENCY_AGENT&&receipt.dependencyFenceVerified===true&&
+    receipt.physicalReadbackVerified===true&&receipt.catalogReconciliationVerified===true&&
+    receipt.bytes===event.artifact.bytes&&receipt.state==="completed"&&
+    receipt.manifestDigest===claim.manifestDigest&&receipt.fenceId===claim.fenceId&&
+    receipt.fenceEpoch===claim.fenceEpoch&&hash(receipt.attemptDigest)&&hash(receipt.executorReceiptSha256)&&
+    sameRevision(receipt.artifact,event.artifact)&&sameRevision(receipt.survivor,event.survivor)&&
+    receipt.survivorVerified===true&&receipt.newIntentVerified===true&&
+    Number.isSafeInteger(receipt.intentCommittedAt)&&Number.isSafeInteger(receipt.finishedAt)&&
+    receipt.intentCommittedAt>=claim.observedAt&&receipt.intentCommittedAt<claim.expiresAt&&
+    receipt.finishedAt>=receipt.intentCommittedAt&&receipt.finishedAt<=now&&
+    receipt.providerOutcome===(event.artifact.provider==="r2"?"absent":"recoverably_trashed")&&
+    (event.kind!=="superseded_preview"||sameRevision(receipt.retainedDriveFinal,claim.retainedDriveFinal));
+}
+
 /** No mutation is authorized by the classifier. For cloud events require a
  * separately read exact, fresh fenced claim and a receipt bound to that
  * claim. The authority must recheck the fence atomically before new intent;
@@ -109,11 +136,7 @@ export async function runEfficiencyAgentEvents({events=[], authority, logger=()=
          receipt?.owner!==EFFICIENCY_AGENT || receipt?.dependencyFenceVerified!==true ||
          receipt?.physicalReadbackVerified!==true || receipt?.catalogReconciliationVerified!==true ||
          receipt?.bytes!==event.artifact.bytes || receipt?.state!=="completed"||
-         (cloud&&(receipt.manifestDigest!==claim.manifestDigest||receipt.fenceId!==claim.fenceId||
-           receipt.fenceEpoch!==claim.fenceEpoch||!hash(receipt.attemptDigest)||
-           !sameRevision(receipt.artifact,event.artifact)||!sameRevision(receipt.survivor,event.survivor)||
-           receipt.survivorVerified!==true||receipt.newIntentVerified!==true||
-           receipt.providerOutcome!==(event.artifact.provider==="r2"?"absent":"recoverably_trashed")))){
+         (cloud&&!cloudExecutionMatches(event,claim,receipt,now()))){
         result.deferred++; break;
       }
       result.released++;result.bytes_reconciled+=receipt.bytes;
@@ -121,6 +144,51 @@ export async function runEfficiencyAgentEvents({events=[], authority, logger=()=
   }
   result.status=result.examined===0?"idle":result.deferred?"pending_authority_or_receipt":result.blocked?"protected_cases":"completed";
   logger(result);return result;
+}
+/** Judy's exact per-event verification, to be bound to the existing
+ * protected committed-receipt reader and independent provider readers.
+ * The inputs are durable event IDs, never a provider list or arbitrary URL.
+ * No delete adapter is accepted. At idle no authority or provider calls.
+ * recordIndependentReceipt must CAS a unique provider/revision outcome,
+ * return "new" only for a newly durable verification, and never re-count
+ * replayed outcomes. Missing/ambiguous executor receipts stay protected. */
+export async function verifyEfficiencyCloudOutcome({eventId,authority,readProvider,now=Date.now}={}){
+  const out={owner:"Judy",status:"idle",verified:0,bytes:0,providerCalls:0,
+    independentPhysicalVerified:false};
+  if(eventId==null)return out;
+  if(!id(eventId)||typeof authority?.readCommittedExecution!=="function"||
+     typeof authority?.recordIndependentReceipt!=="function"||typeof readProvider!=="function")
+    return {...out,status:"authority_unavailable"};
+  try{
+    const record=await authority.readCommittedExecution(eventId);
+    const {event,claim,receipt}=record||{};
+    const at=now();
+    if(event?.eventId!==eventId||!receipt||!validateCloudCandidateClaim(event,claim,receipt.intentCommittedAt)||
+       !cloudExecutionMatches(event,claim,receipt,at))return {...out,status:"execution_unverified"};
+    // These reads are separate from the executor's recorded assertions.
+    const read=async a=>{out.providerCalls++;return readProvider({provider:a.provider,providerId:a.providerId});};
+    const actual=await read(event.artifact);
+    const matchesBytes=(v,a)=>!!v&&v.provider===a.provider&&v.providerId===a.providerId&&
+      v.sha256===a.sha256&&v.bytes===a.bytes;
+    const retained=(v,a)=>matchesBytes(v,a)&&v.providerRevision===a.providerRevision&&v.state==="retained";
+    const absent=event.artifact.provider==="r2"?actual===null:
+      matchesBytes(actual,event.artifact)&&revision(actual.providerRevision)&&actual.state==="recoverably_trashed";
+    if(!absent)return {...out,status:"candidate_outcome_unverified"};
+    if(!retained(await read(event.survivor),event.survivor))return {...out,status:"survivor_unverified"};
+    if(event.kind==="superseded_preview"&&!retained(await read(claim.retainedDriveFinal),claim.retainedDriveFinal))
+      return {...out,status:"retained_final_unverified"};
+    const observedAt=now();
+    if(!Number.isSafeInteger(observedAt)||observedAt<at)return {...out,status:"verification_time_unverified"};
+    const independent={schema:2,owner:"Judy",eventId,ownerId:event.ownerId,manifestDigest:claim.manifestDigest,
+      fenceId:claim.fenceId,fenceEpoch:claim.fenceEpoch,attemptDigest:receipt.attemptDigest,
+      executorReceiptSha256:receipt.executorReceiptSha256,artifact:event.artifact,survivor:event.survivor,
+      providerOutcome:receipt.providerOutcome,bytes:event.artifact.bytes,observedAt,
+      ...(event.kind==="superseded_preview"?{retainedDriveFinal:claim.retainedDriveFinal}:{})};
+    const durable=await authority.recordIndependentReceipt(independent);
+    if(durable==="new")return {...out,status:"verified",verified:1,bytes:event.artifact.bytes,independentPhysicalVerified:true};
+    if(durable==="already_verified")return {...out,status:"already_verified",independentPhysicalVerified:true};
+    return {...out,status:"independent_receipt_unverified"};
+  }catch{return {...out,status:"independent_readback_unavailable"};}
 }
 /** Transfer the existing scheduled post-publish callback without a second
  * schedule or extra database query. Preserve its dry-run and authority gates.
